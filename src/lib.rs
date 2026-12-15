@@ -54,6 +54,7 @@ pub mod loot;
 pub mod maps;
 pub mod menu;
 mod mobs;
+pub mod moonrise_paper;
 pub mod nbt;
 pub mod nbt_tags_server;
 pub mod network_core;
