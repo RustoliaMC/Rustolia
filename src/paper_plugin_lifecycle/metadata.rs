@@ -358,6 +358,18 @@ impl PluginMeta {
             DependencyPhase::Server => &self.server_dependencies,
         }
     }
+
+    /// Resolve server dependency spellings against the host's plugin name lookup.
+    pub fn resolve_server_dependency_names(
+        &mut self,
+        mut resolve: impl FnMut(&str) -> Option<String>,
+    ) {
+        for dependency in &mut self.server_dependencies {
+            if let Some(name) = resolve(&dependency.name) {
+                dependency.name = name;
+            }
+        }
+    }
 }
 
 fn validate_name(name: &str) -> Result<(), MetadataError> {

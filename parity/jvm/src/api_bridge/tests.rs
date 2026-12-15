@@ -42,16 +42,15 @@ const CONSUMER: &str =
     "name: Addon\nmain: test.Addon\nversion: 1\ncanvas-supported: true\ndepend: [Base]\n";
 
 thread_local! {
-    static DESCRIPTORS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    static DESCRIPTORS: RefCell<Vec<[Option<&'static str>; 2]>> = const { RefCell::new(Vec::new()) };
     static VISITS: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
 }
 
 extern "C" fn read_descriptor(plugin: i32, kind: i32, offset: i32) -> i32 {
     DESCRIPTORS.with_borrow(|descriptors| {
-        if kind == 0 {
+        let Some(yaml) = descriptors[plugin as usize][kind as usize] else {
             return -1;
-        }
-        let yaml = descriptors[plugin as usize];
+        };
         if offset == -1 {
             yaml.len() as i32
         } else {
@@ -68,7 +67,7 @@ extern "C" fn visit_plugin(index: i32) {
 fn preflight_validates_manifest_before_visiting_in_dependency_order() {
     use crate::plugins::rustolia_plugin_api_preflight;
 
-    let run = |descriptors: Vec<&'static str>| {
+    let run = |descriptors: Vec<[Option<&'static str>; 2]>| {
         let count = descriptors.len() as i32;
         DESCRIPTORS.set(descriptors);
         VISITS.with_borrow_mut(Vec::clear);
@@ -76,14 +75,37 @@ fn preflight_validates_manifest_before_visiting_in_dependency_order() {
             rustolia_plugin_api_preflight(count, 1, Some(read_descriptor), Some(visit_plugin));
         (status, VISITS.take())
     };
-    assert_eq!(run(vec![CONSUMER, PROVIDER]), (0, vec![1, 0]));
-    assert_eq!(run(vec![CONSUMER]), (2, vec![]));
-    assert_eq!(run(vec![PROVIDER, PROVIDER]), (2, vec![]));
+    let bukkit = |yaml: &'static str| [None, Some(yaml)];
+    let provider = bukkit(PROVIDER);
+    let consumer = bukkit(CONSUMER);
+    assert_eq!(run(vec![consumer, provider]), (0, vec![1, 0]));
+    assert_eq!(run(vec![consumer]), (2, vec![]));
+    assert_eq!(run(vec![provider, provider]), (2, vec![]));
     assert_eq!(
-        run(vec!["name: Bad\nmain: test.Bad\nversion: 1\n"]),
+        run(vec![bukkit("name: Bad\nmain: test.Bad\nversion: 1\n")]),
         (1, vec![])
     );
+    assert_eq!(
+        run(vec![
+            bukkit(
+                "name: Addon\nmain: test.Addon\nversion: 1\ncanvas-supported: true\ndepend: [SERVICE]\n"
+            ),
+            bukkit(
+                "name: Base\nmain: test.Base\nversion: 1\nfolia-supported: true\nprovides: [service]\n"
+            ),
+        ]),
+        (0, vec![1, 0])
+    );
     let canvas_paper = "name: PaperOnly\nmain: test.Paper\nversion: 1\napi-version: '26.3'\ncanvas-supported: true\n";
+    assert_eq!(
+        run(vec![[Some(canvas_paper), Some(PROVIDER)]]),
+        (0, vec![0])
+    );
+    assert_eq!(
+        run(vec![[Some(canvas_paper), Some("invalid: [")]]),
+        (1, vec![])
+    );
+    assert_eq!(run(vec![[Some("invalid: ["), Some(PROVIDER)]]), (1, vec![]));
     assert!(lifecycle::Manifest::read(Some(canvas_paper), Some("invalid: [")).is_ok());
     assert!(lifecycle::Manifest::read(Some("broken: ["), Some(PROVIDER)).is_err());
     let descriptor = lifecycle::Manifest::read(None, Some(CONSUMER)).unwrap();

@@ -1,6 +1,6 @@
 //! Descriptor validation and dependency ordering before Java class loading.
 
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use rustolia::bukkit_api_core::plugin::{InvalidDescriptionException, PluginDescriptionFile};
 use rustolia::paper_plugin_lifecycle::{
@@ -50,6 +50,29 @@ impl Manifest {
 
     pub fn bukkit_description(&self) -> Option<&PluginDescriptionFile> {
         self.bukkit.as_ref()
+    }
+}
+
+pub fn resolve_legacy_dependency_names(candidates: &mut [Manifest]) {
+    if !candidates
+        .iter()
+        .all(|manifest| manifest.meta.kind() == PluginKind::Spigot)
+    {
+        return;
+    }
+    // PluginSet looks up Bukkit dependencies by name or alias, ignoring case.
+    let names: HashMap<_, _> = candidates
+        .iter()
+        .flat_map(|manifest| {
+            let meta = &manifest.meta;
+            std::iter::once(meta.name()).chain(meta.provides.iter().map(String::as_str))
+        })
+        .map(|name| (name.to_lowercase(), name.to_owned()))
+        .collect();
+    for manifest in candidates {
+        manifest
+            .meta
+            .resolve_server_dependency_names(|name| names.get(&name.to_lowercase()).cloned());
     }
 }
 

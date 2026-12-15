@@ -1,0 +1,90 @@
+import java.lang.foreign.Arena;
+import java.lang.foreign.SymbolLookup;
+import java.nio.file.Path;
+import java.util.List;
+import org.bukkit.plugin.PluginLoadOrder;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+final class ApiBridgeProbe {
+    private static final String BASE = """
+        name: base
+        main: probe.Base
+        version: '1.0'
+        folia-supported: true
+        description: "Base — café"
+        """;
+
+    private static final String CONSUMER = """
+        name: consumer
+        main: probe.Consumer
+        version: '1.0'
+        canvas-supported: true
+        depend: [BASE]
+        """;
+
+    private static final String PAPER = """
+        name: paperProbe
+        main: probe.Paper
+        version: '1.0'
+        api-version: '26.3'
+        canvas-supported: true
+        dependencies:
+          bootstrap:
+            absent:
+              required: true
+              load: BEFORE
+        """;
+
+    private static RustApiBridge.Descriptor bukkit(String yaml) {
+        return new RustApiBridge.Descriptor(null, yaml.getBytes(UTF_8));
+    }
+
+    private static void check(RustApiBridge bridge, String scenario, PluginLoadOrder phase,
+                              List<RustApiBridge.Descriptor> descriptors, int status, List<Integer> order) {
+        var actual = bridge.preflight(descriptors, phase);
+        var expected = new RustApiBridge.PreflightResult(status, order);
+        if (!expected.equals(actual)) {
+            throw new AssertionError(scenario + " expected " + expected + ", got " + actual);
+        }
+    }
+
+    static void run(Arena arena, Path library) throws ReflectiveOperationException {
+        var bridge = new RustApiBridge(SymbolLookup.libraryLookup(library, arena));
+        var server = PluginLoadOrder.POSTWORLD;
+        var base = bukkit(BASE);
+        var consumer = bukkit(CONSUMER);
+        check(bridge, "hard dependency order", server, List.of(consumer, base), 0, List.of(1, 0));
+        check(bridge, "duplicate name", server, List.of(base, base), 2, List.of());
+        check(bridge, "duplicate alias", server, List.of(
+            bukkit(BASE + "provides: [service]\n"), bukkit(CONSUMER + "provides: [Service]\n")), 2, List.of());
+        check(bridge, "missing dependency", server, List.of(consumer), 2, List.of());
+        check(bridge, "cyclic dependencies", server, List.of(
+            bukkit(BASE + "depend: [consumer]\n"), consumer), 2, List.of());
+        check(bridge, "missing support flag", server, List.of(
+            bukkit(BASE.replace("folia-supported: true\n", ""))), 1, List.of());
+
+        byte[] paper = PAPER.getBytes(UTF_8);
+        var dual = new RustApiBridge.Descriptor(paper, base.bukkit());
+        check(bridge, "dual descriptors", server, List.of(dual), 0, List.of(0));
+        check(bridge, "invalid Bukkit metadata alongside Paper", server, List.of(
+            new RustApiBridge.Descriptor(paper, "invalid: [".getBytes(UTF_8))), 1, List.of());
+        check(bridge, "invalid Paper metadata alongside Bukkit", server, List.of(
+            new RustApiBridge.Descriptor("invalid: [".getBytes(UTF_8), base.bukkit())), 1, List.of());
+        check(bridge, "missing bootstrap dependency", PluginLoadOrder.STARTUP, List.of(dual), 2, List.of());
+
+        if (bridge.blockStateId("minecraft:oak_log[axis=y]") != -1) {
+            throw new AssertionError("Block state ID resolved without an active session");
+        }
+        if (bridge.blockStateAt(0, 1, 64, -1) != -1) {
+            throw new AssertionError("Block position resolved without an active session");
+        }
+        if (bridge.registryId("minecraft:block", "minecraft:stone") != -1) {
+            throw new AssertionError("Registry ID resolved without an active session");
+        }
+        if (!Double.isNaN(bridge.playerHealth(1))) {
+            throw new AssertionError("Player health resolved without an active session");
+        }
+        System.out.println("Rust plugin API preflight and inactive-session sentinels passed.");
+    }
+}

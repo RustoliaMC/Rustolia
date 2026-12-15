@@ -46,8 +46,9 @@ public final class RegionHandleProbe {
 
     public static void main(String[] args) throws Throwable {
         var probe = new RegionHandleProbe();
+        Path library = Path.of(args[0]).toAbsolutePath();
         try (Arena arena = Arena.ofShared()) {
-            RustRegionHandle.runDemo(arena, Path.of(args[0]).toAbsolutePath(), probe::visit);
+            RustRegionHandle.runDemo(arena, library, probe::visit);
             if (probe.ticks.size() != 2 || probe.ticks.values().stream().anyMatch(n -> n != 5L)) {
                 throw new AssertionError("Expected five ticks per region, got " + probe.ticks);
             }
@@ -56,7 +57,8 @@ public final class RegionHandleProbe {
                 expectRejected(stale::isSprinting);
                 expectRejected(stale::play);
             }
+            System.out.println("Canvas RegionHandle passed on two Rust regions, five ticks each.");
+            ApiBridgeProbe.run(arena, library);
         }
-        System.out.println("Canvas RegionHandle passed on two Rust regions, five ticks each.");
     }
 }

@@ -15,10 +15,24 @@ import org.bukkit.plugin.java.JavaPlugin;
 /** Explicit plugin.yml JARs only. Complete descriptor validation before
  * attempting to create any plugin classes, even for the first JAR. */
 final class PluginSet implements AutoCloseable {
+    // Match the native preflight limits before retaining decompressed JAR entries.
+    private static final int MAX_DESCRIPTOR_BYTES = 256 * 1024;
+    private static final int MAX_BATCH_BYTES = MAX_DESCRIPTOR_BYTES * 16;
+    private static final int MAX_PLUGINS = 4096;
+
+    private final RustApiBridge api;
     private final List<JarFile> files = new ArrayList<>();
     private final List<SpigotPluginProvider> order = new ArrayList<>();
     private final List<JavaPlugin> loaded = new ArrayList<>();
     private final Set<JavaPlugin> enabled = new HashSet<>();
+
+    PluginSet() {
+        this(null);
+    }
+
+    PluginSet(RustApiBridge api) {
+        this.api = api;
+    }
 
     private static String key(String name) {
         return name.toLowerCase(Locale.ROOT);
@@ -30,7 +44,14 @@ final class PluginSet implements AutoCloseable {
         files.add(jar);
         var yaml = jar.getJarEntry("plugin.yml");
         if (yaml == null || jar.getJarEntry("paper-plugin.yml") != null) {
-            throw new IllegalArgumentException("Expected a Bukkit plugin.yml JAR: " + path);
+            var rejected = new IllegalArgumentException("Expected a Bukkit plugin.yml JAR: " + path);
+            // Check the raw descriptors while preserving the launcher's JAR format diagnostic.
+            try {
+                preflight(List.of(jar));
+            } catch (IOException | RuntimeException failure) {
+                rejected.addSuppressed(failure);
+            }
+            throw rejected;
         }
         var factory = SpigotPluginProvider.FACTORY;
         var meta = factory.create(jar, yaml);
@@ -50,8 +71,41 @@ final class PluginSet implements AutoCloseable {
         return factory.build(jar, meta, path);
     }
 
+    private static byte[] readDescriptor(JarFile jar, String name, int budget) throws IOException {
+        var entry = jar.getJarEntry(name);
+        if (entry == null) return null;
+        int limit = Math.min(MAX_DESCRIPTOR_BYTES, budget);
+        try (var stream = jar.getInputStream(entry)) {
+            var bytes = stream.readNBytes(limit + 1);
+            if (bytes.length > limit) {
+                throw new IllegalArgumentException("Plugin preflight size limit exceeded: " + jar.getName() + " " + name);
+            }
+            return bytes;
+        }
+    }
+
+    private void preflight(List<JarFile> jars) throws IOException {
+        if (api == null) return;
+        if (jars.size() > MAX_PLUGINS) throw new IllegalArgumentException("Too many plugin JARs for Rust preflight");
+        var descriptors = new ArrayList<RustApiBridge.Descriptor>(jars.size());
+        int budget = MAX_BATCH_BYTES;
+        for (var jar : jars) {
+            var paper = readDescriptor(jar, "paper-plugin.yml", budget);
+            if (paper != null) budget -= paper.length;
+            var bukkit = readDescriptor(jar, "plugin.yml", budget);
+            if (bukkit != null) budget -= bukkit.length;
+            descriptors.add(new RustApiBridge.Descriptor(paper, bukkit));
+        }
+        // Use the server graph for the whole batch, including Bukkit STARTUP plugins.
+        var result = api.preflight(descriptors, PluginLoadOrder.POSTWORLD);
+        if (result.status() != 0) {
+            throw new IllegalArgumentException("Rust plugin preflight rejected " + jars + " (status " + result.status() + ")");
+        }
+    }
+
     void prepare(List<Path> paths) throws Exception {
         if (paths.isEmpty()) throw new IllegalArgumentException("Specify at least one local plugin JAR");
+        int firstFile = files.size();
         var plugins = new LinkedHashSet<SpigotPluginProvider>();
         var aliases = new HashMap<String, SpigotPluginProvider>();
         for (var path : paths) {
@@ -98,6 +152,7 @@ final class PluginSet implements AutoCloseable {
             order.add(next);
             plugins.remove(next);
         }
+        preflight(files.subList(firstFile, files.size()));
     }
 
     void load(PaperPluginManagerImpl manager) {

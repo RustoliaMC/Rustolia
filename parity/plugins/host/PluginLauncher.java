@@ -48,7 +48,7 @@ public final class PluginLauncher extends LiveHost {
     private final List<Player> online = java.util.Collections.unmodifiableList(roster);
     private final CountDownLatch stop = new CountDownLatch(1);
     private final CountDownLatch finished = new CountDownLatch(1);
-    private final PluginSet plugins = new PluginSet();
+    private final PluginSet plugins;
     private final PlayerStatistics statistics;
     final PlayerVisibility visibility;
     private final PlayerConnections connections;
@@ -74,6 +74,7 @@ public final class PluginLauncher extends LiveHost {
         warnings = new PlayerWarnings(this, symbols);
         teleports = new PlayerTeleports(this, symbols, arena);
         regions = new CanvasRegions(symbols, worlds);
+        plugins = new PluginSet(new RustApiBridge(symbols));
         worlds.bindRegions(regions);
         regions.bind(org.bukkit.Bukkit.getServer());
         when(org.bukkit.Bukkit.getServer().getAsyncScheduler()).thenReturn(async);

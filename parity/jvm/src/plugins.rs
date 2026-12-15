@@ -547,26 +547,34 @@ pub extern "C" fn rustolia_plugin_api_preflight(
             let Some(paper) = descriptor(0) else {
                 return Some(1);
             };
-            let bukkit = if paper.is_some() {
-                None
-            } else if let Some(bukkit) = descriptor(1) {
-                bukkit
-            } else {
+            let Some(bukkit) = descriptor(1) else {
                 return Some(1);
             };
-            let Ok(manifest) = lifecycle::Manifest::read(paper.as_deref(), bukkit.as_deref())
-            else {
+            // Check each descriptor's metadata. Paper takes precedence for the load graph.
+            let paper = paper
+                .as_deref()
+                .map(|yaml| lifecycle::Manifest::read(Some(yaml), None))
+                .transpose();
+            let bukkit = bukkit
+                .as_deref()
+                .map(|yaml| lifecycle::Manifest::read(None, Some(yaml)))
+                .transpose();
+            let (Ok(paper), Ok(bukkit)) = (paper, bukkit) else {
+                return Some(1);
+            };
+            let Some(manifest) = paper.or(bukkit) else {
                 return Some(1);
             };
             let meta = manifest.metadata();
             if !std::iter::once(meta.name())
                 .chain(meta.provides.iter().map(String::as_str))
-                .all(|name| names.insert(name.to_ascii_lowercase()))
+                .all(|name| names.insert(name.to_lowercase()))
             {
                 return Some(2);
             }
             candidates.push(manifest);
         }
+        lifecycle::resolve_legacy_dependency_names(&mut candidates);
         let Ok(plan) = lifecycle::load_plan(&candidates, &[], phase) else {
             return Some(2);
         };
