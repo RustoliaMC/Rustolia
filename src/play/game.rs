@@ -1042,6 +1042,11 @@ pub(super) fn run(
                 &effect.packet(slot.id, registry, false)?,
             )?;
         }
+    } else {
+        player.restore_effects(&mut session)?;
+    }
+    player.send_post_effects(&mut session)?;
+    if player.dead() {
         // Paper's fallback must reach the client even when the normal
         // chunk loader is still busy. Never cache it as delivered terrain.
         session.conn.send(
@@ -1054,11 +1059,9 @@ pub(super) fn run(
     session.relight(&chunks)?;
     drop(chunks);
     if !player.dead() {
-        player.restore_effects(&mut session)?;
         session.slot.remember_attributes(&player.attributes);
         player.publish_attributes(&mut session)?;
     }
-    player.send_post_effects(&mut session)?;
     player.send_inventory(session.conn, registry)?;
     let mut resume_ride = world.parked_mount(profile.id).is_some();
     let mut checkpoints = slot.register_saves();

@@ -106,6 +106,7 @@ const PARSE: &[&str] = &[
     "tp 1 2 +3",
     "spawn",
     "summon cow",
+    "summon minecraft:oak_boat",
     "/summon minecraft:pig ~ ~1 ~-2.75",
     "summon sheep -4 65 8",
     "summon chicken -4.0 65.5 8.0",
@@ -1200,8 +1201,51 @@ fn team(command: TeamCommand) -> String {
     }
 }
 
+// The Java trace registers this command subset in an isolated dispatcher.
+fn comparison_commands() -> CommandSet {
+    use CommandKind::*;
+    CommandSet::only(&[
+        BossBar,
+        RegionBar,
+        Clear,
+        Difficulty,
+        Effect,
+        Enchant,
+        Experience,
+        GameMode,
+        GameRule,
+        Give,
+        Help,
+        List,
+        Say,
+        Scoreboard,
+        Seed,
+        SetBlock,
+        SetWorldSpawn,
+        Spawn,
+        SpawnPoint,
+        Stopwatch,
+        Summon,
+        Team,
+        Teleport,
+        TimeQuery,
+        TimeSet,
+        Trigger,
+        Weather,
+    ])
+}
+
+fn mode_name(mode: GameMode) -> &'static str {
+    match mode {
+        GameMode::Creative => "creative",
+        GameMode::Survival => "survival",
+        GameMode::Adventure => "adventure",
+        GameMode::Spectator => "spectator",
+    }
+}
+
 fn parse(input: &str, registry: &RegistrySnapshot) -> String {
-    let Ok(command) = CommandSet::all().parse(input, [40.5, 64., 40.5], registry) else {
+    let Ok(command) = comparison_commands().parse(input, [40.5, 64., 40.5], registry) else {
         return "invalid".into();
     };
     match command {
@@ -1294,6 +1338,28 @@ fn parse(input: &str, registry: &RegistrySnapshot) -> String {
             }
         ),
         Command::Teleport([x, y, z]) => format!("tp {x:?} {y:?} {z:?}"),
+        Command::Execute(command) => {
+            use rustolia::commands::execute::{Destination, Run};
+            match command.run {
+                Run::Teleport {
+                    target: Some(target),
+                    destination: Destination::Position { values, relative },
+                } if command.contexts.is_empty() => {
+                    let [x, y, z] = std::array::from_fn(|i| {
+                        values[i] + if relative[i] { command.origin[i] } else { 0. }
+                    });
+                    format!("tp {target} {x:?} {y:?} {z:?}")
+                }
+                _ => format!("unexpected teleport: {input}"),
+            }
+        }
+        Command::TeleportTo {
+            target,
+            destination,
+        } => match target {
+            Some(target) => format!("tp {target} {destination}"),
+            None => format!("tp {destination}"),
+        },
         Command::Spawn => "spawn".into(),
         Command::SetWorldSpawn {
             pos: [x, y, z],
@@ -1332,6 +1398,7 @@ fn parse(input: &str, registry: &RegistrySnapshot) -> String {
             pos: [x, y, z],
         } => format!("summon {entity} {x:?} {y:?} {z:?}"),
         Command::List => "list".into(),
+        Command::ListUuids => "list uuids".into(),
         Command::Help => "help".into(),
         Command::Give {
             target,
@@ -1374,15 +1441,11 @@ fn parse(input: &str, registry: &RegistrySnapshot) -> String {
             Some(value) => format!("gamerule {} {value}", rule.id()),
             None => format!("gamerule {}", rule.id()),
         },
-        Command::GameMode(mode) => format!(
-            "gamemode {}",
-            match mode {
-                GameMode::Creative => "creative",
-                GameMode::Survival => "survival",
-                GameMode::Adventure => "adventure",
-                GameMode::Spectator => "spectator",
-            }
-        ),
+        Command::GameMode(mode) => format!("gamemode {}", mode_name(mode)),
+        Command::GameModeTargets(mode, _) => {
+            let target = input.split_whitespace().nth(2).unwrap();
+            format!("gamemode {} {target}", mode_name(mode))
+        }
         Command::SetBlock {
             pos: [x, y, z],
             state,
@@ -1414,6 +1477,20 @@ fn command_trees_parses_and_suggestions_match_canvas() {
     fs::write(dir.join("stopwatches"), STOPWATCHES.join("\n")).unwrap();
     fs::write(dir.join("teams"), TEAMS.join("\n")).unwrap();
     fs::write(dir.join("players"), PLAYERS.join("\n")).unwrap();
+    let summon = CommandSet::only(&[CommandKind::Summon]);
+    let summonable = registry
+        .entries("minecraft:entity_type")
+        .unwrap()
+        .iter()
+        .filter(|id| {
+            summon
+                .parse(&format!("summon {id}"), [0.; 3], &registry)
+                .is_ok()
+        })
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(dir.join("summonable"), summonable).unwrap();
     gradle(
         "parity/commands/trace.gradle",
         ":canvas-server:rustoliaCommandsTrace",
@@ -1450,7 +1527,7 @@ fn command_trees_parses_and_suggestions_match_canvas() {
     }
 
     for (name, set) in [
-        ("all", CommandSet::all()),
+        ("all", comparison_commands()),
         (
             "travel",
             CommandSet::only(&[CommandKind::Teleport, CommandKind::Spawn]),
@@ -1529,13 +1606,19 @@ fn command_trees_parses_and_suggestions_match_canvas() {
             || body.starts_with("trigger ")
         {
             let response = if body.starts_with("stopwatch ") {
-                CommandSet::all().suggestions_with_stopwatches(id, input, &registry, &ids)
+                comparison_commands().suggestions_with_stopwatches(id, input, &registry, &ids)
             } else if body.starts_with("bossbar ") {
-                CommandSet::all().suggestions_with_bossbars(id, input, &registry, &bars, &players)
+                comparison_commands()
+                    .suggestions_with_bossbars(id, input, &registry, &bars, &players)
             } else if body.starts_with("scoreboard ") || body.starts_with("trigger ") {
-                CommandSet::all().suggestions_with_scoreboard(id, input, &registry, scores(input))
+                comparison_commands().suggestions_with_scoreboard(
+                    id,
+                    input,
+                    &registry,
+                    scores(input),
+                )
             } else {
-                CommandSet::all().suggestions_with_teams(id, input, &registry, &teams, &players)
+                comparison_commands().suggestions_with_teams(id, input, &registry, &teams, &players)
             };
             // The command handler suppresses an empty response. The Java
             // fixture still serializes the corresponding empty packet.
@@ -1543,7 +1626,7 @@ fn command_trees_parses_and_suggestions_match_canvas() {
             assert_eq!(response.is_none(), java[1..] == empty, "{input:?}");
             response.unwrap_or(empty)
         } else {
-            CommandSet::all().suggestions(id, input, &registry)
+            comparison_commands().suggestions(id, input, &registry)
         };
         if java[1..] != rust {
             let start = rust
@@ -1701,16 +1784,6 @@ fn command_trees_parses_and_suggestions_match_canvas() {
         travel
             .suggestions_with_stopwatches(33, "/stopwatch query ", &registry, &ids)
             .is_none()
-    );
-    assert!(
-        registry
-            .id("minecraft:entity_type", "minecraft:oak_boat")
-            .is_some()
-    );
-    assert!(
-        CommandSet::all()
-            .parse("summon minecraft:oak_boat", [0.; 3], &registry)
-            .is_err()
     );
     assert!(travel.suggestions_if_any(12, "/se", &registry).is_none());
     assert!(travel.suggestions_if_any(12, "/t", &registry).is_some());

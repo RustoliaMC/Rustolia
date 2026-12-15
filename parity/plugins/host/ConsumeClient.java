@@ -52,16 +52,10 @@ public final class ConsumeClient {
         if (!result.is(item) || result.getCount() != count) throw new AssertionError("Correction " + result);
     }
 
-    private static void message(LocalClient client) throws Exception {
-        var packet = client.next(ClientboundSystemChatPacket.class);
-        if (packet.overlay()) throw new AssertionError("Unexpected overlay");
-        trace(packet.content().getString());
-    }
-
-    private static void health(LocalClient client) throws Exception {
+    private static String health(LocalClient client) throws Exception {
         var hp = client.next(ClientboundSetHealthPacket.class);
         if (hp.getHealth() != 20) throw new AssertionError("Unexpected health");
-        trace("food " + hp.getFood() + " " + hp.getSaturation());
+        return "food " + hp.getFood() + " " + hp.getSaturation();
     }
 
     private static void run(LocalClient client, Trial trial, int sequence) throws Exception {
@@ -69,30 +63,39 @@ public final class ConsumeClient {
         client.send(client.server, new ServerboundUseItemPacket(trial.hand(), sequence, 0, 0));
         client.checkFlags(trial.slot() == 40 ? 3 : 1);
         client.checkBlockAck(sequence);
-        trace("complete " + client.next(ClientboundEntityEventPacket.class).getEventId());
-        message(client);
+        var messages = client.collectListenerMessages();
+        int complete = client.next(ClientboundEntityEventPacket.class).getEventId();
         if (trial.cancelled()) {
             client.next(ClientboundBundleDelimiterPacket.class);
             client.next(ClientboundBundleDelimiterPacket.class);
-            trace("bundle");
         }
-        if (trial.food()) {
-            message(client);
-            health(client);
-        }
+        String food = trial.food() ? health(client) : null;
         ItemStack result;
         if (trial.forced()) {
             result = forcedSlot(client, trial.menuSlot());
-            trace("force " + trial.hand());
         } else {
             var slot = client.next(ClientboundSetPlayerInventoryPacket.class);
             if (slot.slot() != trial.slot()) throw new AssertionError("Wrong inventory slot");
             result = slot.contents();
         }
-        if (trial.cancelled()) health(client);
+        if (trial.cancelled()) food = health(client);
         client.checkFlags(trial.slot() == 40 ? 2 : 0);
-        result(result);
+        if (trial.food()) {
+            client.checkFoodSounds(net.minecraft.sounds.SoundEvents.GENERIC_EAT.value(), new Vec3(40.5, 64, 40.5));
+        }
         client.checkQuiet(2000 + sequence);
+        client.finishListenerMessages();
+        if (messages.size() != (trial.food() ? 2 : 1)) throw new AssertionError("Unexpected listener messages " + messages);
+        trace("complete " + complete);
+        trace(messages.getFirst());
+        if (trial.cancelled()) trace("bundle");
+        if (trial.food()) {
+            trace(messages.getLast());
+            trace(food);
+        }
+        if (trial.forced()) trace("force " + trial.hand());
+        if (trial.cancelled()) trace(food);
+        result(result);
     }
 
     public static void main(String[] args) throws Exception {

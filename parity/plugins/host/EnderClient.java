@@ -92,6 +92,10 @@ public final class EnderClient {
             b.command("garden vault");
             b.message("Vault 54 false AIR 0 AIR 0");
             a.give(42, Items.DIAMOND, 11);
+            var diamonds = Component.translatable("chat.type.advancement.task", "EnderA",
+                Component.literal("[").append(Component.translatable("advancements.story.mine_diamond.title")).append("]"));
+            a.message(diamonds.getString());
+            b.message(diamonds.getString());
             b.give(42, Items.GOLD_INGOT, 3);
             var full = open(a, 1, 6);
             a.checkOpeners(CHEST, 1);
@@ -158,12 +162,12 @@ public final class EnderClient {
             var reopened = open(a, 9, 1);
             stored(reopened, 0, Items.REDSTONE, 5);
             a.command("garden vault edit");
-            a.message("Vault 9 true REDSTONE 5 EMERALD 3");
             var changed = a.next(ClientboundContainerSetSlotPacket.class);
             if (changed.getContainerId() != reopened.containerId() || changed.getSlot() != 8
                 || !changed.getItem().is(Items.EMERALD) || changed.getItem().getCount() != 3) {
                 throw new AssertionError("Missing plugin inventory update");
             }
+            a.message("Vault 9 true REDSTONE 5 EMERALD 3");
             a.checkQuiet(538);
             b.checkQuiet(539);
             Bootstrap.realStdoutPrintln("CLIENT VERIFIED ENDER CHESTS");

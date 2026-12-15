@@ -143,9 +143,39 @@ impl Candidates {
         for value in [id as u32 as usize, start, length, self.values.len()] {
             put_varint(&mut out, value);
         }
+        let summon = body
+            .strip_prefix("summon ")
+            .is_some_and(|args| !args.contains(' '));
+        let teleport = body.starts_with("tp ") || body.starts_with("teleport ");
         for text in self.values {
             put_string(&mut out, &text);
-            out.push(0); // no tooltip
+            let key = if summon {
+                text.split_once(':').map(|(namespace, path)| {
+                    format!("entity.{namespace}.{}", path.replace('/', "."))
+                })
+            } else if teleport {
+                let selector = match text.as_str() {
+                    "@a" => Some("allPlayers"),
+                    "@e" => Some("allEntities"),
+                    "@n" => Some("nearestEntity"),
+                    "@p" => Some("nearestPlayer"),
+                    "@r" => Some("randomPlayer"),
+                    "@s" => Some("self"),
+                    _ => None,
+                };
+                selector.map(|name| format!("argument.entity.selector.{name}"))
+            } else {
+                None
+            };
+            if let Some(key) = key {
+                let tooltip = crate::chat::Component::translatable(key, Vec::new());
+                out.extend(
+                    crate::chat::ComponentSerialization::write_optional_network(Some(&tooltip))
+                        .expect("translation key serializes as a component"),
+                );
+            } else {
+                out.push(0);
+            }
         }
         out
     }
@@ -853,10 +883,18 @@ impl CommandSet {
                         Candidates::resources(
                             input,
                             remaining,
-                            players.iter().map(String::as_str).chain(["@s"]),
+                            players
+                                .iter()
+                                .map(String::as_str)
+                                .chain(["@a", "@e", "@n", "@p", "@r", "@s"]),
                         )
                     };
                     if let Some((target, remaining)) = args.split_once(' ') {
+                        if target.parse::<f64>().is_ok()
+                            && !players.iter().any(|name| name.eq_ignore_ascii_case(target))
+                        {
+                            return Candidates::default();
+                        }
                         if super::give::target_name(target)
                             && !remaining.contains(' ')
                             && (target.parse::<f64>().is_err()

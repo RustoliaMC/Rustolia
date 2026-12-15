@@ -14,6 +14,7 @@ import io.netty.buffer.Unpooled;
 import io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.SharedConstants;
@@ -22,6 +23,7 @@ import net.minecraft.commands.arguments.ComponentArgument;
 import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.commands.arguments.GameModeArgument;
 import net.minecraft.commands.arguments.IdentifierArgument;
+import net.minecraft.commands.arguments.MessageArgument;
 import net.minecraft.commands.arguments.ObjectiveArgument;
 import net.minecraft.commands.arguments.ObjectiveCriteriaArgument;
 import net.minecraft.commands.arguments.OperationArgument;
@@ -43,6 +45,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.network.*;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.*;
 import net.minecraft.resources.Identifier;
@@ -58,7 +61,6 @@ import net.minecraft.server.permissions.PermissionSet;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.EntityType;
-import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
@@ -92,7 +94,7 @@ public final class CommandTrace {
 
     // Clone only the branches implemented by the local creative world. Keep
     // each actual command's requirements, argument types and executable flags.
-    private static CommandDispatcher<CommandSourceStack> filter(RootCommandNode<CommandSourceStack> source, String mode) {
+    private static CommandDispatcher<CommandSourceStack> filter(RootCommandNode<CommandSourceStack> source, String mode, List<String> summonable) {
         var dispatcher = new CommandDispatcher<CommandSourceStack>();
         if (mode.equals("empty")) return dispatcher;
         var root = dispatcher.getRoot();
@@ -127,8 +129,7 @@ public final class CommandTrace {
             root.addChild(source.getChild("effect"));
             root.addChild(source.getChild("enchant"));
             root.addChild(source.getChild("experience"));
-            var game = source.getChild("gamemode");
-            root.addChild(game.createBuilder().then(game.getChild("gamemode").createBuilder().build()).build());
+            root.addChild(source.getChild("gamemode"));
             // GameRuleMap.keySet has unspecified order. Normalize the
             // unqualified/qualified pairs while keeping actual Java nodes.
             var rules = source.getChild("gamerule");
@@ -138,11 +139,9 @@ public final class CommandTrace {
             root.addChild(canonical.build());
             root.addChild(source.getChild("give"));
             root.addChild(source.getChild("help").createBuilder().build());
-            root.addChild(source.getChild("list").createBuilder().build());
+            root.addChild(source.getChild("list"));
             root.addChild(source.getChild("regionbar"));
-            // Only plain, unsigned text is accepted by the laboratory server.
-            root.addChild(source.getChild("say").createBuilder()
-                .then(Commands.argument("message", StringArgumentType.greedyString()).executes(c -> 1)).build());
+            root.addChild(source.getChild("say"));
             root.addChild(scoreboardTree(source.getChild("scoreboard")));
             root.addChild(source.getChild("seed"));
             var block = source.getChild("setblock");
@@ -156,23 +155,24 @@ public final class CommandTrace {
             if (mode.equals("all")) {
                 root.addChild(source.getChild("spawnpoint"));
                 root.addChild(source.getChild("stopwatch"));
-                // Keep SummonCommand's resource and position arguments. Omit
-                // the NBT child and ask the server for the supported species.
                 var summon = source.getChild("summon");
                 var entity = (ArgumentCommandNode<CommandSourceStack, ?>) summon.getChild("entity");
-                var species = List.<EntityType<?>>of(EntityTypes.COW, EntityTypes.PIG, EntityTypes.SHEEP,
-                    EntityTypes.CHICKEN, EntityTypes.WITCH, EntityTypes.CAT, EntityTypes.ZOMBIE, EntityTypes.HUSK,
-                    EntityTypes.SPIDER, EntityTypes.SKELETON, EntityTypes.ENDERMITE, EntityTypes.SILVERFISH,
-                    EntityTypes.SLIME);
                 root.addChild(summon.createBuilder().then(entity.createBuilder()
                     .suggests((ctx, builder) -> SharedSuggestionProvider.suggestResource(
-                        species.stream().filter(type -> type.isEnabled(FeatureFlags.DEFAULT_FLAGS) && type.canSummon())
-                            .map(EntityType::getKey), builder))
-                    .then(entity.getChild("pos").createBuilder().build())).build());
+                        BuiltInRegistries.ENTITY_TYPE.stream().filter(type -> type.isEnabled(FeatureFlags.DEFAULT_FLAGS)
+                            && type.canSummon() && summonable.contains(EntityType.getKey(type).toString())),
+                        builder, EntityType::getKey, EntityType::getDescription))
+                    .then(entity.getChild("pos"))).build());
                 root.addChild(source.getChild("team"));
             }
             var teleport = source.getChild("teleport");
-            var filtered = teleport.createBuilder().then(teleport.getChild("location").createBuilder().build()).build();
+            var targets = teleport.getChild("targets");
+            var filtered = teleport.createBuilder()
+                .then(teleport.getChild("location"))
+                .then(teleport.getChild("destination"))
+                .then(targets.createBuilder().then(targets.getChild("location").createBuilder())
+                    .then(targets.getChild("destination")))
+                .build();
             root.addChild(filtered);
             dispatcher.register(Commands.literal("tp").requires(source.getChild("tp").getRequirement()).redirect(filtered));
         }
@@ -259,11 +259,6 @@ public final class CommandTrace {
                     SharedSuggestionProvider.ElementSuggestionType.ELEMENTS, out, value -> true);
                 return out.buildFuture();
             });
-        } else if (node instanceof ArgumentCommandNode<CommandSourceStack, ?> arg
-                && arg.getType() instanceof ObjectiveCriteriaArgument) {
-            // All custom criteria, omitting the separate statistics registry.
-            var criteria = ObjectiveCriteria.getCustomCriteriaNames();
-            builder = arg.createBuilder().suggests((ctx, out) -> SharedSuggestionProvider.suggest(criteria, out));
         } else if (node instanceof ArgumentCommandNode<CommandSourceStack, ?> arg
                 && (arg.getType() instanceof EntityArgument || arg.getType() instanceof ScoreHolderArgument)) {
             builder = arg.createBuilder().suggests((ctx, out) -> {
@@ -519,8 +514,17 @@ public final class CommandTrace {
             case "team" -> team(context);
             case "difficulty" -> name.equals(end) ? name : name + " " + end;
             case "teleport", "tp" -> {
+                if (end.equals("destination")) {
+                    var nodes = context.getNodes();
+                    String destination = nodes.getLast().getRange().get(input);
+                    String target = nodes.stream().filter(node -> node.getNode().getName().equals("targets"))
+                        .findFirst().map(node -> node.getRange().get(input) + " ").orElse("");
+                    yield "tp " + target + destination;
+                }
                 var pos = context.getArgument("location", Coordinates.class).getPosition(source);
-                yield "tp " + pos.x + " " + pos.y + " " + pos.z;
+                String target = context.getNodes().stream().filter(node -> node.getNode().getName().equals("targets"))
+                    .findFirst().map(node -> node.getRange().get(input) + " ").orElse("");
+                yield "tp " + target + pos.x + " " + pos.y + " " + pos.z;
             }
             case "summon" -> {
                 var entity = ResourceArgument.getSummonableEntityType(context, "entity").key().identifier();
@@ -539,8 +543,10 @@ public final class CommandTrace {
                 var state = BlockStateArgument.getBlock(context, "block").getState();
                 yield "setblock " + pos.getX() + " " + pos.getY() + " " + pos.getZ() + " " + Block.getId(state);
             }
-            case "say" -> "say " + StringArgumentType.getString(context, "message");
-            case "gamemode" -> "gamemode " + GameModeArgument.getGameMode(context, "gamemode").getName();
+            case "say" -> "say " + context.getArgument("message", MessageArgument.Message.class).text();
+            case "list" -> end.equals("uuids") ? "list uuids" : "list";
+            case "gamemode" -> "gamemode " + GameModeArgument.getGameMode(context, "gamemode").getName()
+                + (end.equals("target") ? " " + context.getNodes().getLast().getRange().get(input) : "");
             case "gamerule" -> {
                 var id = Identifier.parse(last.getNodes().get(1).getNode().getName()).toShortString();
                 yield "gamerule " + id + (end.equals("value") ? " " + context.getArgument("value", Object.class) : "");
@@ -579,8 +585,13 @@ public final class CommandTrace {
         var lookup = VanillaRegistries.createWorldLookup();
         BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(lookup).forEach(entry -> entry.apply());
         var context = Commands.createValidationContext(lookup);
-        var source = Commands.createCompilationContext(PermissionSet.ALL_PERMISSIONS)
-            .withPosition(new Vec3(40.5, 64, 40.5));
+        var source = new CommandSourceStack(CommandSource.NULL, new Vec3(40.5, 64, 40.5), Vec2.ZERO,
+                null, PermissionSet.ALL_PERMISSIONS, Component.empty(), null) {
+            @Override
+            public Collection<String> getOnlinePlayerNames() {
+                return List.of();
+            }
+        };
         var vanilla = new CommandDispatcher<CommandSourceStack>();
         var items = itemContext();
         BossBarCommands.register(vanilla, context);
@@ -609,11 +620,13 @@ public final class CommandTrace {
         TimeCommand.register(vanilla, context);
         TriggerCommand.register(vanilla);
         WeatherCommand.register(vanilla);
-        var dispatcher = filter(vanilla.getRoot(), "all");
+        var dir = Path.of(args[0]);
+        var summonable = Files.readAllLines(dir.resolve("summonable"));
+        var dispatcher = filter(vanilla.getRoot(), "all", summonable);
         var guest = Commands.createCompilationContext(PermissionSet.NO_PERMISSIONS);
         var gamemaster = Commands.createCompilationContext(LevelBasedPermissionSet.GAMEMASTER);
         var admin = Commands.createCompilationContext(LevelBasedPermissionSet.ADMIN);
-        for (var node : filter(vanilla.getRoot(), "regionbar").getRoot().getChildren()) {
+        for (var node : filter(vanilla.getRoot(), "regionbar", summonable).getRoot().getChildren()) {
             if (node.canUse(guest) || node.canUse(gamemaster) || !node.canUse(admin)) {
                 throw new AssertionError("Unexpected Canvas permission for " + node.getName());
             }
@@ -634,11 +647,10 @@ public final class CommandTrace {
             public boolean hasInfiniteMaterials() { return true; }
             public boolean canUseCommandBlocks() { return false; }
         });
-        var dir = Path.of(args[0]);
         operations(dir);
         for (String mode : List.of("all", "travel", "empty", "set", "query", "bossbar", "regionbar", "stopwatch", "difficulty", "team",
                 "spawnpoint", "scoreboard", "trigger", "setworldspawn", "effect", "enchant", "experience", "clear", "give")) {
-            var packet = new ClientboundCommandsPacket(filter(vanilla.getRoot(), mode).getRoot(), inspector);
+            var packet = new ClientboundCommandsPacket(filter(vanilla.getRoot(), mode, summonable).getRoot(), inspector);
             Files.write(dir.resolve("tree_" + mode), encode(client, packet));
         }
         int i = 0;
@@ -655,7 +667,7 @@ public final class CommandTrace {
         var players = Files.readAllLines(dir.resolve("players"));
         var bars = Files.readAllLines(dir.resolve("bossbars"));
         names.getRoot().addChild(nameSuggestions(vanilla.getRoot().getChild("bossbar"), bars, players, context));
-        for (var node : filter(vanilla.getRoot(), "regionbar").getRoot().getChildren()) {
+        for (var node : filter(vanilla.getRoot(), "regionbar", summonable).getRoot().getChildren()) {
             names.getRoot().addChild(nameSuggestions(node, List.of(), players, context));
         }
         for (String name : List.of("team", "spawnpoint", "effect", "enchant", "experience", "clear", "give")) {

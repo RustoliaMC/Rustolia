@@ -21,6 +21,8 @@ final class EffectProbe {
         var source = mock(Player.class);
         when(target.getEntityId()).thenReturn(11);
         when(source.getEntityId()).thenReturn(12);
+        when(target.getWorld()).thenReturn(host.blocks.world);
+        when(source.getWorld()).thenReturn(host.blocks.world);
         doReturn(true).when(host).ownsEntity(target);
         doReturn(false).when(host).ownsEntity(source);
         var previous = host.onlinePlayers();

@@ -51,7 +51,9 @@ final class InteractProbe {
         when(shelf.getBlockData()).thenReturn(Blocks.CHISELED_BOOKSHELF.defaultBlockState().asBlockData());
         when(shelf.getState()).thenAnswer(call -> InteractEvents.shelf(shelf));
         var anchor = block(host, 6, 64, Material.RESPAWN_ANCHOR);
-        block(host, 4, 63, Material.HOPPER);
+        when(anchor.getBlockData()).thenReturn(Blocks.RESPAWN_ANCHOR.defaultBlockState().asBlockData());
+        var hopper = block(host, 4, 63, Material.HOPPER);
+        when(hopper.getBlockData()).thenReturn(Blocks.HOPPER.defaultBlockState().asBlockData());
         var calls = new AtomicInteger();
         var plugin = host.manager.getPlugin("Foundation");
         host.manager.registerEvent(PlayerInteractEvent.class, new Listener() {}, EventPriority.NORMAL, (listener, raw) -> {

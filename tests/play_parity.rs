@@ -270,12 +270,14 @@ static GRADLE: Mutex<()> = Mutex::new(());
 #[test]
 #[ignore = "requires the registry, terrain data and JDK 25"]
 fn canvas_rejoins_saved_nether_and_end_worlds_with_independent_terrain() -> std::io::Result<()> {
+    use rustolia::gamerules::{Rule, Value};
     use rustolia::level::BuiltinDimension::{End, Nether, Overworld};
     use rustolia::play::DedicatedWorld;
     use rustolia::player_data::{PlayerData, PlayerPose, PlayerStore};
     use rustolia::properties::ServerProperties;
     use rustolia::protocol::Profile;
 
+    const POSE: [f64; 3] = [104.5, 150., 40.5];
     let _exclusive = GRADLE.lock().unwrap_or_else(|error| error.into_inner());
     let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
     let root = tempfile::tempdir()?;
@@ -305,13 +307,13 @@ fn canvas_rejoins_saved_nether_and_end_worlds_with_independent_terrain() -> std:
     first.shutdown()?;
     let store = PlayerStore::open_disposable(&path)?;
     for (dimension, case) in [(Nether, "Nether"), (End, "End")] {
-        // Seed a confirmed location in the same X/Z column. Reading the
-        // wrong region file now fails both dimension and block assertions.
+        // Use the same column in both saved dimensions. The End view includes
+        // the edge of the main island while keeping the dragon out of tracking range.
         let mut data = PlayerData::new_creative(
             &profile.name,
             profile.id,
             PlayerPose {
-                pos: [40.5, 150., 40.5],
+                pos: POSE,
                 ..Default::default()
             },
         )?;
@@ -320,6 +322,24 @@ fn canvas_rejoins_saved_nether_and_end_worlds_with_independent_terrain() -> std:
         store.save(&data)?;
         let server = start()?;
         assert!(server.dimension_access(dimension).is_some());
+        // Natural spawns are independent of the saved dimension and terrain.
+        let rules = server.game_rule_access_for(dimension).unwrap();
+        let (ready, applied) = std::sync::mpsc::channel();
+        server
+            .world_access()
+            .scheduler()
+            .schedule_global(1, None, move |_, _| {
+                ready
+                    .send(rules.set(Rule::SpawnMobs, Value::Bool(false)))
+                    .unwrap();
+            })
+            .unwrap();
+        assert!(
+            applied
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .unwrap()
+        );
         let visit = format!("mounted{case},{compass}");
         let stdout = gradle(
             "parity/play/trace.gradle",
@@ -338,7 +358,7 @@ fn canvas_rejoins_saved_nether_and_end_worlds_with_independent_terrain() -> std:
         server.shutdown()?;
         let saved = store.load(profile.id)?.unwrap();
         assert_eq!(saved.builtin_dimension()?, dimension);
-        assert_eq!(saved.pose.pos, [40.5, 150., 40.5]);
+        assert_eq!(saved.pose.pos, POSE);
         assert_eq!(saved.selected, 4);
     }
     Ok(())
@@ -617,6 +637,11 @@ fn visits(cases: &[(&str, &str)]) {
             Enchanting::load(VANILLA_ENCHANTING, &registries).unwrap(),
         ));
     }
+    if matches!(cases[0].0, "craft" | "smelt") {
+        // The recipe book assertions isolate explicit crafting and furnace
+        // awards from the inventory-change recipe advancement triggers.
+        settings.disable_criterion_trigger = true;
+    }
     if matches!(cases[0].0, "smelt" | "copyMachines") {
         use rustolia::furnace::{Furnaces, VANILLA_FURNACES};
         if !Path::new(VANILLA_FURNACES).exists()
@@ -683,6 +708,25 @@ fn visits(cases: &[(&str, &str)]) {
         let access = server.world_access();
         assert!(access.set_view_distance(2));
         assert!(access.set_simulation_distance(2));
+        if visit == "terrain" {
+            use rustolia::gamerules::{Rule, Value};
+            let rules = server.game_rule_access();
+            let (ready, applied) = std::sync::mpsc::channel();
+            access
+                .scheduler()
+                .schedule_global(1, None, move |_, _| {
+                    ready
+                        .send(rules.set(Rule::RespawnRadius, Value::Int(0)))
+                        .unwrap();
+                })
+                .unwrap();
+            assert!(
+                applied
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap()
+                    .unwrap()
+            );
+        }
         if matches!(
             visit,
             "difficulty"

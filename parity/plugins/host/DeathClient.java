@@ -55,7 +55,7 @@ public final class DeathClient {
             client.message(net.minecraft.network.chat.Component.translatable("commands.gamerule.set",
                 "natural_health_regeneration", "false").getString());
             client.switchMode(GameType.SURVIVAL, "Survival", true);
-            client.travel("tp 1576.5 64 40.5", LANDING, 2, 98);
+            client.travelWithPostTeleport("tp 1576.5 64 40.5", LANDING, 2, 98);
             fall(client, "veto", 9, null);
             client.checkQuiet(201);
             // Expire the damage cooldown using two server clock updates.
@@ -71,7 +71,7 @@ public final class DeathClient {
             // Level 2 plus 11 points becomes level 3. The vetoed death's
             // proposal never changed the observed level.
             client.message("Level 0 3 27");
-            client.travel("tp 1576.5 64 40.5", LANDING, 2, 98);
+            client.travelWithPostTeleport("tp 1576.5 64 40.5", LANDING, 2, 98);
             fall(client, "keep", 0, "");
             client.itemSpawn(Items.IRON_INGOT, 2);
             client.checkQuiet(202);

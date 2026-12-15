@@ -101,6 +101,7 @@ final class FireProbe implements Listener {
         var air = Block.getId(Blocks.AIR.defaultBlockState());
         var edited = "state " + Block.getId(Blocks.STONE.defaultBlockState());
         var player = mock(Player.class);
+        when(player.getWorld()).thenReturn(host.blocks.world);
         try {
             when(host.owns(0, 1)).thenReturn(true);
             doReturn(true).when(host).ownsEntity(player);

@@ -43,8 +43,13 @@ public final class RespawnClient {
                 Direction.UP, head.north(), false);
             client.send(client.server, new ServerboundUseItemOnPacket(InteractionHand.MAIN_HAND, hit, 2));
             client.message(Component.translatable("block.minecraft.set_spawn").getString());
+            client.checkInteractionSwing(InteractionHand.MAIN_HAND);
             if (client.checkBlockAck(2).clicked().getValue(BlockStateProperties.OCCUPIED)) {
                 throw new AssertionError("Cancelled entry occupied the bed");
+            }
+            long swingDone = client.next(ClientboundSetTimePacket.class).gameTime() + 6;
+            while (client.next(ClientboundSetTimePacket.class).gameTime() < swingDone) {
+                // Let the denied interaction's swing finish before the next click.
             }
             var landing = Vec3.atBottomCenterOf(head.west());
             // Second cycle permits deep sleep. A vetoed clock proposal must
@@ -56,6 +61,7 @@ public final class RespawnClient {
                 if (asleep.packedItems().getFirst().value() != Pose.SLEEPING
                     || !asleep.packedItems().getLast().value().equals(Optional.of(head))) throw new AssertionError("Missing sleep");
                 client.accept(client.checkPosition(Vec3.atBottomCenterOf(head).add(0, 11.0 / 16, 0)));
+                client.checkInteractionSwing(InteractionHand.MAIN_HAND);
                 occupancy(client, head, true);
                 client.checkBlockAck(sequence);
                 var status = client.next(ClientboundSystemChatPacket.class);
@@ -63,6 +69,9 @@ public final class RespawnClient {
                     throw new AssertionError("Wrong sleep vote " + status);
                 }
                 if (sequence == 3) {
+                    var sweetDreams = Component.translatable("chat.type.advancement.task", "BedTrial",
+                        Component.translatable("chat.square_brackets", Component.translatable("advancements.adventure.sleep_in_bed.title")));
+                    client.message(sweetDreams.getString());
                     client.message("Deep sleep veto 100");
                     // A vetoed player stays asleep across the next clock update.
                     client.next(ClientboundSetTimePacket.class);
@@ -84,7 +93,7 @@ public final class RespawnClient {
             if (day < 2345 || day >= 2600) throw new AssertionError("Clock edit lost " + reply);
 
             var remote = new Vec3(1576.5, 64, 40.5);
-            client.travel("tp 1576.5 64 40.5", remote, 2, 98);
+            client.travelWithPostTeleport("tp 1576.5 64 40.5", remote, 2, 98);
             client.command("garden respawn default");
             client.message("Next respawn default");
             DeathClient.fallAndCheck(client, 0, "BedTrial fell from a high place");
@@ -112,7 +121,7 @@ public final class RespawnClient {
             client.next(ClientboundCommandsPacket.class);
             client.switchMode(GameType.SURVIVAL, "Survival", true);
             for (boolean redirected : new boolean[]{false, true}) {
-                client.travel("tp 1576.5 64 40.5", remote, 2, 98);
+                client.travelWithPostTeleport("tp 1576.5 64 40.5", remote, 2, 98);
                 String trial = redirected ? "redirect" : "default";
                 client.command("garden respawn " + trial);
                 client.message("Next respawn " + trial);

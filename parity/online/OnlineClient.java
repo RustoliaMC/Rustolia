@@ -14,6 +14,7 @@ import javax.crypto.CipherInputStream;
 import javax.crypto.CipherOutputStream;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.*;
+import net.minecraft.network.ConnectionProtocol;
 import net.minecraft.network.PacketListener;
 import net.minecraft.network.ProtocolInfo;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -91,7 +92,12 @@ public final class OnlineClient {
                     check(body.readableBytes() < 256, "missing compression");
                 }
             }
+            int index = body.readerIndex();
             var packet = protocol.codec().decode(body);
+            if (protocol.id() == ConnectionProtocol.PLAY && packet instanceof ClientboundPostEffectsPacket) {
+                body.readerIndex(index);
+                check(VarInt.read(body) == 83 && VarInt.read(body) == 0, "incorrect empty play post effects frame");
+            }
             check(!body.isReadable(), "trailing packet data");
             return packet;
         } finally {
@@ -176,6 +182,8 @@ public final class OnlineClient {
         check(entry.profileId().equals(user.id()) && entry.profile().name().equals(user.name())
             && entry.profile().properties().equals(user.properties()), "online identity lost at join");
         levelInfo(in, game);
+        check(receive(in, game, true) instanceof ClientboundPostEffectsPacket effects && effects.postEffects().isEmpty(),
+            "online login post effects");
         check(receive(in, game, true) instanceof ClientboundChunkBatchStartPacket, "batch start");
         for (int i = 0; i < 25; ++i) {
             check(receive(in, game, true) instanceof ClientboundLevelChunkWithLightPacket, "missing chunk");

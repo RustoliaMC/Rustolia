@@ -86,8 +86,16 @@ public final class ConsoleClient {
         expect(Component.translatable("commands.save.success").getString());
     }
 
-    private void enchant(LocalClient player) throws Exception {
+    private void advancement(LocalClient player, LocalClient observer, String id) throws Exception {
+        var message = Component.translatable("chat.type.advancement.task", A,
+            Component.literal("[").append(Component.translatable("advancements.story." + id + ".title")).append("]"));
+        player.message(message.getString());
+        observer.message(message.getString());
+    }
+
+    private void enchant(LocalClient player, LocalClient observer) throws Exception {
         player.give(36, Items.IRON_PICKAXE, 1);
+        advancement(player, observer, "iron_tools");
         player.checkQuiet(490); // Drain the creative slot change before sending stdin.
         input.println("/enchant " + A + " unbreaking 3");
         var name = Component.translatable("enchantment.minecraft.unbreaking").append(" ")
@@ -165,6 +173,15 @@ public final class ConsoleClient {
         return root.resolve("players/data/" + UUIDUtil.createOfflinePlayerUUID(name) + ".dat");
     }
 
+    static void setViewDistances(BufferedReader output, PrintWriter input) throws IOException {
+        for (String type : java.util.List.of("view", "simulation")) {
+            input.println("worlddistance " + type + " minecraft:overworld set 2");
+            String expected = "Set " + type + " distance of level \"overworld\" to 2";
+            String actual = output.readLine();
+            check(expected.equals(actual), "expected " + expected + ", got " + actual);
+        }
+    }
+
     private static CompoundTag nbt(Path path) throws IOException {
         return NbtIo.readCompressed(path, NbtAccounter.create(1 << 20));
     }
@@ -207,23 +224,71 @@ public final class ConsoleClient {
 
     private void visit() throws Exception {
         int port = port(output);
+        setViewDistances(output, input);
         list(false);
         input.println("save-all bad");
-        expect("list [uuids] | kick <player> [reason] | say <message> | status | save-all [flush] | stop");
+        expect("list [uuids] | kick <targets> [reason] | transfer <hostname> [port] [players] | say <message> | status | version | setidletimeout <minutes> | save-on | save-off | save-all [flush] | stop");
         expect("tick query [target] | tick rate <tps> | tick pause|play|walk <target> | tick sprint <ticks> <target>");
         expect("target = global | server | <block-x> <block-z> | chunk <x> <z>");
-        expect("difficulty [peaceful|easy|normal|hard] | summon <entity> [x y z]"
-            + " | spawnpoint <player|@a> [x y z [yaw pitch]] | setworldspawn [x y z [yaw pitch]]"
-            + " | effect <give|clear> <player|@a> ..."
-            + " | enchant <player> <enchantment> [level] | experience <add|set|query> <player> ..."
-            + " | xp <add|set|query> <player> ... | clear <player> [item] [maxCount]"
-            + " | give <player> <item> [count] | seed | time query <time|gametime|day> | time set <time>"
-            + " | stopwatch <create|query|restart|remove> <id> [scale]"
-            + " | team <list|add|remove|join|leave|modify> ... | bossbar <add|remove|list|set|get> ... | scoreboard <objectives|players> ..."
-            + " | regionbar <tps_bar|ram_bar> <players> [action_bar|boss_bar]"
-            + " | trigger <objective> [add|set <value>]"
-            + " | gamerule <rule> [value] | weather <clear|rain|thunder> [duration]");
-        expect("data get storage <id> [path] [scale] | data merge storage <id> <compound> | data remove storage <id> <path>");
+        expect(String.join(" | ",
+            "gamemode <mode> <targets>",
+            "defaultgamemode <mode>",
+            "place <feature|jigsaw|structure|template> ...",
+            "particle <name> [pos] [delta speed count] [force|normal] [viewers]",
+            "random <value|roll|reset> ...",
+            "worldborder <get|set|add|center|damage|warning> ...",
+            "tag <targets> <add|remove|list> [name]",
+            "kill [targets]",
+            "posteffect <add|remove|list|clear> <players> [posteffect]",
+            "waypoint <list|modify> ...",
+            "ride <target> <mount <vehicle>|dismount>",
+            "rotate <target> <yaw pitch|facing ...>",
+            "spectate <target> <player>",
+            "swing <targets> [mainhand|offhand] [animation] [duration]",
+            "damage <target> <amount> [damageType] [at <location>|by <entity> [from <cause>]]",
+            "difficulty [peaceful|easy|normal|hard]",
+            "summon <entity> [x y z [nbt]]",
+            "tp <player> <destination|x y z>",
+            "execute [as <player>|at <player>|in <dimension>] ... run <tp|spawnpoint|setworldspawn|forceload|fill|fillbiome|clone> ...",
+            "spawnpoint <player|@a> [x y z [yaw pitch]]",
+            "setworldspawn [x y z [yaw pitch]]",
+            "clone [from <dimension>] <begin> <end> [to <dimension>] <destination> [strict] [replace|masked|filtered <filter>] [force|move|normal]",
+            "fill <from> <to> <block> [replace [filter]|keep|outline|hollow|strict]",
+            "fillbiome <from> <to> <biome> [replace <filter>]",
+            "forceload <add|remove|query> [x z [x z]]",
+            "forceload remove all",
+            "spreadplayers <x> <z> <spreadDistance> <maxRange> [under <maxHeight>] <respectTeams> <targets>",
+            "effect <give|clear> <player|@a> ...",
+            "enchant <player> <enchantment> [level]",
+            "experience <add|set|query> <player> ...",
+            "xp <add|set|query> <player> ...",
+            "clear <player> [item] [maxCount]",
+            "give <player> <item> [count]",
+            "seed",
+            "locate structure <structure>",
+            "locate biome <biome>",
+            "time query <time|gametime|day>",
+            "time set <time>",
+            "stopwatch <create|query|restart|remove> <id> [scale]",
+            "team <list|add|remove|join|leave|modify> ...",
+            "bossbar <add|remove|list|set|get> ...",
+            "scoreboard <objectives|players> ...",
+            "regionbar <tps_bar|ram_bar> <players> [action_bar|boss_bar]",
+            "trigger <objective> [add|set <value>]",
+            "gamerule <rule> [value]",
+            "weather <clear|rain|thunder> [duration]"));
+        expect("data get <entity|block|storage> <target> [path] [scale] | data merge <entity|block|storage> <target> <compound> | data remove <entity|block|storage> <target> <path> | data modify <entity|block|storage> <target> <path> <set|merge|append|prepend|insert index> <value tag|from source [path]|string source [path] [start] [end]>");
+        expect("item <replace|fill|override|modify> <entity|block> <target> <slots> <with item [count]|from source slots [modifier]|modifier>");
+        expect("loot <give|insert|replace|spawn> <target> ... <fish|loot|kill|mine> ...");
+        expect("attribute <target> <attribute> <get [scale]|base get [scale]|base set value|base reset|modifier add id value operation|modifier remove id|modifier value get id [scale]>");
+        expect("datapack list [enabled]");
+        expect("recipe <give|take> <player|@a> <recipe|*>");
+        expect("playsound <sound> <source> <targets> [x y z] [volume] [pitch] [minVolume]");
+        expect("stopsound <targets> [source|*] [sound]");
+        expect("msg|tell|w <player|@a> <message>");
+        expect("tellraw <player|@a> <message>");
+        expect("title <player|@a> <clear|reset|title|subtitle|actionbar|times> ...");
+        expect("advancement <grant|revoke> <player|@a> <only|from|until|through|everything> [advancement] [criterion]");
         check(!Files.exists(root.resolve("data/minecraft/world_clocks.dat")), "bad syntax wrote state");
         input.println("trigger Votes");
         expect("World command failed: " + Component.translatable("permissions.requires.player").getString());
@@ -269,8 +334,7 @@ public final class ConsoleClient {
             list(false, A, B);
             list(true, A, B);
 
-            b.travel("tp 1576.5 64 40.5", new Vec3(1576.5, 64, 40.5), 2, 98);
-            b.checkRemoval(a);
+            b.travel("tp 1576.5 64 40.5", new Vec3(1576.5, 64, 40.5), 2, 98, a);
             a.checkRemoval(b);
             input.println("regionbar tps_bar " + B + " action_bar");
             expect("Set TPS_BAR bar placement for " + B + " to action_bar");
@@ -282,16 +346,18 @@ public final class ConsoleClient {
             a.command("time set 47000");
             a.message("Set the time to 47000");
 
-            enchant(a);
+            enchant(a, b);
             input.println("clear " + A + " iron_pickaxe 0");
             expect(Component.translatable("commands.clear.test.single", 1, A).getString());
             a.checkQuiet(494);
             a.give(36, Items.DIAMOND, 13);
+            advancement(a, b, "mine_diamond");
             a.send(a.server, new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.DROP_ALL_ITEMS,
                 BlockPos.ZERO, Direction.DOWN, 0));
             check(a.next(ClientboundSetPlayerInventoryPacket.class).contents().isEmpty(), "drop");
             a.itemSpawn(Items.DIAMOND, 13);
             a.give(9, Items.IRON_INGOT, 5);
+            advancement(a, b, "smelt_iron");
             a.checkQuiet(502);
             b.give(9, Items.EMERALD, 4);
             b.click(0, -1, 9, 0, ContainerInput.PICKUP);

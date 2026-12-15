@@ -14,6 +14,7 @@ import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.NbtUtils;
+import net.minecraft.network.chat.ChatType;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.LastSeenMessages;
 import net.minecraft.network.chat.contents.TranslatableContents;
@@ -123,8 +124,8 @@ public final class RuleClient {
             // Verify the standalone unsigned fallback without a JVM callback.
             a.send(a.server, new ServerboundChatPacket("hello 🌿", Instant.EPOCH, 0, Optional.empty(),
                 new LastSeenMessages.Update(0, new BitSet(), (byte) 0)));
-            a.message("<RuleA> hello 🌿");
-            b.message("<RuleA> hello 🌿");
+            a.unsignedChat("RuleA", ChatType.CHAT, "hello 🌿", "<RuleA> hello 🌿");
+            b.unsignedChat("RuleA", ChatType.CHAT, "hello 🌿", "<RuleA> hello 🌿");
 
             a.command("gamerule keep_inventory");
             feedback(a, "query", "keep_inventory", "false");

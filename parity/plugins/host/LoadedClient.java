@@ -15,7 +15,7 @@ public final class LoadedClient {
 
     private static void distantFall(LocalClient client, boolean acknowledge) throws Exception {
         var landing = new Vec3(1576.5, 64, 40.5);
-        client.travel("tp 1576.5 64 40.5", landing, 2, 98);
+        client.travelWithPostTeleport("tp 1576.5 64 40.5", landing, 2, 98);
         client.command("garden freefall");
         client.message("Next fall unmodified");
         client.fatalFall(landing, acknowledge);

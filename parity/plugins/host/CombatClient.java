@@ -86,11 +86,11 @@ public final class CombatClient {
                     }
                     step++;
                 } else if (packet instanceof ClientboundDamageEventPacket hit) {
-                    if (step < 2 || damage || hit.entityId() != target || !hit.sourceType().is(DamageTypes.PLAYER_ATTACK)
+                    if (damage || hit.entityId() != target || !hit.sourceType().is(DamageTypes.PLAYER_ATTACK)
                         || hit.sourceCauseId() != source || hit.sourceDirectId() != source) throw new AssertionError(hit);
                     damage = true;
                 } else if (packet instanceof ClientboundSetHealthPacket hp) {
-                    if (step < 2 || hp.getHealth() != 7) throw new AssertionError("Wrong melee health " + hp);
+                    if (health || hp.getHealth() != 7) throw new AssertionError("Wrong melee health " + hp);
                     health = true;
                 } else if (packet instanceof ClientboundPlayerCombatKillPacket) {
                     throw new AssertionError("Vetoed death reached client");

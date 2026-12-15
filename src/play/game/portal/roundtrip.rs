@@ -2,7 +2,7 @@
 //! writes, then let ordinary contact, client movement and cooldowns drive it.
 use super::*;
 use crate::experience::Experience;
-use crate::fluids::{Fluids, VANILLA_FLUIDS};
+use crate::gamerules::{Rule, Value};
 use crate::level::BuiltinDimension::{Nether, Overworld};
 use crate::player_data::{PlayerData, PlayerPose, PlayerStore};
 use crate::properties::ServerProperties;
@@ -72,15 +72,25 @@ fn roundtrip(end: bool) -> io::Result<()> {
           generate-structures=false\nview-distance=2\nsimulation-distance=2\n",
     )?;
     let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
-    let fluids = Arc::new(Fluids::load(VANILLA_FLUIDS, &registry)?);
+    // Both frames are prebuilt. Keep live liquid ticks out of the packet trace.
     let server = LocalServer::with_properties(
         DedicatedWorld::resolve(root.path(), &properties)?,
         registry,
-        PlaySettings {
-            fluids: Some(fluids),
-            ..Default::default()
-        },
+        PlaySettings::default(),
     )?;
+    for level in &server.worlds.levels {
+        let world = &level.world;
+        world.time.as_ref().unwrap().edit_rules(
+            world,
+            0,
+            vec![
+                (Rule::RandomTickSpeed, Value::Int(0)),
+                (Rule::SpawnMobs, Value::Bool(false)),
+                (Rule::RespawnRadius, Value::Int(0)),
+            ],
+            false,
+        )?;
+    }
     let world = server.worlds.primary();
     let case = if end {
         end_pair(&server)?;
@@ -131,7 +141,7 @@ fn roundtrip(end: bool) -> io::Result<()> {
     assert!(
         client.status.success()
             && stdout.contains(&format!(
-                "TRACE LocalClient {visit} verified 75 chunks, 50 forgotten"
+                "TRACE LocalClient {visit} verified 75 core chunks and both view resets"
             )),
         "{stdout}\n{}",
         String::from_utf8_lossy(&client.stderr)

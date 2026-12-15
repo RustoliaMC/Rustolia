@@ -133,6 +133,10 @@ public final class GardenGuard extends JavaPlugin implements Listener {
         manager.registerEvents(this, this);
         getCommand("garden").setExecutor(this);
         getCommand("garden").setTabCompleter(this);
+        var fixtureWorld = Bukkit.getWorld("fixture");
+        if (fixtureWorld == null) throw new AssertionError("No fixture world");
+        fixtureWorld.setViewDistance(2);
+        fixtureWorld.setSimulationDistance(2);
         first = Bukkit.getGlobalRegionScheduler().run(this, tick -> {
             var world = Bukkit.getWorld("fixture");
             if (world == null) throw new AssertionError("No fixture world");

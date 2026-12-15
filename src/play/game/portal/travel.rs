@@ -148,7 +148,12 @@ impl Player {
         drop(detached);
         if from != to {
             let mut fields = spawn_info(self, session.world, session.registry)?;
-            fields.push(1); // KEEP_ATTRIBUTES
+            if session.transfer_screen {
+                fields.push(3); // KEEP_ALL_DATA while the loading screen opens
+                session.conn.send(84, &fields)?;
+                fields.pop();
+            }
+            fields.push(1); // KEEP_ATTRIBUTE_MODIFIERS for the destination placement
             session.conn.send(84, &fields)?;
             session.send_pre_add(self.experience)?;
             self.send_active_effects(session)?;

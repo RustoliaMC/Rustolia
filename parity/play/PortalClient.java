@@ -3,7 +3,6 @@ import java.util.HashSet;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.network.protocol.common.ClientboundPostEffectsPacket;
 import net.minecraft.network.protocol.game.*;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.Bootstrap;
@@ -13,6 +12,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LevelEvent;
 import net.minecraft.world.level.block.NetherPortalBlock;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
@@ -25,6 +25,12 @@ public final class PortalClient {
     private static final Vec3 END = new Vec3(100.5, 49, .5);
     private final LocalClient peer;
     private final boolean end;
+    private final Set<ChunkPos> sent = new HashSet<>();
+    private ChunkPos center;
+    private int lightSections;
+    private boolean hasSkyLight;
+    private int coreChunks;
+    private int forgotten;
 
     private PortalClient(LocalClient peer, boolean end) {
         this.end = end;
@@ -74,19 +80,41 @@ public final class PortalClient {
         if (chunk.z() == 0) check(section.getBlockState(7, 1, 0).is(Blocks.END_PORTAL), "missing End exit");
     }
 
+    private void checkLight(ClientboundLevelChunkWithLightPacket chunk) {
+        var light = chunk.lightData();
+        LocalClient.checkLayers(light.blockYMask(), light.emptyBlockYMask(), light.blockUpdates(), lightSections);
+        LocalClient.checkLayers(light.skyYMask(), light.emptySkyYMask(), light.skyUpdates(), hasSkyLight ? lightSections : 0);
+    }
+
+    private void extraBatch() throws Exception {
+        peer.checkFringeBatch(center, 2, sent, lightSections, hasSkyLight);
+    }
+
+    private void forgetView() throws Exception {
+        while (!sent.isEmpty()) {
+            var packet = peer.next(ClientboundForgetLevelChunkPacket.class);
+            check(sent.remove(packet.pos()), "forgot an untracked portal chunk " + packet.pos());
+            forgotten++;
+        }
+        peer.extraChunks = null;
+    }
+
     private void chunks(ResourceKey<Level> level, Vec3 pose) throws Exception {
         peer.next(ClientboundChunkBatchStartPacket.class);
         var remaining = grid(pose);
         var base = BlockPos.containing(pose);
+        center = new ChunkPos(base.getX() >> 4, base.getZ() >> 4);
         int min = level == Level.OVERWORLD ? -4 : 0;
         int sections = level == Level.OVERWORLD ? 24 : 16;
+        lightSections = sections + 2;
+        hasSkyLight = level != Level.NETHER;
         var palettes = PalettedContainerFactory.create(peer.registries);
         for (int i = 0; i < 25; ++i) {
             var chunk = peer.next(ClientboundLevelChunkWithLightPacket.class);
-            check(remaining.remove(new ChunkPos(chunk.x(), chunk.z())), "wrong portal chunk");
+            var chunkPos = new ChunkPos(chunk.x(), chunk.z());
+            check(remaining.remove(chunkPos) && sent.add(chunkPos), "wrong portal chunk");
+            checkLight(chunk);
             var light = chunk.lightData();
-            LocalClient.checkLayers(light.blockYMask(), light.emptyBlockYMask(), light.blockUpdates(), sections + 2);
-            LocalClient.checkLayers(light.skyYMask(), light.emptySkyYMask(), light.skyUpdates(), level == Level.NETHER ? 0 : sections + 2);
             var data = chunk.chunkData().getReadBuffer();
             try {
                 for (int y = min; y < min + sections; ++y) {
@@ -115,6 +143,8 @@ public final class PortalClient {
             }
         }
         check(remaining.isEmpty() && peer.next(ClientboundChunkBatchFinishedPacket.class).batchSize() == 25, "portal batch");
+        coreChunks += 25;
+        peer.extraChunks = this::extraBatch;
         peer.send(peer.server, new ServerboundChunkBatchReceivedPacket(10.0f));
     }
 
@@ -124,16 +154,22 @@ public final class PortalClient {
         var destination = outbound ? away : end ? spawn : OVERWORLD;
         boolean respawning = end && !outbound;
         // Changing dimensions discards even chunks with identical X/Z keys.
-        peer.forget(grid(outbound ? OVERWORLD : away));
+        forgetView();
+        var loadingScreen = respawning ? null : peer.next(ClientboundRespawnPacket.class);
         var respawn = peer.next(ClientboundRespawnPacket.class);
+        if (loadingScreen != null) {
+            check(loadingScreen.dataToKeep() == ClientboundRespawnPacket.KEEP_ALL_DATA
+                && loadingScreen.commonPlayerSpawnInfo().equals(respawn.commonPlayerSpawnInfo()), "portal loading screen");
+        }
         check(respawn.dataToKeep() == (respawning ? 0 : ClientboundRespawnPacket.KEEP_ATTRIBUTE_MODIFIERS), "portal keep flags");
         world(respawn.commonPlayerSpawnInfo(), level, 10);
+        peer.switchLevel(respawn.commonPlayerSpawnInfo());
         peer.checkCompass(spawn);
         var difficulty = peer.next(ClientboundChangeDifficultyPacket.class);
         check(difficulty.difficulty() == net.minecraft.world.Difficulty.EASY && !difficulty.locked(), "portal difficulty");
         var xp = peer.next(ClientboundSetExperiencePacket.class);
         check(xp.getTotalExperience() == 7 && xp.getExperienceLevel() == 1 && xp.getExperienceProgress() == 0, "lost XP");
-        check(peer.next(ClientboundPostEffectsPacket.class).postEffects().isEmpty(), "portal post effects");
+        peer.checkEmptyPostEffects();
         peer.checkLevelInfo(spawn);
         check(peer.next(ClientboundEntityEventPacket.class).getEventId() == 24, "portal permissions");
         peer.next(ClientboundCommandsPacket.class);
@@ -160,6 +196,11 @@ public final class PortalClient {
             "portal respawn rule");
         peer.checkAbilities(GameType.CREATIVE);
         check(peer.next(ClientboundSetHealthPacket.class).getHealth() == 20, "portal health");
+        if (!respawning) {
+            var sound = peer.next(ClientboundLevelEventPacket.class);
+            check(sound.getType() == LevelEvent.SOUND_PORTAL_TRAVEL && sound.getPos().equals(BlockPos.ZERO)
+                && sound.getData() == 0 && !sound.isGlobalEvent(), "portal travel sound");
+        }
         chunks(level, destination);
         peer.acceptOnly(teleport);
         peer.send(peer.server, new ServerboundPlayerLoadedPacket());
@@ -198,6 +239,7 @@ public final class PortalClient {
         }
         transfer(false, spawn);
         peer.checkQuiet(950);
+        check(coreChunks == 75 && forgotten >= 50, "incomplete portal round trip");
     }
 
     public static void main(String[] args) throws Exception {
@@ -206,6 +248,6 @@ public final class PortalClient {
             var peer = new LocalClient(socket, Integer.parseInt(args[0]), "RustoliaProbe", null);
             new PortalClient(peer, args[1].startsWith("endRoundtrip,")).roundtrip(args[1].split(","));
         }
-        Bootstrap.realStdoutPrintln("TRACE LocalClient " + args[1] + " verified 75 chunks, 50 forgotten");
+        Bootstrap.realStdoutPrintln("TRACE LocalClient " + args[1] + " verified 75 core chunks and both view resets");
     }
 }

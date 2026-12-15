@@ -59,6 +59,7 @@ final class EnvironmentProbe {
         var world = mock(World.class);
         when(world.getMinHeight()).thenReturn(-64);
         when(world.getMaxHeight()).thenReturn(320);
+        when(world.getEnvironment()).thenReturn(World.Environment.NORMAL);
         PluginProbe.field(blocks, "world", world);
         bind(host, "blocks", blocks);
         bind(host, "manager", manager);
@@ -85,6 +86,8 @@ final class EnvironmentProbe {
         when(end.getEnvironment()).thenReturn(World.Environment.THE_END);
         when(end.getMaxHeight()).thenReturn(256);
         when(levels.world(2)).thenReturn(end);
+        PluginProbe.field(host, "regions", mock(CanvasRegions.class));
+        PluginProbe.field(host, "actors", new java.util.concurrent.ConcurrentHashMap<>());
         when(host.ownsEntity(any())).thenCallRealMethod();
         var block = mock(org.bukkit.block.Block.class);
         when(world.getBlockAt(0, 0, 0)).thenReturn(block);
@@ -470,12 +473,12 @@ final class EnvironmentProbe {
                     }
                 }
             }, owner);
-        String[] failuresExpected = {"overlay", "cancel", "none", "default", "default"};
+        String[] failuresExpected = {"0 overlay", "cancel", "0 none", "0 default", "0 default"};
         for (int code = 6; code <= 10; code++) {
             frame.put(12, (byte) code).put(13, (byte) (code == 10 ? 1 : 0));
             var reply = BedEvents.dispatch(host, player, frame.array(), frame.capacity());
-            if (reply.startsWith("overlay ")) {
-                var data = HexFormat.of().parseHex(reply.substring(8));
+            if (reply.startsWith("0 overlay ")) {
+                var data = HexFormat.of().parseHex(reply.substring("0 overlay ".length()));
                 var bytes = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(data), CraftRegistry.getMinecraftRegistry());
                 try {
                     var decoded = ComponentSerialization.TRUSTED_STREAM_CODEC.decode(bytes);
@@ -485,7 +488,7 @@ final class EnvironmentProbe {
                 } finally {
                     bytes.release();
                 }
-                reply = "overlay";
+                reply = "0 overlay";
             }
             if (!failuresExpected[code - 6].equals(reply)) throw new AssertionError("Bed failure " + code);
         }
@@ -517,6 +520,7 @@ final class EnvironmentProbe {
     private static void cauldrons(LiveHost host, org.bukkit.block.Block block, World world, Player player) {
         var manager = host.manager;
         when(player.getName()).thenReturn("Probe");
+        when(player.getWorld()).thenReturn(world);
         var uuid = new UUID(3, 5);
         var washes = new AtomicInteger();
         manager.registerEvent(CauldronLevelChangeEvent.class, new Listener() {}, EventPriority.NORMAL,

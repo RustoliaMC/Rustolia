@@ -63,6 +63,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.BambooStalkBlock;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.properties.BambooLeaves;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.BlockHitResult;
@@ -149,10 +150,11 @@ public final class LauncherClient {
         client.command("gardenadmin");
         client.message("You do not have permission to use this command");
         client.command("help");
-        var help = client.next(ClientboundSystemChatPacket.class).content().getString();
-        if (!help.contains("/garden <status|echo|inputs|path|inspect>") || help.contains("gardenadmin")
-            || !help.contains("/clear [@s|player] [item|#tag|*] [maxCount]\n/difficulty [peaceful|easy|normal|hard]\n")
-            || !help.contains("/spawn\n/spawnpoint [targets] [<x> <y> <z>] [<yaw> <pitch>]\n/stopwatch <create|query|restart|remove> <id> [scale]\n")) {
+        var help = client.next(ClientboundSystemChatPacket.class).content().getString().lines().toList();
+        if (!help.containsAll(List.of("/garden <status|echo|inputs|path|inspect>",
+                "/clear [@s|player] [item|#tag|*] [maxCount]", "/difficulty [peaceful|easy|normal|hard]", "/spawn",
+                "/spawnpoint [targets] [<x> <y> <z>] [<yaw> <pitch>]", "/stopwatch <create|query|restart|remove> <id> [scale]"))
+            || help.stream().anyMatch(line -> line.startsWith("/gardenadmin"))) {
             throw new AssertionError("Incorrect plugin help " + help);
         }
         client.command("difficulty");
@@ -239,11 +241,11 @@ public final class LauncherClient {
         client.send(client.server, new ServerboundPlayerAbilitiesPacket(flight));
         flight.flying = true;
         client.send(client.server, new ServerboundPlayerAbilitiesPacket(flight));
-        client.message("Flight false -> true");
         var correction = client.next(ClientboundPlayerAbilitiesPacket.class);
         if (correction.isFlying() || !correction.canFly() || !correction.canInstabuild()) {
             throw new AssertionError("Incorrect flight correction");
         }
+        client.message("Flight false -> true");
         client.command("garden inputs");
         client.message("Guard false STANDING false false false air 300 frozen 0");
         if (client.sharedFlags != 0) throw new AssertionError("Vetoed flags visible");
@@ -300,28 +302,36 @@ public final class LauncherClient {
         client.message("Move 40.625 40.625 40.625 179.0");
         move(client, 40.625, -179);
         client.checkQuiet(23);
+        var cancelled = client.collectListenerMessages();
         move(client, 41.5, 0);
-        client.message("Move 40.625 40.625 41.5 0.0");
-        client.message("Teleport PLUGIN 40.625 40.625");
         correction(client, 40.625, 179, 0);
+        pathMessages(client, cancelled, 26, "Move 40.625 40.625 41.5 0.0", "Teleport PLUGIN 40.625 40.625");
+        var redirected = client.collectListenerMessages();
         move(client, 42.5, 0);
-        client.message("Move 40.625 40.625 42.5 0.0");
-        client.message("Teleport PLUGIN 40.625 43.5");
         correction(client, 43.5, 45, 12.5f);
+        pathMessages(client, redirected, 28, "Move 40.625 40.625 42.5 0.0", "Teleport PLUGIN 40.625 43.5");
         client.command("tp 44.5 64 40.5");
         client.message("Teleport COMMAND 43.5 44.5");
         client.checkQuiet(24);
+        var command = client.collectListenerMessages();
         client.command("tp 45.5 64 40.5");
-        client.message("Teleport COMMAND 43.5 45.5");
         correction(client, 46.5, -67, 11.5f);
+        pathMessages(client, command, 30, "Teleport COMMAND 43.5 45.5");
         client.command("tp 47.5 64 40.5");
         client.message("Teleport COMMAND 46.5 47.5");
         client.checkQuiet(25);
+        var spawn = client.collectListenerMessages();
         client.command("spawn");
-        client.message("Teleport COMMAND 46.5 40.5");
         correction(client, 40.5, -67, 11.5f);
+        pathMessages(client, spawn, 32, "Teleport COMMAND 46.5 40.5");
         client.command("garden path");
         client.message("Path false 40.5 -67.0");
+    }
+
+    private static void pathMessages(LocalClient client, List<String> received, long token, String... expected) throws Exception {
+        client.checkQuiet(token);
+        client.finishListenerMessages();
+        if (!received.equals(List.of(expected))) throw new AssertionError("Unexpected path messages " + received);
     }
 
     private static void empty(LocalClient client, int index) throws Exception {
@@ -339,9 +349,9 @@ public final class LauncherClient {
         client.checkQuiet(21);
         client.give(45, Items.GLASS, 3);
         client.send(client.server, swap);
-        client.message("Swap gift 3 STONE 2");
         client.checkSlot(0, Items.GOLD_INGOT, 3);
         empty(client, 40);
+        client.message("Swap gift 3 STONE 2");
         client.send(client.server, swap);
         empty(client, 0);
         client.checkSlot(40, Items.GOLD_INGOT, 3);
@@ -358,7 +368,9 @@ public final class LauncherClient {
         }
         client.checkHeldSpeed(Items.GOLD_INGOT);
         client.give(5, Items.IRON_HELMET, 1);
+        client.attributes(2, 0);
         client.give(8, Items.IRON_BOOTS, 1);
+        client.attributes(4, 0);
         client.command("garden inspect");
         client.message("Inspect 0 GOLD_INGOT 3 IRON_PICKAXE 7 IRON_BOOTS IRON_HELMET 1 false");
         client.message("Life 20.0 20.0 20 5.0 0.0 0.0 0 0 0.0 7 false");
@@ -369,6 +381,17 @@ public final class LauncherClient {
         var actual = packet.content().getString();
         if (packet.overlay() || !actual.equals(expected)) throw new AssertionError("Expected " + expected + ", got " + actual);
         Bootstrap.realStdoutPrintln("LIFE EVENT " + actual);
+    }
+
+    private static void observations(LocalClient client, List<String> received, String... expected) throws Exception {
+        while (received.size() < expected.length) {
+            var packet = client.next(ClientboundSystemChatPacket.class);
+            if (packet.overlay()) throw new AssertionError("Unexpected life event overlay");
+            received.add(packet.content().getString());
+        }
+        client.finishListenerMessages();
+        if (!received.equals(List.of(expected))) throw new AssertionError("Unexpected life events " + received);
+        for (var message : received) Bootstrap.realStdoutPrintln("LIFE EVENT " + message);
     }
 
     private static void vitals(LocalClient client) throws Exception {
@@ -391,25 +414,25 @@ public final class LauncherClient {
         // A veto must not consume the damage cooldown.
         client.command("tp ~ ~8 ~");
         client.accept(client.checkPosition(floor.add(0, 8, 0)));
+        var damageMessages = client.collectListenerMessages();
         client.send(client.server, new ServerboundMovePlayerPacket.PosRot(floor, 0, 0, true, false));
-        observation(client, "Fall minecraft:fall 20.0 5.0 4.0 false");
         var hit = client.next(ClientboundDamageEventPacket.class);
         var health = client.next(ClientboundSetHealthPacket.class);
         if (!hit.sourceType().is(net.minecraft.world.damagesource.DamageTypes.FALL)
             || health.getHealth() != 16) throw new AssertionError("Missing fall damage");
+        observations(client, damageMessages, "Fall minecraft:fall 20.0 5.0 4.0 false");
         client.command("garden inspect");
         client.message(gear);
         client.message("Life " + health.getHealth() + " 20.0 20 5.0 0.0 0.0 0 0 0.0 7 false");
         client.command("gamerule natural_health_regeneration true");
         client.message(net.minecraft.network.chat.Component.translatable("commands.gamerule.set",
             "natural_health_regeneration", "true").getString());
-        observation(client, "Heal true 16.0 5.0 true");
-        observation(client, "Exhaust 16.0 0.0 5.0 4.5 false");
-        observation(client, "Heal true 16.0 4.0 false");
-        observation(client, "Exhaust 20.0 0.5 4.0 4.0 true");
+        var healMessages = client.collectListenerMessages();
         if (client.next(ClientboundSetHealthPacket.class).getHealth() != 20) {
             throw new AssertionError("Modified saturated heal was not applied");
         }
+        observations(client, healMessages, "Heal true 16.0 5.0 true", "Exhaust 16.0 0.0 5.0 4.5 false",
+            "Heal true 16.0 4.0 false", "Exhaust 20.0 0.5 4.0 4.0 true");
         client.command("garden inspect");
         client.message(gear);
         client.message("Life 20.0 20.0 20 4.0 0.5 0.0 0 0 0.0 7 false");
@@ -435,27 +458,32 @@ public final class LauncherClient {
             client.send(client.server, new ServerboundUseItemPacket(hand, 80 + step, 0, 0));
             client.checkFlags(step == 2 ? 3 : 1);
             client.checkBlockAck(80 + step);
+            var messages = client.collectListenerMessages();
             if (client.next(ClientboundEntityEventPacket.class).getEventId() != 9) {
                 throw new AssertionError("Missing consumption completion");
             }
-            observation(client, step == 2 ? "Eat OFF_HAND APPLE 1 false" : "Eat HAND BREAD 2 " + (step == 0));
-            if (step != 0) {
-                observation(client, switch (step) {
-                    case 1 -> "Food BREAD 20 25 25 true";
-                    case 2 -> "Food APPLE 20 24 12 false";
-                    default -> "Food BREAD 12 17 17 false";
-                });
-            } else {
+            if (step == 0) {
                 client.next(ClientboundBundleDelimiterPacket.class);
                 client.next(ClientboundBundleDelimiterPacket.class);
+                ConsumeClient.forced(client, 38, Items.BREAD, 2);
             }
-            if (step == 0) ConsumeClient.forced(client, 38, Items.BREAD, 2);
             if (step < 2) food(client, 20, 4);
             if (step == 2) food(client, 12, 6.4f);
             if (step == 3) food(client, 17, 12.4f);
             if (step == 2) ConsumeClient.forced(client, 45, Items.BUCKET, 1);
             if (step == 3) client.checkSlot(2, Items.BREAD, 1);
             client.checkFlags(step == 2 ? 2 : 0);
+            if (step == 0) {
+                observations(client, messages, "Eat HAND BREAD 2 true");
+            } else {
+                client.checkFoodSounds(SoundEvents.GENERIC_EAT.value(), new Vec3(1576.5, 64, 40.5));
+                observations(client, messages, step == 2 ? "Eat OFF_HAND APPLE 1 false" : "Eat HAND BREAD 2 false",
+                    switch (step) {
+                        case 1 -> "Food BREAD 20 25 25 true";
+                        case 2 -> "Food APPLE 20 24 12 false";
+                        default -> "Food BREAD 12 17 17 false";
+                    });
+            }
         }
         client.send(client.server, new ServerboundSetCarriedItemPacket(0));
         client.checkQuiet(99);
@@ -465,6 +493,8 @@ public final class LauncherClient {
         // The packet carries angles but no block. The server casts the ray
         // down from the player's eyes and identifies the clicked face.
         var source = new BlockPos(40, 64, 40);
+        // A one-cell basin keeps the source stable across the four callbacks.
+        bucketBasin(client, source, Blocks.BARRIER, "barrier");
         client.give(36, Items.WATER_BUCKET, 1);
         client.give(45, Items.BUCKET, 1);
         client.send(client.server, new ServerboundUseItemPacket(InteractionHand.MAIN_HAND, 5, 0, 90));
@@ -483,6 +513,16 @@ public final class LauncherClient {
         // Creative retains its empty bucket and receives the plugin result.
         client.checkSlot(1, Items.EMERALD, 2);
         client.checkBlockAck(8);
+        bucketBasin(client, source, Blocks.AIR, "air");
+    }
+
+    private static void bucketBasin(LocalClient client, BlockPos source, Block state, String commandBlock) throws Exception {
+        for (var direction : Direction.Plane.HORIZONTAL) {
+            var pos = source.relative(direction);
+            client.command("setblock " + pos.getX() + " " + pos.getY() + " " + pos.getZ() + " " + commandBlock);
+            client.checkUpdate(pos, state);
+            client.message("Changed the block at " + pos.getX() + ", " + pos.getY() + ", " + pos.getZ());
+        }
     }
 
     private static void cauldron(LocalClient client) throws Exception {
@@ -582,6 +622,7 @@ public final class LauncherClient {
             throw new AssertionError("Incorrect fertilization correction " + allowed);
         }
         client.message("Wheat attempt 2");
+        client.message("🌱".repeat(2049));
         client.message("Wheat age 7 🌱");
         client.send(client.server, new ServerboundSetCarriedItemPacket(0));
         client.switchMode(GameType.CREATIVE, "Creative", true);
@@ -686,31 +727,23 @@ public final class LauncherClient {
                 throw new AssertionError("Missing tool wear");
             }
             if (pass == 3) client.itemSpawn(Items.DIAMOND, 2);
+            var messages = pass == 0 || pass == 3 ? client.collectListenerMessages() : null;
             client.send(client.server, new ServerboundMovePlayerPacket.PosRot(target, 0, 0, true, false));
             if (pass == 0) {
-                observation(client, "Pickup BLOCK_BREAK 7 1 true");
-                observation(client, "Pickup BLOCK_BREAK 7 1 false");
-                observation(client, "Cooldown PICKUP_ORB 2");
-                observation(client, "Mend HAND IRON_PICKAXE 5 5 2 2 false");
-                observation(client, "Mend HAND IRON_PICKAXE 3 3 1 3 true");
                 var repaired = client.next(ClientboundSetPlayerInventoryPacket.class);
                 if (repaired.slot() != 3 || !repaired.contents().is(Items.IRON_PICKAXE)
                     || !mending.equals(repaired.contents().get(DataComponents.ENCHANTMENTS))
                     || repaired.contents().getDamageValue() != 3) throw new AssertionError("Incorrect repair");
-                observation(client, "Credit 5 6 11");
+                observations(client, messages, "Pickup BLOCK_BREAK 7 1 true", "Pickup BLOCK_BREAK 7 1 false",
+                    "Cooldown PICKUP_ORB 2", "Mend HAND IRON_PICKAXE 5 5 2 2 false",
+                    "Mend HAND IRON_PICKAXE 3 3 1 3 true", "Credit 5 6 11");
             } else if (pass == 3) {
-                observation(client, "Attempt 1 2 0 true true");
                 client.collectionAnimation(2);
-                observation(client, "Attempt 2 2 0 false true");
-                observation(client, "Legacy 2 2 0 true false");
-                observation(client, "Attempt 3 2 0 false true");
-                observation(client, "Legacy 3 2 0 false true");
-                observation(client, "Collect 3 2 0 true");
-                observation(client, "Attempt 4 2 0 false true");
-                observation(client, "Legacy 4 2 0 false true");
-                observation(client, "Collect 4 3 0 false");
                 client.checkSlot(4, Items.DIAMOND, 3);
                 client.collect(2);
+                observations(client, messages, "Attempt 1 2 0 true true", "Attempt 2 2 0 false true",
+                    "Legacy 2 2 0 true false", "Attempt 3 2 0 false true", "Legacy 3 2 0 false true",
+                    "Collect 3 2 0 true", "Attempt 4 2 0 false true", "Legacy 4 2 0 false true", "Collect 4 3 0 false");
             }
             client.checkExperience(11, 11);
             client.send(client.server, new ServerboundMovePlayerPacket.PosRot(start, 0, 0, true, false));
@@ -734,11 +767,12 @@ public final class LauncherClient {
         for (int i = 0; i < events.length; ++i) {
             var action = i == 1 ? ServerboundPlayerActionPacket.Action.DROP_ALL_ITEMS
                 : ServerboundPlayerActionPacket.Action.DROP_ITEM;
+            var messages = client.collectListenerMessages();
             client.send(client.server, new ServerboundPlayerActionPacket(action, BlockPos.ZERO, Direction.DOWN, 0));
-            observation(client, events[i]);
             client.checkSlot(5, Items.COAL, 4 - i);
+            if (i == 2) client.itemSpawn(Items.GOLD_NUGGET, 2);
+            observations(client, messages, events[i]);
         }
-        client.itemSpawn(Items.GOLD_NUGGET, 2);
         client.send(client.server, new ServerboundSetCarriedItemPacket(0));
         client.checkQuiet(112);
     }
@@ -874,6 +908,9 @@ public final class LauncherClient {
             // Keep wheat growth and grass decay under temporary blocks from
             // inserting unrelated updates into the ordered packet checks.
             randomTickSpeed(client, 0);
+            client.command("gamerule show_advancement_messages false");
+            client.message(net.minecraft.network.chat.Component.translatable("commands.gamerule.set",
+                "show_advancement_messages", "false").getString());
             movement(client);
             path(client);
             swaps(client);
@@ -896,7 +933,7 @@ public final class LauncherClient {
             // Keep the entity and chunks present until the external driver
             // has seen the plugin's region and entity callbacks.
             System.in.read();
-            client.travel("tp 1576.5 64 40.5", new Vec3(1576.5, 64, 40.5), 2, 98);
+            client.travelWithPostTeleport("tp 1576.5 64 40.5", new Vec3(1576.5, 64, 40.5), 2, 98);
             client.command("garden status");
             client.message("Garden garden true true false true");
             vitals(client);

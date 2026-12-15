@@ -6,7 +6,6 @@ import com.mojang.brigadier.builder.ArgumentBuilder;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.tree.CommandNode;
-import io.canvasmc.canvas.commands.CanvasCommands;
 import io.netty.buffer.Unpooled;
 import java.io.*;
 import java.net.Socket;
@@ -38,9 +37,11 @@ import net.minecraft.world.phys.Vec3;
  * Only inspect Java command registrations. No MinecraftServer runs here. */
 public final class OperatorClient {
     private final CommandBuildContext context;
-    private final CommandDispatcher<CommandSourceStack> commands = new CommandDispatcher<>();
-    private final CommandDispatcher<CommandSourceStack> canvas = new CommandDispatcher<>();
+    private final CommandDispatcher<CommandSourceStack> commands;
     private static final Set<String> REGION_ROOTS = Set.of("canvas", "canvas:regionbar", "regionbar");
+    private static final Set<String> CONSOLE_OR_UNPORTED = Set.of("save-all", "stop", "dialog", "fetchprofile");
+    private static final Set<String> PUBLIC = Set.of("help", "me", "msg", "tell", "w", "teammsg", "tm", "trigger");
+    private static final Set<String> OP_DEFAULTS = Set.of("list", "random");
     private final Path ops;
     private final BufferedReader output;
     private final PrintWriter input;
@@ -55,33 +56,11 @@ public final class OperatorClient {
         output = server.inputReader(StandardCharsets.UTF_8);
         input = new PrintWriter(server.outputWriter(StandardCharsets.UTF_8), true);
         port = ConsoleClient.port(output);
+        ConsoleClient.setViewDistances(output, input);
         var registries = VanillaRegistries.createWorldLookup();
         context = Commands.createValidationContext(registries);
-        CanvasCommands.INSTANCE.build(canvas, context);
-        ClearInventoryCommands.register(commands, context);
-        DifficultyCommand.register(commands);
-        EffectCommands.register(commands, context);
-        EnchantCommand.register(commands, context);
-        ExperienceCommand.register(commands);
-        GameModeCommand.register(commands);
-        GameRuleCommand.register(commands, CommandBuildContext.simple(registries, FeatureFlags.DEFAULT_FLAGS));
-        GiveCommand.register(commands, context);
-        HelpCommand.register(commands);
-        ListPlayersCommand.register(commands);
-        SayCommand.register(commands);
-        SeedCommand.register(commands, true);
-        SetBlockCommand.register(commands, context);
-        SetSpawnCommand.register(commands);
-        SetWorldSpawnCommand.register(commands);
-        BossBarCommands.register(commands, context);
-        ScoreboardCommand.register(commands, context);
-        StopwatchCommand.register(commands);
-        SummonCommand.register(commands, context);
-        TeamCommand.register(commands, context);
-        TeleportCommand.register(commands);
-        TimeCommand.register(commands, context);
-        TriggerCommand.register(commands);
-        WeatherCommand.register(commands);
+        commands = new Commands(Commands.CommandSelection.DEDICATED,
+            CommandBuildContext.simple(registries, FeatureFlags.DEFAULT_FLAGS)).getDispatcher();
         var admin = new CommandDispatcher<CommandSourceStack>();
         OpCommand.register(admin);
         DeOpCommands.register(admin);
@@ -125,18 +104,18 @@ public final class OperatorClient {
         result.add("spawn"); // Rustolia's local shortcut
         var permissions = LevelBasedPermissionSet.forLevel(level);
         var source = Commands.createCompilationContext(permissions);
-        for (String name : REGION_ROOTS) {
-            var node = canvas.getRoot().getChild(name);
-            check(node != null && node.canUse(source) == Commands.LEVEL_ADMINS.check(permissions), "Canvas permission " + name);
-            if (node.canUse(source)) result.add(name);
-        }
         for (var root : commands.getRoot().getChildren()) {
-            if (root.getRequirement() instanceof PermissionProviderCheck<?> p) {
-                if (p.test().check(permissions)) result.add(root.getName());
-            } else {
-                check(Set.of("help", "list", "trigger").contains(root.getName()), "unexpected Java root " + root);
-                result.add(root.getName());
+            String name = root.getName();
+            if (name.startsWith("minecraft:") || CONSOLE_OR_UNPORTED.contains(name)) continue;
+            if (PUBLIC.contains(name) || (OP_DEFAULTS.contains(name) && level != PermissionLevel.ALL)
+                    || (!OP_DEFAULTS.contains(name) && !PUBLIC.contains(name) && root.canUse(source))) {
+                result.add(name);
             }
+        }
+        // The Rust laboratory also exposes its item command.
+        if (Commands.LEVEL_GAMEMASTERS.check(permissions)) result.add("item");
+        for (String name : REGION_ROOTS) {
+            check(result.contains(name) == Commands.LEVEL_ADMINS.check(permissions), "Canvas permission " + name);
         }
         return result;
     }
@@ -184,9 +163,10 @@ public final class OperatorClient {
         check(choices.id() == 277 && values.equals(expected(level)), "suggestions " + values);
         client.command("help");
         var usage = client.next(ClientboundSystemChatPacket.class).content().getString();
-        var roots = usage.lines().map(line -> line.split(" ")[0].substring(1)).collect(Collectors.toSet());
+        var roots = usage.lines().flatMap(line -> java.util.Arrays.stream(line.split(" ")[0].substring(1).split("\\|")))
+            .collect(Collectors.toSet());
         var help = expected(level);
-        help.removeAll(Set.of("canvas", "canvas:regionbar"));
+        help.removeIf(name -> name.equals("canvas") || name.startsWith("canvas:"));
         check(roots.equals(help), "usage " + roots);
         check(usage.lines().filter("/regionbar <tps_bar|ram_bar> [players] [action_bar|boss_bar]"::equals).count()
             == (help.contains("regionbar") ? 1 : 0), "regionbar usage");
@@ -231,8 +211,12 @@ public final class OperatorClient {
             check("false".equals(rules.values().get(ResourceKey.create(Registries.GAME_RULE, Identifier.parse("keep_inventory")))),
                 "game rule changed by non-op");
         }
-        // Even level four does not grant the local console's commands.
-        for (String forbidden : List.of("op Visitor", "deop Owner", "save-all")) {
+        // Check operator commands on both sides of their permission boundary.
+        var forbiddenCommands = new java.util.ArrayList<>(List.of("save-all"));
+        if (!help.contains("op")) {
+            forbiddenCommands.addAll(List.of("op Visitor", "deop Owner"));
+        }
+        for (String forbidden : forbiddenCommands) {
             client.command(forbidden);
             client.message("Unknown or incomplete command");
         }
@@ -286,9 +270,7 @@ public final class OperatorClient {
         throw new AssertionError("player did not leave");
     }
 
-    public static void main(String[] args) throws Exception {
-        var errors = System.err;
-        Thread.currentThread().setUncaughtExceptionHandler((thread, error) -> error.printStackTrace(errors));
+    private static void run(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         Path config = Files.createDirectory(Path.of(args[2]).resolve("config-root"));
@@ -300,7 +282,8 @@ public final class OperatorClient {
         // while an operator still count toward the throttle after deop.
         Files.writeString(config.resolve("server.properties"), "online-mode=false\ngamemode=creative\nop-permission-level=3\n"
             + "command-spam-threshold-seconds=55\n");
-        var process = new ProcessBuilder(args[0], "play", Path.of(args[2]).resolve("world").toString(), "0", config.toString())
+        Path world = Path.of(args[2]).resolve("world");
+        var process = new ProcessBuilder(args[0], "play", world.toString(), "0", config.toString())
             .directory(new File(args[1])).redirectErrorStream(true).start();
         try {
             var test = new OperatorClient(ops, process);
@@ -313,5 +296,19 @@ public final class OperatorClient {
             if (process.isAlive()) process.destroyForcibly().waitFor();
         }
         Bootstrap.realStdoutPrintln("TRACE operator levels verified");
+    }
+
+    public static void main(String[] args) {
+        var errors = System.err;
+        int status = 0;
+        try {
+            run(args);
+        } catch (Throwable error) {
+            error.printStackTrace(errors);
+            status = 1;
+        }
+        // The dedicated Canvas command registry starts SpreadPlayersCommand's
+        // non-daemon worker. It has no shutdown API.
+        System.exit(status);
     }
 }

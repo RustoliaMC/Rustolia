@@ -49,6 +49,8 @@ final class LiveGame extends LiveHost {
     }
 
     @Override void onServer(int port) throws Exception {
+        blocks.world.setViewDistance(2);
+        blocks.world.setSimulationDistance(2);
         if (first == null) exercisePlugin(port);
         else LiveClient.visit(port, first, () -> {}, () -> null, () -> null);
     }

@@ -4,6 +4,7 @@ import java.util.BitSet;
 import java.util.Optional;
 import net.minecraft.ChatFormatting;
 import net.minecraft.SharedConstants;
+import net.minecraft.network.chat.ChatType;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.LastSeenMessages;
 import net.minecraft.network.chat.LastSeenMessagesValidator;
@@ -69,6 +70,7 @@ public final class ChatClient {
         if (!ServerGamePacketListenerImpl.isChatMessageIllegal(invalid)) throw new AssertionError("Legal character");
         send(b, invalid, new LastSeenMessages.Update(0, new BitSet(), (byte) 0));
         expectKey(b.next(ClientboundDisconnectPacket.class).reason(), "multiplayer.disconnect.illegal_characters");
+        a.message(Component.translatable("multiplayer.player.left", "ChatB").getString());
         a.checkRemoval(b);
         a.next(ClientboundPlayerInfoRemovePacket.class);
 
@@ -107,29 +109,29 @@ public final class ChatClient {
             a.send(a.server, new ServerboundChatAckPacket(0));
 
             say(a, "hello");
-            a.message("<ChatA> hello");
+            a.unsignedPluginChat("ChatA", "hello", "<ChatA> hello");
             b.checkQuiet(511);
             say(b, "blocked");
             denied(b, "chat.cannotSend");
             a.command("say announcement");
-            a.message("[ChatA] announcement");
-            b.message("[ChatA] announcement");
+            a.unsignedChat("ChatA", ChatType.SAY_COMMAND, "announcement", "[ChatA] announcement");
+            b.checkQuiet(513);
 
             visibility(b, ChatVisiblity.FULL);
             say(b, "  café 🌿  ");
-            a.message("<ChatB>   café 🌿  ");
-            b.message("<ChatB>   café 🌿  ");
+            a.unsignedPluginChat("ChatB", "  café 🌿  ", "<ChatB>   café 🌿  ");
+            b.unsignedPluginChat("ChatB", "  café 🌿  ", "<ChatB>   café 🌿  ");
             say(a, "seed");
-            a.message("<ChatA> bloom 🌱");
-            b.message("<ChatA> bloom 🌱");
+            a.unsignedPluginChat("ChatA", "seed", "<ChatA> bloom 🌱");
+            b.unsignedPluginChat("ChatA", "seed", "<ChatA> bloom 🌱");
             say(b, "legacy");
-            a.message("[ChatB] legacy");
-            b.message("[ChatB] legacy");
+            a.unsignedPluginChat("ChatB", "legacy", "[ChatB] legacy");
+            b.unsignedPluginChat("ChatB", "legacy", "[ChatB] legacy");
             say(a, "preview");
-            a.message("for ChatA");
-            b.message("for ChatB");
+            a.unsignedPluginChat("ChatA", "preview", "for ChatA");
+            b.unsignedPluginChat("ChatA", "preview", "for ChatB");
             say(b, "private");
-            b.message("<ChatB> private");
+            b.unsignedPluginChat("ChatB", "private", "<ChatB> private");
             a.checkQuiet(521);
             for (String noOutput : new String[] {"silence", "mute", ""}) {
                 say(a, noOutput);
@@ -141,9 +143,9 @@ public final class ChatClient {
             say(b, "also blocked");
             denied(b, "chat.disabled.options");
             say(a, "invisible");
-            a.message("<ChatA> invisible");
+            a.unsignedPluginChat("ChatA", "invisible", "<ChatA> invisible");
             a.command("say hidden");
-            a.message("[ChatA] hidden");
+            a.unsignedChat("ChatA", ChatType.SAY_COMMAND, "hidden", "[ChatA] hidden");
             b.checkQuiet(551);
             rejected(a, b);
             Bootstrap.realStdoutPrintln("CLIENT VERIFIED UNSIGNED CHAT");

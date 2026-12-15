@@ -155,7 +155,10 @@ final class InteractEvents {
                 stack.isEmpty() ? null : CraftItemStack.asBukkitCopy(stack), air ? null : block,
                 CraftBlock.notchToBlockFace(air ? Direction.SOUTH : Direction.from3DDataValue(face)),
                 hand == 0 ? EquipmentSlot.HAND : EquipmentSlot.OFF_HAND, air ? null : point);
-            if ((flags & 1) != 0 || (bottle && !air && !hive && pot == null && crafter == null && beacon == null && woodenShelf == null && campfire == null)) event.setUseInteractedBlock(Result.DENY);
+            // A water cauldron handles the bottle itself and dispatches the level-change event.
+            boolean bottlePass = bottle && !air && !hive && block.getType() != Material.WATER_CAULDRON
+                && pot == null && crafter == null && beacon == null && woodenShelf == null && campfire == null;
+            if ((flags & 1) != 0 || bottlePass) event.setUseInteractedBlock(Result.DENY);
             if ((flags & 2) != 0) event.setUseItemInHand(Result.DENY);
             if (!air) current.set(new Target(block, shelf, pot, crafter, beacon, woodenShelf, campfire));
             host.manager.callEvent(event);

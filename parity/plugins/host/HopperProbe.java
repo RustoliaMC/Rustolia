@@ -4,6 +4,7 @@ import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
@@ -26,6 +27,8 @@ final class HopperProbe {
         when(world.getBlockAt(x, y, 2)).thenReturn(block);
         when(block.getWorld()).thenReturn(world);
         when(block.getType()).thenReturn(type);
+        var state = type == Material.HOPPER ? Blocks.HOPPER.defaultBlockState() : Blocks.CHEST.defaultBlockState();
+        when(block.getBlockData()).thenReturn(state.asBlockData());
         when(block.getX()).thenReturn(x);
         when(block.getY()).thenReturn(y);
         when(block.getZ()).thenReturn(2);

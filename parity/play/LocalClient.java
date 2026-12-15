@@ -28,6 +28,7 @@ import net.minecraft.world.entity.player.Abilities;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.*;
+import net.minecraft.network.chat.ChatType;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import net.minecraft.network.chat.contents.TranslatableContents;
@@ -44,6 +45,7 @@ import net.minecraft.network.protocol.handshake.*;
 import net.minecraft.network.protocol.login.*;
 import net.minecraft.network.protocol.ping.ClientboundPongResponsePacket;
 import net.minecraft.network.protocol.ping.ServerboundPingRequestPacket;
+import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.sounds.SoundEvent;
@@ -166,6 +168,8 @@ public final class LocalClient {
     private int orbSpawns;
     private int anvilId = -1;
     private int anvilCost = -1;
+    private BlockPos stationUsePos;
+    private int stationUseEvent;
     private ClientboundUpdateRecipesPacket recipeUpdate;
     private ClientboundRecipeBookSettingsPacket bookSettings;
     private ClientboundRecipeBookAddPacket initialRecipes;
@@ -186,6 +190,23 @@ public final class LocalClient {
     private long worldTime = Long.MIN_VALUE;
     float expectedClockRate = 1.0f;
     ClientboundLoginPacket lastLogin;
+    @FunctionalInterface
+    interface ChunkStream {
+        void batch() throws Exception;
+    }
+    ChunkStream extraChunks;
+    private ChunkPos chunkCenter;
+    private int chunkRadius;
+    private final Set<ChunkPos> fringeChunks = new HashSet<>();
+    private int lightSections = 26;
+    private boolean hasSkyLight = true;
+    private final Set<Identifier> knownAdvancements = new HashSet<>();
+    private boolean receivedAdvancements;
+    private int departingEntity = -1;
+    private boolean inCombat;
+    private int landingSounds;
+    private int chatIndex;
+    private List<String> listenerMessages;
     private final Map<ChunkPos, ClientboundLightUpdatePacketData> lights = new HashMap<>();
     private ClientboundLightUpdatePacket lastLight;
 
@@ -330,10 +351,17 @@ public final class LocalClient {
             int id = VarInt.read(body.duplicate());
             var packet = protocol.codec().decode(body);
             check(!body.isReadable(), "trailing bytes in " + packet.type());
-            if (packet instanceof ClientboundLoginPacket) check(id == 50, "wrong play login ID");
+            if (packet instanceof ClientboundLoginPacket login) {
+                check(id == 50, "wrong play login ID");
+                switchLevel(login.commonPlayerSpawnInfo());
+            }
+            if (protocol == client && packet instanceof ClientboundPostEffectsPacket) check(id == 83, "wrong post effects ID");
             if (packet instanceof ClientboundSetPlayerInventoryPacket) check(id == 110, "wrong inventory ID");
             if (packet instanceof ClientboundSetHeldSlotPacket) check(id == 107, "wrong held slot ID");
             if (packet instanceof ClientboundTrackedWaypointPacket) check(id == 141, "wrong waypoint ID");
+            if (packet instanceof ClientboundSetChunkCacheCenterPacket center)
+                chunkCenter = new ChunkPos(center.getX(), center.getZ());
+            if (packet instanceof ClientboundSetChunkCacheRadiusPacket radius) chunkRadius = radius.getRadius();
             return packet;
         } finally {
             body.release();
@@ -580,9 +608,63 @@ public final class LocalClient {
         check(expected.equals(List.copyOf(value.modifiers())), "wrong held speed for " + item);
     }
 
+    void checkFringeBatch(ChunkPos center, int radius, Set<ChunkPos> loaded, int sections, boolean sky) throws Exception {
+        int count = 0;
+        var palettes = PalettedContainerFactory.create(registries);
+        while (true) {
+            var packet = receive(client);
+            if (packet instanceof ClientboundChunkBatchFinishedPacket finish) {
+                check(count > 0 && finish.batchSize() == count, name + " wrong fringe batch size");
+                send(server, new ServerboundChunkBatchReceivedPacket(10.0f));
+                return;
+            }
+            check(packet instanceof ClientboundLevelChunkWithLightPacket, name + " expected fringe chunk, got " + packet.type());
+            var chunk = (ClientboundLevelChunkWithLightPacket) packet;
+            var pos = new ChunkPos(chunk.x(), chunk.z());
+            int dx = Math.abs(pos.x() - center.x()), dz = Math.abs(pos.z() - center.z());
+            // Canvas uses the neighboring view for sending, outside the synchronous core.
+            check(Math.max(dx, dz) > 2 && Math.max(dx, dz) <= radius + 1
+                && net.minecraft.server.level.ChunkTrackingView.isWithinDistance(center.x(), center.z(), radius, pos.x(), pos.z(), true),
+                name + " unexpected fringe chunk " + pos + " at center " + center + " (radius " + radius + ")");
+            var data = chunk.chunkData().getReadBuffer();
+            try {
+                int bottom = sections == 26 ? -4 : 0;
+                for (int section = bottom; section < bottom + sections - 2; section++)
+                    new LevelChunkSection(palettes, null, null, section).read(data);
+                check(!data.isReadable(), name + " trailing fringe chunk bytes");
+            } finally {
+                data.release();
+            }
+            loaded.add(pos);
+            var light = chunk.lightData();
+            checkLayers(light.skyYMask(), light.emptySkyYMask(), light.skyUpdates(), sky ? sections : 0);
+            checkLayers(light.blockYMask(), light.emptyBlockYMask(), light.blockUpdates(), sections);
+            count++;
+        }
+    }
+
+    private boolean handleFringe(Packet<?> packet) throws Exception {
+        if (packet instanceof ClientboundChunkBatchStartPacket && chunkCenter != null) {
+            if (extraChunks != null) extraChunks.batch();
+            else checkFringeBatch(chunkCenter, chunkRadius, fringeChunks, lightSections, hasSkyLight);
+            return true;
+        }
+        return packet instanceof ClientboundForgetLevelChunkPacket forget && fringeChunks.remove(forget.pos());
+    }
+
+    private Packet<?> receiveGameplay() throws Exception {
+        Packet<?> packet;
+        do {
+            packet = receive(client);
+        } while (handleFringe(packet));
+        return packet;
+    }
+
     <T extends Packet<?>> T next(Class<T> type) throws Exception {
         while (true) {
             var packet = receive(client);
+            if (packet instanceof ClientboundLevelChunkWithLightPacket chunk && type.isInstance(packet))
+                fringeChunks.remove(new ChunkPos(chunk.x(), chunk.z()));
             if (craftingClickId >= 0 && packet instanceof ClientboundContainerSetSlotPacket update) {
                 check(update.getContainerId() == craftingClickId && update.getSlot() == 0, "wrong crafting preview slot");
                 craftingUpdates.add(update);
@@ -621,6 +703,11 @@ public final class LocalClient {
             }
             if (grant != null && grant.consume(packet)) continue;
             if (regionDisplays != null && regionDisplays.collect(packet)) continue;
+            if (listenerMessages != null && !type.isInstance(packet) && packet instanceof ClientboundSystemChatPacket chat) {
+                check(!chat.overlay(), "unexpected plugin listener overlay");
+                listenerMessages.add(chat.content().getString());
+                continue;
+            }
             if (packet instanceof ClientboundKeepAlivePacket ping) {
                 if (type.isInstance(packet)) return type.cast(packet);
                 send(server, new ServerboundKeepAlivePacket(ping.getId()));
@@ -670,6 +757,13 @@ public final class LocalClient {
                     "loom audio");
                 containerSounds.add(sound);
                 takingLoomResult = false;
+            } else if (landingSounds > 0 && packet instanceof ClientboundSoundPacket sound
+                    && sound.getSource() == SoundSource.PLAYERS) {
+                boolean impact = landingSounds == 2;
+                check(sound.getSound().value() == (impact ? SoundEvents.PLAYER_BIG_FALL : SoundEvents.GRASS_FALL)
+                    && sound.getVolume() == (impact ? 1F : 0.5F) && sound.getPitch() == (impact ? 1F : 0.75F)
+                    && new Vec3(sound.getX(), sound.getY(), sound.getZ()).equals(SPAWN), "unexpected fall sound");
+                --landingSounds;
             } else if (packet instanceof ClientboundSoundPacket sound && sound.getSource() == SoundSource.BLOCKS) {
                 if (doorSound != null) {
                     check(sound.getSound().value() == doorSound && sound.getVolume() == 1
@@ -683,9 +777,10 @@ public final class LocalClient {
                     && (sound.getSound().value() == SoundEvents.FIRECHARGE_USE || sound.getSound().value() == SoundEvents.BOOK_PUT))
                     return type.cast(packet);
                 if (interactionSound != null) {
-                    check(sound.getSound().value() == interactionSound && sound.getVolume() == 1F && sound.getPitch() == 1F
+                    check(sound.getSound().value() == interactionSound && sound.getVolume() == 1F && sound.getPitch() == interactionPitch
                         && new Vec3(sound.getX(), sound.getY(), sound.getZ()).equals(Vec3.atCenterOf(interactionSoundPos)), "interaction sound");
                     interactionSound = null;
+                    interactionPitch = 1F;
                     if (type.isInstance(packet)) return type.cast(packet);
                     continue;
                 }
@@ -699,7 +794,8 @@ public final class LocalClient {
                 }
                 check(Set.of(SoundEvents.CHEST_OPEN, SoundEvents.CHEST_CLOSE, SoundEvents.ENDER_CHEST_OPEN,
                     SoundEvents.ENDER_CHEST_CLOSE, SoundEvents.BARREL_OPEN, SoundEvents.BARREL_CLOSE)
-                    .contains(sound.getSound().value()), "unexpected block sound");
+                    .contains(sound.getSound().value()), "unexpected block sound " + sound.getSound()
+                        + " at " + new Vec3(sound.getX(), sound.getY(), sound.getZ()));
                 check(sound.getPitch() >= 0.9F && sound.getPitch() <= 1F && sound.getVolume() == 0.5F, "container audio");
                 containerSounds.add(sound);
                 if (type.isInstance(packet)) return type.cast(packet);
@@ -789,6 +885,10 @@ public final class LocalClient {
             } else if (packet instanceof ClientboundContainerSetDataPacket field && smithingId >= 0) {
                 check(field.getContainerId() == smithingId && field.getId() == 0, "smithing data field");
                 smithingError = field.getValue();
+            } else if (packet instanceof ClientboundLevelEventPacket event && stationUsePos != null
+                    && event.getType() == stationUseEvent) {
+                check(event.getPos().equals(stationUsePos) && event.getData() == 0 && !event.isGlobalEvent(), "workstation use sound");
+                stationUsePos = null;
             } else if (packet instanceof ClientboundContainerSetDataPacket field && anvilId >= 0) {
                 check(field.getContainerId() == anvilId && field.getId() == 0, "anvil cost field");
                 anvilCost = field.getValue();
@@ -827,8 +927,28 @@ public final class LocalClient {
                     }
                 }
                 if (type.isInstance(packet)) return type.cast(packet);
+            } else if (!(packet instanceof ClientboundChunkBatchStartPacket && type.isInstance(packet))
+                    && handleFringe(packet)) {
+                continue;
+            } else if (packet instanceof ClientboundRemoveEntitiesPacket removal && departingEntity != -1
+                    && !type.isInstance(packet)) {
+                checkRemoval(removal, departingEntity);
+                departingEntity = -1;
+            } else if (packet instanceof ClientboundUpdateAdvancementsPacket advancements && !type.isInstance(packet)) {
+                checkAdvancements(advancements);
+            } else if (packet instanceof ClientboundPlayerCombatEndPacket end && inCombat) {
+                var bytes = new FriendlyByteBuf(Unpooled.buffer());
+                try {
+                    ClientboundPlayerCombatEndPacket.STREAM_CODEC.encode(bytes, end);
+                    check(bytes.readVarInt() >= 0 && !bytes.isReadable(), "invalid combat duration");
+                } finally {
+                    bytes.release();
+                }
+                inCombat = false;
             } else if (packet instanceof ClientboundLightUpdatePacket update) {
-                checkLight(update.lightData());
+                var light = update.lightData();
+                checkLayers(light.skyYMask(), light.emptySkyYMask(), light.skyUpdates(), hasSkyLight ? lightSections : 0);
+                checkLayers(light.blockYMask(), light.emptyBlockYMask(), light.blockUpdates(), lightSections);
                 ++lightUpdates;
                 lastLight = update;
                 lights.put(new ChunkPos(update.x(), update.z()), update.lightData());
@@ -839,6 +959,22 @@ public final class LocalClient {
             } else if (packet instanceof ClientboundSetEntityMotionPacket velocity && velocity.id() == trackedItem) {
                 check(velocity.movement().length() < 1.0, "item accelerated unexpectedly");
             } else {
+                if (!type.isInstance(packet) && packet instanceof ClientboundBlockUpdatePacket update) {
+                    throw new AssertionError(name + " expected " + type.getSimpleName() + ", got "
+                        + packet.type() + " at " + update.getPos() + ": " + update.getBlockState());
+                }
+                if (!type.isInstance(packet) && packet instanceof ClientboundSystemChatPacket chat) {
+                    throw new AssertionError(name + " expected " + type.getSimpleName() + ", got "
+                        + packet.type() + ": " + chat.content().getString());
+                }
+                if (!type.isInstance(packet) && packet instanceof ClientboundSoundPacket sound) {
+                    throw new AssertionError(name + " expected " + type.getSimpleName() + ", got " + sound.getSound()
+                        + " from " + sound.getSource() + " at " + new Vec3(sound.getX(), sound.getY(), sound.getZ()));
+                }
+                if (!type.isInstance(packet) && packet instanceof ClientboundContainerSetSlotPacket slot) {
+                    throw new AssertionError(name + " expected " + type.getSimpleName() + ", got menu "
+                        + slot.getContainerId() + " slot " + slot.getSlot() + " with " + slot.getItem());
+                }
                 check(type.isInstance(packet), name + " expected " + type.getSimpleName() + ", got " + packet.type());
                 return type.cast(packet);
             }
@@ -1509,8 +1645,12 @@ public final class LocalClient {
     }
 
     void checkRemoval(LocalClient peer) throws Exception {
-        var ids = next(ClientboundRemoveEntitiesPacket.class).entityIds();
-        check(ids.size() == 1 && ids.getInt(0) == peer.entityId, name + " wrong removal for " + peer.name);
+        checkRemoval(next(ClientboundRemoveEntitiesPacket.class), peer.entityId);
+    }
+
+    private void checkRemoval(ClientboundRemoveEntitiesPacket packet, int entity) {
+        var ids = packet.entityIds();
+        check(ids.size() == 1 && ids.getInt(0) == entity, name + " wrong removal for entity " + entity);
     }
 
     ClientboundPlayerPositionPacket checkPosition(Vec3 expected) throws Exception {
@@ -1562,9 +1702,18 @@ public final class LocalClient {
         var chunks = grid(centerX);
         if (previousX != null) {
             var old = grid(previousX);
-            old.removeAll(chunks);
-            forget(old);
-            chunks.removeAll(grid(previousX));
+            var leavingCore = new HashSet<>(old);
+            leavingCore.removeAll(chunks);
+            // A one-column move can downgrade a core chunk to the fringe.
+            leavingCore.removeIf(pos -> {
+                boolean retained = Math.abs(pos.x() - centerX) <= chunkRadius + 1
+                    && net.minecraft.server.level.ChunkTrackingView.isWithinDistance(
+                        centerX, 2, chunkRadius, pos.x(), pos.z(), true);
+                if (retained) fringeChunks.add(pos);
+                return retained;
+            });
+            forget(leavingCore);
+            chunks.removeAll(old);
         }
         batch(chunks, target, placed);
     }
@@ -1628,6 +1777,30 @@ public final class LocalClient {
             name + " unexpected compass target " + target);
     }
 
+    void switchLevel(CommonPlayerSpawnInfo destination) {
+        var dimension = destination.dimensionType().value();
+        lightSections = dimension.height() / 16 + 2;
+        hasSkyLight = dimension.hasSkyLight();
+        lights.clear();
+        fringeChunks.clear();
+        gameTime = Long.MIN_VALUE;
+        worldTime = Long.MIN_VALUE;
+    }
+
+    private void checkAdvancements(ClientboundUpdateAdvancementsPacket packet) {
+        // Canvas clears its first-packet flag even when the initial flush has no changes.
+        check(!receivedAdvancements || !packet.shouldReset(), name + " repeated advancement reset");
+        check(packet.showAdvancements() && !(packet.added().isEmpty() && packet.removed().isEmpty()
+            && packet.progress().isEmpty()), name + " invalid advancement update");
+        check(knownAdvancements.containsAll(packet.removed()), name + " removed an unknown advancement");
+        knownAdvancements.removeAll(packet.removed());
+        for (var entry : packet.added()) {
+            check(knownAdvancements.add(entry.advancement().id()), name + " duplicate advancement");
+        }
+        check(knownAdvancements.containsAll(packet.progress().keySet()), name + " progress for an unknown advancement");
+        receivedAdvancements = true;
+    }
+
     void checkLevelInfo(Vec3 spawn) throws Exception {
         var border = next(ClientboundInitializeBorderPacket.class);
         check(border.getNewCenterX() == 0 && border.getNewCenterZ() == 0 && border.getOldSize() == 59999968
@@ -1652,10 +1825,19 @@ public final class LocalClient {
     }
 
     void initialLevel(Vec3 spawn, GameType mode) throws Exception {
-        initialLevel(spawn, mode, 2);
+        initialLevel(spawn, mode, 2, () -> {});
     }
 
-    private void initialLevel(Vec3 spawn, GameType mode, int centerX) throws Exception {
+    void checkEmptyPostEffects() throws Exception {
+        check(next(ClientboundPostEffectsPacket.class).postEffects().isEmpty(), name + " unexpected post effects");
+    }
+
+    @FunctionalInterface
+    private interface RestoredEffects {
+        void check() throws Exception;
+    }
+
+    private void initialLevel(Vec3 spawn, GameType mode, int centerX, RestoredEffects effects) throws Exception {
         checkLevelInfo(spawn);
         if (loginBoss != null) {
             loginBoss.expect("add", this);
@@ -1666,10 +1848,16 @@ public final class LocalClient {
         checkCenter(centerX);
         checkTabEntry(this, mode);
         checkLevelInfo(spawn);
+        effects.check();
+        checkEmptyPostEffects();
     }
 
     void initialView(boolean reopened) throws Exception {
-        initialLevel(SPAWN, lastLogin.commonPlayerSpawnInfo().gameType());
+        initialView(reopened, () -> {});
+    }
+
+    private void initialView(boolean reopened, RestoredEffects effects) throws Exception {
+        initialLevel(SPAWN, lastLogin.commonPlayerSpawnInfo().gameType(), 2, effects);
         batch(grid(2), reopened ? Blocks.AIR : Blocks.GRASS_BLOCK, reopened ? Blocks.STONE : Blocks.AIR);
     }
 
@@ -1752,6 +1940,10 @@ public final class LocalClient {
     }
 
     private ClientboundPlayerPositionPacket checkTransfer(Vec3 destination, boolean potion) throws Exception {
+        return checkTransfer(destination, potion, true);
+    }
+
+    private ClientboundPlayerPositionPacket checkTransfer(Vec3 destination, boolean potion, boolean checkStale) throws Exception {
         var screen = next(ClientboundRespawnPacket.class);
         check(screen.dataToKeep() == ClientboundRespawnPacket.KEEP_ALL_DATA
             && screen.commonPlayerSpawnInfo().dimension() == Level.OVERWORLD, "transfer did not preserve player data");
@@ -1784,14 +1976,41 @@ public final class LocalClient {
         if (potion) checkPotion(false);
         var health = next(ClientboundSetHealthPacket.class);
         check(self.packedItems().get(9).value().equals(health.getHealth()), "transfer self health");
-        // A stale placement acknowledgement must not publish the new view.
+        // Only the final refresh ID unlocks the player's movement.
         acceptOnly(placed);
-        checkQuiet(refreshed.id() * 100L);
+        if (checkStale) {
+            checkQuiet(refreshed.id() * 100L);
+        }
         return refreshed;
     }
 
     void travel(String command, Vec3 destination, int from, int to) throws Exception {
         travel(command, destination, from, to, false);
+    }
+
+    void travelWithPostTeleport(String command, Vec3 destination, int from, int to) throws Exception {
+        send(server, new ServerboundChatCommandPacket(command));
+        var refreshed = checkTransfer(destination, false, false);
+        // The owner publishes the destination view for the post-teleport
+        // callback before either client acknowledgement reaches it.
+        view(to, from, Blocks.AIR, Blocks.AIR);
+        accept(refreshed);
+    }
+
+    void travel(String command, Vec3 destination, int from, int to, LocalClient peer) throws Exception {
+        travel(command, destination, from, to, peer.entityId);
+    }
+
+    private void travel(String command, Vec3 destination, int from, int to, int entity) throws Exception {
+        departingEntity = entity;
+        try {
+            travel(command, destination, from, to, false);
+            if (departingEntity != -1) {
+                checkRemoval(next(ClientboundRemoveEntitiesPacket.class), entity);
+            }
+        } finally {
+            departingEntity = -1;
+        }
     }
 
     private void travel(String command, Vec3 destination, int from, int to, boolean potion) throws Exception {
@@ -1805,8 +2024,50 @@ public final class LocalClient {
         check(!packet.overlay() && packet.content().getString().equals(text), name + " wrong chat " + packet);
     }
 
+    List<String> collectListenerMessages() {
+        check(listenerMessages == null, "already collecting plugin listener messages");
+        listenerMessages = new ArrayList<>();
+        return listenerMessages;
+    }
+
+    void finishListenerMessages() {
+        listenerMessages = null;
+    }
+
+    void unsignedChat(String sender, ResourceKey<ChatType> type, String body, String decorated) throws Exception {
+        var packet = next(ClientboundPlayerChatPacket.class);
+        checkUnsignedChat(packet, sender, body);
+        check(packet.unsignedContent().isEmpty() && packet.chatType().chatType().is(type)
+            && packet.chatType().decorate(Component.literal(body)).getString().equals(decorated),
+            name + " unexpected unsigned player chat " + packet);
+    }
+
+    void unsignedPluginChat(String sender, String body, String rendered) throws Exception {
+        var packet = next(ClientboundPlayerChatPacket.class);
+        checkUnsignedChat(packet, sender, body);
+        var unsigned = packet.unsignedContent().orElseThrow();
+        check(packet.chatType().chatType().unwrapKey().isEmpty() && unsigned.getString().equals(rendered)
+            && packet.chatType().decorate(unsigned).getString().equals(rendered), name + " unexpected plugin chat " + packet);
+    }
+
+    private void checkUnsignedChat(ClientboundPlayerChatPacket packet, String sender, String body) {
+        check(packet.sender().equals(UUIDUtil.createOfflinePlayerUUID(sender))
+            && packet.globalIndex() == chatIndex++ && packet.index() == 0 && packet.signature().isEmpty()
+            && packet.body().content().equals(body) && packet.body().salt() == 0
+            && packet.body().lastSeen().entries().isEmpty() && packet.filterMask().isEmpty()
+            && packet.chatType().targetName().isEmpty(),
+            name + " unexpected unsigned player chat " + packet);
+    }
+
     void command(String command) throws Exception {
         send(server, new ServerboundChatCommandPacket(command));
+    }
+
+    void checkInteractionSwing(InteractionHand hand) throws Exception {
+        var swing = next(ClientboundSwingAnimationPacket.class);
+        check(swing.entityId() == entityId && swing.hand() == hand
+            && swing.animation().equals(net.minecraft.world.item.component.SwingAnimation.DEFAULT),
+            name + " incorrect interaction swing");
     }
 
     private void weather(boolean restart) throws Exception {
@@ -2681,9 +2942,10 @@ public final class LocalClient {
         try (Socket first = new Socket(); Socket second = new Socket()) {
             var actor = new LocalClient(first, port, "RustoliaProbe", null);
             var start = actor.join(SPAWN, GameType.SURVIVAL, null);
-            actor.initialView(false);
-            if (saved) actor.checkSplashSpeed(actor.next(ClientboundUpdateMobEffectPacket.class), false, 3240);
-            else {
+            actor.initialView(false, () -> {
+                if (saved) actor.checkSplashSpeed(actor.next(ClientboundUpdateMobEffectPacket.class), false, 3240);
+            });
+            if (!saved) {
                 var slot = actor.next(ClientboundSetPlayerInventoryPacket.class);
                 check(slot.slot() == 0, "splash potion not selected");
                 checkBottle(slot.contents(), lingering);
@@ -2692,8 +2954,9 @@ public final class LocalClient {
             actor.checkQuiet(1740);
             var guest = new LocalClient(second, port, "RustoliaGuest", actor);
             var observer = guest.join(near, GameType.SURVIVAL, null);
-            guest.initialView(false);
-            if (saved) guest.checkSplashSpeed(guest.next(ClientboundUpdateMobEffectPacket.class), false, 3600);
+            guest.initialView(false, () -> {
+                if (saved) guest.checkSplashSpeed(guest.next(ClientboundUpdateMobEffectPacket.class), false, 3600);
+            });
             guest.accept(observer);
             actor.checkTabEntry(guest, GameType.SURVIVAL);
             actor.checkSpawn(guest, near);
@@ -2807,7 +3070,10 @@ public final class LocalClient {
 
         boolean consume(Packet<?> packet) {
             if (shieldBlock != null && shieldBlock.consume(packet)) return true;
-            if (packet instanceof ClientboundSoundPacket audio && audio.getSource() == SoundSource.PLAYERS) {
+            if (packet instanceof ClientboundPlayerCombatEnterPacket) {
+                check(entityId == victim && !inCombat && (allowed || partial), name + " unexpected combat entry");
+                inCombat = true;
+            } else if (packet instanceof ClientboundSoundPacket audio && audio.getSource() == SoundSource.PLAYERS) {
                 var cue = audio.getSound().value();
                 if (partial && cue == SoundEvents.PLAYER_HURT) {
                     check(entityId == attacker && !impact, "unexpected partial block hurt sound");
@@ -3196,6 +3462,7 @@ public final class LocalClient {
             for (var viewer : viewers)
                 teamDefinition(viewer.next(ClientboundSetPlayerTeamPacket.class), "Red", false, null);
             actor.teamReply("option.deathMessageVisibility.success", "[Red]", visibility.getDisplayName());
+            peer.landingSounds = 2;
             if (saved) {
                 actor.fallAndDie(SPAWN); // The unteamed guest must receive no message.
             } else {
@@ -3204,6 +3471,7 @@ public final class LocalClient {
             }
             actor.checkQuiet(556);
             peer.checkQuiet(558);
+            check(peer.landingSounds == 0, "missing fall sounds for observer");
         }
     }
 
@@ -3771,8 +4039,9 @@ public final class LocalClient {
         try (Socket first = new Socket(); Socket second = new Socket()) {
             var actor = new LocalClient(first, port, "RustoliaProbe", null);
             var initial = actor.join(SPAWN);
-            actor.initialView(false);
-            if (visit.equals("effectSaved")) actor.commandSpeed(false);
+            actor.initialView(false, () -> {
+                if (visit.equals("effectSaved")) actor.commandSpeed(false);
+            });
             actor.xpState(0, 0, 0);
             actor.accept(initial);
             var peer = new LocalClient(second, port, "RustoliaGuest", actor);
@@ -4568,16 +4837,23 @@ public final class LocalClient {
         send(server, new ServerboundContainerButtonClickPacket(stonecutterId, 512));
         checkQuiet(1322);
         selectStonecut(Items.COPPER_BLOCK.weathering().unaffected(), Items.CUT_COPPER_SLAB.weathering().unaffected(), 8);
+        interactionSound = SoundEvents.UI_STONECUTTER_TAKE_RESULT;
+        interactionSoundPos = pos;
         var first = stonecutShift(1).items();
         check(first.get(0).isEmpty() && first.get(1).isEmpty() && first.get(37).getCount() == 64
             && first.get(36).getCount() == 8, "wrong repeated stonecut or output split");
+        checkQuiet(1326);
+        check(interactionSound == null, "missing copper stonecut sound");
         check(stonecutShift(3).items().get(1).isEmpty(), "stale selection after input change");
         selectStonecut(Items.STONE, Items.STONE_SLAB, 2);
+        next(ClientboundSetTimePacket.class); // StonecutterMenu emits at most one result sound per tick.
+        interactionSound = SoundEvents.UI_STONECUTTER_TAKE_RESULT;
         var second = stonecutShift(1).items();
         check(second.get(35).is(Items.STONE_SLAB) && second.get(35).getCount() == 6, "stone slab yield");
         check(stonecutShift(1).items().get(35).getCount() == 6, "duplicate stone slabs");
         send(server, new ServerboundContainerClosePacket(stonecutterId));
         checkQuiet(1324);
+        check(interactionSound == null, "missing stone slab stonecut sound");
     }
 
     private ClientboundContainerSetContentPacket smithingShift(int slot, int error) throws Exception {
@@ -4646,9 +4922,13 @@ public final class LocalClient {
         var preview = smithingShift(6, 0).items();
         trimmed(preview.get(3), Items.DIAMOND_CHESTPLATE);
         check(!preview.get(1).has(DataComponents.TRIM), "trim changed input");
+        stationUsePos = pos;
+        stationUseEvent = net.minecraft.world.level.block.LevelEvent.SOUND_SMITHING_TABLE_USED;
         var result = smithingShift(3, 0).items();
         trimmed(result.get(39), Items.DIAMOND_CHESTPLATE);
         check(result.get(0).getCount() == 1 && result.get(2).getCount() == 1, "spent wrong trim count");
+        checkQuiet(1312);
+        check(stationUsePos == null, "missing armor trim sound");
         check(smithingShift(39, 1).items().get(3).isEmpty(), "duplicate trim accepted");
         var rejected = smithingShift(3, 1).items();
         check(rejected.get(39).isEmpty() && rejected.get(0).getCount() == 1 && rejected.get(2).getCount() == 1,
@@ -4657,12 +4937,14 @@ public final class LocalClient {
         smithingShift(2, 0);
         smithingShift(7, 0);
         trimmed(smithingShift(8, 0).items().get(3), Items.NETHERITE_CHESTPLATE);
+        stationUsePos = pos;
         trimmed(smithingShift(3, 0).items().get(39), Items.NETHERITE_CHESTPLATE);
         var end = smithingShift(3, 0).items();
         check(end.get(0).isEmpty() && end.get(1).isEmpty() && end.get(2).getCount() == 4
             && end.get(3).isEmpty() && end.get(38).isEmpty(), "duplicate upgrade or wrong material cost");
         // Disconnect with the leftover ingots still in the menu.
         checkQuiet(1311);
+        check(stationUsePos == null, "missing netherite upgrade sound");
     }
 
     private void grindstone(boolean restart) throws Exception {
@@ -4712,6 +4994,8 @@ public final class LocalClient {
             "grindstone preview or input mutated");
         checkQuiet(1306);
         check(orbSpawns == 0 && experience == 0, "grindstone preview awarded XP");
+        stationUsePos = pos;
+        stationUseEvent = net.minecraft.world.level.block.LevelEvent.SOUND_GRINDSTONE_USED;
         click(id, -1, 2, 0, ContainerInput.QUICK_MOVE);
         var result = next(ClientboundContainerSetContentPacket.class);
         check(result.items().get(38).is(Items.BOOK) && result.items().get(38).getComponentsPatch().isEmpty()
@@ -4722,6 +5006,7 @@ public final class LocalClient {
         checkExperience(1, 1);
         check(orbSpawns == 1, "wrong grindstone orb count");
         checkQuiet(1308);
+        check(stationUsePos == null, "missing grindstone sound");
     }
 
     private void repairedTool(net.minecraft.world.item.ItemStack tool) {
@@ -4789,6 +5074,8 @@ public final class LocalClient {
         data = next(ClientboundContainerSetContentPacket.class);
         check(anvilCost == 5 && data.items().get(0).getDamageValue() == 134, "rename charge or input mutation");
         repairedTool(data.items().get(2));
+        stationUsePos = pos;
+        stationUseEvent = net.minecraft.world.level.block.LevelEvent.SOUND_ANVIL_USED;
         click(anvilId, -1, 2, 0, ContainerInput.QUICK_MOVE);
         var xp = next(ClientboundSetExperiencePacket.class);
         check(xp.getExperienceLevel() == 25 && xp.getExperienceProgress() == 0.5f && xp.getTotalExperience() == 1024,
@@ -4801,6 +5088,7 @@ public final class LocalClient {
         var replay = next(ClientboundContainerSetContentPacket.class);
         check(replay.items().get(1).getCount() == 3 && replay.items().get(2).isEmpty(), "duplicate anvil take");
         checkQuiet(1288);
+        check(stationUsePos == null, "missing anvil use sound");
         // Leave the unspent material in the anvil on disconnect.
     }
 
@@ -5017,7 +5305,7 @@ public final class LocalClient {
             && settings.isFiltering(RecipeBookType.BLAST_FURNACE) == saved
             && !settings.isOpen(RecipeBookType.FURNACE), "blast furnace tab not saved");
         var known = initialRecipes.entries();
-        check(known.size() == (saved ? (mixed ? 2 : 1) : 0), "wrong saved recipe count");
+        check(known.size() == (saved ? (mixed ? 2 : 1) : 0), "wrong saved recipe count " + known);
         if (saved) {
             check(known.stream().anyMatch(e -> goldRecipe(e) && !e.highlight()), "lost cooking discovery or seen state");
             if (mixed) check(known.stream().anyMatch(e -> displays(e, Items.OAK_PLANKS) && e.highlight()),
@@ -5266,6 +5554,17 @@ public final class LocalClient {
             && packet.getEffectDurationTicks() == duration, "incorrect " + effect + " application");
     }
 
+    void checkFoodSounds(SoundEvent consume, Vec3 position) throws Exception {
+        var sound = next(ClientboundSoundPacket.class);
+        check(sound.getSound().value().equals(consume) && sound.getSource() == SoundSource.NEUTRAL
+            && sound.getVolume() == 1 && sound.getPitch() >= 0.6f && sound.getPitch() <= 1.4f
+            && new Vec3(sound.getX(), sound.getY(), sound.getZ()).equals(position), "food consumption sound");
+        var burp = next(ClientboundSoundPacket.class);
+        check(burp.getSound().value().equals(SoundEvents.PLAYER_BURP) && burp.getSource() == SoundSource.PLAYERS
+            && burp.getVolume() == 0.5f && burp.getPitch() >= 0.9f && burp.getPitch() <= 1.0f
+            && new Vec3(burp.getX(), burp.getY(), burp.getZ()).equals(position), "food burp");
+    }
+
     private void consumeFood(int slot, int food, float saturation) throws Exception {
         send(server, new ServerboundSetCarriedItemPacket(slot));
         send(server, new ServerboundUseItemPacket(InteractionHand.MAIN_HAND, 86 + slot, 0, 0));
@@ -5291,7 +5590,6 @@ public final class LocalClient {
         checkBlockAck(91);
         check(next(ClientboundEntityEventPacket.class).getEventId() == 9, "fruit completion");
         checkFood(14, 2.4f);
-        checkSlot(0, Items.CHORUS_FRUIT, 1);
         var move = next(ClientboundPlayerPositionPacket.class);
         var end = move.change().position();
         check(move.id() != teleport.id() && move.change().yRot() == 15 && move.change().xRot() == 5
@@ -5309,7 +5607,9 @@ public final class LocalClient {
         var cooldown = next(ClientboundCooldownPacket.class);
         check(cooldown.duration() == 20 && cooldown.cooldownGroup().toString().equals("minecraft:chorus_fruit"),
             "incorrect chorus cooldown");
+        checkSlot(0, Items.CHORUS_FRUIT, 1);
         checkFlags(0);
+        checkFoodSounds(SoundEvents.GENERIC_EAT.value(), start);
         send(server, new ServerboundUseItemPacket(InteractionHand.MAIN_HAND, 92, 15, 5));
         checkBlockAck(92);
         var cleared = next(ClientboundCooldownPacket.class);
@@ -5338,6 +5638,7 @@ public final class LocalClient {
             net.minecraft.world.entity.ai.attributes.Attributes.MAX_ABSORPTION)
             && entry.base() == 0 && entry.modifiers().iterator().next().amount() == 16, "missing absorption attribute");
         checkFlags(0);
+        checkFoodSounds(SoundEvents.GENERIC_EAT.value(), SPAWN);
         checkQuiet(822); // Passive absorption metadata follows the use flags.
         check(extraHealth == 16, "missing absorption points");
         consumeFood(1, 15, 9.8f);
@@ -5345,11 +5646,13 @@ public final class LocalClient {
         checkFoodEffect(net.minecraft.world.effect.MobEffects.HUNGER, 300, 2);
         checkFoodEffect(net.minecraft.world.effect.MobEffects.NAUSEA, 300, 0);
         checkFlags(0);
+        checkFoodSounds(SoundEvents.GENERIC_EAT.value(), SPAWN);
         consumeFood(2, 20, 11.0f);
         var remove = next(ClientboundRemoveMobEffectPacket.class);
         check(remove.entityId() == entityId && remove.effect().equals(net.minecraft.world.effect.MobEffects.POISON),
             "honey failed to cure poison");
         checkFlags(0);
+        checkFoodSounds(SoundEvents.HONEY_DRINK.value(), SPAWN);
         checkQuiet(821);
         check(poisonHits >= 3 && Math.abs(extraHealth - (16 - poisonHits * 0.8f)) < 0.001,
             "poison damage or resistance incorrect " + poisonHits + " " + extraHealth);
@@ -5365,9 +5668,21 @@ public final class LocalClient {
         check(added ? ticks == 3600 : ticks > 0 && ticks < 3600, "incorrect potion duration " + ticks);
     }
 
+    private void checkBadOmen(boolean added) throws Exception {
+        var badOmen = net.minecraft.world.effect.MobEffects.BAD_OMEN;
+        var effect = next(ClientboundUpdateMobEffectPacket.class);
+        int remaining = effect.getEffectDurationTicks();
+        check(effect.getEntityId() == entityId && effect.getEffect().equals(badOmen)
+            && effect.getEffectAmplifier() == 0 && effect.shouldBlend() == added && effect.effectShowsIcon()
+            && !effect.isEffectAmbient() && !effect.isEffectVisible(), "incorrect Bad Omen metadata");
+        check(added ? remaining == 120000 : remaining > 0 && remaining < 120000, "Bad Omen duration " + remaining);
+    }
+
     private void ominous(boolean saved) throws Exception {
         var teleport = saved ? join(SPAWN, GameType.SURVIVAL, GameType.CREATIVE) : join(SPAWN);
-        initialView(false);
+        initialView(false, () -> {
+            if (saved) checkBadOmen(false);
+        });
         accept(teleport);
         if (saved) {
             checkSlot(0, Items.MILK_BUCKET, 1);
@@ -5382,12 +5697,7 @@ public final class LocalClient {
             check(next(ClientboundEntityEventPacket.class).getEventId() == 9, "bottle completion");
         }
         var badOmen = net.minecraft.world.effect.MobEffects.BAD_OMEN;
-        var effect = next(ClientboundUpdateMobEffectPacket.class);
-        int remaining = effect.getEffectDurationTicks();
-        check(effect.getEntityId() == entityId && effect.getEffect().equals(badOmen)
-            && effect.getEffectAmplifier() == 0 && effect.shouldBlend() == !saved && effect.effectShowsIcon()
-            && !effect.isEffectAmbient() && !effect.isEffectVisible(), "incorrect Bad Omen metadata");
-        check(saved ? remaining > 0 && remaining < 120000 : remaining == 120000, "Bad Omen duration " + remaining);
+        if (!saved) checkBadOmen(true);
         if (saved) {
             send(server, new ServerboundUseItemPacket(InteractionHand.MAIN_HAND, 93, 0, 0));
             checkFlags(1);
@@ -5414,13 +5724,14 @@ public final class LocalClient {
 
     private void drink(boolean restart) throws Exception {
         var teleport = restart ? join(SPAWN, GameType.SURVIVAL, GameType.CREATIVE) : join(SPAWN);
-        initialView(false);
+        initialView(false, () -> {
+            if (restart) checkPotion(false);
+        });
         accept(teleport);
         if (restart) {
             checkSlot(0, Items.GLASS_BOTTLE, 1);
             checkSlot(1, Items.MILK_BUCKET, 1);
             checkSlot(40, Items.GLASS_BOTTLE, 1);
-            checkPotion(false);
             check(next(ClientboundSetHealthPacket.class).getHealth() == 18, "lost instant heal");
             send(server, new ServerboundSetCarriedItemPacket(1));
             send(server, new ServerboundUseItemPacket(InteractionHand.MAIN_HAND, 84, 0, 0));
@@ -5452,8 +5763,8 @@ public final class LocalClient {
         checkFlags(1);
         checkBlockAck(82);
         check(next(ClientboundEntityEventPacket.class).getEventId() == 9, "potion completion");
-        checkSlot(0, Items.GLASS_BOTTLE, 1);
         checkPotion(true);
+        checkSlot(0, Items.GLASS_BOTTLE, 1);
         checkFlags(0);
         send(server, new ServerboundUseItemPacket(InteractionHand.OFF_HAND, 83, 0, 0));
         checkFlags(3);
@@ -5501,6 +5812,7 @@ public final class LocalClient {
         checkFood(15, 6);
         checkSlot(0, Items.BREAD, 1);
         checkFlags(0);
+        checkFoodSounds(SoundEvents.GENERIC_EAT.value(), SPAWN);
 
         send(server, new ServerboundUseItemPacket(InteractionHand.OFF_HAND, 53, 0, 0));
         checkFlags(3);
@@ -5509,6 +5821,7 @@ public final class LocalClient {
         checkFood(20, 13.2f);
         checkSlot(40, Items.BOWL, 1);
         checkFlags(2);
+        checkFoodSounds(SoundEvents.GENERIC_EAT.value(), SPAWN);
         send(server, new ServerboundUseItemPacket(InteractionHand.MAIN_HAND, 54, 0, 0));
         checkBlockAck(54);
         checkQuiet(816);
@@ -5576,7 +5889,7 @@ public final class LocalClient {
         checkQuiet(1210);
     }
 
-    private void attributes(int defense, int toughness) throws Exception {
+    void attributes(int defense, int toughness) throws Exception {
         var packet = next(ClientboundUpdateAttributesPacket.class);
         check(packet.getEntityId() == entityId && packet.getValues().size() == 2, "armor attribute update");
         var amounts = new HashMap<Object, Double>();
@@ -5675,21 +5988,27 @@ public final class LocalClient {
         expected.putShort("MaxNearbyEntities", (short)6);
         expected.putShort("RequiredPlayerRange", (short)1);
         expected.putShort("SpawnRange", (short)4);
-        var spawn = new CompoundTag();
-        var data = new CompoundTag();
-        data.putString("id", mob);
-        spawn.put("entity", data);
-        expected.put("SpawnData", spawn);
+        if (mob != null) {
+            var spawn = new CompoundTag();
+            var data = new CompoundTag();
+            data.putString("id", mob);
+            spawn.put("entity", data);
+            expected.put("SpawnData", spawn);
+        }
         check(expected.equals(tag), "incorrect spawner display tag " + tag);
     }
 
     private void checkEggUpdate(BlockPos pos, String mob, int sequence) throws Exception {
         checkUpdate(pos, Blocks.SPAWNER);
+        checkSpawnerUpdate(pos, mob);
+        var states = checkBlockAck(sequence);
+        check(states.clicked().is(Blocks.SPAWNER) && states.adjacent().isAir(), "egg changed blocks");
+    }
+
+    private void checkSpawnerUpdate(BlockPos pos, String mob) throws Exception {
         var data = next(ClientboundBlockEntityDataPacket.class);
         check(data.getType() == BlockEntityTypes.MOB_SPAWNER && data.getPos().equals(pos), "wrong spawner update");
         checkSpawnerTag(data.getTag(), mob);
-        var states = checkBlockAck(sequence);
-        check(states.clicked().is(Blocks.SPAWNER) && states.adjacent().isAir(), "egg changed blocks");
     }
 
     private void spawners(boolean restart) throws Exception {
@@ -5712,6 +6031,7 @@ public final class LocalClient {
         accept(teleport);
         command("setblock 40 64 43 spawner");
         checkUpdate(first, Blocks.SPAWNER);
+        checkSpawnerUpdate(first, null);
         message("Changed the block at 40, 64, 43");
         give(36, Items.COW_SPAWN_EGG, 2);
         give(37, Items.SPAWNER, 2);
@@ -5725,6 +6045,7 @@ public final class LocalClient {
         var floor = new BlockHitResult(Vec3.atBottomCenterOf(second), Direction.UP, second.below(), false);
         send(server, new ServerboundUseItemOnPacket(InteractionHand.MAIN_HAND, floor, 102));
         checkUpdate(second, Blocks.SPAWNER);
+        checkSpawnerUpdate(second, null);
         checkSlot(1, Items.SPAWNER, 1);
         checkBlockAck(102);
 
@@ -5742,7 +6063,9 @@ public final class LocalClient {
         command("gamerule spawner_blocks_work true");
         check(next(ClientboundSystemChatPacket.class).content().getString().contains("spawner_blocks_work"), "enable spawners");
         send(server, new ServerboundUseItemOnPacket(InteractionHand.OFF_HAND, hit, 104));
-        checkSlot(40, Items.PIG_SPAWN_EGG, 1);
+        var consumed = next(ClientboundContainerSetSlotPacket.class);
+        check(consumed.getContainerId() == 0 && consumed.getSlot() == 45
+            && consumed.getItem().is(Items.PIG_SPAWN_EGG) && consumed.getItem().getCount() == 1, "offhand egg was not consumed");
         checkEggUpdate(second, "minecraft:pig", 104);
         checkQuiet(3203);
     }
@@ -5767,7 +6090,7 @@ public final class LocalClient {
         long chargedAt = -1;
         long deadline = System.nanoTime() + 30_000_000_000L;
         while (System.nanoTime() < deadline && !(restart ? paired : removed)) {
-            var packet = receive(client);
+            var packet = receiveGameplay();
             if (packet instanceof ClientboundKeepAlivePacket ping) {
                 send(server, new ServerboundKeepAlivePacket(ping.getId()));
             } else if (packet instanceof ClientboundAddEntityPacket entity) {
@@ -5865,7 +6188,7 @@ public final class LocalClient {
         long shearAt = -1;
         long deadline = System.nanoTime() + 12_000_000_000L;
         while (System.nanoTime() < deadline) {
-            var packet = receive(client);
+            var packet = receiveGameplay();
             if (packet instanceof ClientboundKeepAlivePacket ping) {
                 send(server, new ServerboundKeepAlivePacket(ping.getId()));
             } else if (packet instanceof ClientboundAddEntityPacket spawn) {
@@ -5914,6 +6237,10 @@ public final class LocalClient {
                 if (slot.slot() == 1) dyeUsed = stack.is(Items.DYE.red()) && stack.getCount() == 1;
                 if (slot.slot() == 2) worn = stack.is(Items.SHEARS) && stack.getDamageValue() == 1;
                 if (slot.slot() == 40) milk = stack.is(Items.MILK_BUCKET) && stack.getCount() == 1;
+            } else if (!restart && packet instanceof ClientboundContainerSetSlotPacket slot
+                    && slot.getContainerId() == 0 && slot.getSlot() == 36) {
+                check(!eggUsed && slot.getItem().isEmpty(), "spawn egg was not consumed exactly once");
+                eggUsed = true;
             } else if (packet instanceof ClientboundSoundPacket audio) {
                 sound |= audio.getSound().value() == SoundEvents.SHEEP_SHEAR && audio.getSource() == SoundSource.PLAYERS;
             } else if (packet instanceof ClientboundSwingAnimationPacket action) {
@@ -5959,7 +6286,7 @@ public final class LocalClient {
         boolean flowers = false, restoredLock = false, happy = false;
         long deadline = System.nanoTime() + 15_000_000_000L;
         while (System.nanoTime() < deadline) {
-            var packet = receive(client);
+            var packet = receiveGameplay();
             if (packet instanceof ClientboundKeepAlivePacket ping) {
                 send(server, new ServerboundKeepAlivePacket(ping.getId()));
             } else if (packet instanceof ClientboundAddEntityPacket spawn && spawn.getType() == EntityTypes.COW) {
@@ -6042,7 +6369,7 @@ public final class LocalClient {
         boolean debited = false, corrected = false, sound = false, metadata = false, particle = false, pong = false;
         long deadline = System.nanoTime() + 6_000_000_000L;
         while (System.nanoTime() < deadline) {
-            var packet = receive(client);
+            var packet = receiveGameplay();
             if (packet instanceof ClientboundKeepAlivePacket ping) {
                 send(server, new ServerboundKeepAlivePacket(ping.getId()));
             } else if (packet instanceof ClientboundSetPlayerInventoryPacket slot && slot.slot() == 1) {
@@ -6105,7 +6432,7 @@ public final class LocalClient {
         boolean spent = false, growth = false, picked = false, berries = false, acked = false;
         int drop = -1;
         for (int i = 0; i < (tracked ? livePlot.size() + 64 : 64); ++i) {
-            var packet = receive(client);
+            var packet = receiveGameplay();
             if (heldSpeed(packet)) {
                 var speed = (ClientboundUpdateAttributesPacket)packet;
                 var mods = speed.getValues().getFirst().modifiers();
@@ -7071,6 +7398,7 @@ public final class LocalClient {
         check(difficulty.difficulty() == expectedDifficulty && !difficulty.locked(), "respawn difficulty");
         int beforeXp = experiencePackets;
         var placement = next(ClientboundSetExperiencePacket.class);
+        checkEmptyPostEffects();
         checkLevelInfo(SPAWN);
         var level = next(ClientboundEntityEventPacket.class).getEventId();
         check(level >= 24 && level <= 28, "respawn permissions");
@@ -7151,8 +7479,7 @@ public final class LocalClient {
     private void deadLogin(String visit) throws Exception {
         if (visit.equals("deadDisconnect")) {
             var teleport = join(SPAWN);
-            initialView(false);
-            checkPotion(false);
+            initialView(false, () -> checkPotion(false));
             accept(teleport);
             switchMode(GameType.SURVIVAL, "Survival", true);
             travel("tp 1576.5 64 40.5", DISTANT, 2, 98, true);
@@ -7162,8 +7489,7 @@ public final class LocalClient {
         var teleport = join(DISTANT, GameType.SURVIVAL, GameType.CREATIVE);
         check(lastDeath.orElseThrow().equals(GlobalPos.of(Level.OVERWORLD, BlockPos.containing(DISTANT))),
             "lost death location before respawn");
-        initialLevel(SPAWN, GameType.SURVIVAL, 98);
-        checkPotion(false);
+        initialLevel(SPAWN, GameType.SURVIVAL, 98, () -> checkPotion(false));
         // Paper sends a standalone EmptyLevelChunk before the real terrain.
         var empty = next(ClientboundLevelChunkWithLightPacket.class);
         check(empty.x() == 98 && empty.z() == 2, "dead login used spawn instead of death chunk");
@@ -7285,6 +7611,7 @@ public final class LocalClient {
             peer.checkSpawn(this);
             give(36, Items.OAK_SIGN, 1);
             peer.equipment(this, EquipmentSlot.MAINHAND, Items.OAK_SIGN);
+            peer.expectPlacementSound(standing.below(), Blocks.OAK_SIGN.defaultBlockState());
             signUse(standing.below(), Direction.UP, 1);
             signChange(standing, Blocks.OAK_SIGN, blank, blank);
             signEditor(standing, SignTextSlot.FRONT);
@@ -7301,6 +7628,7 @@ public final class LocalClient {
             sendSign(standing, SignTextSlot.FRONT, back);
             checkSign(signData(standing), front, blank);
             peer.checkQuiet(7302);
+            check(peer.interactionSound == null, "missing sign placement sound");
         }
         checkRemoval(peer);
         check(next(ClientboundPlayerInfoRemovePacket.class).profileIds().equals(List.of(peer.uuid)), "wrong viewer left");
@@ -7415,6 +7743,11 @@ public final class LocalClient {
         check(spent.slot() == 0 && spent.contents().isEmpty() && livePlot.equals(expected), "bed placement " + livePlot);
         var placed = checkBlockAck(1);
         check(placed.clicked().is(Blocks.GRASS_BLOCK) && placed.adjacent() == expected.get(foot), "bed placement corrections");
+        if (viewer != null) {
+            viewer.expectPlacementSound(foot.below(), expected.get(foot));
+            viewer.checkQuiet(825);
+            check(viewer.interactionSound == null, "missing bed placement sound");
+        }
     }
 
     private void bed(String visit, int port) throws Exception {
@@ -7448,6 +7781,7 @@ public final class LocalClient {
                 var denied = next(ClientboundSystemChatPacket.class);
                 check(denied.overlay() && denied.content().equals(Component.translatable("block.minecraft.bed.no_sleep")),
                     "wrong daytime bed overlay " + denied);
+                checkInteractionSwing(InteractionHand.MAIN_HAND);
                 check(checkBlockAck(sequence++).clicked() == expected.get(pos), "occupied daytime bed");
             }
             checkQuiet(815);
@@ -7532,9 +7866,10 @@ public final class LocalClient {
         boolean teleported = false, overlay = false, notified = false, turned = false;
         var metadata = new HashSet<Integer>();
         var animations = new HashSet<Integer>();
+        var swings = new HashSet<Integer>();
         long deadline = gameTime + 180;
         for (int i = 0; i < 100 && gameTime < deadline; ++i) {
-            var packet = receive(client);
+            var packet = receiveGameplay();
             if (packet instanceof ClientboundKeepAlivePacket ping) {
                 send(server, new ServerboundKeepAlivePacket(ping.getId()));
             } else if (packet instanceof ClientboundTrackedWaypointPacket locator) {
@@ -7577,6 +7912,11 @@ public final class LocalClient {
             } else if (packet instanceof ClientboundBlockChangedAckPacket ack) {
                 check(pendingUse != null && ack.sequence() == pendingUse.sequence(), "sleep acknowledgement");
                 pendingUse = null;
+            } else if (packet instanceof ClientboundSwingAnimationPacket swing) {
+                check(!wake && actors.containsKey(swing.entityId()) && swings.add(swing.entityId())
+                    && swing.hand() == InteractionHand.MAIN_HAND
+                    && swing.animation().equals(net.minecraft.world.item.component.SwingAnimation.DEFAULT),
+                    "sleep interaction swing");
             } else if (packet instanceof ClientboundAnimatePacket animation) {
                 check(wake && actors.containsKey(animation.getId()) && animations.add(animation.getId())
                     && animation.getAction() == ClientboundAnimatePacket.WAKE_UP, "wake animation " + animation);
@@ -7666,6 +8006,7 @@ public final class LocalClient {
             checkFood(16, 7.2F);
             checkSlot(8, Items.BOWL, 1);
             checkFlags(0);
+            checkFoodSounds(SoundEvents.GENERIC_EAT.value(), SPAWN);
         }
         checkQuiet(741);
     }
@@ -8073,6 +8414,14 @@ public final class LocalClient {
     private static final BlockPos SHELF = new BlockPos(40, 64, 42);
     private SoundEvent interactionSound;
     private BlockPos interactionSoundPos;
+    private float interactionPitch = 1F;
+
+    private void expectPlacementSound(BlockPos support, BlockState state) {
+        var profile = state.getSoundType();
+        interactionSoundPos = support;
+        interactionSound = profile.getPlaceSound();
+        interactionPitch = profile.getPitch() * 0.8F;
+    }
 
     private static BlockState shelfState(int mask) {
         var state = Blocks.CHISELED_BOOKSHELF.defaultBlockState();
@@ -8652,9 +9001,7 @@ public final class LocalClient {
             if (phase.equals("throw")) return;
 
             int original = trackedItem;
-            travel("tp 1576.5 64 40.5", DISTANT, 2, 98);
-            var hidden = next(ClientboundRemoveEntitiesPacket.class).entityIds();
-            check(hidden.size() == 1 && hidden.getInt(0) == original, "drop still in remote view");
+            travel("tp 1576.5 64 40.5", DISTANT, 2, 98, original);
             trackedItem = -1;
             checkQuiet(384);
             command("spawn");
@@ -8681,6 +9028,7 @@ public final class LocalClient {
         lastLogin = next(ClientboundLoginPacket.class);
         entityId = lastLogin.playerId();
         var info = lastLogin.commonPlayerSpawnInfo();
+        switchLevel(info);
         var type = info.dimensionType().value();
         check(lastLogin.levels().equals(Set.of(Level.OVERWORLD, Level.NETHER, Level.END)), "mounted level keys");
         check(!info.isFlat() && info.dimension() == (nether ? Level.NETHER : Level.END)
@@ -8688,10 +9036,11 @@ public final class LocalClient {
             && type.height() == 256 && type.minY() == 0 && type.hasSkyLight() != nether, "mounted spawn data " + info);
         initialState(GameType.CREATIVE);
         initialCommands();
-        var teleport = checkPosition(new Vec3(40.5, 150, 40.5));
-        initialLevel(compass, GameType.CREATIVE);
+        int centerX = 6;
+        var teleport = checkPosition(new Vec3(104.5, 150, 40.5));
+        initialLevel(compass, GameType.CREATIVE, centerX, () -> {});
         next(ClientboundChunkBatchStartPacket.class);
-        var remaining = grid(2);
+        var remaining = grid(centerX);
         var palettes = PalettedContainerFactory.create(registries);
         boolean expectedStone = false;
         for (int i = 0; i < 25; ++i) {
@@ -8715,9 +9064,26 @@ public final class LocalClient {
         }
         check(expectedStone && remaining.isEmpty(), "missing dimension terrain");
         check(next(ClientboundChunkBatchFinishedPacket.class).batchSize() == 25, "mounted batch");
+        chunkCenter = new ChunkPos(centerX, 2);
+        chunkRadius = 2;
         send(server, new ServerboundChunkBatchReceivedPacket(10.0f));
         accept(teleport);
         send(server, new ServerboundSetCarriedItemPacket(4));
+        if (!nether) {
+            var boss = new ClientboundBossEventPacket.Handler() {
+                boolean added;
+
+                @Override public void add(UUID id, Component title, float progress, BossEvent.BossBarColor color,
+                        BossEvent.BossBarOverlay overlay, boolean darken, boolean music, boolean fog) {
+                    check(title.equals(Component.translatable("entity.minecraft.ender_dragon")) && progress == 1
+                        && color == BossEvent.BossBarColor.PINK && overlay == BossEvent.BossBarOverlay.PROGRESS
+                        && !darken && music && fog, "incorrect Ender Dragon boss bar");
+                    added = true;
+                }
+            };
+            next(ClientboundBossEventPacket.class).dispatch(boss);
+            check(boss.added, "missing Ender Dragon boss bar add");
+        }
         checkQuiet(947);
     }
 
@@ -8922,12 +9288,16 @@ public final class LocalClient {
                 a.command("list");
                 a.message("There are 2 of a max of 4 players online: RustoliaA, RustoliaB");
                 b.command("say Hello, world!");
-                a.message("[RustoliaB] Hello, world!");
-                b.message("[RustoliaB] Hello, world!");
+                a.unsignedChat(b.name, ChatType.SAY_COMMAND, "Hello, world!", "[RustoliaB] Hello, world!");
+                b.unsignedChat(b.name, ChatType.SAY_COMMAND, "Hello, world!", "[RustoliaB] Hello, world!");
                 a.breakBlock(TARGET, 17);
+                var particles = b.next(ClientboundLevelEventPacket.class);
+                check(particles.getType() == net.minecraft.world.level.block.LevelEvent.PARTICLES_AND_SOUND_DESTROY_BLOCK
+                    && particles.getPos().equals(TARGET) && particles.getData() == Block.getId(Blocks.GRASS_BLOCK.defaultBlockState())
+                    && !particles.isGlobalEvent(), "incorrect observed block break particles " + particles.getType()
+                        + " at " + particles.getPos() + " with data " + particles.getData());
                 b.checkUpdate(TARGET, Blocks.AIR);
-                b.travel("tp 1576.5 64 40.5", DISTANT, 2, 98);
-                b.checkRemoval(a);
+                b.travel("tp 1576.5 64 40.5", DISTANT, 2, 98, a);
                 a.checkRemoval(b);
                 b.breakBlock(REMOTE_TARGET, 29);
                 a.checkQuiet(30);

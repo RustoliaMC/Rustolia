@@ -3,6 +3,7 @@ import java.util.List;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundCommandsPacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket;
@@ -194,6 +195,8 @@ public final class SignalClient {
             client.accept(client.join(new Vec3(40.5, 64, 40.5)));
             client.initialView(false);
             client.next(ClientboundCommandsPacket.class);
+            client.command("gamerule random_tick_speed 0");
+            client.message(Component.translatable("commands.gamerule.set", "random_tick_speed", "0").getString());
             var sounds = client.enableLeverSounds();
             var source = new BlockPos(40, 64, 42);
             client.give(36, Items.LEVER, 1);
