@@ -8057,59 +8057,59 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/block/package-info.ja
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/piston/MovingPistonBlock.java	partial	src/redstone/piston.rs, src/chunk/piston.rs	Moving piston block and moving block-entity state
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/piston/PistonBaseBlock.java	partial	src/redstone/chain.rs src/redstone/chain/hooks.rs src/play/world/circuit.rs src/play/world/circuit/plates.rs src/play/world/circuit/vibration.rs src/play/world/circuit/vibration/pulse.rs src/play/world/circuit/pistons/movement.rs src/play/events.rs src/play/world/circuit/pistons.rs src/play/world/circuit/pistons/breakage.rs src/play/world/farming/blast/containers.rs src/loot.rs src/play/world/farming/dragon_walls.rs	Device game events and vibration propagation from state changes; Piston destruction callbacks and editable loot, deferred pots, packed shulkers, skulls, bells and brushable blocks; Dragon and piston inventory removal, double plant and bed indirect drops
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/piston/PistonHeadBlock.java	partial	src/redstone/piston.rs	Piston head block state properties (type, short, facing)
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/piston/PistonMath.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/piston/PistonMath.java	partial	src/block_state/piston_math.rs	PistonMath leading-face AABB sweep parity
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/piston/PistonMovingBlockEntity.java	partial	src/play/world/mobs/boats/moving.rs src/play/world/mobs/boats.rs src/play/world/mobs/boats/cart.rs src/play/world/mobs/boats/motion.rs src/play/world/mobs/boats/collisions.rs src/play/world/mobs/piston.rs src/play/world/mobs/shulker/lids.rs src/play/world/mobs.rs src/play/world/mobs/tnt.rs src/play/world/mobs/sulfur.rs src/play/world/mobs/falling.rs src/play/world/mobs/falling/motion.rs src/play/world/mobs/falling/saved.rs src/targeting.rs src/drops/contact.rs	Vehicle motion under piston and shulker lid pushes on loaded owners; Pressure plates, tripwire, plume and bubble launches, falling diagonal movement and piston travel budget
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/piston/PistonStructureResolver.java	partial	src/redstone/piston.rs	Piston move-list resolution and 12-block push/pull limit
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/piston/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/sounds/AmbientDesertBlockSoundsPlayer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/sounds/AmbientLeavesBlockSoundPlayer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/sounds/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/piston/package-info.java	partial	src/block_state/piston_math.rs	PistonMath leading-face AABB sweep parity
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/sounds/AmbientDesertBlockSoundsPlayer.java	partial	src/block_state/sounds.rs	Ambient desert and leaves block sound triggers
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/sounds/AmbientLeavesBlockSoundPlayer.java	partial	src/block_state/sounds.rs	Ambient desert and leaves block sound triggers
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/sounds/package-info.java	partial	src/block_state/sounds.rs	Ambient desert and leaves block sound triggers
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/BlockBehaviour.java	partial	parity/registry/RegistryDump.java src/registry/metadata.rs src/play/world/feedback.rs src/play/world/farming/blast.rs src/play/world/farming/blast/containers.rs src/play/world/ground/containers.rs src/play/world/campfire.rs src/play/world/mobs/boats/damage.rs src/chunk/wooden_shelf.rs src/play/world/mobs/hives/release.rs	Per-state place, step and fall sounds, note instruments, step tags and MC-223153 copper override; Owner-side explosion spills, furnace experience, deferred loot, loaded chest halves and packed shulker stacks for supported records; Affected block-entity callbacks, shrieker warnings and emergency bee release on supported explosions
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/BlockState.java	partial	src/chunk/section.rs	NBT-keyed block state representation and property access
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/SolidDebugger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/StateDefinition.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/StateHolder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/pattern/BlockInWorld.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/SolidDebugger.java	partial	src/block_state/solid_debugger.rs	SolidDebugger scoped block-solidity inconsistency diagnostics
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/StateDefinition.java	partial	src/block_state/state_definition.rs	StateDefinition builder, Cartesian states, and map codecs
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/StateHolder.java	partial	src/block_state/state_holder.rs	StateHolder property access, neighbor transitions, and encoding
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/package-info.java	partial	src/block_state/mod.rs	Block state module root
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/pattern/BlockInWorld.java	partial	src/block_state/pattern.rs	BlockInWorld, BlockPatternBuilder, and 3D BlockPattern orientation matching
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/pattern/BlockPattern.java	partial	src/play/events.rs src/play/world.rs src/play/world/farming.rs src/play/world/farming/dispense.rs src/play/world/farming/dispense/equipment.rs src/play/world/farming/golem.rs src/play/world/farming/golem/wither.rs src/play/world/mobs/construct.rs src/play/world/mobs/portal_piglin.rs src/play/world/mobs/thrown/pot.rs src/play/world/dragon/ritual.rs src/play/roster/criteria.rs src/advancements.rs parity/registry/AdvancementDump.java	Wither pattern and dispenser checks, BuildWither cancellation before consumption, spawn effects and nearby summon criteria for golems, Wither and dragon ritual
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/pattern/BlockPatternBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/pattern/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/predicate/BlockPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/predicate/BlockStatePredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/predicate/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/AttachFace.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/BambooLeaves.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/pattern/BlockPatternBuilder.java	partial	src/block_state/pattern.rs	BlockInWorld, BlockPatternBuilder, and 3D BlockPattern orientation matching
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/pattern/package-info.java	partial	src/block_state/pattern.rs	BlockInWorld, BlockPatternBuilder, and 3D BlockPattern orientation matching
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/predicate/BlockPredicate.java	partial	src/block_state/predicate.rs	BlockPredicate and BlockStatePredicate property matching
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/predicate/BlockStatePredicate.java	partial	src/block_state/predicate.rs	BlockPredicate and BlockStatePredicate property matching
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/predicate/package-info.java	partial	src/block_state/predicate.rs	BlockPredicate and BlockStatePredicate property matching
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/AttachFace.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/BambooLeaves.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/BedPart.java	partial	src/chunk/bed.rs	Bed head/foot part pairing
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/BellAttachType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/BlockSetType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/BlockStateProperties.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/BooleanProperty.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/ChestType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/ComparatorMode.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/CreakingHeartState.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/DoorHingeSide.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/DoubleBlockHalf.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/EnumProperty.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/Half.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/IntegerProperty.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/BellAttachType.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/BlockSetType.java	partial	src/block_state/block_set.rs	BlockSetType and WoodType registries and sound/door/plate config
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/BlockStateProperties.java	partial	src/block_state/block_state_properties.rs	MC 26.3 vanilla BlockStateProperties registry (124 properties)
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/BooleanProperty.java	partial	src/block_state/property.rs	Typed block state Property, BooleanProperty, IntegerProperty, and EnumProperty
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/ChestType.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/ComparatorMode.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/CreakingHeartState.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/DoorHingeSide.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/DoubleBlockHalf.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/EnumProperty.java	partial	src/block_state/property.rs	Typed block state Property, BooleanProperty, IntegerProperty, and EnumProperty
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/Half.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/IntegerProperty.java	partial	src/block_state/property.rs	Typed block state Property, BooleanProperty, IntegerProperty, and EnumProperty
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/NoteBlockInstrument.java	partial	src/redstone/music.rs src/play/world/circuit/music.rs src/play/game/interaction.rs src/play/game/mining.rs parity/jvm/src/live/environment.rs parity/plugins/host/EnvironmentEvents.java	Tuning, attack and rising edge block events, instruments, custom playback and plugin adjustment
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/PistonType.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/PistonType.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/PotentSulfurState.java	partial	src/chunk/sulfur.rs src/redstone/sulfur.rs src/play/world/watchers.rs src/play/world/circuit/sulfur.rs src/play/world/mobs/sulfur.rs src/play/world/ground/sulfur.rs src/play/roster/effects/geyser.rs src/play/world/interact_block.rs	Persist active countdown, shape, gas, pressure, geyser effect and launch contacts for players, mobs, vehicles and drops
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/Property.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/RailShape.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/RedstoneSide.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/RotationSegment.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/Property.java	partial	src/block_state/property.rs	Typed block state Property, BooleanProperty, IntegerProperty, and EnumProperty
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/RailShape.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/RedstoneSide.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/RotationSegment.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/SculkSensorPhase.java	partial	src/play/world/circuit/vibration.rs src/play/world/circuit/vibration/pulse.rs src/play/world/circuit/vibration/listener.rs src/play/world/circuit/analog.rs	Normal and calibrated sensors, redstone pulse, comparator and cooldown
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/SideChainPart.java	partial	src/chunk.rs src/chunk/wooden_shelf.rs src/chunk_wire.rs src/chunk_wire/entities.rs src/play/ids.rs src/play/world.rs src/play/world/wooden_shelf.rs src/play/world/watchers.rs src/play/world/interact_block.rs src/play/world/hoppers.rs src/play/world/hoppers/endpoint.rs src/play/world/circuit.rs src/play/world/circuit/analog.rs src/play/game/interaction.rs src/play/game/interaction/shaped.rs src/play/game/interaction/wooden_shelf.rs src/redstone.rs src/redstone/chain.rs src/redstone/chain/shelves.rs src/redstone/comparator.rs src/loot.rs	Wooden shelf interactions, powered chains and comparator output, automation, NBT, updates and drops
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/SlabType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/SpeleothemThickness.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/StairsShape.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/StructureMode.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/TestBlockMode.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/Tilt.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/WallSide.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/WoodType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/SlabType.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/SpeleothemThickness.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/StairsShape.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/StructureMode.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/TestBlockMode.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/Tilt.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/WallSide.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/WoodType.java	partial	src/block_state/block_set.rs	BlockSetType and WoodType registries and sound/door/plate config
+canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/package-info.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
 canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/BlockMatcher.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/BlockScanUtils.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/BlockStateConsumer.java	unmapped		
