@@ -6315,25 +6315,25 @@ canvas-server/src/minecraft/java/net/minecraft/util/thread/ReentrantBlockableEve
 canvas-server/src/minecraft/java/net/minecraft/util/thread/StrictQueue.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/thread/TaskScheduler.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/thread/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/BiasedToBottomInt.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/ClampedInt.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/ClampedNormalFloat.java	partial	src/terrain/ore/caverns/speleothem/mod.rs src/terrain/ore/caverns/speleothem/cluster.rs src/terrain/ore/caverns/speleothem/large.rs	Clustered and large dripstone, sulfur spikes, merged tips and wind
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/ClampedNormalInt.java	partial	src/terrain/ore/caverns/speleothem/mod.rs src/terrain/ore/caverns/speleothem/cluster.rs src/terrain/ore/caverns/speleothem/large.rs	Clustered and large dripstone, sulfur spikes, merged tips and wind
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/ConstantFloat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/ConstantInt.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/FloatProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/FloatProviders.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/IntProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/IntProviders.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/MultipliedFloats.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/SampledFloat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/TrapezoidFloat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/TrapezoidInt.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/UniformFloat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/UniformInt.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/VeryBiasedToBottomInt.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/WeightedListInt.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/BiasedToBottomInt.java	partial	src/value_providers/int.rs	Biased-to-bottom integer value provider and JSON codec
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/ClampedInt.java	partial	src/value_providers/int.rs	Clamped integer value provider and JSON codec
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/ClampedNormalFloat.java	partial	src/terrain/ore/caverns/speleothem/mod.rs src/terrain/ore/caverns/speleothem/cluster.rs src/terrain/ore/caverns/speleothem/large.rs src/value_providers/float.rs	Clustered and large dripstone, sulfur spikes, merged tips and wind; Clamped normal float value provider and JSON codec
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/ClampedNormalInt.java	partial	src/terrain/ore/caverns/speleothem/mod.rs src/terrain/ore/caverns/speleothem/cluster.rs src/terrain/ore/caverns/speleothem/large.rs src/value_providers/int.rs	Clustered and large dripstone, sulfur spikes, merged tips and wind; Clamped normal integer value provider and JSON codec
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/ConstantFloat.java	partial	src/value_providers/float.rs	Constant float value provider and JSON codec
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/ConstantInt.java	partial	src/value_providers/int.rs	Constant integer value provider and JSON codec
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/FloatProvider.java	partial	src/value_providers/float.rs	Float value provider enum and bounds
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/FloatProviders.java	partial	src/value_providers/float.rs	Float provider codec dispatch and range validation
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/IntProvider.java	partial	src/value_providers/int.rs	Integer value provider enum and bounds
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/IntProviders.java	partial	src/value_providers/int.rs	Integer provider codec dispatch and range validation
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/MultipliedFloats.java	partial	src/value_providers/float.rs	Multiplicative sampled float combiner
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/SampledFloat.java	partial	src/value_providers/float.rs	SampledFloat trait
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/TrapezoidFloat.java	partial	src/value_providers/float.rs	Trapezoid float value provider and JSON codec
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/TrapezoidInt.java	partial	src/value_providers/int.rs	Trapezoid and triangle integer value provider and JSON codec
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/UniformFloat.java	partial	src/value_providers/float.rs	Uniform float value provider and JSON codec
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/UniformInt.java	partial	src/value_providers/int.rs	Uniform integer value provider and JSON codec
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/VeryBiasedToBottomInt.java	partial	src/value_providers/int.rs	Very-biased-to-bottom integer value provider and JSON codec
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/WeightedListInt.java	partial	src/value_providers/int.rs	Weighted list integer value provider and JSON codec
+canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/package-info.java	partial	src/value_providers/mod.rs	Value providers module exports
 canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/FileToUpgrade.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/RegionStorageUpgrader.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/UpgradeProgress.java	unmapped		
