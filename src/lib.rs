@@ -91,5 +91,6 @@ pub mod util_runtime;
 pub mod value_providers;
 pub mod weather;
 pub mod world_subsystems;
+pub mod worldgen_core;
 pub mod worldgen_density;
 pub mod worldgen_placement;
