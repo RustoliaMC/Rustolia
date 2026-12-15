@@ -50,6 +50,7 @@ pub mod maps;
 pub mod menu;
 mod mobs;
 pub mod nbt;
+pub mod nbt_tags_server;
 pub mod network_core;
 pub mod noise;
 pub mod phys;
