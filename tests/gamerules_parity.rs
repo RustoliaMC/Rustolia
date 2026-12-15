@@ -52,6 +52,9 @@ fn java_rule_defaults_saved_data_global_commands_ui_and_restart() {
     let live = root.join("world");
     std::fs::create_dir(&live).unwrap();
     let server = LocalServer::start(&live, 0, registry.clone()).unwrap();
+    let world = server.world_access();
+    assert!(world.set_view_distance(2));
+    assert!(world.set_simulation_distance(2));
     assert_eq!(server.game_rules(), GameRules::default());
     let access = server.game_rule_access();
     assert_eq!(access.read(), Some(GameRules::default()));
@@ -77,6 +80,9 @@ fn java_rule_defaults_saved_data_global_commands_ui_and_restart() {
     );
 
     let server = LocalServer::start(&live, 0, registry.clone()).unwrap();
+    let world = server.world_access();
+    assert!(world.set_view_distance(2));
+    assert!(world.set_simulation_distance(2));
     assert_eq!(server.game_rules(), expected);
     visit(root, server.address().port(), "restart");
     server.shutdown().unwrap();

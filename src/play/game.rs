@@ -1661,8 +1661,8 @@ impl<'a> Session<'a> {
             self.spawn_revision = 0;
         }
         self.slot.require_location(center)?;
+        self.stream.reset(self.conn, Some(self.view.center))?;
         self.view = view;
-        self.stream.reset(self.conn)?;
         self.lights.clear();
         self.revisions.clear();
         Ok(true)

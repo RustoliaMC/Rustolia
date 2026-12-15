@@ -68,6 +68,9 @@ fn java_can_reopen_the_disposable_copy_after_a_local_play_edit() {
     let copy = copy_world(&world, &lab).unwrap();
     for visit in ["copyFresh", "copyReopen"] {
         let server = LocalServer::start(&lab, 0, registry.clone()).unwrap();
+        let world = server.world_access();
+        assert!(world.set_view_distance(2));
+        assert!(world.set_simulation_distance(2));
         let result = gradle(
             "parity/play/trace.gradle",
             ":canvas-server:rustoliaLocalClient",

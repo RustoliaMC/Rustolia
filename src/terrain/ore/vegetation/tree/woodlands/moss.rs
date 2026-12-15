@@ -15,8 +15,6 @@ pub(in crate::terrain::ore) struct PatchStates {
     ground: Ground,
     short: u32,
     tall: [u32; 2],
-    bottom: [u32; 81],
-    top: [u32; 16],
 }
 
 impl Moss {
@@ -88,36 +86,10 @@ impl PatchStates {
                 .block_state_id("minecraft:tall_grass", &[("half", v)])
                 .ok_or_else(|| invalid("missing tall grass"))
         };
-        let mut bottom = [0u32; 81];
-        let mut top = [0u32; 16];
-        for (base, states) in [(true, bottom.as_mut_slice()), (false, top.as_mut_slice())] {
-            for (mut index, id) in states.iter_mut().enumerate() {
-                let mut side = || {
-                    let radix = if base { 3 } else { 2 };
-                    let value = ["none", "low", "tall"][index % radix];
-                    index /= radix;
-                    value
-                };
-                *id = registry
-                    .block_state_id(
-                        "minecraft:pale_moss_carpet",
-                        &[
-                            ("bottom", if base { "true" } else { "false" }),
-                            ("north", side()),
-                            ("east", side()),
-                            ("south", side()),
-                            ("west", side()),
-                        ],
-                    )
-                    .ok_or_else(|| invalid("missing pale moss carpet"))?;
-            }
-        }
         Ok(Self {
             ground: Ground::pale(root, registry)?,
             short: get("minecraft:short_grass")?,
             tall: [half("lower")?, half("upper")?],
-            bottom,
-            top,
         })
     }
 
@@ -135,7 +107,7 @@ impl PatchStates {
             }
             let pos = [x, y + 1, z];
             match random.next_bounded(60) {
-                0..=24 => self.carpet(tree, grid, pos),
+                0..=24 => tree.carpet.place(tree, grid, pos),
                 25..=49 => grid.set(pos, self.short),
                 _ => {
                     let above = [x, y + 2, z];
@@ -149,31 +121,160 @@ impl PatchStates {
         }
         !surface.is_empty()
     }
+}
 
-    fn carpet(&self, tree: &Tree, grid: &mut Grid, pos @ [x, y, z]: Pos) {
-        let above = [x, y + 1, z];
-        let topper = grid.state(above).plant.replaceable;
-        let mut bottom = 0;
-        let mut top = 0;
-        for (i, [dx, dz, face]) in [[0, -1, 3], [1, 0, 4], [0, 1, 2], [-1, 0, 5]]
-            .into_iter()
-            .enumerate()
-        {
-            if tree.info(grid, [x + dx, y, z + dz]).support & (1 << face) == 0 {
+const CARPET: &str = "minecraft:pale_moss_carpet";
+const SIDES: [[i32; 3]; 4] = [[0, -1, 3], [1, 0, 4], [0, 1, 2], [-1, 0, 5]];
+
+pub(in crate::terrain::ore::vegetation::tree) struct CarpetStates {
+    block: u32,
+    ids: [[u32; 81]; 2],
+}
+
+#[derive(Clone, Copy)]
+struct Carpet {
+    base: bool,
+    sides: [usize; 4],
+}
+
+impl CarpetStates {
+    pub(in crate::terrain::ore::vegetation::tree) fn read(
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Self> {
+        let mut ids = [[0; 81]; 2];
+        for (base, states) in ids.iter_mut().enumerate() {
+            for (index, id) in states.iter_mut().enumerate() {
+                let shape = Carpet::from_index(base != 0, index);
+                let [north, east, south, west] =
+                    shape.sides.map(|side| ["none", "low", "tall"][side]);
+                *id = registry
+                    .block_state_id(
+                        CARPET,
+                        &[
+                            ("bottom", if shape.base { "true" } else { "false" }),
+                            ("north", north),
+                            ("east", east),
+                            ("south", south),
+                            ("west", west),
+                        ],
+                    )
+                    .ok_or_else(|| invalid("missing pale moss carpet"))?;
+            }
+        }
+        Ok(Self {
+            block: block_id(registry, CARPET)?,
+            ids,
+        })
+    }
+
+    fn at(&self, grid: &Grid, pos: Pos) -> Option<Carpet> {
+        if grid.state(pos).block != self.block {
+            return None;
+        }
+        let id = grid.state_id(pos);
+        self.ids.iter().enumerate().find_map(|(base, states)| {
+            states
+                .iter()
+                .position(|&state| state == id)
+                .map(|index| Carpet::from_index(base != 0, index))
+        })
+    }
+
+    fn id(&self, shape: Carpet) -> u32 {
+        let [north, east, south, west] = shape.sides;
+        self.ids[usize::from(shape.base)][north + 3 * east + 9 * south + 27 * west]
+    }
+
+    fn updated(
+        &self,
+        tree: &Tree,
+        grid: &Grid,
+        [x, y, z]: Pos,
+        mut state: Carpet,
+        create_sides: bool,
+    ) -> Carpet {
+        let above = self.at(grid, [x, y + 1, z]).filter(|s| !s.base);
+        let below = self.at(grid, [x, y - 1, z]);
+        for (i, [dx, dz, face]) in SIDES.into_iter().enumerate() {
+            let side = &mut state.sides[i];
+            if !tree.supports_face(grid, [x + dx, y, z + dz], face as usize) {
+                *side = 0;
                 continue;
             }
-            let tall = topper
-                && tree.info(grid, [x + dx, y + 1, z + dz]).support & (1 << face) != 0
-                && region_bit(grid);
-            if tall {
-                top |= 1 << i;
+            if state.base || create_sides {
+                *side = 1;
             }
-            bottom += (1 + usize::from(tall)) * 3usize.pow(i as u32);
+            if *side == 1 {
+                if above.is_some_and(|s| s.sides[i] != 0) {
+                    *side = 2;
+                }
+                if !state.base && below.is_some_and(|s| s.sides[i] == 0) {
+                    *side = 0;
+                }
+            }
         }
-        grid.set(pos, self.bottom[bottom]);
-        if top != 0 {
-            grid.set(above, self.top[top]);
+        state
+    }
+
+    pub(in crate::terrain::ore::vegetation::tree) fn update(
+        &self,
+        tree: &Tree,
+        grid: &mut Grid,
+        pos @ [x, y, z]: Pos,
+    ) {
+        let Some(state) = self.at(grid, pos) else {
+            return;
+        };
+        let below = [x, y - 1, z];
+        let survives = if state.base {
+            !grid.air(below)
+        } else {
+            self.at(grid, below).is_some_and(|s| s.base)
+        };
+        let updated = self.updated(tree, grid, pos, state, false);
+        let id = if survives && (updated.base || updated.sides != [0; 4]) {
+            self.id(updated)
+        } else {
+            0
+        };
+        if grid.state_id(pos) != id {
+            grid.set(pos, id);
         }
+    }
+
+    fn place(&self, tree: &Tree, grid: &mut Grid, pos @ [x, y, z]: Pos) {
+        let base = self.updated(tree, grid, pos, Carpet::from_index(true, 0), true);
+        grid.set(pos, self.id(base));
+        let above = [x, y + 1, z];
+        let allowed = self.at(grid, above).map_or_else(
+            || grid.state(above).plant.replaceable,
+            |carpet| !carpet.base,
+        );
+        if !allowed {
+            return;
+        }
+        let mut top = self.updated(tree, grid, above, Carpet::from_index(false, 0), true);
+        for side in &mut top.sides {
+            if *side != 0 && !region_bit(grid) {
+                *side = 0;
+            }
+        }
+        let id = self.id(top);
+        if top.sides != [0; 4] && grid.state_id(above) != id {
+            grid.set(above, id);
+            grid.set(pos, self.id(self.updated(tree, grid, pos, base, true)));
+        }
+    }
+}
+
+impl Carpet {
+    fn from_index(base: bool, mut index: usize) -> Self {
+        let sides = std::array::from_fn(|_| {
+            let side = index % 3;
+            index /= 3;
+            side
+        });
+        Self { base, sides }
     }
 }
 

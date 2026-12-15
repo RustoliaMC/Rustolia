@@ -27,6 +27,7 @@ import net.minecraft.server.packs.repository.ServerPacksSource;
 import net.minecraft.server.packs.resources.MultiPackResourceManager;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.TagLoader;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.WorldGenLevel;
@@ -624,6 +625,10 @@ public final class OreDump {
         return HexFormat.of().formatHex(bytes.toByteArray());
     }
 
+    static PositionalRandomFactory regionRandom(RandomState state) {
+        return state.getOrCreateRandomFactory(Identifier.withDefaultNamespace("worldgen_region_random"));
+    }
+
     private record Tick(BlockPos pos, int state) {}
     private record BlockTick(BlockPos pos, String id) {}
     record Grid(ProtoChunk[] chunks, int cx, int cz, long seed, LevelHeightAccessor heights,
@@ -640,16 +645,16 @@ public final class OreDump {
         }
 
         @SuppressWarnings({"unchecked","rawtypes"})
-        WorldGenLevel level(BiomeManager manager, NoiseBasedChunkGenerator generator) {
-            var server = levelFactory != null && (endFeatures || (netherFeatures && generator.getSeaLevel() == 32))
+        WorldGenLevel level(BiomeManager manager, NoiseBasedChunkGenerator generator, RandomSource shapeRandom) {
+            var server = levelFactory != null && (monsterRooms || endFeatures || (netherFeatures && generator.getSeaLevel() == 32))
                 ? levelFactory.apply(generator) : null;
-            var shapeRandom = new LegacyRandomSource(1234L);
             return (WorldGenLevel)Proxy.newProxyInstance(WorldGenLevel.class.getClassLoader(),
                 new Class<?>[]{WorldGenLevel.class}, (proxy, method, args) -> switch (method.getName()) {
                     case "getMinY" -> heights.getMinY();
                     case "getSeaLevel" -> server != null ? generator.getSeaLevel() : 63;
                     case "environmentAttributes" -> net.minecraft.world.attribute.EnvironmentAttributeReader.EMPTY;
                     case "getSeed" -> seed;
+                    case "registryAccess" -> lookup;
                     case "getMaxY" -> heights.getMaxY();
                     case "getRawBrightness", "getBrightness" -> 0;
                     case "getRandom" -> shapeRandom;
@@ -923,13 +928,17 @@ public final class OreDump {
             int clamped = Math.clamp(y, min >> 2, (min + heights.getHeight() - 1) >> 2);
             return biomes.get(Math.floorMod(x * 7 + clamped * 5 + z, biomes.size()));
         };
-        var placer = new FeaturePlacer(grid.level(new BiomeManager(resolver, BiomeManager.obfuscateSeed(seed)), generator), generator);
+        var manager = new BiomeManager(resolver, BiomeManager.obfuscateSeed(seed));
+        var state = RandomState.create(lookup.lookupOrThrow(Registries.NOISE), seed, generator.generatorSettings().value());
+        var regionRandom = regionRandom(state);
         Bootstrap.realStdoutPrintln("GRID " + dimension + " " + seed + " " + cx + " " + cz);
         if (vegetation) {
             Bootstrap.realStdoutPrintln("BIOMES " + String.join(" ",biomes.stream()
                 .map(b -> b.unwrapKey().orElseThrow().identifier().toString()).toList()));
         }
         for (int z = cz - 1; z <= cz + 1; z++) for (int x = cx - 1; x <= cx + 1; x++) {
+            var world = grid.level(manager, generator, regionRandom.at(new ChunkPos(x, z).getWorldPosition()));
+            var placer = new FeaturePlacer(world, generator);
             var random = new WorldgenRandom(new XoroshiroRandomSource(0L));
             var origin = new BlockPos(x * 16, min, z * 16);
             long populationSeed = random.setDecorationSeed(seed, x * 16, z * 16);

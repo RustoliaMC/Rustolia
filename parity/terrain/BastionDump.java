@@ -144,8 +144,12 @@ public final class BastionDump {
         var shapes=new CompoundTag();
         var states=new TreeMap<Integer,BlockState>();
         for (var id:templates) {
-            var template=manager.get(id).orElseThrow();
-            if (template.palettes.size()!=1) throw new AssertionError(id);
+            // Canvas's single pool element resolves this missing wall to an empty template.
+            boolean missingWall = ancient && id.toString().equals("minecraft:ancient_city/walls/intact_horizontal_wall_stairs_5")
+                && manager.get(id).isEmpty();
+            var template = missingWall ? manager.getOrCreate(id)
+                : manager.get(id).orElseThrow(() -> new IllegalStateException("Missing template " + id));
+            if (!missingWall && template.palettes.size() != 1) throw new AssertionError(id);
             var data=new CompoundTag();
             var size=template.getSize();
             data.putIntArray("size",new int[]{size.getX(),size.getY(),size.getZ()});
@@ -166,7 +170,8 @@ public final class BastionDump {
             data.put("jigsaws",connectors);
             var cells=new ArrayList<Integer>();
             var containers=new CompoundTag();
-            for (var b:template.palettes.getFirst().blocks()) {
+            var blocks = missingWall ? List.<StructureTemplate.StructureBlockInfo>of() : template.palettes.getFirst().blocks();
+            for (var b:blocks) {
                 var pos=b.pos();
                 var state=b.state();
                 if (state.is(Blocks.STRUCTURE_BLOCK)) continue;

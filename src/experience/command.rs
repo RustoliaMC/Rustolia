@@ -140,9 +140,9 @@ fn canvas_experience_command_callbacks_and_sync() -> io::Result<()> {
         let mut actual = before;
         let outcome = actual.command(action, unit);
         count += 1;
-        // At extreme levels the Java calculation can divide by a wrapped
-        // zero or round to 1.0. PlayerData rejects both kinds of fraction.
-        if !(0.0..1.0).contains(&f32::from_bits(bits as u32)) {
+        // A wrapped level cost can produce NaN. A fraction rounded to
+        // exactly 1.0 is representable in PlayerData and must match Canvas.
+        if !(0.0..=1.0).contains(&f32::from_bits(bits as u32)) {
             assert!(outcome.is_err(), "{line}");
             assert_eq!(actual, before);
             unsavable += 1;
@@ -166,6 +166,6 @@ fn canvas_experience_command_callbacks_and_sync() -> io::Result<()> {
             "{line}"
         );
     }
-    assert_eq!((count, unsavable), (393, 4));
+    assert_eq!((count, unsavable), (393, 2));
     Ok(())
 }

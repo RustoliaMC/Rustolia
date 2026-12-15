@@ -960,7 +960,7 @@ mod tests {
         // MonsterRoomPopulation generates this chest from the chunk to its west.
         let key = ChunkPos::new(7, -7);
         let grid = StorageGrid::SINGLE_CHEST;
-        for (structures, stage) in [(true, "swamp_huts_and_rooms"), (false, "caverns_and_rooms")] {
+        for (structures, stage) in [(true, "trial_chambers"), (false, "biome_features")] {
             let dir = tempfile::tempdir().unwrap();
             let open = |enabled| {
                 let generator =

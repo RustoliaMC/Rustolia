@@ -42,10 +42,9 @@ fn stew_veto_restores_the_hand_then_effects_precede_food_and_container_updates()
             .map(|name| Some(Item::new(name, 1).unwrap()));
         book.resolve(&grid, &registry).unwrap().unwrap().result
     };
-    let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap()).unwrap();
-    let time = time::Time::start(dir.path(), &registry, &world, None).unwrap();
     let cancel = AtomicBool::new(true);
     let settings = PlaySettings {
+        rate: TickRate::new(100.).unwrap(),
         default_mode: GameMode::Survival,
         consumables: Some(Arc::new(
             Consumables::load(VANILLA_CONSUMABLES, &registry).unwrap(),
@@ -57,6 +56,8 @@ fn stew_veto_restores_the_hand_then_effects_precede_food_and_container_updates()
         })),
         ..Default::default()
     };
+    let (world, executor) = World::configured(dir.path(), &settings).unwrap();
+    let time = time::Time::start(dir.path(), &registry, &world, None).unwrap();
     let roster = Roster::default();
     let profile = Profile {
         name: "Crafter".into(),
@@ -139,12 +140,10 @@ fn potion_drink_override_and_partial_milk_veto_leave_valid_containers() -> io::R
 
     let dir = tempfile::tempdir()?;
     let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
-    let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap())?;
-    world.install_brewing(Arc::new(Brewing::load(VANILLA_BREWING, &registry)?));
-    let time = time::Time::start(dir.path(), &registry, &world, None)?;
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
     let settings = PlaySettings {
+        rate: TickRate::new(100.).unwrap(),
         default_mode: GameMode::Survival,
         consumables: Some(Arc::new(Consumables::load(VANILLA_CONSUMABLES, &registry)?)),
         controls: Some(Arc::new(move |_, action| {
@@ -175,6 +174,9 @@ fn potion_drink_override_and_partial_milk_veto_leave_valid_containers() -> io::R
         })),
         ..Default::default()
     };
+    let (world, executor) = World::configured(dir.path(), &settings)?;
+    world.install_brewing(Arc::new(Brewing::load(VANILLA_BREWING, &registry)?));
+    let time = time::Time::start(dir.path(), &registry, &world, None)?;
     let roster = Roster::default();
     let profile = Profile {
         name: "Brewer".into(),

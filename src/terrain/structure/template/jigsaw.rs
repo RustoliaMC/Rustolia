@@ -187,7 +187,7 @@ pub(super) fn decode(
     allow_empty: bool,
 ) -> io::Result<(Pos, Vec<Port>, Vec<Block>)> {
     let size = array::<3>(t, "size")?;
-    if size.iter().any(|n| !(1..=48).contains(n)) {
+    if !(allow_empty && size == [0; 3]) && size.iter().any(|n| !(1..=48).contains(n)) {
         return Err(invalid("invalid jigsaw size"));
     }
     let inside = |p: Pos| p.into_iter().zip(size).all(|(n, s)| (0..s).contains(&n));

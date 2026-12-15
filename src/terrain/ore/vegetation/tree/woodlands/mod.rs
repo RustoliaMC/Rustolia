@@ -9,6 +9,7 @@ mod fallen;
 mod grow;
 mod mangrove;
 mod moss;
+pub(super) use moss::CarpetStates;
 mod mushroom;
 mod shelf;
 use mushroom::Mushroom;

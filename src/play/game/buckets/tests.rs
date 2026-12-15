@@ -124,27 +124,11 @@ fn cauldron_wash_respects_veto_and_creative_box_copies() {
 fn cauldron_overflow_drop_event_sees_spent_hand_and_respects_cancellation_and_replacement() {
     let dir = tempfile::tempdir().unwrap();
     let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT).unwrap());
-    let (mut world, executor) = World::open(dir.path(), TickRate::new(50.).unwrap()).unwrap();
-    world.registry = Some(registry.clone());
-    world
-        .install_ground(
-            dir.path(),
-            registry.clone(),
-            Default::default(),
-            Default::default(),
-        )
-        .unwrap();
-    let time = time::Time::start(dir.path(), &registry, &world, None).unwrap();
     let roster = Roster::default();
-    let profile = Profile {
-        name: "Fill".into(),
-        id: [1; 16],
-        properties: Vec::new(),
-    };
-    let slot = roster.reserve(&world, &profile).unwrap().unwrap();
     let players = roster.entities();
     let (send, recv) = mpsc::channel();
     let settings = PlaySettings {
+        rate: TickRate::new(50.).unwrap(),
         default_mode: GameMode::Survival,
         player_details: true,
         controls: Some(Arc::new(move |id, event| {
@@ -173,6 +157,23 @@ fn cauldron_overflow_drop_event_sees_spent_hand_and_respects_cancellation_and_re
         })),
         ..Default::default()
     };
+    let (mut world, executor) = World::configured(dir.path(), &settings).unwrap();
+    world.registry = Some(registry.clone());
+    world
+        .install_ground(
+            dir.path(),
+            registry.clone(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+    let time = time::Time::start(dir.path(), &registry, &world, None).unwrap();
+    let profile = Profile {
+        name: "Fill".into(),
+        id: [1; 16],
+        properties: Vec::new(),
+    };
+    let slot = roster.reserve(&world, &profile).unwrap().unwrap();
     let (mut player, _) = Player::load(&world, &profile, &settings, &registry).unwrap();
     let center = world.spawn().chunk();
     let (view, _) = world.watch(center).unwrap();

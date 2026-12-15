@@ -134,6 +134,7 @@ fn saves_retain_foreign_fields_and_protect_locked_or_malformed_entities() {
     let (r, t) = tables();
     let mut c = chunk(|fields| {
         fields.insert("plugin", Tag::Long(1234));
+        fields.insert("CustomName", Tag::String("Custom stand".into()));
     });
     let mut stand = c.brewing_stand(-17, -18, 33, r).unwrap();
     stand.tick(&t);
@@ -144,13 +145,17 @@ fn saves_retain_foreign_fields_and_protect_locked_or_malformed_entities() {
         panic!()
     };
     assert_eq!(entity.get("plugin"), Some(&Tag::Long(1234)));
+    assert_eq!(
+        entity.get("CustomName"),
+        Some(&Tag::String("Custom stand".into()))
+    );
     for (name, tag) in [
         ("Lock", Tag::String("key".into())),
         ("keepPacked", Tag::Byte(1)),
         ("Fuel", Tag::Int(-1)),
         ("speed_multiplier", Tag::Float(f32::NAN.to_bits())),
         ("Items", Tag::List(vec![Tag::Int(0)])),
-        ("CustomName", Tag::String("custom".into())),
+        ("CustomName", Tag::Int(1)),
     ] {
         let mut c = chunk(|f| {
             f.insert(name, tag);

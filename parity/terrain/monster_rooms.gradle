@@ -6,15 +6,13 @@ gradle.beforeProject { project ->
                 dependsOn 'classes'
                 def population = project.hasProperty('rustoliaMonsterRoomPopulation')
                 classpath = project.sourceSets.main.runtimeClasspath
-                if (population) {
-                    def agent = project.configurations.mockitoAgent
-                    def mockito = project.configurations.detachedConfiguration(
-                        project.dependencies.create("org.mockito:mockito-core:${agent.dependencies.first().version}"))
-                    classpath += mockito
-                    jvmArgs "-javaagent:${agent.singleFile.absolutePath}"
-                }
+                def agent = project.configurations.mockitoAgent
+                def mockito = project.configurations.detachedConfiguration(
+                    project.dependencies.create("org.mockito:mockito-core:${agent.dependencies.first().version}"))
+                classpath += mockito
+                jvmArgs "-javaagent:${agent.singleFile.absolutePath}"
                 workingDir = temporaryDir
-                def launcher = population ? 'MonsterRoomPopulation' : 'OreDump'
+                def launcher = population ? 'MonsterRoomPopulation' : 'NetherFeatureDump'
                 mainClass = project.rootProject.file("parity/terrain/${launcher}.java").absolutePath
                 args project.rootProject.file('target/registry/monster_rooms.bin').absolutePath
                 args 'monster_rooms'

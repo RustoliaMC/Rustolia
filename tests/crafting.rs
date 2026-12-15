@@ -2,6 +2,7 @@ use rustolia::consumption::{Consumables, Hand, UseTick, VANILLA_CONSUMABLES};
 use rustolia::crafting::{RecipeBook, VANILLA_RECIPES};
 use rustolia::effects::{ActiveEffects, Event, Kind};
 use rustolia::menu::{self, Click, ContainerInput, Inventory, Menu};
+use rustolia::nbt::Tag;
 use rustolia::player_data::{BannerLayer, Item, PlayerData, PlayerStore};
 use rustolia::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
 use serde_json::json;
@@ -329,7 +330,7 @@ fn shift_crafted_stews_survive_restart_and_use_is_bound_to_the_flower_effect() {
 
 #[test]
 #[ignore = "requires vanilla registry and crafting snapshots"]
-fn stew_patch_refuses_extra_effects_bad_ids_and_truncation_without_editing_the_stack() {
+fn stew_patch_preserves_multiple_effects_and_rejects_bad_ids_and_truncation() {
     let (registry, _) = data();
     let component = registry
         .id(
@@ -348,7 +349,6 @@ fn stew_patch_refuses_extra_effects_bad_ids_and_truncation_without_editing_the_s
         assert_eq!(stew, original);
     }
     for bad in [
-        vec![1, 0, component, 5, 2, effect, 60, effect, 60],
         vec![1, 0, component, 3, 1, 127, 60],
         vec![1, 0, component, 3, 1, effect, 0],
     ] {
@@ -356,6 +356,24 @@ fn stew_patch_refuses_extra_effects_bad_ids_and_truncation_without_editing_the_s
         assert_eq!(stew, original);
     }
     assert!(!menu::read_patch(&bytes, registry, &mut Item::new("bowl", 1).unwrap()).unwrap());
+    let combined = [1, 0, component, 5, 2, effect, 60, effect, 90];
+    let mut multi = original.clone();
+    assert!(menu::read_patch(&combined, registry, &mut multi).unwrap());
+    let Some(Tag::List(effects)) = multi.components().get("minecraft:suspicious_stew_effects")
+    else {
+        panic!("missing stew effects");
+    };
+    assert_eq!(effects.len(), 2);
+    for (entry, duration) in effects.iter().zip([60, 90]) {
+        let Tag::Compound(entry) = entry else {
+            panic!("invalid stew effect")
+        };
+        assert_eq!(
+            entry.get("id"),
+            Some(&Tag::String("minecraft:fire_resistance".into()))
+        );
+        assert_eq!(entry.get("duration"), Some(&Tag::Int(duration)));
+    }
     assert!(menu::read_patch(&bytes, registry, &mut stew).unwrap());
     let before = stew.clone();
     assert!(menu::read_patch(&bytes, registry, &mut stew).is_err());

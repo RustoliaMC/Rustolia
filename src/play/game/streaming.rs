@@ -2,7 +2,7 @@
 //! Mirrors RegionizedPlayerChunkLoader.wantChunkSent and the client's chunk
 //! batch feedback. No stream job can delay a foreground terrain handshake.
 use super::*;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use world::streaming::{Column, Job, Limiter, Load, Stamp};
 
 mod spectator;
@@ -68,8 +68,20 @@ impl Stream {
         self.pending = self.pending.saturating_add(1);
     }
 
-    pub(super) fn reset(&mut self, conn: &mut Socket) -> io::Result<()> {
-        for (pos, _) in self.sent.drain() {
+    #[cfg(test)]
+    pub(super) fn sent_columns(&self) -> impl Iterator<Item = ChunkPos> + '_ {
+        self.sent.keys().copied()
+    }
+
+    pub(super) fn reset(&mut self, conn: &mut Socket, core: Option<ChunkPos>) -> io::Result<()> {
+        // Retained columns can overlap the old synchronous view.
+        let forget = self
+            .sent
+            .keys()
+            .copied()
+            .chain(core.into_iter().flat_map(world::grid))
+            .collect::<BTreeSet<_>>();
+        for pos in forget {
             conn.send(38, &pos.packed().to_be_bytes())?;
         }
         let rate = self.rate;
@@ -285,7 +297,7 @@ impl Session<'_> {
     /// the owner subscription alive so resuming can publish a fresh view.
     pub(super) fn transition_send_distance(&mut self, radius: u8) -> io::Result<()> {
         if radius == 0 {
-            self.stream.reset(self.conn)?;
+            self.stream.reset(self.conn, None)?;
             for pos in self.lights.keys() {
                 self.conn.send(38, &pos.packed().to_be_bytes())?;
             }

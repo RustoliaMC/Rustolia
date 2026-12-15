@@ -67,7 +67,10 @@ fn roundtrip(end: bool) -> io::Result<()> {
     // This seed's creature generation roll exceeds 0.1 in every
     // column of both frames' 5x5 windows. No animal bundle can
     // interleave with the initial teleport and first portal contact.
-    let properties=ServerProperties::from_bytes(b"server-port=0\nlevel-name=world\nonline-mode=false\nwhite-list=false\nlevel-seed=-123456771\ngenerate-structures=false\n")?;
+    let properties = ServerProperties::from_bytes(
+        b"server-port=0\nlevel-name=world\nonline-mode=false\nwhite-list=false\nlevel-seed=-123456771\n\
+          generate-structures=false\nview-distance=2\nsimulation-distance=2\n",
+    )?;
     let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
     let fluids = Arc::new(Fluids::load(VANILLA_FLUIDS, &registry)?);
     let server = LocalServer::with_properties(

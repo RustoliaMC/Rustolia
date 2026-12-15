@@ -1736,9 +1736,6 @@ impl Player {
                 Err(error) => eprintln!("Respawn anchor depletion failed after placement: {error}"),
             }
         }
-        for pos in world::grid(old) {
-            session.conn.send(38, &pos.packed().to_be_bytes())?;
-        }
         self.effect_events(session, removed_effects)?;
         let mut fields = super::spawn_info(self, session.world, session.registry)?;
         fields.push(0);

@@ -18,6 +18,10 @@ mod city;
 mod fortress;
 
 fn generate(script: &str, task: &str) -> String {
+    generate_with(["-I", script, task])
+}
+
+fn generate_with<'a>(args: impl IntoIterator<Item = &'a str>) -> String {
     let output = Command::new(if cfg!(windows) {
         "gradlew.bat"
     } else {
@@ -35,10 +39,8 @@ fn generate(script: &str, task: &str) -> String {
         "-PrustoliaCityTrace",
         "-PrustoliaFortressTrace",
         "-PrustoliaBastionTrace",
-        "-I",
-        script,
-        task,
     ])
+    .args(args)
     .output()
     .expect("start Gradle wrapper");
     assert!(
@@ -192,6 +194,44 @@ fn structure_candidates_match_canvas() {
             ":canvas-server:rustoliaTerrainDump",
         );
     }
+    // Dedicated worlds in the workspace parity suite load the current
+    // generation profile, including these catalogs.
+    let additional_catalogs = [
+        (
+            "parity/terrain/trial_chambers.gradle",
+            ":canvas-server:rustoliaTrialChamberDump",
+        ),
+        (
+            "parity/terrain/villages.gradle",
+            ":canvas-server:rustoliaVillageDump",
+        ),
+        (
+            "parity/terrain/ancient_cities.gradle",
+            ":canvas-server:rustoliaAncientCityDump",
+        ),
+        (
+            "parity/terrain/outposts.gradle",
+            ":canvas-server:rustoliaOutpostDump",
+        ),
+        (
+            "parity/terrain/abandoned_camps.gradle",
+            ":canvas-server:rustoliaAbandonedCampsDump",
+        ),
+        (
+            "parity/terrain/trail_ruins.gradle",
+            ":canvas-server:rustoliaTrailRuinsDump",
+        ),
+        (
+            "parity/terrain/mansions.gradle",
+            ":canvas-server:rustoliaMansionDump",
+        ),
+    ];
+    generate_with(
+        additional_catalogs
+            .iter()
+            .flat_map(|&(script, _)| ["-I", script])
+            .chain(additional_catalogs.iter().map(|&(_, task)| task)),
+    );
     let registry = RegistrySnapshot::load(VANILLA_SNAPSHOT).unwrap();
     let terrain = Terrain::load(VANILLA_TERRAIN).unwrap();
     let climate = Climate::load(VANILLA_CLIMATE, &registry).unwrap();

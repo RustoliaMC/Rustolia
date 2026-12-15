@@ -94,7 +94,11 @@ impl Shape {
             containers.insert(index, data.clone());
         }
         let mut entities = vec![];
-        for raw in list(field(t, "entities")?)? {
+        let raw_entities = list(field(t, "entities")?)?;
+        if size == [0; 3] && !raw_entities.is_empty() {
+            return Err(invalid("entity in empty pool template"));
+        }
+        for raw in raw_entities {
             // Some one-block baby and cat templates store a fractional
             // position just outside their own bounding box.
             let entity = Entity::read_with_margin(raw, size, 1)?;
@@ -202,20 +206,24 @@ fn tower(
     ))
 }
 
-// All three layers of AncientCityStructurePools.camp run the same
-// processor list. The first supplies the sockets and all reserve space.
-fn camp(
+// A city pool list uses the first layer’s connectors and reserves the
+// union of the layers. The ice box has one layer with no processor.
+fn ancient_city_layers(
     data: &Compound,
     shapes: &mut HashMap<String, Shape>,
     overlays: &mut Vec<(String, Option<f32>)>,
 ) -> io::Result<(String, String)> {
     let layers = list(field(data, "elements")?)?;
-    if layers.len() != 3 || text(data, "projection")? != "rigid" {
-        return Err(invalid("invalid ancient city camp"));
+    if !matches!(layers.len(), 1 | 3) || text(data, "projection")? != "rigid" {
+        return Err(invalid("invalid ancient city layer count or projection"));
     }
     let primary = text(compound(&layers[0])?, "location")?;
     let mut size = [0; 3];
-    let rules = "minecraft:ancient_city_generic_degradation";
+    let rules = if layers.len() == 1 {
+        EMPTY
+    } else {
+        "minecraft:ancient_city_generic_degradation"
+    };
     for (i, entry) in layers.iter().enumerate() {
         let child = compound(entry)?;
         let name = text(child, "location")?;
@@ -280,7 +288,13 @@ impl VillageCatalog {
         let root = compound(&tag)?;
         let mut camp_features = HashMap::new();
         if family == Family::Camp {
-            let config: serde_json::Value = serde_json::from_str(&text(root, "camp_features")?)
+            let Tag::String(config) = field(root, "camp_features")? else {
+                return Err(invalid("invalid camp feature definitions"));
+            };
+            if config.as_utf16().len() > 128 * 1024 {
+                return Err(invalid("oversized camp feature definitions"));
+            }
+            let config: serde_json::Value = serde_json::from_str(&config.to_string_lossy())
                 .map_err(|e| invalid(e.to_string()))?;
             let entries = config["features"]
                 .as_object()
@@ -362,7 +376,7 @@ impl VillageCatalog {
                 let mut overlays = Vec::new();
                 let (name, processor) = match text(data, "element_type")?.as_str() {
                     "minecraft:list_pool_element" if family == Family::AncientCity => {
-                        camp(data, &mut shapes, &mut overlays)?
+                        ancient_city_layers(data, &mut shapes, &mut overlays)?
                     }
                     "minecraft:list_pool_element" if family == Family::Outpost => {
                         let (name, over) = tower(data, &mut shapes, integrity)?;

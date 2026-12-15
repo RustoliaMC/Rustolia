@@ -47,6 +47,9 @@ public final class MonsterRoomPopulation {
         steps = FeatureSorter.buildFeaturesPerStep(List.copyOf(source.possibleBiomes()),
             b -> b.value().getGenerationSettings().features(), true);
         var server = mock(ServerLevel.class, withSettings().stubOnly());
+        var chunkSource = mock(ServerChunkCache.class, withSettings().stubOnly());
+        when(server.getChunkSource()).thenReturn(chunkSource);
+        when(chunkSource.getGenerator()).thenReturn(generator);
         var config = mock(WorldConfiguration.class);
         config.environment = config.new Environment();
         when(server.paperConfig()).thenReturn(config);
@@ -84,7 +87,8 @@ public final class MonsterRoomPopulation {
         var state = RandomState.create(OreDump.lookup.lookupOrThrow(Registries.NOISE), seed, generator.generatorSettings().value());
         var source = generator.getBiomeSource();
         var biomes = new BiomeManager(source.createUncachedResolver(state), BiomeManager.obfuscateSeed(seed));
-        var world = grid.level(biomes, generator);
+        var regionRandom = OreDump.regionRandom(state);
+        var world = grid.level(biomes, generator, regionRandom.at(new ChunkPos(cx, cz).getWorldPosition()));
         var manager = new StructureManager(world, new WorldOptions(seed, false, false), null);
         for (int i = 0; i < 25; i++) {
             var chunk = chunk(new ChunkPos(cx + i % 5 - 2, cz + i / 5 - 2));
@@ -96,8 +100,9 @@ public final class MonsterRoomPopulation {
             Heightmap.primeHeightmaps(chunk, EnumSet.of(Heightmap.Types.MOTION_BLOCKING,
                 Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, Heightmap.Types.WORLD_SURFACE, Heightmap.Types.OCEAN_FLOOR));
         }
-        var placer = new FeaturePlacer(world, generator);
         for (int z = cz - 1; z <= cz + 1; z++) for (int x = cx - 1; x <= cx + 1; x++) {
+            var sourceWorld = grid.level(biomes, generator, regionRandom.at(new ChunkPos(x, z).getWorldPosition()));
+            var placer = new FeaturePlacer(sourceWorld, generator);
             var random = new WorldgenRandom(new XoroshiroRandomSource(0L));
             var origin = new BlockPos(x * 16, -64, z * 16);
             long populationSeed = random.setDecorationSeed(seed, x * 16, z * 16);

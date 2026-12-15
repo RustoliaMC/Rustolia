@@ -173,7 +173,7 @@ pub(in crate::play::world) fn douse_water(
 }
 
 #[test]
-#[ignore = "requires the Canvas registry snapshot"]
+#[ignore = "requires the Canvas registry and brewing snapshots"]
 fn splash_water_extinguishes_only_the_impacted_face_and_neighbors() -> io::Result<()> {
     use crate::auxiliary::EntityPose;
     use crate::nbt::{Compound, Tag};
@@ -201,6 +201,10 @@ fn splash_water_extinguishes_only_the_impacted_face_and_neighbors() -> io::Resul
         registry.clone(),
         roster.entities(),
         &PlaySettings {
+            brewing: Some(Arc::new(crate::brewing::Brewing::load(
+                crate::brewing::VANILLA_BREWING,
+                &registry,
+            )?)),
             entity_change_block_events: Some(Arc::new(move |event| {
                 assert!(!event.default_cancelled);
                 let [x, y, z] = event.pos;

@@ -28,6 +28,7 @@ struct TreeState {
 
 pub(in crate::terrain::ore) struct Tree {
     states: Vec<TreeState>,
+    carpet: woodlands::CarpetStates,
     height: [i32; 3],
     trunk: u32,
     soil: u32,
@@ -209,6 +210,7 @@ impl Tree {
             .ok_or_else(|| invalid("missing wet leaves"))?;
         let tree = Self {
             states,
+            carpet: woodlands::CarpetStates::read(registry)?,
             height,
             radius,
             layers,
@@ -423,6 +425,9 @@ impl Tree {
                                 }
                             }
                             self.check_vine(grid, prev);
+                            let [inside, outside] = if full { [pos, prev] } else { [prev, pos] };
+                            self.carpet.update(self, grid, inside);
+                            self.carpet.update(self, grid, outside);
                         }
                         last = full;
                     }

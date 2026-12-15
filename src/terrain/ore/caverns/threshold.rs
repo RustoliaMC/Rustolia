@@ -44,7 +44,11 @@ impl Threshold {
                     })
                     .collect::<io::Result<Vec<_>>>()?;
                 let mut previous = None;
-                for entry in list(&root["magma_cover"])? {
+                let entries = root["magma_cover"]
+                    .as_array()
+                    .filter(|entries| entries.len() <= cover.len())
+                    .ok_or_else(|| invalid("invalid magma cover list"))?;
+                for entry in entries {
                     let packed = int(entry)? as usize;
                     let id = packed >> 6;
                     if id >= cover.len() || previous.is_some_and(|n| id <= n) {

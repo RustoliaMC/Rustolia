@@ -140,6 +140,8 @@ impl Metadata {
         self.flying = next.flying;
         self.on_fire = next.on_fire;
         self.hero = next.hero;
+        self.witch = next.witch;
+        self.dead = next.dead;
         self.attributes = next.attributes;
         self.scale_bits = next.scale_bits;
         if next != *self {

@@ -103,24 +103,25 @@ fn death_events_reach_only_tracking_peers_and_follow_cancellation() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let dir = tempfile::tempdir().unwrap();
     let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT).unwrap();
-    let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap()).unwrap();
-    let time = time::Time::start(dir.path(), &registry, &world, None).unwrap();
     let veto = AtomicBool::new(true);
     let settings = PlaySettings {
+        rate: TickRate::new(100.).unwrap(),
         default_mode: GameMode::Survival,
         controls: Some(Arc::new(move |_, action| {
             let mut reply = ControlReply::default();
-            if let PlayerControl::Death(mut proposal) = action
-                && veto.swap(false, Ordering::Relaxed)
-            {
+            if let PlayerControl::Death(mut proposal) = action {
                 proposal.revive_health = 9.;
-                reply.cancelled = true;
+                proposal.keep_inventory = true;
+                proposal.screen_override = Some("Victim fell from a high place".into());
+                reply.cancelled = veto.swap(false, Ordering::Relaxed);
                 reply.death = Some(proposal);
             }
             reply
         })),
         ..Default::default()
     };
+    let (world, executor) = World::configured(dir.path(), &settings).unwrap();
+    let time = time::Time::start(dir.path(), &registry, &world, None).unwrap();
     let roster = Roster::default();
     let make_profile = |name: &str| Profile {
         name: name.into(),
@@ -264,23 +265,24 @@ fn death_events_reach_only_tracking_peers_and_follow_cancellation() {
     assert_eq!(wire, canvas_packets("death", "Death", slot.id));
 }
 
-fn check_transition(bytes: &[u8], from: ChunkPos, spawn: Pose, teleport: u32) {
+fn check_transition(bytes: &[u8], mut old: BTreeSet<ChunkPos>, spawn: Pose, teleport: u32) {
     let mut client = Connection::new(Cursor::new(bytes.to_vec()));
     client.set_compression(256);
     let mut take = |id| {
         let packet = client.receive().unwrap();
-        assert_eq!(packet.id, id, "packet out of order after death in {from:?}");
+        assert_eq!(packet.id, id, "packet out of order after death");
         packet.payload
     };
-    let mut old: BTreeSet<_> = world::grid(from).collect();
     for _ in 0..old.len() {
         let pos = i64::from_be_bytes(take(38).try_into().unwrap());
-        assert!(old.remove(&ChunkPos::from_packed(pos)));
+        let pos = ChunkPos::from_packed(pos);
+        assert!(old.remove(&pos), "unexpected forgotten chunk {pos:?}");
     }
     assert_eq!(take(84).last(), Some(&0)); // reset player data
     let default_spawn = take(99);
     assert_eq!(take(10), [1, 0]);
     assert_eq!(take(105), [0; 6]);
+    assert_eq!(take(83), [0]); // empty post effects
     assert_eq!(take(44).len(), 40);
     assert_ne!(take(115)[8], 0, "must include full clock state");
     assert_eq!(take(99), default_spawn);
@@ -328,12 +330,13 @@ fn check_transition(bytes: &[u8], from: ChunkPos, spawn: Pose, teleport: u32) {
 fn respawn_reloads_the_complete_view_before_ack_even_with_overlap() {
     let dir = tempfile::tempdir().unwrap();
     let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT).unwrap();
-    let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap()).unwrap();
-    let time = time::Time::start(dir.path(), &registry, &world, None).unwrap();
     let settings = PlaySettings {
+        rate: TickRate::new(100.).unwrap(),
         default_mode: GameMode::Survival,
         ..Default::default()
     };
+    let (world, executor) = World::configured(dir.path(), &settings).unwrap();
+    let time = time::Time::start(dir.path(), &registry, &world, None).unwrap();
     let roster = Roster::default();
     let profile = Profile {
         name: "Respawn".into(),
@@ -362,11 +365,16 @@ fn respawn_reloads_the_complete_view_before_ack_even_with_overlap() {
         player.life.exposure.fire = 30;
         player.life.exposure.frozen = 142;
         session.refresh(&player).unwrap();
-        let from = player.pose.chunk();
+        let from = session.view.center;
+        assert_eq!(from, player.pose.chunk());
         player.hurt(&mut session, "fall", 40.).unwrap();
         assert!(player.dead());
+        assert_eq!(session.view.center, from);
         assert_eq!(player.life.exposure.fire, 0);
         assert_eq!(player.life.exposure.frozen, 0);
+        let old = world::grid(from)
+            .chain(session.stream.sent_columns())
+            .collect();
         let start = captured(session.conn).len();
         let request = || Packet {
             id: 12,
@@ -374,7 +382,7 @@ fn respawn_reloads_the_complete_view_before_ack_even_with_overlap() {
         };
         player.handle(request(), &mut session).unwrap();
         let bytes = &captured(session.conn)[start..];
-        check_transition(bytes, from, spawn, player.teleport);
+        check_transition(bytes, old, spawn, player.teleport);
         assert!(!player.dead() && player.waiting);
         assert_eq!(session.view.center, spawn.chunk());
         assert_eq!(session.revisions.len(), 25);
@@ -520,6 +528,7 @@ fn respawn_redirection_runs_detached_then_publishes_on_the_destination_owner() {
         })),
         ..Default::default()
     };
+    *world.default_mode.lock().unwrap() = settings.default_mode;
     let (mut player, mut data) = Player::load(&world, &profile, &settings, &registry).unwrap();
     let (view, _) = world.watch(death.chunk()).unwrap();
     let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
@@ -534,11 +543,14 @@ fn respawn_redirection_runs_detached_then_publishes_on_the_destination_owner() {
         player.client_load.died();
         player.confirmed = Some(death);
         session.refresh(&player).unwrap();
+        let old = world::grid(death.chunk())
+            .chain(session.stream.sent_columns())
+            .collect();
         let start = captured(session.conn).len();
         player.respawn(&mut session).unwrap();
         check_transition(
             &captured(session.conn)[start..],
-            death.chunk(),
+            old,
             expected,
             player.teleport,
         );
@@ -643,11 +655,19 @@ fn transfer_screen_uses_the_final_target_and_preserves_client_readiness() {
                     .any(|p| p.id == 39 && p.payload == [13, 0, 0, 0, 0])
             );
         } else {
+            let mut expected = expected;
+            if !enabled {
+                expected.push(96); // destination chunk cache center
+                expected.extend(std::iter::repeat_n(38, 25)); // old chunks
+                expected.push(12); // chunk batch start
+                expected.extend(std::iter::repeat_n(46, 25)); // destination chunks
+                expected.push(11); // chunk batch finished
+            }
             assert_eq!(ids, expected);
         }
         assert!(player.client_load.ready() && player.waiting);
         assert_eq!(player.confirmed, Some(origin));
-        slot.require_location(origin.chunk()).unwrap();
+        slot.require_location(player.pose.chunk()).unwrap();
     }
     executor.shutdown().unwrap();
 }
@@ -667,11 +687,13 @@ fn transfer_attributes_and_self_metadata_match_canvas() {
         properties: Vec::new(),
     };
     let slot = roster.reserve(&world, &profile).unwrap().unwrap();
-    let (view, _) = world.watch(world.spawn().chunk()).unwrap();
+    let (view, chunks) = world.watch(world.spawn().chunk()).unwrap();
     let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
     conn.set_compression(256);
     conn.batch_play();
     let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+    session.send_view_settings().unwrap();
+    session.relight(&chunks).unwrap();
     let mut wire = Vec::new();
     for changed in [false, true] {
         let mut player = Player {

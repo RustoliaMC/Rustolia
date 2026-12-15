@@ -253,7 +253,24 @@ fn pointed_hanging_chain_merges_and_releases_water_on_delayed_break() -> io::Res
         tick(p, at, &thick)?;
         assert_eq!(*p.block(at).unwrap().name(), "minecraft:air");
         assert_eq!(*p.block(lower).unwrap().name(), "minecraft:water");
-        assert_eq!(p.drops.len(), 2);
+        assert!(p.drops.is_empty());
+        assert_eq!(
+            p.batch
+                .falling
+                .iter()
+                .map(|entity| entity.start)
+                .collect::<Vec<_>>(),
+            [at, lower]
+        );
+        assert_eq!(p.batch.falling[0].hurt, 0.);
+        assert_eq!(p.batch.falling[1].hurt, 6.);
+        assert!(p.batch.falling.iter().all(|entity| {
+            downward(&entity.state)
+                && entity
+                    .state
+                    .property("waterlogged")
+                    .is_some_and(|v| *v == "false")
+        }));
         Ok(())
     })
 }

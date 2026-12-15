@@ -117,7 +117,6 @@ impl Player {
         let from = session.world.dimension();
         let to = destination.dimension();
         let (view, chunks) = destination.watch_player(session.slot, pose.chunk(), None)?;
-        let old = session.view.center;
         if !session.place_party(
             &detached,
             destination,
@@ -147,9 +146,6 @@ impl Player {
         self.confirm_pose(session.world);
         session.publish(self);
         drop(detached);
-        for pos in world::grid(old) {
-            session.conn.send(38, &pos.packed().to_be_bytes())?;
-        }
         if from != to {
             let mut fields = spawn_info(self, session.world, session.registry)?;
             fields.push(1); // KEEP_ATTRIBUTES

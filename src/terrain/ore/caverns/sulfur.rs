@@ -130,7 +130,9 @@ impl Pool {
 }
 
 pub(in crate::terrain::ore) fn read_entity(raw: &Value, block: &str) -> io::Result<Compound> {
-    let raw = text(raw)?;
+    let raw = raw
+        .as_str()
+        .ok_or_else(|| invalid("missing spring entity encoding"))?;
     if !raw.is_ascii() || raw.len() % 2 != 0 || raw.len() > 131072 {
         return Err(invalid("invalid spring entity length"));
     }

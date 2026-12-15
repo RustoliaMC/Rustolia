@@ -279,7 +279,10 @@ fn canvas_rejoins_saved_nether_and_end_worlds_with_independent_terrain() -> std:
     let _exclusive = GRADLE.lock().unwrap_or_else(|error| error.into_inner());
     let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
     let root = tempfile::tempdir()?;
-    let properties=ServerProperties::from_bytes(b"server-port=0\nlevel-name=world\nonline-mode=false\nwhite-list=false\nlevel-seed=-123456789\ngenerate-structures=false\n")?;
+    let properties = ServerProperties::from_bytes(
+        b"server-port=0\nlevel-name=world\nonline-mode=false\nwhite-list=false\nlevel-seed=-123456789\n\
+          generate-structures=false\nview-distance=2\nsimulation-distance=2\n",
+    )?;
     let start = || {
         LocalServer::with_properties(
             DedicatedWorld::resolve(root.path(), &properties)?,
@@ -291,17 +294,16 @@ fn canvas_rejoins_saved_nether_and_end_worlds_with_independent_terrain() -> std:
     let path = root.path().join("world");
     let first = start()?;
     assert_eq!(first.dimensions(), [Overworld, Nether, End]);
+    let [x, y, z] = first
+        .world_access()
+        .world_spawn()
+        .unwrap()
+        .pos
+        .map(|coord| coord.floor() as i32);
+    let compass = format!("{x},{y},{z}");
     first.check_health()?;
     first.shutdown()?;
     let store = PlayerStore::open_disposable(&path)?;
-    let spawn = std::fs::read_to_string(path.join("terrain.spawn"))?;
-    let compass = spawn
-        .lines()
-        .last()
-        .unwrap()
-        .strip_prefix("spawn v1 ")
-        .unwrap()
-        .replace(' ', ",");
     for (dimension, case) in [(Nether, "Nether"), (End, "End")] {
         // Seed a confirmed location in the same X/Z column. Reading the
         // wrong region file now fails both dimension and block assertions.
@@ -678,6 +680,9 @@ fn visits(cases: &[(&str, &str)]) {
         let server =
             LocalServer::with_settings(&world.0, 0, Arc::clone(&registries), settings.clone())
                 .unwrap();
+        let access = server.world_access();
+        assert!(access.set_view_distance(2));
+        assert!(access.set_simulation_distance(2));
         if matches!(
             visit,
             "difficulty"

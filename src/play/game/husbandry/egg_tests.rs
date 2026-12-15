@@ -19,6 +19,12 @@ fn spawn_egg_matches_live_species_and_keeps_the_parent_coat() -> io::Result<()> 
         event.reason != crate::play::SlimeSpawnReason::SpawnerEgg
             || retry.swap(true, std::sync::atomic::Ordering::Relaxed)
     }));
+    let retry_sheep = std::sync::atomic::AtomicBool::new(false);
+    settings.creature_spawn_events = Some(Arc::new(move |event| {
+        event.reason != crate::play::CreatureSpawnReason::SpawnerEgg
+            || event.kind != "minecraft:sheep"
+            || retry_sheep.swap(true, std::sync::atomic::Ordering::Relaxed)
+    }));
     let (mut world, executor) = World::open(root.path(), TickRate::new(50.).unwrap())?;
     let roster = Roster::default();
     world.registry = Some(registry.clone());
@@ -77,6 +83,7 @@ fn spawn_egg_matches_live_species_and_keeps_the_parent_coat() -> io::Result<()> 
     egg.set_custom_name(Some("Lamb"))?;
     player.inventory[0] = Some(egg.clone());
     player.handle(interact(parent, false, false), &mut session)?;
+    egg.count -= 1;
     assert_eq!(player.inventory[0].as_ref(), Some(&egg));
     assert_eq!(herd().len(), 1);
 

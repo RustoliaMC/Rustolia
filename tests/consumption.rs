@@ -221,13 +221,18 @@ fn malformed_status_effect_operations_are_rejected() {
 
 #[test]
 #[ignore = "requires vanilla registry and consumption snapshots"]
-fn ominous_bottle_only_accepts_plain_default_and_veto_keeps_the_stack() {
+fn ominous_bottle_accepts_names_and_veto_keeps_the_stack() {
     use rustolia::effects::Kind;
     let data = data();
     let plain = stack("ominous_bottle", 2);
     let mut custom = plain.clone();
     custom.set_custom_name(Some("changed")).unwrap();
-    assert!(data.start(Hand::Off, &custom, 20, false).is_none());
+    assert_eq!(
+        data.start(Hand::Off, &custom, 20, false)
+            .unwrap()
+            .veto_removal(),
+        Some(Kind::BadOmen)
+    );
     let mut drink = data.start(Hand::Off, &plain, 20, false).unwrap();
     assert_eq!(drink.veto_removal(), Some(Kind::BadOmen));
     assert_eq!(drink.tick(Some(&custom)), UseTick::Cancelled);

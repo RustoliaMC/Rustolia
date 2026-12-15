@@ -4,6 +4,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.zip.CRC32;
 import java.util.zip.CheckedOutputStream;
+import io.papermc.paper.configuration.GlobalConfiguration;
 import io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.*;
@@ -52,6 +53,11 @@ public final class TemplateDump {
     static void bootstrap(Run run) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        var config = new GlobalConfiguration();
+        config.blockUpdates = config.new BlockUpdates();
+        var setter = GlobalConfiguration.class.getDeclaredMethod("set", GlobalConfiguration.class);
+        setter.setAccessible(true);
+        setter.invoke(null, config);
         Path dir=Files.createTempDirectory(Path.of("."),"templates-");
         try (var resources=new MultiPackResourceManager(PackType.SERVER_DATA,
                 List.of(ServerPacksSource.createVanillaPackSource().fullResources()));

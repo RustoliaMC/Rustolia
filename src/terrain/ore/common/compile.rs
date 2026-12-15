@@ -159,6 +159,11 @@ impl Predicate {
 }
 
 pub(in crate::terrain::ore) fn state(v: &Value, registry: &RegistrySnapshot) -> io::Result<u32> {
+    if v.is_string() {
+        return registry
+            .default_block_state(text(v)?)
+            .ok_or_else(|| invalid("unknown terrain block state"));
+    }
     let mut pairs = vec![];
     if let Some(properties) = v.get("properties") {
         for (key, value) in properties
