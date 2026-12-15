@@ -4029,7 +4029,7 @@ canvas-server/src/minecraft/java/io/papermc/paper/threadedregions/util/ThreadLoc
 canvas-server/src/minecraft/java/io/papermc/paper/util/KeepAlive.java	unmapped		
 canvas-server/src/minecraft/java/io/papermc/paper/world/MapDataCache.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/CharPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/ChatFormatting.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/ChatFormatting.java	partial	src/chat/style.rs	Legacy section-sign chat color and formatting codes
 canvas-server/src/minecraft/java/net/minecraft/CrashReport.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/CrashReportCategory.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/CrashReportDetail.java	unmapped		
@@ -4041,20 +4041,20 @@ canvas-server/src/minecraft/java/net/minecraft/IdentifierException.java	unmapped
 canvas-server/src/minecraft/java/net/minecraft/Optionull.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/ReportType.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/ReportedException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/SharedConstants.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/SharedConstants.java	partial	src/status.rs src/protocol.rs	Minecraft 26.3 / protocol 777 version constants
 canvas-server/src/minecraft/java/net/minecraft/SuppressForbidden.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/SystemReport.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/TracingExecutor.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/WorldVersion.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/Advancement.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/AdvancementHolder.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/advancements/Advancement.java	partial	src/advancements.rs	Advancement criteria, requirements, and rewards definition
+canvas-server/src/minecraft/java/net/minecraft/advancements/AdvancementHolder.java	partial	src/advancements.rs	ID-paired advancement definition
 canvas-server/src/minecraft/java/net/minecraft/advancements/AdvancementNode.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/AdvancementProgress.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/AdvancementRequirements.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/AdvancementRewards.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/AdvancementTree.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/advancements/AdvancementProgress.java	partial	src/advancements.rs	Per-player advancement criterion completion progress
+canvas-server/src/minecraft/java/net/minecraft/advancements/AdvancementRequirements.java	partial	src/advancements.rs	Advancement AND/OR criterion requirement matrix
+canvas-server/src/minecraft/java/net/minecraft/advancements/AdvancementRewards.java	partial	src/advancements.rs	Advancement completion reward definitions
+canvas-server/src/minecraft/java/net/minecraft/advancements/AdvancementTree.java	partial	src/advancements.rs	Advancement parent-child dependency tree
 canvas-server/src/minecraft/java/net/minecraft/advancements/AdvancementType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/CriterionProgress.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/advancements/CriterionProgress.java	partial	src/advancements.rs	Single criterion completion timestamp state
 canvas-server/src/minecraft/java/net/minecraft/advancements/CriterionTriggerInstance.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/advancements/DisplayInfo.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/advancements/TreeNodePosition.java	unmapped		
@@ -4582,7 +4582,7 @@ canvas-server/src/minecraft/java/net/minecraft/data/worldgen/placement/TreePlace
 canvas-server/src/minecraft/java/net/minecraft/data/worldgen/placement/VegetationPlacements.java	partial	src/terrain/ore/compile.rs src/terrain/ore/vegetation/tree.rs src/terrain/ore/vegetation/tree/woodlands/compile.rs src/terrain/ore/vegetation/tree/woodlands/grow.rs parity/terrain/OreDump.java src/terrain/ore/vegetation/mod.rs src/terrain/ore/vegetation/compile.rs src/terrain/ore/vegetation/provider.rs	Biome feature selection for cherry, savanna, old growth, dark forest and jungle trees; Surface vegetation selectors and clusters, vines, double plants, closed eyeblossom ticks
 canvas-server/src/minecraft/java/net/minecraft/data/worldgen/placement/VillagePlacements.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/data/worldgen/placement/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/Main.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/gametest/Main.java	partial	src/gametest/server.rs	Headless GameTest CLI server entry point
 canvas-server/src/minecraft/java/net/minecraft/gametest/framework/BlockBasedTestInstance.java	partial	src/gametest/instance.rs	BlockBasedTestInstance test-block instance runner
 canvas-server/src/minecraft/java/net/minecraft/gametest/framework/BuiltinTestFunctions.java	partial	src/gametest/instance.rs	BuiltinTestFunctions built-in test function registry
 canvas-server/src/minecraft/java/net/minecraft/gametest/framework/ExhaustedAttemptsException.java	partial	src/gametest/errors.rs	ExhaustedAttemptsException retry exhaustion error
@@ -4646,7 +4646,7 @@ canvas-server/src/minecraft/java/net/minecraft/gizmos/SimpleGizmoCollector.java	
 canvas-server/src/minecraft/java/net/minecraft/gizmos/TextGizmo.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/gizmos/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/locale/DeprecatedTranslationsInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/locale/Language.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/locale/Language.java	partial	src/chat/component.rs src/registry/display.rs	Translation key lookup and fallback formatting
 canvas-server/src/minecraft/java/net/minecraft/locale/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/nbt/ByteArrayTag.java	partial	src/nbt.rs	NBT byte-array tag payload
 canvas-server/src/minecraft/java/net/minecraft/nbt/ByteTag.java	partial	src/nbt.rs	NBT byte scalar tag payload
@@ -4698,10 +4698,10 @@ canvas-server/src/minecraft/java/net/minecraft/network/CipherEncoder.java	unmapp
 canvas-server/src/minecraft/java/net/minecraft/network/ClientboundPacketListener.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/CompressionDecoder.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/CompressionEncoder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/Connection.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/Connection.java	partial	src/protocol.rs	TCP connection packet framing and I/O
 canvas-server/src/minecraft/java/net/minecraft/network/ConnectionProtocol.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/DisconnectionDetails.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/FriendlyByteBuf.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/FriendlyByteBuf.java	partial	src/protocol.rs	Protocol byte buffer string/varint/position primitives
 canvas-server/src/minecraft/java/net/minecraft/network/HandlerNames.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/HashedPatchMap.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/HashedStack.java	unmapped		
@@ -4728,10 +4728,10 @@ canvas-server/src/minecraft/java/net/minecraft/network/SkipPacketException.java	
 canvas-server/src/minecraft/java/net/minecraft/network/TickablePacketListener.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/UnconfiguredPipelineHandler.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/Utf8String.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/VarInt.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/VarInt.java	partial	src/protocol.rs	Minecraft protocol VarInt wire codec
 canvas-server/src/minecraft/java/net/minecraft/network/VarLong.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/Varint21FrameDecoder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/Varint21LengthFieldPrepender.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/Varint21FrameDecoder.java	partial	src/protocol.rs	Length-prefixed VarInt21 packet frame decoder
+canvas-server/src/minecraft/java/net/minecraft/network/Varint21LengthFieldPrepender.java	partial	src/protocol.rs	Length-prefixed VarInt21 packet frame encoder
 canvas-server/src/minecraft/java/net/minecraft/network/chat/ChatDecorator.java	partial	src/chat/signed.rs	Async chat message decorator trait
 canvas-server/src/minecraft/java/net/minecraft/network/chat/ChatType.java	partial	src/protocol/chat.rs src/play/game/chat.rs src/play/game/command/message.rs src/play/game.rs	Registry and direct bound chat, pass-through filter, per-recipient delivery and Canvas no-report system decoration
 canvas-server/src/minecraft/java/net/minecraft/network/chat/ChatTypeDecoration.java	partial	src/protocol/chat.rs src/play/game/chat.rs src/play/game/command/message.rs src/play/game.rs	Registry and direct bound chat, pass-through filter, per-recipient delivery and Canvas no-report system decoration
@@ -4797,7 +4797,7 @@ canvas-server/src/minecraft/java/net/minecraft/network/chat/numbers/package-info
 canvas-server/src/minecraft/java/net/minecraft/network/chat/package-info.java	partial	src/chat/mod.rs	Network chat module exports
 canvas-server/src/minecraft/java/net/minecraft/network/codec/ByteBufCodecs.java	partial	src/registry.rs src/registry/read.rs src/registry/packet.rs src/player_data/inventory.rs src/player_data/inventory/resistance.rs src/menu/wire/components.rs src/menu/wire/components/resistance.rs src/commands/give/components.rs src/drops/hazard.rs src/player_data/inventory/profile.rs src/menu/wire/components/profile.rs src/chunk/music.rs src/chunk/command.rs src/chunk_wire/entities.rs src/loot.rs src/play/world/mobs/pick/blocks.rs	Damage resistance components with resource tag or direct damage type sets for item entities; Signed skull profile data via item components, commands, block placement and drops without remote resolution
 canvas-server/src/minecraft/java/net/minecraft/network/codec/IdDispatchCodec.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/codec/StreamCodec.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/codec/StreamCodec.java	partial	src/components/wire.rs	Typed network stream codec interface
 canvas-server/src/minecraft/java/net/minecraft/network/codec/StreamDecoder.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/codec/StreamEncoder.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/codec/StreamMemberEncoder.java	unmapped		
@@ -5105,11 +5105,11 @@ canvas-server/src/minecraft/java/net/minecraft/network/syncher/EntityDataAccesso
 canvas-server/src/minecraft/java/net/minecraft/network/syncher/EntityDataSerializer.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/syncher/EntityDataSerializers.java	partial	src/play/world/mobs/paintings.rs src/play/world/mobs/paintings/saved.rs src/play/world/mobs/decorations.rs src/play/world/mobs/decorations/contact.rs src/play/game/tracking/paintings.rs src/play/game/interaction.rs src/registry/packet.rs	Registry variant sizing, supported attachment, placement, picks, saved and tracked paintings, contact, damage and drops
 canvas-server/src/minecraft/java/net/minecraft/network/syncher/SyncedDataHolder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/syncher/SynchedEntityData.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/syncher/SynchedEntityData.java	partial	src/play/game/tracking.rs	Entity synced metadata wire encoding
 canvas-server/src/minecraft/java/net/minecraft/network/syncher/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/recipebook/PlaceRecipeHelper.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/recipebook/ServerPlaceRecipe.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/recipebook/PlaceRecipeHelper.java	partial	src/play/world.rs src/furnace.rs	Recipe placement slot layout helper
+canvas-server/src/minecraft/java/net/minecraft/recipebook/ServerPlaceRecipe.java	partial	src/play/world.rs src/furnace.rs	Server recipe-book grid auto-placement
 canvas-server/src/minecraft/java/net/minecraft/recipebook/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/references/BlockIds.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/references/BlockItemId.java	unmapped		
@@ -5134,21 +5134,21 @@ canvas-server/src/minecraft/java/net/minecraft/server/ConsoleInput.java	unmapped
 canvas-server/src/minecraft/java/net/minecraft/server/DebugLoggedPrintStream.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/Eula.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/LoggedPrintStream.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/Main.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/Main.java	partial	src/main.rs src/console.rs	CLI entry point and server startup loop
 canvas-server/src/minecraft/java/net/minecraft/server/MinecraftServer.java	partial	src/server.rs src/main.rs src/generation.rs src/generation/flat.rs src/generation/dimension.rs src/generation/locate.rs src/climate/sampler.rs src/terrain/structure/rings.rs src/terrain/structure/site.rs src/terrain/ore/flat.rs src/play/dedicated.rs src/play/world/save/spawn.rs src/play/world/save/spawn/player.rs	Server startup and play lifecycle; Dedicated flat generation and layer placement, structure context, new world climate and spawn search
-canvas-server/src/minecraft/java/net/minecraft/server/PlayerAdvancements.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/PlayerAdvancements.java	partial	src/advancements.rs src/play/game/command/advancement.rs	Per-player advancement progress and criterion awards
 canvas-server/src/minecraft/java/net/minecraft/server/RegistryLayer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/ReloadableServerRegistries.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/ReloadableServerRegistries.java	partial	src/registry.rs	Reloadable server registry snapshot tables
 canvas-server/src/minecraft/java/net/minecraft/server/ReloadableServerResources.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/RunningOnDifferentThreadException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/ServerAdvancementManager.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/ServerAdvancementManager.java	partial	src/advancements.rs src/play/assets.rs	Server datapack advancement tree loading
 canvas-server/src/minecraft/java/net/minecraft/server/ServerFunctionLibrary.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/ServerFunctionManager.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/ServerInfo.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/ServerInfo.java	partial	src/status.rs	Server-list ping and status JSON metadata
 canvas-server/src/minecraft/java/net/minecraft/server/ServerInterface.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/ServerLinks.java	partial	src/play.rs src/play/configure.rs src/play/roster/channels.rs src/protocol/custom.rs src/protocol/configuration.rs src/protocol/configuration/tasks.rs src/protocol/configuration/session.rs parity/jvm/src/commands.rs parity/jvm/src/live.rs parity/jvm/src/live/connections.rs parity/plugins/host/ConfiguringPlayer.java parity/plugins/host/PlayerChannels.java parity/plugins/host/PlayerConnections.java parity/plugins/host/CommandBridge.java parity/plugins/host/PluginLauncher.java	Dedicated bug report link and per-login links, pre-join configuration callback with profile, channels and cookies
-canvas-server/src/minecraft/java/net/minecraft/server/ServerScoreboard.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/ServerTickRateManager.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/ServerScoreboard.java	partial	src/play/time/scoreboard.rs	Server scoreboard objectives, teams, and display slots
+canvas-server/src/minecraft/java/net/minecraft/server/ServerTickRateManager.java	partial	src/tick.rs	Tick rate freeze, sprint, and stepping control
 canvas-server/src/minecraft/java/net/minecraft/server/Services.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/SuppressedExceptionCollector.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/TickTask.java	unmapped		
@@ -5156,8 +5156,8 @@ canvas-server/src/minecraft/java/net/minecraft/server/WorldLoader.java	unmapped
 canvas-server/src/minecraft/java/net/minecraft/server/WorldStem.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/advancements/AdvancementVisibilityEvaluator.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/advancements/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/bossevents/CustomBossEvent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/bossevents/CustomBossEvents.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/bossevents/CustomBossEvent.java	partial	src/play/time/boss.rs src/protocol/boss.rs	Custom boss bar state and packet tracking
+canvas-server/src/minecraft/java/net/minecraft/server/bossevents/CustomBossEvents.java	partial	src/play/time/boss.rs src/protocol/boss.rs	Server custom boss bar collection
 canvas-server/src/minecraft/java/net/minecraft/server/bossevents/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/chase/ChaseClient.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/chase/ChaseServer.java	unmapped		
@@ -5444,7 +5444,7 @@ canvas-server/src/minecraft/java/net/minecraft/server/network/ServerConnectionLi
 canvas-server/src/minecraft/java/net/minecraft/server/network/ServerGamePacketListenerImpl.java	partial	src/play/game.rs src/play/game/motion.rs src/protocol/chat.rs src/play/game/chat.rs src/play/game/command/message.rs src/protocol/custom.rs src/protocol/configuration/tasks.rs src/protocol/configuration/session.rs src/play/game/channels.rs src/play/roster/channels.rs	Play dispatch and movement; Registry and direct bound chat, pass-through filter, per-recipient delivery and Canvas no-report system decoration; Configuration pack task and last status, play pushes, removals, bundles, owner status callback and server-required rejection
 canvas-server/src/minecraft/java/net/minecraft/server/network/ServerHandshakePacketListenerImpl.java	partial	src/status.rs src/status/service.rs src/play.rs src/play/roster/connection.rs src/protocol/login.rs	Protocol selection, status query and echo, transfer acceptance policy, handoff of cleaned virtual host and socket metadata
 canvas-server/src/minecraft/java/net/minecraft/server/network/ServerLoginPacketListenerImpl.java	partial	src/protocol.rs src/server.rs	Login and configuration transitions
-canvas-server/src/minecraft/java/net/minecraft/server/network/ServerPlayerConnection.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/network/ServerPlayerConnection.java	partial	src/play/roster/connection.rs	Per-player network connection info and filtering
 canvas-server/src/minecraft/java/net/minecraft/server/network/ServerStatusPacketListenerImpl.java	partial	src/status.rs src/status/service.rs src/play.rs src/play/roster/connection.rs src/protocol/login.rs	Status response and ping; Protocol selection, status query and echo, transfer acceptance policy, handoff of cleaned virtual host and socket metadata
 canvas-server/src/minecraft/java/net/minecraft/server/network/ServerTextFilter.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/network/TextFilter.java	unmapped		
@@ -5522,7 +5522,7 @@ canvas-server/src/minecraft/java/net/minecraft/server/permissions/LevelBasedPerm
 canvas-server/src/minecraft/java/net/minecraft/server/permissions/Permission.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/permissions/PermissionCheck.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/permissions/PermissionCheckTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/permissions/PermissionLevel.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/permissions/PermissionLevel.java	partial	src/play/game/command/permissions.rs src/jsonrpc/internalapi.rs	Operator permission level command gating
 canvas-server/src/minecraft/java/net/minecraft/server/permissions/PermissionProviderCheck.java	partial	src/play/game/command/permissions.rs src/play/game/command.rs src/play/game.rs src/commands.rs src/commands/tree.rs parity/jvm/src/commands.rs parity/plugins/host/CommandBridge.java src/commands/selection.rs src/play/game/command/message.rs	Live Bukkit command permissions on the login owner, redirected roots and random branches, batch dispatch and refreshed command trees; Distinguish selector arguments from unqualified names, implicit command sources, and user text when checking Bukkit permissions
 canvas-server/src/minecraft/java/net/minecraft/server/permissions/PermissionSet.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/permissions/PermissionSetSupplier.java	unmapped		
@@ -5540,12 +5540,12 @@ canvas-server/src/minecraft/java/net/minecraft/server/players/PlayerList.java	pa
 canvas-server/src/minecraft/java/net/minecraft/server/players/ProfileResolver.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/players/ServerOpList.java	partial	src/play/operators.rs src/play/roster.rs src/play/game/command/admin.rs src/commands/admin.rs src/play/game/command/permissions.rs parity/plugins/host/PlayerOperators.java	Operator profile storage and native commands with exact login UUID and JVM operator updates
 canvas-server/src/minecraft/java/net/minecraft/server/players/ServerOpListEntry.java	partial	src/play/operators.rs src/play/roster.rs src/play/game/command/admin.rs src/commands/admin.rs src/play/game/command/permissions.rs parity/plugins/host/PlayerOperators.java	Operator profile storage and native commands with exact login UUID and JVM operator updates
-canvas-server/src/minecraft/java/net/minecraft/server/players/SleepStatus.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/players/StoredUserEntry.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/players/StoredUserList.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/players/SleepStatus.java	partial	src/play/time/sleep.rs	World sleeping player count and night-skip percentage
+canvas-server/src/minecraft/java/net/minecraft/server/players/StoredUserEntry.java	partial	src/play/admission/bans.rs src/play/admission/whitelist.rs	Stored user list entry record
+canvas-server/src/minecraft/java/net/minecraft/server/players/StoredUserList.java	partial	src/play/admission/bans.rs src/play/admission/whitelist.rs	JSON-persisted user ban and whitelist lists
 canvas-server/src/minecraft/java/net/minecraft/server/players/UserBanList.java	partial	src/play/admission.rs src/play/admission/bans.rs src/play/admission/whitelist.rs src/play/roster.rs src/play/limits.rs src/play.rs src/play/game/command/admin.rs	Shared command and console admission lists, ban attribution, live whitelist toggles and reloading
 canvas-server/src/minecraft/java/net/minecraft/server/players/UserBanListEntry.java	partial	src/play/admission.rs src/play/admission/bans.rs src/play/admission/whitelist.rs src/play/roster.rs src/play/limits.rs src/play.rs src/play/game/command/admin.rs	Shared command and console admission lists, ban attribution, live whitelist toggles and reloading
-canvas-server/src/minecraft/java/net/minecraft/server/players/UserNameToIdResolver.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/players/UserNameToIdResolver.java	partial	src/protocol/online/authority.rs	Username/UUID profile verification and resolution
 canvas-server/src/minecraft/java/net/minecraft/server/players/UserWhiteList.java	partial	src/play/admission.rs src/play/admission/bans.rs src/play/admission/whitelist.rs src/play/roster.rs src/play/limits.rs src/play.rs src/play/game/command/admin.rs	Shared command and console admission lists, ban attribution, live whitelist toggles and reloading
 canvas-server/src/minecraft/java/net/minecraft/server/players/UserWhiteListEntry.java	partial	src/play/admission.rs src/play/admission/bans.rs src/play/admission/whitelist.rs src/play/roster.rs src/play/limits.rs src/play.rs src/play/game/command/admin.rs	Shared command and console admission lists, ban attribution, live whitelist toggles and reloading
 canvas-server/src/minecraft/java/net/minecraft/server/players/package-info.java	unmapped		
@@ -5558,7 +5558,7 @@ canvas-server/src/minecraft/java/net/minecraft/server/rcon/thread/QueryThreadGs4
 canvas-server/src/minecraft/java/net/minecraft/server/rcon/thread/RconClient.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/rcon/thread/RconThread.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/rcon/thread/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/waypoints/ServerWaypointManager.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/waypoints/ServerWaypointManager.java	partial	src/protocol/waypoint.rs	Server player waypoint tracking and updates
 canvas-server/src/minecraft/java/net/minecraft/server/waypoints/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/sounds/Music.java	partial	src/chunk/music.rs	Background/jukebox music definition
 canvas-server/src/minecraft/java/net/minecraft/sounds/Musics.java	partial	src/chunk/music.rs	Built-in music definitions
