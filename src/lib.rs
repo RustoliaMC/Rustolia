@@ -103,6 +103,7 @@ pub mod value_providers;
 pub mod weather;
 pub mod world_level_chunks;
 pub mod world_level_core;
+pub mod world_misc_core;
 pub mod world_subsystems;
 pub mod worldgen_core;
 pub mod worldgen_density;
