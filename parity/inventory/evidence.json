@@ -10426,5 +10426,95 @@
     "kind": "unit",
     "behavior": "Parse legacy color codes, RGB colors, resets and URL links into chat components.",
     "test": "src/craftbukkit_core/util/chat.rs#parses_colors_hex_reset_and_links"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/MCDataConverter.java",
+    "kind": "integration",
+    "behavior": "Run upgrade-world on a version 99 save with only level.dat_old, report that metadata source, and publish level.dat with DataVersion 5023.",
+    "test": "tests/world_upgrade_integration.rs#upgrade_world_cli_reports_the_source_and_publishes_the_upgraded_save"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/storage/LevelStorageSource.java",
+    "kind": "integration",
+    "behavior": "Reject DataVersion 5024 at the upgrade-world command line and preserve the preexisting files and their bytes without publishing an upgrade.",
+    "test": "tests/world_upgrade_integration.rs#upgrade_world_cli_rejects_future_metadata_without_publishing"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/antixray/ChunkPacketBlockControllerAntiXray.java",
+    "kind": "integration",
+    "behavior": "Apply Paper defaults and world overrides to the chunk sender. Replace buried diamond ore with stone, retain exposed ore and leave the plain frame cache empty after an obfuscated send.",
+    "test": "src/play/game/light.rs#configured_delivery_hides_buried_ore_and_keeps_bypass_frames_plain"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/antixray/ChunkPacketBlockController.java",
+    "kind": "integration",
+    "behavior": "Deliver a plain chunk frame to a recipient with bypass and match its payload to delivery with Anti-Xray disabled.",
+    "test": "src/play/game/light.rs#configured_delivery_hides_buried_ore_and_keeps_bypass_frames_plain"
+  },
+  {
+    "source": "paper-server/src/log4jPlugins/java/io/papermc/paper/console/StripANSIConverter.java",
+    "kind": "unit",
+    "behavior": "Strip complete ANSI sequences from the appended console suffix for redirected or configured output, preserving the prefix and an incomplete trailing escape. Keep color on an unconfigured terminal.",
+    "test": "src/console.rs#console_strips_only_the_appended_suffix_for_redirected_or_configured_output"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/LegacyPluginLoadingStrategy.java",
+    "kind": "integration",
+    "behavior": "Validate the entire native manifest batch before visiting providers in dependency order. The Java 25 FFM probe parity/jvm/ApiBridgeProbe.java#run exercises RustApiBridge preflight and checks inactive-session results of -1 for block-state and registry lookups and NaN for player health.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#preflight_validates_manifest_before_visiting_in_dependency_order"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ClientboundPostEffectsPacket.java",
+    "kind": "integration",
+    "behavior": "The Canvas client receives an empty packet 83 after initial level setup and before its first chunk batch on login.",
+    "test": "src/play/game/portal/roundtrip.rs#canvas_nether_portal_roundtrip_retains_player_and_streams_each_view"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ClientboundPostEffectsPacket.java",
+    "kind": "integration",
+    "behavior": "On death respawn, send an empty packet 83 after placement experience and before destination level information and the full chunk reload, even when the old and new views overlap.",
+    "test": "src/play/game/respawn_tests.rs#respawn_reloads_the_complete_view_before_ack_even_with_overlap"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ClientboundPostEffectsPacket.java",
+    "kind": "integration",
+    "behavior": "On both Nether portal transfers, the Canvas client checks the loading-screen and placement respawns, then receives empty post effects after experience and before the destination level information and chunk batch.",
+    "test": "src/play/game/portal/roundtrip.rs#canvas_nether_portal_roundtrip_retains_player_and_streams_each_view"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/block/MossyCarpetBlock.java",
+    "kind": "differential",
+    "behavior": "Compare generated pale moss carpet bases and side states after decoration updates in the cross-chunk vegetation traces.",
+    "test": "tests/terrain_ores_parity.rs#ore_placements_match_canvas_across_chunk_boundaries"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/treedecorators/PaleMossDecorator.java",
+    "kind": "differential",
+    "behavior": "Compare pale oak decoration and moss patch results, including carpet toppers and neighbor-driven state updates, in the cross-chunk vegetation traces.",
+    "test": "tests/terrain_ores_parity.rs#ore_placements_match_canvas_across_chunk_boundaries"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/MonsterRoomFeature.java",
+    "kind": "differential",
+    "behavior": "Use the Canvas 26.3 monster_room and monster_room_deep placements with their surrounding vegetation and compare cross-chunk blocks and all 70 loot chest and spawner records.",
+    "test": "tests/terrain_ores_parity.rs#monster_rooms_match_canvas_across_chunk_boundaries"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundCommandSuggestionsPacket.java",
+    "kind": "differential",
+    "behavior": "Compare serialized suggestion packets for summon entity IDs and teleport selectors, including translatable tooltips and replacement ranges.",
+    "test": "tests/commands_parity.rs#command_trees_parses_and_suggestions_match_canvas"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/commands/arguments/selector/EntitySelectorParser.java",
+    "kind": "differential",
+    "behavior": "Compare teleport selector completions, including @n, and check empty completions after a numeric coordinate that cannot be a player name.",
+    "test": "tests/commands_parity.rs#command_trees_parses_and_suggestions_match_canvas"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/event/block/CauldronLevelChangeEvent.java",
+    "kind": "integration",
+    "behavior": "Dispatch BOTTLE_FILL for a water cauldron after a bucket fill, allow the plugin to veto the bottle action and verify the saved water level remains two.",
+    "test": "tests/plugin_launcher.rs#explicit_local_host_uses_folia_dependencies_and_real_tcp"
   }
 ]

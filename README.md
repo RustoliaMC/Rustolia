@@ -97,7 +97,9 @@ To inspect one partial Anvil chunk, run `cargo run --locked --release -- generat
 
 ## Inspect and copy an existing save
 
-Use a stopped, backed-up 26.3 save with a full overworld spawn chunk. The copy command requires Linux or Windows for session locking and a fresh destination outside the source tree.
+To upgrade an older Anvil save, stop the server, back up the save, and run `cargo run --locked -- upgrade-world <dir>`. The command upgrades supported save data to DataVersion 5023. On Linux with GNU libc and a filesystem that supports atomic directory exchange, it publishes the upgrade atomically and keeps the original in a sibling directory ending in `.upgrade-backup`. It can recover from `level.dat_old` when the primary metadata is missing or invalid. Rerunning can recover an interrupted publication. Saves with a newer DataVersion are rejected before publication.
+
+To make a copy, use a stopped, backed-up 26.3 save with a full overworld spawn chunk. The copy command requires Linux or Windows for session locking and a fresh destination outside the source tree.
 
 ```sh
 cargo run --locked -- level /path/to/world
@@ -107,7 +109,7 @@ cargo run --locked --release -- play run/copied 25565
 
 For the dedicated launcher, stage the copy inside a fresh server directory. With the default `level-name=world`, use `cargo run --locked -- copy-world /path/to/world Rustolia-server/world` and then `scripts/start-rustolia.sh`. Use a different server directory if one already exists.
 
-In the lab example, the copy lives under `run/copied/world`. Pass its parent to `play`. The server uses separate local profiles, retains the copied world's session lock and writes only to the disposable directory. Missing and unfinished chunks appear as read-only void. You can [import a single compatible player](parity/player_data/) while the copy is stopped. Compatible [chests, barrels, furnaces and brewing stands](parity/storage/#existing-storage-in-copied-java-worlds) can be opened and edited. Furnace and brewing timers resume in active chunks. The copy also allows text edits on supported [signs](parity/signs/) and page changes on supported [lecterns](parity/lectern/). The wrapper stores changed maps and scoreboards separately. Supported items and experience orbs are saved in the copy’s [entity regions](parity/storage/). External streams and unsupported block entities remain protected. Initial weather, difficulty and border settings come from the [saved level](parity/level/). The [weather cycle](parity/weather/) advances rain and thunder and saves the timers in the disposable directory. Data packs, upgrades, general mob simulation, POI and dimension travel remain incomplete. Keep the original save for normal use. [The Java interoperability test](tests/copy_parity.rs) reopens the edited copy and checks the original region bytes.
+In the lab example, the copy lives under `run/copied/world`. Pass its parent to `play`. The server uses separate local profiles, retains the copied world's session lock and writes only to the disposable directory. Missing and unfinished chunks appear as read-only void. You can [import a single compatible player](parity/player_data/) while the copy is stopped. Compatible [chests, barrels, furnaces and brewing stands](parity/storage/#existing-storage-in-copied-java-worlds) can be opened and edited. Furnace and brewing timers resume in active chunks. The copy also allows text edits on supported [signs](parity/signs/) and page changes on supported [lecterns](parity/lectern/). The wrapper stores changed maps and scoreboards separately. Supported items and experience orbs are saved in the copy’s [entity regions](parity/storage/). External streams and unsupported block entities remain protected. Initial weather, difficulty and border settings come from the [saved level](parity/level/). The [weather cycle](parity/weather/) advances rain and thunder and saves the timers in the disposable directory. Data packs, general mob simulation, POI and dimension travel remain incomplete. Keep the original save for normal use. [The Java interoperability test](tests/copy_parity.rs) reopens the edited copy and checks the original region bytes.
 
 Only older Rustolia copies with a nonempty `rustolia.items.dat` need [offline migration](parity/storage/#older-rustolia-copies-with-a-separate-items-file). Stop the copy first and run `cargo run --locked -- migrate-ground run/copied`. The migration checks for conflicting entities and archives the original file.
 
@@ -119,7 +121,7 @@ During verification, after applying the Java patches, run `python3 parity/invent
 
 ## Performance checks
 
-The [local comparison](parity/perf/) measures Java client latency and binary NBT operations against a pinned Pumpkin build. The optional comparison uses a separate checkout. Rustolia builds and runs independently.
+The [local comparison](parity/perf/) measures Java client latency and binary NBT operations. The optional comparison uses a separate checkout. Rustolia builds and runs independently.
 
 ## Other commands
 
