@@ -5461,63 +5461,63 @@ canvas-server/src/minecraft/java/net/minecraft/server/notifications/Notification
 canvas-server/src/minecraft/java/net/minecraft/server/notifications/ServerActivityMonitor.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/notifications/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/AbstractPackMetadataResources.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/DownloadCacheCleaner.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/DownloadQueue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/FeatureFlagsMetadataSection.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/FilePackResources.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/FixedPathPackResources.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/OverlayMetadataSection.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/OverlayedPackResources.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/PackLocationInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/PackMetadataResources.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/PackResources.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/PackSelectionConfig.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/PackType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/PathPackResources.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/VanillaPackResources.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/VanillaPackResourcesBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/linkfs/LinkFSFileStore.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/linkfs/LinkFSPath.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/linkfs/LinkFSProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/linkfs/LinkFileSystem.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/linkfs/PathContents.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/linkfs/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/metadata/MetadataSectionType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/metadata/pack/PackFormat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/metadata/pack/PackMetadataSection.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/metadata/pack/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/metadata/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/BuiltInPackSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/FolderRepositorySource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/KnownPack.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/Pack.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/PackCompatibility.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/PackDetector.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/PackRepository.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/PackSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/RepositorySource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/ServerPacksSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/CloseableResourceManager.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/FallbackResourceManager.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/IoSupplier.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/MultiPackResourceManager.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/PreparableReloadListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/ProfiledReloadInstance.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/ReloadInstance.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/ReloadableResourceManager.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/Resource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/ResourceFilterSection.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/ResourceManager.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/ResourceManagerReloadListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/ResourceMetadata.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/ResourceProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/SimpleJsonResourceReloadListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/SimplePreparableReloadListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/SimpleReloadInstance.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/packs/AbstractPackMetadataResources.java	partial	src/packs/types.rs	AbstractPackMetadataResources pack.mcmeta metadata loader
+canvas-server/src/minecraft/java/net/minecraft/server/packs/DownloadCacheCleaner.java	partial	src/packs/download.rs	DownloadCacheCleaner priority-based cache directory eviction
+canvas-server/src/minecraft/java/net/minecraft/server/packs/DownloadQueue.java	partial	src/packs/download.rs	DownloadQueue serialized hashed pack download worker
+canvas-server/src/minecraft/java/net/minecraft/server/packs/FeatureFlagsMetadataSection.java	partial	src/packs/metadata/mod.rs	FeatureFlagsMetadataSection feature flag set codec
+canvas-server/src/minecraft/java/net/minecraft/server/packs/FilePackResources.java	partial	src/packs/zip_pack.rs	FilePackResources pure-Rust ZIP32/ZIP64 resource pack reader
+canvas-server/src/minecraft/java/net/minecraft/server/packs/FixedPathPackResources.java	partial	src/packs/path_pack.rs	FixedPathPackResources multi-root fixed-path resource pack
+canvas-server/src/minecraft/java/net/minecraft/server/packs/OverlayMetadataSection.java	partial	src/packs/metadata/mod.rs	OverlayMetadataSection format-range overlay entries
+canvas-server/src/minecraft/java/net/minecraft/server/packs/OverlayedPackResources.java	partial	src/packs/overlay.rs	OverlayedPackResources layered pack overlay composition
+canvas-server/src/minecraft/java/net/minecraft/server/packs/PackLocationInfo.java	partial	src/packs/types.rs	PackLocationInfo identity, source, known pack info, and chat link
+canvas-server/src/minecraft/java/net/minecraft/server/packs/PackMetadataResources.java	partial	src/packs/types.rs	PackMetadataResources trait for root resources and metadata sections
+canvas-server/src/minecraft/java/net/minecraft/server/packs/PackResources.java	partial	src/packs/types.rs	PackResources trait for resource lookup, listing, and namespaces
+canvas-server/src/minecraft/java/net/minecraft/server/packs/PackSelectionConfig.java	partial	src/packs/types.rs	PackSelectionConfig required, default position, and fixed flags
+canvas-server/src/minecraft/java/net/minecraft/server/packs/PackType.java	partial	src/packs/types.rs	PackType client/server directories and MC 26.3 pack formats (97.1/121.0)
+canvas-server/src/minecraft/java/net/minecraft/server/packs/PathPackResources.java	partial	src/packs/path_pack.rs	PathPackResources directory-backed resource pack
+canvas-server/src/minecraft/java/net/minecraft/server/packs/VanillaPackResources.java	partial	src/packs/vanilla.rs	VanillaPackResources built-in vanilla resource pack
+canvas-server/src/minecraft/java/net/minecraft/server/packs/VanillaPackResourcesBuilder.java	partial	src/packs/vanilla.rs	VanillaPackResourcesBuilder root and namespace builder
+canvas-server/src/minecraft/java/net/minecraft/server/packs/linkfs/LinkFSFileStore.java	partial	src/packs/linkfs.rs	LinkFSFileStore virtual file store metadata
+canvas-server/src/minecraft/java/net/minecraft/server/packs/linkfs/LinkFSPath.java	partial	src/packs/linkfs.rs	LinkFSPath virtual filesystem path resolution
+canvas-server/src/minecraft/java/net/minecraft/server/packs/linkfs/LinkFSProvider.java	partial	src/packs/linkfs.rs	LinkFSProvider virtual directory/file operations
+canvas-server/src/minecraft/java/net/minecraft/server/packs/linkfs/LinkFileSystem.java	partial	src/packs/linkfs.rs	LinkFileSystem read-only in-memory virtual filesystem
+canvas-server/src/minecraft/java/net/minecraft/server/packs/linkfs/PathContents.java	partial	src/packs/linkfs.rs	PathContents directory/file virtual tree nodes
+canvas-server/src/minecraft/java/net/minecraft/server/packs/linkfs/package-info.java	partial	src/packs/linkfs.rs	LinkFS module exports
+canvas-server/src/minecraft/java/net/minecraft/server/packs/metadata/MetadataSectionType.java	partial	src/packs/metadata/mod.rs	MetadataSectionType typed pack.mcmeta section decoder
+canvas-server/src/minecraft/java/net/minecraft/server/packs/metadata/pack/PackFormat.java	partial	src/packs/metadata/pack.rs	PackFormat major/minor versions and IntermediaryFormat validation
+canvas-server/src/minecraft/java/net/minecraft/server/packs/metadata/pack/PackMetadataSection.java	partial	src/packs/metadata/pack.rs	PackMetadataSection description and supported format range
+canvas-server/src/minecraft/java/net/minecraft/server/packs/metadata/pack/package-info.java	partial	src/packs/metadata/pack.rs	Pack format metadata module
+canvas-server/src/minecraft/java/net/minecraft/server/packs/metadata/package-info.java	partial	src/packs/metadata/mod.rs	Pack metadata module exports
+canvas-server/src/minecraft/java/net/minecraft/server/packs/package-info.java	partial	src/packs/mod.rs	Server packs module exports and nullability contract
+canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/BuiltInPackSource.java	partial	src/packs/repository.rs	BuiltInPackSource built-in and bundled pack source
+canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/FolderRepositorySource.java	partial	src/packs/repository.rs	FolderRepositorySource directory/zip pack scanner
+canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/KnownPack.java	partial	src/packs/repository.rs	KnownPack namespace/id/version identifier
+canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/Pack.java	partial	src/packs/repository.rs	Pack metadata descriptor, opener, and overlay resolution
+canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/PackCompatibility.java	partial	src/packs/repository.rs	PackCompatibility too-old/compatible/too-new evaluation
+canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/PackDetector.java	partial	src/packs/repository.rs	PackDetector directory and archive pack detection
+canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/PackRepository.java	partial	src/packs/repository.rs	PackRepository reload, selection ordering, and pack opening
+canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/PackSource.java	partial	src/packs/repository.rs	PackSource built-in/world/server/feature decorators
+canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/RepositorySource.java	partial	src/packs/repository.rs	RepositorySource pack discovery trait
+canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/ServerPacksSource.java	partial	src/packs/repository.rs	ServerPacksSource server datapack repository factory
+canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/package-info.java	partial	src/packs/repository.rs	Pack repository module exports
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/CloseableResourceManager.java	partial	src/packs/resources/manager.rs	CloseableResourceManager closeable resource manager trait
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/FallbackResourceManager.java	partial	src/packs/resources/manager.rs	FallbackResourceManager per-namespace layered pack lookup and filtering
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/IoSupplier.java	partial	src/packs/resources/mod.rs	IoSupplier lazy readable resource stream factory
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/MultiPackResourceManager.java	partial	src/packs/resources/manager.rs	MultiPackResourceManager multi-pack namespace routing and filtering
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/PreparableReloadListener.java	partial	src/packs/resources/reload.rs	PreparableReloadListener two-phase prepare/apply trait
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/ProfiledReloadInstance.java	partial	src/packs/resources/reload.rs	ProfiledReloadInstance timed prepare/apply reload profiler
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/ReloadInstance.java	partial	src/packs/resources/reload.rs	ReloadInstance progress and completion trait
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/ReloadableResourceManager.java	partial	src/packs/resources/reload.rs	ReloadableResourceManager listener registry and reload coordinator
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/Resource.java	partial	src/packs/resources/mod.rs	Resource pack-attributed stream and metadata accessor
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/ResourceFilterSection.java	partial	src/packs/resources/mod.rs, src/packs/resources/pattern.rs	ResourceFilterSection namespace/path regex exclusion blocks
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/ResourceManager.java	partial	src/packs/resources/manager.rs	ResourceManager namespace, stack, and filtered listing trait
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/ResourceManagerReloadListener.java	partial	src/packs/resources/reload.rs	ResourceManagerReloadListener synchronous apply listener trait
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/ResourceMetadata.java	partial	src/packs/resources/mod.rs	ResourceMetadata JSON section map and parser
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/ResourceProvider.java	partial	src/packs/resources/manager.rs	ResourceProvider resource lookup and opening trait
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/SimpleJsonResourceReloadListener.java	partial	src/packs/resources/reload.rs	SimpleJsonResourceReloadListener JSON directory loader
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/SimplePreparableReloadListener.java	partial	src/packs/resources/reload.rs	SimplePreparableReloadListener typed prepare/apply helper
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/SimpleReloadInstance.java	partial	src/packs/resources/reload.rs	SimpleReloadInstance two-phase reload orchestrator
+canvas-server/src/minecraft/java/net/minecraft/server/packs/resources/package-info.java	partial	src/packs/resources/mod.rs	Resources module exports
 canvas-server/src/minecraft/java/net/minecraft/server/permissions/LevelBasedPermissionSet.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/permissions/Permission.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/permissions/PermissionCheck.java	unmapped		
