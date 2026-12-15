@@ -8888,88 +8888,88 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicat
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/TimeCheck.java	partial	src/triggers/loot.rs	World clock period/range loot condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/WeatherCheck.java	partial	src/triggers/loot.rs	Raining/thundering weather loot condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/nbt/ContextNbtProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/nbt/NbtProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/nbt/NbtProviders.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/nbt/StorageNbtProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/nbt/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/AggregateProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/BinaryProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ConditionalProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/DispatcherProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/DistributionProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/EnvironmentAttributeProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/PowerProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/RangeProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/StoredNumberAccess.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/UnaryProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Absolute.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Average.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Ceiling.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/ConditionalValue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/ConstantValue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/ContextFloatProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/ContextFloatProviderTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/ContextFloatProviders.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Cosine.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Difference.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/EnchantmentLevelProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/EnvironmentAttributeValue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Floor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/FromInt.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Length.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Maximum.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Minimum.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Modulus.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Negate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/NumberDispatcher.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Power.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Product.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Quotient.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/ResolvableFloat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Round.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Sine.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/SquareRoot.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/StorageValue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Sum.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Truncate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/UniformGenerator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/WeightedListValue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Absolute.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Average.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/BinomialDistributionGenerator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/ConditionalValue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/ConstantValue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/ContextIntProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/ContextIntProviderTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/ContextIntProviders.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Difference.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/EnvironmentAttributeValue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/FloorModulus.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/FloorQuotient.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/FromFloat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Maximum.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Minimum.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Modulus.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Negate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/NumberDispatcher.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Power.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Product.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Quotient.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/ResolvableInt.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/ScoreboardValue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/StorageValue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Sum.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/UniformGenerator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/WeightedListValue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/score/ContextScoreboardNameProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/score/FixedScoreboardNameProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/score/ScoreboardNameProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/score/ScoreboardNameProviders.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/score/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/nbt/ContextNbtProvider.java	partial	src/loot_providers/nbt.rs	Loot NBT provider ContextNbtProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/nbt/NbtProvider.java	partial	src/loot_providers/nbt.rs	Loot NBT provider NbtProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/nbt/NbtProviders.java	partial	src/loot_providers/nbt.rs	Loot NBT provider NbtProviders
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/nbt/StorageNbtProvider.java	partial	src/loot_providers/nbt.rs	Loot NBT provider StorageNbtProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/nbt/package-info.java	partial	src/loot_providers/nbt.rs	Loot NBT provider package-info
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/AggregateProvider.java	partial	src/loot_providers/number.rs	Loot shared number provider AggregateProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/BinaryProvider.java	partial	src/loot_providers/number.rs	Loot shared number provider BinaryProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ConditionalProvider.java	partial	src/loot_providers/number.rs	Loot shared number provider ConditionalProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/DispatcherProvider.java	partial	src/loot_providers/number.rs	Loot shared number provider DispatcherProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/DistributionProvider.java	partial	src/loot_providers/number.rs	Loot shared number provider DistributionProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/EnvironmentAttributeProvider.java	partial	src/loot_providers/number.rs	Loot shared number provider EnvironmentAttributeProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/PowerProvider.java	partial	src/loot_providers/number.rs	Loot shared number provider PowerProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/RangeProvider.java	partial	src/loot_providers/number.rs	Loot shared number provider RangeProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/StoredNumberAccess.java	partial	src/loot_providers/number.rs src/loot_providers/path.rs	Loot StoredNumberAccess and NBT path selector
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/UnaryProvider.java	partial	src/loot_providers/number.rs	Loot shared number provider UnaryProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Absolute.java	partial	src/loot_providers/floats.rs	Loot context float provider Absolute
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Average.java	partial	src/loot_providers/floats.rs	Loot context float provider Average
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Ceiling.java	partial	src/loot_providers/floats.rs	Loot context float provider Ceiling
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/ConditionalValue.java	partial	src/loot_providers/floats.rs	Loot context float provider ConditionalValue
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/ConstantValue.java	partial	src/loot_providers/floats.rs	Loot context float provider ConstantValue
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/ContextFloatProvider.java	partial	src/loot_providers/floats.rs	Loot context float provider ContextFloatProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/ContextFloatProviderTypes.java	partial	src/loot_providers/floats.rs	Loot context float provider ContextFloatProviderTypes
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/ContextFloatProviders.java	partial	src/loot_providers/floats.rs	Loot context float provider ContextFloatProviders
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Cosine.java	partial	src/loot_providers/floats.rs	Loot context float provider Cosine
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Difference.java	partial	src/loot_providers/floats.rs	Loot context float provider Difference
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/EnchantmentLevelProvider.java	partial	src/loot_providers/floats.rs	Loot context float provider EnchantmentLevelProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/EnvironmentAttributeValue.java	partial	src/loot_providers/floats.rs	Loot context float provider EnvironmentAttributeValue
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Floor.java	partial	src/loot_providers/floats.rs	Loot context float provider Floor
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/FromInt.java	partial	src/loot_providers/floats.rs	Loot context float provider FromInt
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Length.java	partial	src/loot_providers/floats.rs	Loot context float provider Length
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Maximum.java	partial	src/loot_providers/floats.rs	Loot context float provider Maximum
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Minimum.java	partial	src/loot_providers/floats.rs	Loot context float provider Minimum
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Modulus.java	partial	src/loot_providers/floats.rs	Loot context float provider Modulus
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Negate.java	partial	src/loot_providers/floats.rs	Loot context float provider Negate
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/NumberDispatcher.java	partial	src/loot_providers/floats.rs	Loot context float provider NumberDispatcher
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Power.java	partial	src/loot_providers/floats.rs	Loot context float provider Power
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Product.java	partial	src/loot_providers/floats.rs	Loot context float provider Product
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Quotient.java	partial	src/loot_providers/floats.rs	Loot context float provider Quotient
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/ResolvableFloat.java	partial	src/loot_providers/floats.rs	Loot context float provider ResolvableFloat
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Round.java	partial	src/loot_providers/floats.rs	Loot context float provider Round
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Sine.java	partial	src/loot_providers/floats.rs	Loot context float provider Sine
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/SquareRoot.java	partial	src/loot_providers/floats.rs	Loot context float provider SquareRoot
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/StorageValue.java	partial	src/loot_providers/floats.rs	Loot context float provider StorageValue
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Sum.java	partial	src/loot_providers/floats.rs	Loot context float provider Sum
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/Truncate.java	partial	src/loot_providers/floats.rs	Loot context float provider Truncate
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/UniformGenerator.java	partial	src/loot_providers/floats.rs	Loot context float provider UniformGenerator
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/WeightedListValue.java	partial	src/loot_providers/floats.rs	Loot context float provider WeightedListValue
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/floats/package-info.java	partial	src/loot_providers/floats.rs	Loot context float provider package-info
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Absolute.java	partial	src/loot_providers/ints.rs	Loot context int provider Absolute
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Average.java	partial	src/loot_providers/ints.rs	Loot context int provider Average
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/BinomialDistributionGenerator.java	partial	src/loot_providers/ints.rs	Loot context int provider BinomialDistributionGenerator
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/ConditionalValue.java	partial	src/loot_providers/ints.rs	Loot context int provider ConditionalValue
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/ConstantValue.java	partial	src/loot_providers/ints.rs	Loot context int provider ConstantValue
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/ContextIntProvider.java	partial	src/loot_providers/ints.rs	Loot context int provider ContextIntProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/ContextIntProviderTypes.java	partial	src/loot_providers/ints.rs	Loot context int provider ContextIntProviderTypes
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/ContextIntProviders.java	partial	src/loot_providers/ints.rs	Loot context int provider ContextIntProviders
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Difference.java	partial	src/loot_providers/ints.rs	Loot context int provider Difference
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/EnvironmentAttributeValue.java	partial	src/loot_providers/ints.rs	Loot context int provider EnvironmentAttributeValue
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/FloorModulus.java	partial	src/loot_providers/ints.rs	Loot context int provider FloorModulus
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/FloorQuotient.java	partial	src/loot_providers/ints.rs	Loot context int provider FloorQuotient
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/FromFloat.java	partial	src/loot_providers/ints.rs	Loot context int provider FromFloat
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Maximum.java	partial	src/loot_providers/ints.rs	Loot context int provider Maximum
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Minimum.java	partial	src/loot_providers/ints.rs	Loot context int provider Minimum
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Modulus.java	partial	src/loot_providers/ints.rs	Loot context int provider Modulus
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Negate.java	partial	src/loot_providers/ints.rs	Loot context int provider Negate
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/NumberDispatcher.java	partial	src/loot_providers/ints.rs	Loot context int provider NumberDispatcher
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Power.java	partial	src/loot_providers/ints.rs	Loot context int provider Power
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Product.java	partial	src/loot_providers/ints.rs	Loot context int provider Product
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Quotient.java	partial	src/loot_providers/ints.rs	Loot context int provider Quotient
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/ResolvableInt.java	partial	src/loot_providers/ints.rs	Loot context int provider ResolvableInt
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/ScoreboardValue.java	partial	src/loot_providers/ints.rs	Loot context int provider ScoreboardValue
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/StorageValue.java	partial	src/loot_providers/ints.rs	Loot context int provider StorageValue
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/Sum.java	partial	src/loot_providers/ints.rs	Loot context int provider Sum
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/UniformGenerator.java	partial	src/loot_providers/ints.rs	Loot context int provider UniformGenerator
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/WeightedListValue.java	partial	src/loot_providers/ints.rs	Loot context int provider WeightedListValue
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/ints/package-info.java	partial	src/loot_providers/ints.rs	Loot context int provider package-info
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/number/package-info.java	partial	src/loot_providers/number.rs	Loot shared number provider package-info
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/score/ContextScoreboardNameProvider.java	partial	src/loot_providers/score.rs	Loot scoreboard name provider ContextScoreboardNameProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/score/FixedScoreboardNameProvider.java	partial	src/loot_providers/score.rs	Loot scoreboard name provider FixedScoreboardNameProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/score/ScoreboardNameProvider.java	partial	src/loot_providers/score.rs	Loot scoreboard name provider ScoreboardNameProvider
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/score/ScoreboardNameProviders.java	partial	src/loot_providers/score.rs	Loot scoreboard name provider ScoreboardNameProviders
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/score/package-info.java	partial	src/loot_providers/score.rs	Loot scoreboard name provider package-info
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/timers/FunctionCallback.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/timers/FunctionTagCallback.java	unmapped		
