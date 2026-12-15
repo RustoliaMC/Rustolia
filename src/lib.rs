@@ -6,6 +6,7 @@ pub mod armor;
 mod attributes;
 pub mod auxiliary;
 pub mod block_state;
+pub mod blocks_extra;
 pub mod books;
 pub use play::boss;
 pub mod brewing;
