@@ -896,132 +896,132 @@ paper-api/src/main/java/org/bukkit/block/Vault.java	partial	parity/plugins/host/
 paper-api/src/main/java/org/bukkit/block/banner/Pattern.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/banner/PatternType.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/banner/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/Ageable.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/AnaloguePowerable.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/Attachable.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/AttachableDirectional.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/Bisected.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/Ageable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/AnaloguePowerable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/Attachable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/AttachableDirectional.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/Bisected.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
 paper-api/src/main/java/org/bukkit/block/data/BlockData.java	partial	parity/plugins/host/ViewerChanges.java parity/plugins/host/RustWorld.java	BlockData host snapshot and updates
-paper-api/src/main/java/org/bukkit/block/data/Brushable.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/Brushable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
 paper-api/src/main/java/org/bukkit/block/data/Directional.java	partial	parity/plugins/host/InteractEvents.java	Directional block facing read on interact
-paper-api/src/main/java/org/bukkit/block/data/FaceAttachable.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/Hangable.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/Hatchable.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/Levelled.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/Lightable.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/MultipleFacing.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/Openable.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/Orientable.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/Powerable.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/FaceAttachable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/Hangable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/Hatchable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/Levelled.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/Lightable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/MultipleFacing.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/Openable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/Orientable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/Powerable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
 paper-api/src/main/java/org/bukkit/block/data/Rail.java	partial	src/redstone/rail.rs	Rail shape and placement state
-paper-api/src/main/java/org/bukkit/block/data/Rotatable.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/Segmentable.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/SideChaining.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/Snowable.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/Waterlogged.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/AmethystCluster.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Bamboo.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Barrel.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/Rotatable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/Segmentable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/SideChaining.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/Snowable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/Waterlogged.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/package-info.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
+paper-api/src/main/java/org/bukkit/block/data/type/AmethystCluster.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Bamboo.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Barrel.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
 paper-api/src/main/java/org/bukkit/block/data/type/Bed.java	partial	src/play/world/bed_pair.rs src/chunk/bed.rs	Bed part and pair state
 paper-api/src/main/java/org/bukkit/block/data/type/Beehive.java	partial	parity/plugins/host/AnimalEvents.java;parity/plugins/host/InteractEvents.java	Live plugin host Beehive bridge
 paper-api/src/main/java/org/bukkit/block/data/type/Bell.java	partial	src/redstone/bell.rs	Bell attachment and ring state
-paper-api/src/main/java/org/bukkit/block/data/type/BigDripleaf.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/BrewingStand.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/BubbleColumn.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Cake.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/CalibratedSculkSensor.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Campfire.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Candle.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/CaveVines.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/CaveVinesPlant.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Chain.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Chest.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/ChiseledBookshelf.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Cocoa.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/CommandBlock.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/BigDripleaf.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/BrewingStand.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/BubbleColumn.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Cake.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/CalibratedSculkSensor.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Campfire.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Candle.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/CaveVines.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/CaveVinesPlant.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Chain.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Chest.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/ChiseledBookshelf.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Cocoa.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/CommandBlock.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
 paper-api/src/main/java/org/bukkit/block/data/type/Comparator.java	partial	src/redstone/comparator.rs	Redstone comparator mode and signal
-paper-api/src/main/java/org/bukkit/block/data/type/CopperBulb.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/CopperGolemStatue.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/CoralWallFan.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Crafter.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/CreakingHeart.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/DaylightDetector.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/DecoratedPot.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Dispenser.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/CopperBulb.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/CopperGolemStatue.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/CoralWallFan.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Crafter.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/CreakingHeart.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/DaylightDetector.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/DecoratedPot.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Dispenser.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
 paper-api/src/main/java/org/bukkit/block/data/type/Door.java	partial	src/redstone/door.rs	Door half, hinge, and open state
-paper-api/src/main/java/org/bukkit/block/data/type/DriedGhast.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Dripleaf.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/EndPortalFrame.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/EnderChest.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Farmland.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Fence.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Fire.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/FlowerBed.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Furnace.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/DriedGhast.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Dripleaf.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/EndPortalFrame.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/EnderChest.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Farmland.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Fence.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Fire.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/FlowerBed.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Furnace.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
 paper-api/src/main/java/org/bukkit/block/data/type/Gate.java	partial	src/redstone/gate.rs	Fence gate open and in-wall state
-paper-api/src/main/java/org/bukkit/block/data/type/GlassPane.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/GlowLichen.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Grindstone.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/HangingMoss.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/GlassPane.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/GlowLichen.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Grindstone.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/HangingMoss.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
 paper-api/src/main/java/org/bukkit/block/data/type/HangingSign.java	partial	parity/plugins/host/SignEvents.java	Hanging sign block-data adapter
-paper-api/src/main/java/org/bukkit/block/data/type/Hopper.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Jigsaw.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Jukebox.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Ladder.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Lantern.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/LeafLitter.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Leaves.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/Hopper.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Jigsaw.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Jukebox.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Ladder.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Lantern.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/LeafLitter.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Leaves.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
 paper-api/src/main/java/org/bukkit/block/data/type/Lectern.java	partial	parity/plugins/host/LecternEvents.java	Live plugin host Lectern bridge
-paper-api/src/main/java/org/bukkit/block/data/type/Light.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/LightningRod.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/MangrovePropagule.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/MossyCarpet.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/NoteBlock.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Observer.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Piston.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/PistonHead.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/PitcherCrop.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/PointedDripstone.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/PotentSulfur.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/RedstoneRail.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/RedstoneWallTorch.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/RedstoneWire.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/Light.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/LightningRod.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/MangrovePropagule.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/MossyCarpet.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/NoteBlock.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Observer.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Piston.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/PistonHead.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/PitcherCrop.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/PointedDripstone.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/PotentSulfur.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/RedstoneRail.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/RedstoneWallTorch.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/RedstoneWire.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
 paper-api/src/main/java/org/bukkit/block/data/type/Repeater.java	partial	src/redstone/repeater.rs	Redstone repeater delay and lock state
-paper-api/src/main/java/org/bukkit/block/data/type/ResinClump.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/RespawnAnchor.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Sapling.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Scaffolding.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/SculkCatalyst.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/SculkSensor.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/SculkShrieker.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/SculkVein.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/SeaPickle.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Shelf.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/ShelfMushroom.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/ResinClump.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/RespawnAnchor.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Sapling.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Scaffolding.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/SculkCatalyst.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/SculkSensor.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/SculkShrieker.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/SculkVein.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/SeaPickle.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Shelf.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/ShelfMushroom.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
 paper-api/src/main/java/org/bukkit/block/data/type/Sign.java	partial	parity/plugins/host/SignEvents.java	Standing sign block-data adapter
-paper-api/src/main/java/org/bukkit/block/data/type/Skull.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Slab.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/SmallDripleaf.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Snow.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Speleothem.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Stairs.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/StructureBlock.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/Skull.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Slab.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/SmallDripleaf.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Snow.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Speleothem.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/Stairs.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/StructureBlock.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
 paper-api/src/main/java/org/bukkit/block/data/type/Switch.java	partial	src/redstone/plate.rs	Pressure plate/button/lever switch state
-paper-api/src/main/java/org/bukkit/block/data/type/TNT.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/TechnicalPiston.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/TestBlock.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/TNT.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/TechnicalPiston.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/TestBlock.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
 paper-api/src/main/java/org/bukkit/block/data/type/TrapDoor.java	partial	src/redstone/trapdoor.rs	Trapdoor half and open state
 paper-api/src/main/java/org/bukkit/block/data/type/TrialSpawner.java	partial	parity/plugins/host/RustWorld.java	Live plugin host TrialSpawner bridge
-paper-api/src/main/java/org/bukkit/block/data/type/Tripwire.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/Tripwire.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
 paper-api/src/main/java/org/bukkit/block/data/type/TripwireHook.java	partial	src/redstone/tripwire.rs	Tripwire hook attachment and activation
-paper-api/src/main/java/org/bukkit/block/data/type/TurtleEgg.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/TurtleEgg.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
 paper-api/src/main/java/org/bukkit/block/data/type/Vault.java	partial	parity/plugins/host/TrialEvents.java src/chunk/vault.rs	Vault block-data state adapter
-paper-api/src/main/java/org/bukkit/block/data/type/Wall.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/Wall.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
 paper-api/src/main/java/org/bukkit/block/data/type/WallHangingSign.java	partial	parity/plugins/host/SignEvents.java	Wall hanging sign block-data adapter
 paper-api/src/main/java/org/bukkit/block/data/type/WallSign.java	partial	parity/plugins/host/SignEvents.java	Wall sign block-data adapter
-paper-api/src/main/java/org/bukkit/block/data/type/WallSkull.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/package-info.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/WallSkull.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
+paper-api/src/main/java/org/bukkit/block/data/type/package-info.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
 paper-api/src/main/java/org/bukkit/block/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/sign/Side.java	partial	parity/plugins/host/SignEvents.java src/chunk/sign.rs	Front/back sign side enum
 paper-api/src/main/java/org/bukkit/block/sign/SignSide.java	unmapped		

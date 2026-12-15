@@ -10,6 +10,7 @@ pub mod blocks_extra;
 pub mod books;
 pub use play::boss;
 pub mod brewing;
+pub mod bukkit_api_block_data;
 pub mod canvas_runtime;
 pub mod canvas_vendor_api;
 pub mod chat;
