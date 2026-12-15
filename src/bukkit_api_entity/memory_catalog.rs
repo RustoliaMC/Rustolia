@@ -1,0 +1,49 @@
+// Declarations from the pinned Bukkit entity package.
+
+memory_catalog! {
+    AdmiringDisabled, ADMIRING_DISABLED: bool => "admiring_disabled";
+    AdmiringItem, ADMIRING_ITEM: bool => "admiring_item";
+    AngryAt, ANGRY_AT: Uuid => "angry_at";
+    AteRecently, ATE_RECENTLY: bool => "ate_recently";
+    AttackCoolingDown, ATTACK_COOLING_DOWN: bool => "attack_cooling_down";
+    AttackTargetCooldown, ATTACK_TARGET_COOLDOWN: i32 => "attack_target_cooldown";
+    CantReachWalkTargetSince, CANT_REACH_WALK_TARGET_SINCE: i64 => "cant_reach_walk_target_since";
+    ChargeCooldownTicks, CHARGE_COOLDOWN_TICKS: i32 => "charge_cooldown_ticks";
+    Dancing, DANCING: bool => "dancing";
+    DangerDetectedRecently, DANGER_DETECTED_RECENTLY: bool => "danger_detected_recently";
+    DisableWalkToAdmireItem, DISABLE_WALK_TO_ADMIRE_ITEM: bool => "disable_walk_to_admire_item";
+    GazeCooldownTicks, GAZE_COOLDOWN_TICKS: i32 => "gaze_cooldown_ticks";
+    GolemDetectedRecently, GOLEM_DETECTED_RECENTLY: bool => "golem_detected_recently";
+    HasHuntingCooldown, HAS_HUNTING_COOLDOWN: bool => "has_hunting_cooldown";
+    HeardBellTime, HEARD_BELL_TIME: i64 => "heard_bell_time";
+    HidingPlace, HIDING_PLACE: Location => "hiding_place";
+    Home, HOME: Location => "home";
+    HuntedRecently, HUNTED_RECENTLY: bool => "hunted_recently";
+    IsPanicking, IS_PANICKING: bool => "is_panicking";
+    ItemPickupCooldownTicks, ITEM_PICKUP_COOLDOWN_TICKS: i32 => "item_pickup_cooldown_ticks";
+    JobSite, JOB_SITE: Location => "job_site";
+    LastSlept, LAST_SLEPT: i64 => "last_slept";
+    LastWoken, LAST_WOKEN: i64 => "last_woken";
+    LastWorkedAtPoi, LAST_WORKED_AT_POI: i64 => "last_worked_at_poi";
+    LikedNoteblockPosition, LIKED_NOTEBLOCK_POSITION: Location => "liked_noteblock";
+    LikedNoteblockCooldownTicks, LIKED_NOTEBLOCK_COOLDOWN_TICKS: i32 => "liked_noteblock_cooldown_ticks";
+    LikedPlayer, LIKED_PLAYER: Uuid => "liked_player";
+    LongJumpCoolingDown, LONG_JUMP_COOLING_DOWN: i32 => "long_jump_cooling_down";
+    LongJumpMidJump, LONG_JUMP_MID_JUMP: bool => "long_jump_mid_jump";
+    MeetingPoint, MEETING_POINT: Location => "meeting_point";
+    Pacified, PACIFIED: bool => "pacified";
+    PlayDeadTicks, PLAY_DEAD_TICKS: i32 => "play_dead_ticks";
+    PotentialJobSite, POTENTIAL_JOB_SITE: Location => "potential_job_site";
+    RamCooldownTicks, RAM_COOLDOWN_TICKS: i32 => "ram_cooldown_ticks";
+    SnifferDigging, SNIFFER_DIGGING: bool => "sniffer_digging";
+    SnifferHappy, SNIFFER_HAPPY: bool => "sniffer_happy";
+    SpearEngageTime, SPEAR_ENGAGE_TIME: i32 => "spear_engage_time";
+    SpearFleeingTime, SPEAR_FLEEING_TIME: i32 => "spear_fleeing_time";
+    TemptationCooldownTicks, TEMPTATION_COOLDOWN_TICKS: i32 => "temptation_cooldown_ticks";
+    TimeTryingToReachAdmireItem, TIME_TRYING_TO_REACH_ADMIRE_ITEM: i32 => "time_trying_to_reach_admire_item";
+    TransportItemsCooldownTicks, TRANSPORT_ITEMS_COOLDOWN_TICKS: i32 => "transport_items_cooldown_ticks";
+    UniversalAnger, UNIVERSAL_ANGER: bool => "universal_anger";
+    VisibleAdultHoglinCount, VISIBLE_ADULT_HOGLIN_COUNT: i32 => "visible_adult_hoglin_count";
+    VisibleAdultPiglinCount, VISIBLE_ADULT_PIGLIN_COUNT: i32 => "visible_adult_piglin_count";
+    SnifferExploredPositions, SNIFFER_EXPLORED_POSITIONS: Location => "sniffer_explored_positions";
+}
