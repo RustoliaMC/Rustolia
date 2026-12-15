@@ -1,0 +1,8 @@
+["minecraft:on_floor",["worldgen.material.VanillaMaterialConditions"],{"type":"minecraft:stone_depth","add_surface_depth":false,"offset":0,"secondary_depth_range":0,"surface_type":"floor"}]
+["minecraft:under_floor",["worldgen.material.VanillaMaterialConditions"],{"type":"minecraft:stone_depth","add_surface_depth":true,"offset":0,"secondary_depth_range":0,"surface_type":"floor"}]
+["minecraft:deep_under_floor",["worldgen.material.VanillaMaterialConditions"],{"type":"minecraft:stone_depth","add_surface_depth":true,"offset":0,"secondary_depth_range":6,"surface_type":"floor"}]
+["minecraft:very_deep_under_floor",["worldgen.material.VanillaMaterialConditions"],{"type":"minecraft:stone_depth","add_surface_depth":true,"offset":0,"secondary_depth_range":30,"surface_type":"floor"}]
+["minecraft:on_ceiling",["worldgen.material.VanillaMaterialConditions"],{"type":"minecraft:stone_depth","add_surface_depth":false,"offset":0,"secondary_depth_range":0,"surface_type":"ceiling"}]
+["minecraft:under_ceiling",["worldgen.material.VanillaMaterialConditions"],{"type":"minecraft:stone_depth","add_surface_depth":true,"offset":0,"secondary_depth_range":0,"surface_type":"ceiling"}]
+["minecraft:not_underwater",["worldgen.material.VanillaMaterialConditions"],{"type":"minecraft:water","add_stone_depth":false,"offset":-1,"surface_depth_multiplier":0}]
+["minecraft:not_under_deep_water",["worldgen.material.VanillaMaterialConditions"],{"type":"minecraft:water","add_stone_depth":true,"offset":-6,"surface_depth_multiplier":-1}]
