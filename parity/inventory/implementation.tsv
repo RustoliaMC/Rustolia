@@ -8228,42 +8228,42 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/package-inf
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/Aquifer.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/Beardifier.java	partial	src/terrain/structure/beard.rs	Terrain blending around structure pieces
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/BelowZeroRetrogen.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/BitRandomSource.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/BitRandomSource.java	partial	src/random.rs	Bit-level RandomSource default int/long/float ops
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/Column.java	partial	src/terrain/ore/caverns/threshold.rs src/terrain/ore/caverns/threshold/lichen.rs	Lichen growth, support, face spreading, occlusion and underwater magma
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/DebugLevelSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/Density.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/Density.java	partial	src/terrain/graph.rs	Density function graph node set
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/FlatLevelSource.java	partial	src/generation/flat.rs src/terrain/ore/flat.rs src/generation.rs src/play/world/save/spawn.rs	New dedicated flat worlds with configured biome, layers, structures and initial spawn
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/GenerationStep.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/GeodeBlockSettings.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/GeodeCrackSettings.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/GeodeLayerSettings.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/GeodeBlockSettings.java	partial	src/terrain/ore/caverns/geode.rs	Geode block placement settings
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/GeodeCrackSettings.java	partial	src/terrain/ore/caverns/geode.rs	Geode crack settings
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/GeodeLayerSettings.java	partial	src/terrain/ore/caverns/geode.rs	Geode shell/layer thickness settings
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/Heightmap.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/LegacyRandomSource.java	partial	src/random.rs	Random streams, bounded draws and seeds
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/MarsagliaPolarGaussian.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/NoiseBasedChunkGenerator.java	partial	src/generation.rs src/terrain.rs src/generation/flat.rs src/generation/dimension.rs src/generation/locate.rs src/climate/sampler.rs src/terrain/structure/rings.rs src/terrain/structure/site.rs src/terrain/ore/flat.rs src/play/dedicated.rs src/play/world/save/spawn.rs src/play/world/save/spawn/player.rs	Native terrain generation stages; Dedicated flat generation and layer placement, structure context, new world climate and spawn search
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/NoiseChunk.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/NoiseChunk.java	partial	src/generation.rs	Chunk-level noise density generation pipeline
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/NoiseGeneratorSettings.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/NoiseRouter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/NoiseRouterData.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/NoiseRouter.java	partial	src/terrain/graph.rs	Compiled terrain/surface/aquifer/ore noise router
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/NoiseRouterData.java	partial	src/terrain/graph.rs	Shared noise router graph shapes
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/NoiseSettings.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/NoiseSpawnFinder.java	partial	src/generation.rs src/generation/flat.rs src/generation/dimension.rs src/generation/locate.rs src/climate/sampler.rs src/terrain/structure/rings.rs src/terrain/structure/site.rs src/terrain/ore/flat.rs src/play/dedicated.rs src/play/world/save/spawn.rs src/play/world/save/spawn/player.rs	Dedicated flat generation and layer placement, structure context, new world climate and spawn search
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/Noises.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/OverworldFunctionSet.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/PatrolSpawner.java	partial	src/play/world/mobs/natural/patrol.rs	Patrol timers and group creation
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/PhantomSpawner.java	partial	src/play/world/mobs/phantom.rs src/play/world/mobs/phantom/spawn.rs src/play/world/mobs.rs src/config/drops.rs parity/plugins/host/AnimalEvents.java	Rest and sky checks, spawn timer and pre-spawn hook, swoop and cat response, burning and saved size
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/PositionalRandomFactory.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/RandomState.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/RandomSupport.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/SingleThreadedRandomSource.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/PositionalRandomFactory.java	partial	src/random.rs	Positional random stream derivation trait
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/RandomState.java	partial	src/random.rs	Worldgen random state and cached Gaussian
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/RandomSupport.java	partial	src/random.rs	Seed hashing and Marsaglia polar Gaussian helpers
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/SingleThreadedRandomSource.java	partial	src/random/worldgen.rs	Single-threaded LCG random stream
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/SpawnTargetPoint.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/ThreadSafeLegacyRandomSource.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/VerticalAnchor.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/WorldDimensions.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/WorldGenSettings.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/WorldGenSettings.java	partial	src/level/metadata/saved.rs	World seed and generator saved metadata
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/WorldGenerationContext.java	partial	src/generation.rs src/generation/flat.rs src/generation/dimension.rs src/generation/locate.rs src/climate/sampler.rs src/terrain/structure/rings.rs src/terrain/structure/site.rs src/terrain/ore/flat.rs src/play/dedicated.rs src/play/world/save/spawn.rs src/play/world/save/spawn/player.rs	Dedicated flat generation and layer placement, structure context, new world climate and spawn search
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/WorldOptions.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/WorldgenRandom.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/Xoroshiro128PlusPlus.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/WorldOptions.java	partial	src/level/metadata/saved.rs	World seed and generation options persistence
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/WorldgenRandom.java	partial	src/random/worldgen.rs	Counted worldgen feature RNG with Gaussian state
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/Xoroshiro128PlusPlus.java	partial	src/random/xoroshiro.rs	128-bit Xoroshiro128++ seed pair and stream
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java	partial	src/random.rs	Random streams, bounded draws and seeds
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blending/Blender.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blending/BlendingData.java	unmapped		
@@ -8289,9 +8289,9 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredica
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/VolumeMatchPredicate.java	partial	parity/terrain/OreDump.java src/terrain/ore/common.rs src/terrain/ore/common/compile.rs src/terrain/ore/compile.rs src/terrain/ore/surface.rs src/terrain/ore/template_feature.rs	Forest rock, desert well templates and seeded archaeology loot
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/WouldSurvivePredicate.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/CanyonWorldCarver.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/CaveWorldCarver.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/WorldCarver.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/CanyonWorldCarver.java	partial	src/terrain/surface/carve/mod.rs, src/terrain/surface/carve/tunnel.rs	Canyon carver
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/CaveWorldCarver.java	partial	src/terrain/surface/carve/mod.rs, src/terrain/surface/carve/tunnel.rs	Cave worm carver
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/WorldCarver.java	partial	src/terrain/surface/carve/mod.rs	Shared world carver pipeline
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/WorldCarverTypes.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/CacheId.java	unmapped		
@@ -8342,13 +8342,13 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/Bloc
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/BlockColumnFeature.java	partial	parity/terrain/OreDump.java src/terrain/ore/vegetation/lush/mod.rs src/terrain/ore/vegetation/lush/column.rs src/terrain/ore/vegetation/lush/patch.rs src/terrain/ore/vegetation/tree/azalea.rs	Lush cave vegetation, waterlogged patches, rooted azaleas and tree placement
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/BlockPileFeature.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/BlockReplacement.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/BlueIceFeature.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/BlueIceFeature.java	partial	src/terrain/ore/frost/iceberg.rs	Blue ice cluster feature
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/BonusChestFeature.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/ChorusPlantFeature.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/CoralClawFeature.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/CoralTreeFeature.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/CoralTreeFeature.java	partial	src/terrain/ore/aquatic/coral.rs	Coral tree reef feature
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/CuboidPlacement.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/DeltaFeature.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/DeltaFeature.java	partial	src/terrain/ore/nether/features/basalt.rs	Basalt delta feature
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/DiskFeature.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/EndGatewayFeature.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/EndIslandFeature.java	unmapped		
@@ -8361,17 +8361,17 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/Feat
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/FeatureTypes.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/FillLayerFeature.java	partial	src/generation.rs src/generation/flat.rs src/generation/dimension.rs src/generation/locate.rs src/climate/sampler.rs src/terrain/structure/rings.rs src/terrain/structure/site.rs src/terrain/ore/flat.rs src/play/dedicated.rs src/play/world/save/spawn.rs src/play/world/save/spawn/player.rs	Dedicated flat generation and layer placement, structure context, new world climate and spawn search
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/FossilFeature.java	partial	parity/terrain/OreDump.java scripts/rustolia-snapshots.sh src/generation.rs src/terrain/ore/common.rs src/terrain/ore/compile.rs src/terrain/ore/mod.rs src/terrain/ore/structures.rs src/terrain/ore/template_feature.rs src/terrain/ore/template_feature/fossil.rs src/terrain/ore/vegetation/compile.rs	Upper and lower Overworld fossil placement, paired palettes, height and rotation, protected block and replacement processors, new no-structures decoration profile
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/GeodeFeature.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/GeodeFeature.java	partial	src/terrain/ore/caverns/geode.rs	Amethyst geode cavern feature
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/HugeBrownMushroomFeature.java	partial	src/terrain/ore/vegetation/tree/woodlands/mushroom.rs	Large mushroom trunks, cap placement and face states
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/HugeFungusFeature.java	partial	src/play/world/farming/nether.rs src/play/world/farming/saplings/fungus.rs src/play/world/farming/vines.rs src/terrain.rs src/terrain/fungus.rs src/terrain/ore/nether/features/fungus.rs src/terrain/ore/nether/features/vines.rs	Planted fungus and overgrowth, nylium changes and vine head growth, bone meal and shears; Shared fungus and vine terrain and planted growth paths
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/HugeRedMushroomFeature.java	partial	src/terrain/ore/vegetation/tree/woodlands/mushroom.rs	Large mushroom trunks, cap placement and face states
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/IcebergFeature.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/IcebergFeature.java	partial	src/terrain/ore/frost/iceberg.rs	Frozen ocean iceberg feature
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/LakeFeature.java	partial	parity/terrain/OreDump.java src/terrain/ore/mod.rs src/terrain/ore/compile.rs src/terrain/ore/caverns/mod.rs src/terrain/ore/caverns/lake.rs src/terrain/ore/caverns/sulfur.rs	Cave feature selection, lake shape, sulfur pools and template placement
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/LargeDripstoneFeature.java	partial	src/terrain/ore/caverns/speleothem/mod.rs src/terrain/ore/caverns/speleothem/cluster.rs src/terrain/ore/caverns/speleothem/large.rs	Clustered and large dripstone, sulfur spikes, merged tips and wind
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/MonsterRoomFeature.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/MonsterRoomFeature.java	partial	src/terrain/ore/caverns/room.rs	Dungeon monster room feature
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/MultifaceGrowthFeature.java	partial	src/terrain/ore/caverns/threshold.rs src/terrain/ore/caverns/threshold/lichen.rs	Lichen growth, support, face spreading, occlusion and underwater magma
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/NoOpFeature.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/OreFeature.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/OreFeature.java	partial	src/terrain/ore/mod.rs, src/terrain/ore/feature.rs	Ore vein blob placement feature
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/OverlayFeature.java	partial	parity/terrain/OreDump.java src/terrain/ore/common.rs src/terrain/ore/common/compile.rs src/terrain/ore/compile.rs src/terrain/ore/surface.rs src/terrain/ore/template_feature.rs	Forest rock, desert well templates and seeded archaeology loot
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/ProjectedRandomPatchySquare.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/RandomBooleanSelectorFeature.java	unmapped		
@@ -8380,8 +8380,8 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/Rand
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/ReplaceBlobsFeature.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/ReplaceBlockFeature.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/RootSystemFeature.java	partial	parity/terrain/OreDump.java src/terrain/ore/vegetation/lush/mod.rs src/terrain/ore/vegetation/lush/column.rs src/terrain/ore/vegetation/lush/patch.rs src/terrain/ore/vegetation/tree/azalea.rs src/terrain/ore/vegetation/mod.rs src/terrain/ore/vegetation/tree.rs src/terrain/ore/vegetation/roots/mod.rs src/terrain/ore/vegetation/roots/spring.rs	Lush cave vegetation, waterlogged patches, rooted azaleas and tree placement; Vegetation selection and connected lush cave tree and root placement
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/ScatteredOreFeature.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/SculkPatchFeature.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/ScatteredOreFeature.java	partial	src/terrain/ore/compile.rs	Scattered ore placement feature
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/SculkPatchFeature.java	partial	src/terrain/ore/sculk.rs	Deep dark sculk patch feature
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/SequenceFeature.java	partial	parity/terrain/OreDump.java src/terrain/ore/vegetation/mod.rs src/terrain/ore/vegetation/lush/mod.rs src/terrain/ore/vegetation/tree.rs src/terrain/ore/vegetation/tree/azalea.rs src/terrain/ore/vegetation/roots/mod.rs src/terrain/ore/vegetation/roots/spring.rs	Vegetation selection and connected lush cave tree and root placement
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/SimpleBlockFeature.java	partial	parity/terrain/OreDump.java src/terrain/ore/vegetation/mod.rs src/terrain/ore/vegetation/compile.rs src/terrain/ore/vegetation/provider.rs src/terrain/ore/vegetation/tree.rs	Surface vegetation selectors and clusters, vines, double plants, closed eyeblossom ticks
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/SimpleRandomSelectorFeature.java	partial	parity/terrain/OreDump.java src/terrain/ore/vegetation/mod.rs src/terrain/ore/vegetation/compile.rs src/terrain/ore/vegetation/provider.rs src/terrain/ore/vegetation/tree.rs	Surface vegetation selectors and clusters, vines, double plants, closed eyeblossom ticks
@@ -8390,8 +8390,8 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/Snow
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/SpeleothemClusterFeature.java	partial	src/terrain/ore/caverns/speleothem/mod.rs src/terrain/ore/caverns/speleothem/cluster.rs src/terrain/ore/caverns/speleothem/large.rs	Clustered and large dripstone, sulfur spikes, merged tips and wind
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/SpeleothemFeature.java	partial	src/terrain/ore/caverns/speleothem/mod.rs src/terrain/ore/caverns/speleothem/cluster.rs src/terrain/ore/caverns/speleothem/large.rs	Clustered and large dripstone, sulfur spikes, merged tips and wind
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/SpeleothemUtils.java	partial	src/terrain/ore/caverns/speleothem/mod.rs src/terrain/ore/caverns/speleothem/cluster.rs src/terrain/ore/caverns/speleothem/large.rs	Clustered and large dripstone, sulfur spikes, merged tips and wind
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/SpikeFeature.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/SpringFeature.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/SpikeFeature.java	partial	src/terrain/ore/end.rs	End obsidian spike feature
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/SpringFeature.java	partial	src/terrain/ore/common.rs	Water/lava spring feature
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/SteppedColumnClusterFeature.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/TemplateFeature.java	partial	parity/terrain/OreDump.java src/terrain/ore/mod.rs src/terrain/ore/compile.rs src/terrain/ore/caverns/mod.rs src/terrain/ore/caverns/lake.rs src/terrain/ore/caverns/sulfur.rs src/terrain/ore/liquids.rs src/terrain/structure/template/place.rs src/terrain/structure/template/place/shape.rs src/terrain/structure/template/place/portal.rs src/terrain/structure/template/ruin.rs src/terrain/structure/template/village/place.rs src/terrain/ore/common.rs src/terrain/ore/common/compile.rs src/terrain/ore/surface.rs src/terrain/ore/template_feature.rs	Cave feature selection, lake shape, sulfur pools and template placement; Source restoration, support and connected shapes in template hydration and edge passes; Forest rock, desert well templates and seeded archaeology loot
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/TreeFeature.java	partial	src/terrain/ore/compile.rs src/terrain/ore/vegetation/tree.rs src/terrain/ore/vegetation/tree/woodlands/compile.rs src/terrain/ore/vegetation/tree/woodlands/grow.rs	Biome feature selection for cherry, savanna, old growth, dark forest and jungle trees
@@ -8485,30 +8485,30 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightprovid
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/WeightedListHeight.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/MaterialRuleContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/MaterialRules.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/MaterialSystem.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/AbovePreliminarySurfaceCondition.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/BiomeCondition.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/MaterialRules.java	partial	src/terrain/surface/rule.rs	Surface material rule AST
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/MaterialSystem.java	partial	src/terrain/surface/mod.rs	Material-rule compiler and surface sampler
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/AbovePreliminarySurfaceCondition.java	partial	src/terrain/surface/rule.rs	Above preliminary surface condition
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/BiomeCondition.java	partial	src/terrain/surface/rule.rs	Biome match surface condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/ConditionEvaluator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/HoleCondition.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/HoleCondition.java	partial	src/terrain/surface/rule.rs	Surface hole condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/MaterialCondition.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/NoiseThresholdCondition.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/NotCondition.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/SteepCondition.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/StoneDepthCondition.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/NoiseThresholdCondition.java	partial	src/terrain/surface/rule.rs	Noise threshold surface condition
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/NotCondition.java	partial	src/terrain/surface/rule.rs	Negated surface material condition
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/SteepCondition.java	partial	src/terrain/surface/rule.rs	Surface steep slope condition
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/StoneDepthCondition.java	partial	src/terrain/surface/rule.rs	Stone depth surface condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/TemperatureCondition.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/VerticalGradientCondition.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/WaterCondition.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/VerticalGradientCondition.java	partial	src/terrain/surface/rule.rs	Vertical gradient surface condition
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/WaterCondition.java	partial	src/terrain/surface/rule.rs	Water surface condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/YCondition.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/BandlandsRule.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/BlockRule.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/ConditionRule.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/BandlandsRule.java	partial	src/terrain/surface/rule.rs	Terracotta badlands bands surface rule
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/BlockRule.java	partial	src/terrain/surface/rule.rs	Block-state output surface rule
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/ConditionRule.java	partial	src/terrain/surface/rule.rs	Conditional surface material rule
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/MaterialRule.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/OreVeinRule.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/OreVeinRule.java	partial	src/terrain/surface/rule.rs	Copper/iron ore-vein material rule
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/RuleEvaluator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/SequenceRule.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/SequenceRule.java	partial	src/terrain/surface/rule.rs	Ordered sequence surface material rule
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/BiomeFilter.java	unmapped		
@@ -8672,15 +8672,15 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/te
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/templatesystem/rule/blockentity/RuleBlockEntityModifier.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/templatesystem/rule/blockentity/RuleBlockEntityModifierType.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/templatesystem/rule/blockentity/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/BlendedNoise.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/GradientNoise.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/BlendedNoise.java	partial	src/terrain/blended.rs	Legacy three-stack blended noise field
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/GradientNoise.java	partial	src/noise.rs	3D gradient lattice noise
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/LegacyFbmInitializer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/Noise.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/NoiseStack.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/Noise.java	partial	src/noise.rs	Noise sampler interface and bulk accumulation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/NoiseStack.java	partial	src/noise/normal.rs	Multi-octave stacked noise
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/NoiseUtils.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/NormalNoise.java	partial	src/noise.rs	Noise sampling
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/PerlinNoise.java	partial	src/noise.rs	Noise sampling
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/SimplexNoise.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/SimplexNoise.java	partial	src/noise/simplex.rs	2D/3D simplex noise sampler
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/SmearedPerlinNoise.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/BlockLightEngine.java	unmapped		
