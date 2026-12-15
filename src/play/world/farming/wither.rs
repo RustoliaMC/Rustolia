@@ -64,6 +64,19 @@ pub(in crate::play::world) fn rose(
     flow: Option<&liquid::Simulation>,
     victim: Victim<'_>,
 ) -> io::Result<bool> {
+    let Some(placement) = stage_rose(sim, chunks, ground, victim)? else {
+        return Ok(false);
+    };
+    placement.publish(sim, chunks, ground, flow, None)?;
+    Ok(true)
+}
+
+fn stage_rose(
+    sim: &mobs::Simulation,
+    chunks: &Chunks,
+    ground: &ground::Ground,
+    victim: Victim<'_>,
+) -> io::Result<Option<Batch>> {
     let (point, player, wither_rose) = match victim {
         Victim::Mob(v) => (v.pose.pos, None, Some((v.id, actor(v)))),
         Victim::Player(uuid, point) => (point, Some(uuid), None),
@@ -72,7 +85,7 @@ pub(in crate::play::world) fn rose(
     let key = cell(pos);
     let mut patch = Patch::new(sim, chunks, ground);
     let Some(old) = patch.block(pos) else {
-        return Ok(false);
+        return Ok(None);
     };
     if !sim.registry.is_air(&old)
         || patch.writing.contains(&key)
@@ -81,12 +94,12 @@ pub(in crate::play::world) fn rose(
             .block(offset(pos, 0))
             .is_some_and(|s| sim.wither_blocks.soil.contains(&s.name().to_string_lossy()))
     {
-        return Ok(false);
+        return Ok(None);
     }
     let mut new = BlockState::new("minecraft:wither_rose");
     if let Some(event) = &sim.form_events {
         let Some(owner) = sim.owner.upgrade() else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(edited) = event(FormEvent {
             pos,
@@ -98,25 +111,22 @@ pub(in crate::play::world) fn rose(
             chunk: patch.terrain[&key].clone(),
             owner,
         }) else {
-            return Ok(false);
+            return Ok(None);
         };
         if sim
             .registry
             .chunk_metadata(&edited)
             .is_none_or(|m| m.has_block_entity)
         {
-            return Ok(false);
+            return Ok(None);
         }
         new = edited;
     }
     if !patch.set(pos, new)? {
-        return Ok(false);
+        return Ok(None);
     }
     patch.batch.notify_neighbors.push(0);
-    patch
-        .finish(chunks)?
-        .publish(sim, chunks, ground, flow, None)?;
-    Ok(true)
+    patch.finish(chunks).map(Some)
 }
 
 impl World {
@@ -131,10 +141,7 @@ impl World {
     ) -> io::Result<()> {
         let pos = point.map(|v| v.floor() as i32);
         let key = cell(pos);
-        if self.copied()
-            || !self.dimension().build_range().contains(&pos[1])
-            || !visible(view.center, key)
-        {
+        if self.copied() || !visible(view.center, key) {
             return Ok(());
         }
         let simulation = self.mobs.clone();
@@ -145,15 +152,29 @@ impl World {
             let Some(sim) = simulation.get() else {
                 return claim.respond(());
             };
-            if !sim.owner.upgrade().is_some_and(|live| live.owns(key))
-                || !chunks.get(&key).is_some_and(|c| c.editable && !c.copied)
-            {
+            let Some(loaded) = chunks.get(&key).filter(|c| c.editable && !c.copied) else {
+                return claim.respond(());
+            };
+            if !sim.owner.upgrade().is_some_and(|live| live.owns(key)) {
                 return claim.respond(());
             }
+            let before = loaded.chunk.read().unwrap().clone();
             if sim.clock.rules().mob_griefing
-                && rose(sim, chunks, ground, flow.get(), Victim::Player(uuid, point))?
+                && let Some(mut placement) =
+                    stage_rose(sim, chunks, ground, Victim::Player(uuid, point))?
+                && let Some(after) = placement.updated.remove(&key)
+                && chunks[&key].writing.strong_count() == 0
+                && Arc::ptr_eq(&chunks[&key].chunk.read().unwrap(), &before)
             {
-                return claim.respond(());
+                // Commit while the player is still attached. Neighbor and
+                // fluid callbacks run after releasing the delivery lock.
+                claim.commit(|| {
+                    let loaded = chunks.get_mut(&key).unwrap();
+                    loaded.replace(after);
+                    sim.dirty.mark(key, loaded);
+                    Ok(())
+                })?;
+                return placement.publish(sim, chunks, ground, flow.get(), None);
             }
             let mut drops = ground.prepare(
                 chunks,

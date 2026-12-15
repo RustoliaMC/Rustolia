@@ -77,7 +77,6 @@ pub(crate) struct Dolphin {
     pub moistness: i32,
     pub got_fish: bool,
     pub can_pick_up: bool,
-    pub play: Option<[f64; 3]>,
     pub chasing: bool,
     pub next_play: i32,
     pub driver: Option<i32>,
@@ -94,7 +93,7 @@ pub(crate) struct Dolphin {
 impl Default for Dolphin {
     fn default() -> Self {
         Self { moistness: 2400, got_fish: false, treasure: None, swimmer: None,
-            can_pick_up: true, play: None, chasing: false, next_play: 0,
+            can_pick_up: true, chasing: false, next_play: 0,
             driver: None, swim_ahead: false, route_ticks: 0, escort: None,
             treasure_sequence: 0, jumping: false, attack_time: 0 }
     }

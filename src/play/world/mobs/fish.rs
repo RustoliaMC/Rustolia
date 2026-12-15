@@ -6,7 +6,7 @@ use crate::random::RandomSource;
 use crate::registry::CollisionBox;
 
 mod axolotl;
-mod dolphin;
+pub(super) mod dolphin;
 mod frog;
 mod hunt;
 mod nautilus;
@@ -42,6 +42,7 @@ pub(super) struct Schools<'a> {
     groups: &'a [(ChunkPos, Arc<Vec<Mob>>)],
     players: &'a [Target],
     block: &'a dyn Fn(i32, i32, i32) -> Option<u32>,
+    dolphin_items: &'a dolphin::Items,
     members: HashMap<i32, &'a Mob>,
     leaders: HashMap<i32, i32>,
     followers: HashMap<i32, usize>,
@@ -61,6 +62,7 @@ impl<'a> Schools<'a> {
         groups: &'a [(ChunkPos, Arc<Vec<Mob>>)],
         players: &'a [Target],
         block: &'a dyn Fn(i32, i32, i32) -> Option<u32>,
+        dolphin_items: &'a dolphin::Items,
     ) -> Self {
         let mut schools = Self {
             sim,
@@ -68,6 +70,7 @@ impl<'a> Schools<'a> {
             groups,
             players,
             block,
+            dolphin_items,
             members: HashMap::new(),
             leaders: HashMap::new(),
             followers: HashMap::new(),

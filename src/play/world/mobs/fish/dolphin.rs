@@ -1,6 +1,7 @@
 //! DolphinSwimToTreasureGoal uses the same generator and border checks as
 //! /locate. Only navigation in already loaded water runs on a region tick.
 use super::*;
+use crate::drops::GroundItem;
 use crate::play::roster::MobContact;
 
 const TREASURES: &[&str] = &[
@@ -225,6 +226,28 @@ impl Schools<'_> {
         chunks: &Chunks,
         select: bool,
     ) -> ([f32; 2], bool, Option<Strike>) {
+        let state = mob.dolphin.as_mut().unwrap();
+        let was_chasing = std::mem::take(&mut state.chasing);
+        state.next_play = state.next_play.saturating_sub(1).max(0);
+        let result = self.dolphin_swim(mob, chunks, select);
+        let state = mob.dolphin.as_mut().unwrap();
+        if state.chasing && !was_chasing && !mob.silent {
+            self.sim
+                .play_sound("minecraft:entity.dolphin.play", 6, mob.pose.pos, 1., 1.);
+        } else if was_chasing && !state.chasing && mob.mouth.is_some() {
+            let mut random = mob.brain.rng();
+            state.next_play = random.next_bounded(100);
+            mob.brain.random = random.state().seed;
+        }
+        result
+    }
+
+    fn dolphin_swim(
+        &mut self,
+        mob: &mut Mob,
+        chunks: &Chunks,
+        select: bool,
+    ) -> ([f32; 2], bool, Option<Strike>) {
         let pos = mob.pose.pos;
         let water = mob.immersion(&self.sim.registry, self.block)[0] > 0.;
         mob.fish.in_water = water;
@@ -331,7 +354,131 @@ impl Schools<'_> {
             goal = Some(foe.pos);
             pace = 1.2;
         }
+        if goal.is_none()
+            && mob.dolphin.as_ref().unwrap().next_play == 0
+            && let Some(fluids) = &self.sim.fluids
+            && let Some(item) = items_near(
+                self.dolphin_items,
+                mob.pose.chunk(),
+                inflate(mob.body(pos), 8.),
+            )
+            .find(|item| item.in_water(&self.sim.registry, fluids, self.block))
+        {
+            mob.dolphin.as_mut().unwrap().chasing = true;
+            goal = Some(item.pos());
+            pace = 1.2;
+        }
         let waypoint = self.waypoint(mob, goal, select);
         (mob.swim_axolotl(waypoint, pace), false, strike)
+    }
+}
+
+pub(in crate::play::world::mobs) type Items = HashMap<ChunkPos, Arc<Vec<GroundItem>>>;
+
+fn items_near(
+    items: &Items,
+    center: ChunkPos,
+    bounds: CollisionBox,
+) -> impl Iterator<Item = &GroundItem> {
+    grid(center)
+        .filter_map(move |key| items.get(&key))
+        .flat_map(|group| group.iter())
+        .filter(move |item| {
+            !item.is_removed()
+                && item.pickup_delay() <= 0
+                && bounds.intersects_entity(&item.bounds())
+        })
+}
+
+fn pickup_bounds(mob: &Mob) -> CollisionBox {
+    let mut bounds = mob.body(mob.pose.pos);
+    for axis in [0, 2] {
+        bounds.min[axis] -= 1.;
+        bounds.max[axis] += 1.;
+    }
+    bounds
+}
+
+fn can_pick_up(mob: &Mob) -> bool {
+    mob.health > 0.
+        && !mob.no_ai
+        && mob.hand_item(0).is_none()
+        && mob.dolphin.as_ref().is_some_and(|state| state.can_pick_up)
+}
+
+impl Simulation {
+    pub(in crate::play::world::mobs) fn dolphin_items(
+        &self,
+        chunks: &Chunks,
+        ground: &ground::Ground,
+        live: &TickWorld,
+        items: &Items,
+        key: ChunkPos,
+        id: i32,
+    ) -> io::Result<()> {
+        let writable = |key| {
+            live.owns(key)
+                && chunks.get(&key).is_some_and(|loaded| {
+                    loaded.editable && !loaded.copied && loaded.writing.strong_count() == 0
+                })
+        };
+        if !writable(key) {
+            return Ok(());
+        }
+        let Some(snapshot) = self.state.lock().unwrap().by_chunk.get(&key).cloned() else {
+            return Ok(());
+        };
+        let Some(index) = snapshot
+            .iter()
+            .position(|m| m.id == id && m.dolphin.is_some() && m.health > 0. && !m.no_ai)
+        else {
+            return Ok(());
+        };
+        let mob = &snapshot[index];
+        if let Some(stack) = mob.mouth.as_deref() {
+            let mut hand = mob.eyes();
+            hand[1] -= f64::from(0.3_f32);
+            let mut drops =
+                ground.prepare(chunks, ground::Source::Mob(hand), vec![stack.clone()])?;
+            let mut random = mob.brain.rng();
+            drops[0].dolphin_toss(mob.uuid, mob.pose.rotation, &mut random);
+            drops.retain(|item| self.carrier_event(chunks, mob, item, true, 0));
+            let _save = self.rewards.read().unwrap();
+            let mut state = self.state.lock().unwrap();
+            if let Some(group) = state.by_chunk.get_mut(&key)
+                && Arc::ptr_eq(group, &snapshot)
+            {
+                let actual = &mut Arc::make_mut(group)[index];
+                actual.mouth = None;
+                actual.brain.random = random.state().seed;
+                ground.publish(drops);
+            }
+            return Ok(());
+        }
+        if !self.clock.rules().mob_griefing || !can_pick_up(mob) {
+            return Ok(());
+        }
+        for item in items_near(items, key, pickup_bounds(mob)) {
+            let Some(stack) = item.item() else { continue };
+            if !writable(item.chunk())
+                || !ground.still_present(item)
+                || !crate::menu::supported_with_registry(stack, &self.registry)
+                || !self.carrier_event(chunks, mob, item, false, 0)
+            {
+                continue;
+            }
+            let _save = self.rewards.read().unwrap();
+            let mut state = self.state.lock().unwrap();
+            if let Some(group) = state.by_chunk.get_mut(&key)
+                && Arc::ptr_eq(group, &snapshot)
+                && ground.villager_take(item, id, None)?
+            {
+                let actual = &mut Arc::make_mut(group)[index];
+                actual.mouth = Some(Box::new(stack.clone()));
+                actual.mouth_drop = true;
+                break;
+            }
+        }
+        Ok(())
     }
 }

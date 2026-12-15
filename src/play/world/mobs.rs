@@ -34,7 +34,6 @@ mod blaze;
 mod breeze;
 mod construct;
 mod copper;
-mod statue;
 mod dispensed;
 mod cure_effect;
 pub(in crate::play) mod pick;
@@ -1115,7 +1114,12 @@ impl Simulation {
         let decisions = targeting::Decisions::new(self, live, &terrain, &players, &groups);
         let filter = |mob: &Mob, old, next, reason| decisions.decide(mob, old, next, reason);
         let hunt = enderman::Hunt::new(&groups, &players);
-        let mut fish = fish::Schools::new(self, live, &groups, &players, &block);
+        let dolphin_items = if groups.iter().any(|(_, members)| members.iter().any(|m| m.kind == Kind::Dolphin)) {
+            ground.village_items(chunks)
+        } else {
+            HashMap::new()
+        };
+        let mut fish = fish::Schools::new(self, live, &groups, &players, &block, &dolphin_items);
         let mut illagers = illagers::Goals::new(self, live, &groups, &players, &block);
         let mut pickups = nether::Pickups::new(chunks, ground, self.clock.rules().mob_griefing
             && groups.iter().any(|(_, members)| members.iter().any(|m| matches!(m.kind, Kind::Piglin | Kind::Fox | Kind::Panda))));
@@ -1137,6 +1141,7 @@ impl Simulation {
         let mut melting = Vec::new();
         let mut snow_trails = Vec::new();
         let mut copper_golems = Vec::new();
+        let mut dolphins = Vec::new();
         let mut sonic_hits = Vec::new();
         let mut ravagers = ravager::Batch::default();
         let mut riding = false;
@@ -2012,6 +2017,9 @@ impl Simulation {
                 if ticking && mob.kind == Kind::CopperGolem && mob.health > 0. {
                     copper_golems.push((mob.pose.chunk(), mob.id));
                 }
+                if ticking && mob.kind == Kind::Dolphin && mob.health > 0. && !mob.no_ai {
+                    dolphins.push((mob.pose.chunk(), mob.id));
+                }
                 if ticking && let Some(request) = self.portal_contact(&mut mob, source, &terrain, chunks) {
                     departures.push(request);
                 }
@@ -2131,9 +2139,12 @@ impl Simulation {
         village.apply_meals(self, chunks, live, ground, flow)?;
         pickups.collect(self, chunks, ground)?;
         couriers.deliver(chunks)?;
+        for (key, id) in dolphins {
+            self.dolphin_items(chunks, ground, live, &dolphin_items, key, id)?;
+        }
         for (key, id) in copper_golems {
             self.copper_sort(chunks, ground, live, key, id)?;
-            self.copper_weather(chunks, ground, live, key, id)?;
+            self.copper_weather(chunks, ground, flow, live, key, id)?;
         }
         for intent in carry {
             self.enderman_block(chunks, live, ground, flow, intent)?;

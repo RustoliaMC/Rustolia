@@ -554,6 +554,17 @@ impl GroundItem {
         self.pickup_delay = 40;
     }
 
+    pub(crate) fn in_water(
+        &self,
+        registry: &RegistrySnapshot,
+        fluids: &crate::fluids::Fluids,
+        block: impl FnMut(i32, i32, i32) -> Option<u32>,
+    ) -> bool {
+        motion::Blocks { registry, block }
+            .contact(fluids, self.bounds(), self.pose.pos[1] + f64::from(0.2125_f32))
+            .is_ok_and(|contact| contact.depth(crate::fluids::FluidKind::Water) > 0.)
+    }
+
     pub(crate) fn clear_thrower(&mut self) {
         self.thrower = None;
     }

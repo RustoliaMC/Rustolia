@@ -266,6 +266,7 @@ impl Simulation {
         let hook = Hook::for_mob(self, &rider);
         let kind = vehicle.kind.id();
         let pos = vehicle.pose.pos;
+        let mut promoted = None;
         if boarding {
             let mut next = vehicle.clone();
             if !next.mount_command(&mut rider) {
@@ -286,6 +287,7 @@ impl Simulation {
             let remaining = vehicle.camel.rear_mob.take();
             if !rear {
                 vehicle.set_mob_passenger(remaining);
+                promoted = remaining.map(|id| (id, vehicle.clone()));
             }
             rider.pose.pos = vehicle.pose.pos;
             release(&mut rider, vehicle.body(pos).max[1]);
@@ -302,6 +304,14 @@ impl Simulation {
             return Err(Status::Missing);
         }
         replace(&mut state, from, rider);
+        if let Some((id, mount)) = promoted
+            && let Some(group) = state.by_chunk.get_mut(&key)
+            && let Some(passenger) = Arc::make_mut(group).iter_mut().find(|m| {
+                m.id == id && m.brain.mob_mount == Some(mount.id)
+            })
+        {
+            passenger.ride_jockey(&mount);
+        }
         Ok((kind, pos))
     }
 

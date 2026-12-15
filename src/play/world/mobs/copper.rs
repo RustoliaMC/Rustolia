@@ -2,8 +2,10 @@
 //! with the ordinary mob goals. Tick the actual transport after publishing
 //! movement so a failed cross-chunk move cannot repeat an item transfer.
 use super::*;
+use crate::chunk::statue;
 use crate::mobs::CopperGolem;
 use crate::player_data::Item;
+use crate::random::RandomSource;
 use crate::registry::CollisionBox;
 use std::sync::atomic::Ordering;
 
@@ -188,7 +190,7 @@ impl Simulation {
                 }
                 return Ok(())
             }
-            let Some(slots)=target.read(self,chunks,world) else {copper.stop();return Ok(())};
+            let Some(slots)=target.read(self,chunks,world,signals) else {copper.stop();return Ok(())};
             let accepted=target.accepts(self,chunks,mob,&slots);
             copper.action=match (copper.held.is_some(),accepted) {
                 (false,true)=>1,(false,false)=>2,(true,true)=>3,(true,false)=>4,
@@ -207,7 +209,7 @@ impl Simulation {
         }
         if copper.progress>=60 {
             copper.stop();
-            let Some(mut slots)=target.read(self,chunks,world) else {return Ok(())};
+            let Some(mut slots)=target.read(self,chunks,world,signals) else {return Ok(())};
             let before:Changes=positions.iter().map(|&p| {
                 let source=chunks[&key(p)].chunk.read().unwrap().clone();
                 (key(p),(source.clone(),source))
@@ -217,11 +219,372 @@ impl Simulation {
                 if exchange(&mut copper.held,&mut slots,&self.registry)? {
                     *changes=before;
                     target.stage(self,&slots,changes)?;
-                    *signals=positions;
+                    signals.extend(positions);
                     if pickup || copper.held.is_none(){copper.reset_search()}
                 }
             }
         }
         Ok(())
+    }
+}
+
+impl World {
+    pub(in crate::play) fn use_statue(
+        &self,
+        view: &View,
+        player: &roster::Slot,
+        pos @ [x, y, z]: Pos,
+        expected: BlockState,
+        reanimate: bool,
+    ) -> io::Result<bool> {
+        let key = key(pos);
+        let uuid = player.profile_id;
+        if self.copied()
+            || !visible(view.center, key)
+            || self
+                .spawn_protection
+                .as_ref()
+                .is_some_and(|p| p.applies(pos, uuid))
+        {
+            return Ok(false);
+        }
+        let mobs = self.mobs.clone();
+        let flow = self.liquid.clone();
+        let owner = self.live.clone();
+        let actor = player.id;
+        self.ground_call(view, Some(player), move |ground, chunks, claim| {
+            let Some(sim) = mobs.get() else {
+                return claim.respond(false);
+            };
+            let Some(before) = sim.statue_column(chunks, &owner, pos) else {
+                return claim.respond(false);
+            };
+            if before.block(x, y, z) != Some(&expected)
+                || !statue::named(&expected.name().to_string_lossy())
+                || reanimate && *expected.name() != statue::ID
+            {
+                return claim.respond(false);
+            }
+            let Ok(item) = before.statue_item(pos) else {
+                return claim.respond(false);
+            };
+            let point = [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5];
+            let new = if reanimate {
+                if expected
+                    .property("waterlogged")
+                    .is_some_and(|v| *v == "true")
+                {
+                    BlockState::new("minecraft:water").with_property("level", "0")
+                } else {
+                    BlockState::new("minecraft:air")
+                }
+            } else {
+                expected.clone().with_property(
+                    statue::POSE,
+                    statue::POSES[(statue::pose(&expected)? + 1) % statue::POSES.len()],
+                )
+            };
+            let revived = if reanimate {
+                let yaw = match expected.property("facing") {
+                    Some(facing) if *facing == "west" => 90.,
+                    Some(facing) if *facing == "north" => 180.,
+                    Some(facing) if *facing == "east" => 270.,
+                    _ => 0.,
+                };
+                let mut golem = sim.spawn_at(
+                    Kind::CopperGolem,
+                    EntityPose {
+                        pos: point,
+                        rotation: [yaw, 0.],
+                        ..Default::default()
+                    },
+                    false,
+                )?;
+                golem.custom_name = item.custom_name();
+                Some(golem)
+            } else {
+                None
+            };
+            if !sim.allow_statue_change(
+                pos,
+                &before,
+                &expected,
+                &new,
+                events::EntityChangeSource::Player(uuid),
+            ) || revived.as_ref().is_some_and(|mob| {
+                !sim.approve_creature(mob, events::CreatureSpawnReason::Reanimate, || {
+                    before.clone()
+                })
+            }) {
+                return claim.respond(false);
+            }
+
+            let mut after = (*before).clone();
+            if reanimate {
+                after.remove_statue(pos)?;
+            }
+            after
+                .set_block(x, y, z, new.clone())
+                .map_err(io::Error::other)?;
+            let mut accepted = false;
+            claim.commit(|| {
+                let loaded = chunks.get_mut(&key).unwrap();
+                if loaded.writing.strong_count() != 0
+                    || !Arc::ptr_eq(&loaded.chunk.read().unwrap(), &before)
+                {
+                    return Ok(false);
+                }
+                let _save = sim.rewards.read().unwrap();
+                let mut state = sim.state.lock().unwrap();
+                if let Some(mob) = revived {
+                    state.insert(mob);
+                }
+                loaded.replace(Arc::new(after));
+                sim.dirty.mark(key, loaded);
+                accepted = true;
+                Ok(true)
+            })?;
+            if !accepted {
+                return Ok(());
+            }
+            if reanimate {
+                sim.play_sound("minecraft:entity.copper_golem.spawn", 6, point, 1., 1.);
+            } else {
+                sim.play_sound(
+                    "minecraft:entity.copper_golem_become_statue",
+                    4,
+                    point,
+                    1.,
+                    1.,
+                );
+            }
+            sim.publish_statue(chunks, ground, flow.get(), pos, &expected, &new)?;
+            if !reanimate
+                && let Some(circuit) = sim.circuit.upgrade()
+                && let Some(power) = circuit.get()
+            {
+                power.game_event(
+                    chunks,
+                    [point[0], point[1] + 0.5, point[2]],
+                    "minecraft:block_change",
+                    Some(actor),
+                );
+            }
+            Ok(())
+        })
+    }
+}
+
+impl Simulation {
+    fn statue_column(
+        &self,
+        chunks: &Chunks,
+        owner: &TickWorld,
+        pos: Pos,
+    ) -> Option<Arc<ChunkData>> {
+        let key = key(pos);
+        let loaded = chunks.get(&key)?;
+        (owner.owns(key)
+            && self.dimension.build_range().contains(&pos[1])
+            && loaded.editable
+            && !loaded.copied
+            && loaded.writing.strong_count() == 0)
+            .then(|| loaded.chunk.read().unwrap().clone())
+    }
+
+    fn allow_statue_change(
+        &self,
+        pos: Pos,
+        chunk: &Arc<ChunkData>,
+        old: &BlockState,
+        new: &BlockState,
+        source: events::EntityChangeSource,
+    ) -> bool {
+        self.entity_change_block_events
+            .as_ref()
+            .is_none_or(|handler| {
+                self.owner.upgrade().is_some_and(|owner| {
+                    handler(EntityChangeBlockEvent {
+                        source,
+                        default_cancelled: false,
+                        pos,
+                        old: old.clone(),
+                        new: new.clone(),
+                        chunk: chunk.clone(),
+                        owner,
+                    })
+                })
+            })
+    }
+
+    fn publish_statue(
+        &self,
+        chunks: &mut Chunks,
+        ground: &ground::Ground,
+        flow: Option<&liquid::Simulation>,
+        pos: Pos,
+        old: &BlockState,
+        new: &BlockState,
+    ) -> io::Result<()> {
+        if let Some(circuit) = self.circuit.upgrade()
+            && let Some(power) = circuit.get()
+        {
+            chunks
+                .get_mut(&key(pos))
+                .unwrap()
+                .broadcast(pos, old, new, false);
+            let old_id = self.registry.block_id(old);
+            power.notify(chunks, ground, pos, old_id)?;
+            if (*new.name() == "minecraft:air" || *new.name() == "minecraft:water")
+                && let Some(id) = old_id
+            {
+                power.support_loss(chunks, ground, pos, id)?;
+            }
+        } else {
+            chunks.get_mut(&key(pos)).unwrap().publish(pos, old, new);
+        }
+        if old.name() != new.name()
+            && let Some(flow) = flow
+        {
+            flow.notify(chunks, ground, pos)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn copper_weather(
+        &self,
+        chunks: &mut Chunks,
+        ground: &ground::Ground,
+        flow: Option<&liquid::Simulation>,
+        live: &TickWorld,
+        key: ChunkPos,
+        id: i32,
+    ) -> io::Result<()> {
+        if !live.owns(key) {
+            return Ok(());
+        }
+        let (mob, turn) = {
+            let mut state = self.state.lock().unwrap();
+            let Some(group) = state.by_chunk.get_mut(&key) else {
+                return Ok(());
+            };
+            let Some(mob) = Arc::make_mut(group)
+                .iter_mut()
+                .find(|m| m.id == id && m.health > 0.)
+            else {
+                return Ok(());
+            };
+            let Some(copper) = &mut mob.copper else {
+                return Ok(());
+            };
+            let turn = farming::precipitation::with_level_random(|random| {
+                Ok(copper.weather_tick(self.clock.game_time(), random))
+            })?;
+            (mob.clone(), turn)
+        };
+        if !turn {
+            return Ok(());
+        }
+        let pos @ [x, y, z] = mob.pose.pos.map(|v| v.floor() as i32);
+        let Some(before) = self.statue_column(chunks, live, pos) else {
+            return Ok(());
+        };
+        let Some(old) = before.block(x, y, z) else {
+            return Ok(());
+        };
+        if !self.registry.is_air(old)
+            || !before.bed_space(pos)
+            || !farming::precipitation::with_level_random(|random| {
+                Ok(random.next_float() <= 0.0058)
+            })?
+        {
+            return Ok(());
+        }
+        let mut random = mob.brain.rng();
+        let pose = statue::POSES[random.next_bounded(statue::POSES.len() as i32) as usize];
+        let facing = ["south", "west", "north", "east"]
+            [((mob.pose.rotation[0] / 90. + 0.5).floor() as i32 & 3) as usize];
+        let new = BlockState::new(statue::OXIDIZED)
+            .with_property(statue::POSE, pose)
+            .with_property("facing", facing)
+            .with_property("waterlogged", "false");
+        let approved = self.allow_statue_change(pos, &before, old, &new, powder::source(&mob));
+        {
+            let mut state = self.state.lock().unwrap();
+            if let Some(group) = state.by_chunk.get_mut(&key)
+                && let Some(actual) = Arc::make_mut(group)
+                    .iter_mut()
+                    .find(|m| m.id == mob.id && m.uuid == mob.uuid)
+            {
+                actual.brain.random = random.state().seed;
+            }
+        }
+        if !approved {
+            return Ok(());
+        }
+        let mut after = (*before).clone();
+        after
+            .set_block(x, y, z, new.clone())
+            .map_err(io::Error::other)?;
+        after.place_statue(pos, mob.custom_name.as_deref())?;
+        let equipment = mob
+            .carried_item()
+            .into_iter()
+            .chain(mob.saddle.iter())
+            .cloned()
+            .collect();
+        let mut drops = ground.prepare(chunks, ground::Source::Mob(mob.pose.pos), equipment)?;
+        {
+            let _save = self.rewards.read().unwrap();
+            let loaded = chunks.get_mut(&key).unwrap();
+            if loaded.writing.strong_count() != 0
+                || !Arc::ptr_eq(&loaded.chunk.read().unwrap(), &before)
+            {
+                return Ok(());
+            }
+            let mut state = self.state.lock().unwrap();
+            let Some(group) = state.by_chunk.get_mut(&key) else {
+                return Ok(());
+            };
+            let Some(index) = group.iter().position(|actual| {
+                actual.id == mob.id
+                    && actual.uuid == mob.uuid
+                    && actual.health > 0.
+                    && actual.pose == mob.pose
+                    && actual.carried_item() == mob.carried_item()
+                    && actual.saddle == mob.saddle
+                    && actual.custom_name == mob.custom_name
+                    && actual
+                        .copper
+                        .as_ref()
+                        .is_some_and(|c| c.weather == 3 && c.next_weather_age != -2)
+            }) else {
+                return Ok(());
+            };
+            Arc::make_mut(group).remove(index);
+            if group.is_empty() {
+                state.by_chunk.remove(&key);
+            }
+            loaded.replace(Arc::new(after));
+            self.dirty.mark(key, loaded);
+        }
+        let publication = self.publish_statue(chunks, ground, flow, pos, old, &new);
+        drops.retain(|item| self.carrier_event(chunks, &mob, item, true, 0));
+        ground.publish(drops);
+        if !mob.silent {
+            self.play_sound(
+                "minecraft:entity.copper_golem_become_statue",
+                6,
+                mob.pose.pos,
+                1.,
+                1.,
+            );
+        }
+        if mob.leash.is_some() {
+            let mut lead = Vec::new();
+            self.death_lead(chunks, ground, &mob, &mut lead)?;
+            ground.publish(lead);
+        }
+        publication
     }
 }

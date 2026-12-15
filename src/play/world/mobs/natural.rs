@@ -590,10 +590,9 @@ impl Pass<'_> {
             return Ok(false);
         }
         let room_for_camel = if kind == Kind::Husk {
-            let camel = Kind::CamelHusk.body(pos);
-            let [x0, _, z0] = camel.min.map(|v| v.floor() as i32);
-            let [x1, _, z1] = camel.max.map(|v| v.ceil() as i32);
-            (x0..x1).all(|x| (z0..z1).all(|z| self.terrain.contains_key(&ChunkPos::new(x >> 4, z >> 4))))
+            let [x, y, z] = point.map(f64::from);
+            let camel = Kind::CamelHusk.body([x + 0.5, y, z + 0.5]);
+            boats::loaded(&self.terrain, camel)
                 && view.obstacles(camel)?.is_empty()
                 && !self.bodies.iter().any(|other| camel.intersects_entity(other))
         } else {
@@ -701,7 +700,8 @@ impl Pass<'_> {
         }
         // Husk.finalizeSpawn rolls only on a natural spawn with room for
         // the mount. The secondary creatures do not increase the pack count.
-        let mut camel_group = None;
+        let mut camel = None;
+        let mut parched = None;
         if kind == Kind::Husk && farming::precipitation::with_level_random(|level| {
             level.next_float(); // Husk's second canPickUpLoot draw
             Ok(room_for_camel && level.next_float() < 0.1)
@@ -714,23 +714,24 @@ impl Pass<'_> {
             if mount.mount_jockey(&mut mob)
                 && self.sim.approve_creature(&mount, events::CreatureSpawnReason::Default, || chunk.clone())
             {
-                let mut archer = self.sim.spawn_at(Kind::Parched, pose, false)?;
-                archer.spawn_origin = Some(crate::mobs::SpawnOrigin::Natural);
-                farming::precipitation::with_level_random(|level| {
-                    self.sim.equip(&mut archer, level, None);
-                    Ok(())
-                })?;
-                let second = if mount.mount_jockey(&mut archer)
-                    && self.sim.approve_creature(&archer, events::CreatureSpawnReason::Default, || chunk.clone()) {
-                    Some(archer)
-                } else {
-                    mount.camel.rear_mob = None;
-                    None
-                };
-                camel_group = Some((mount, second));
+                camel = Some(mount);
             } else {
                 mob.brain.mob_mount = None;
                 mob.pose = pose;
+            }
+            let mut archer = self.sim.spawn_at(Kind::Parched, pose, false)?;
+            archer.spawn_origin = Some(crate::mobs::SpawnOrigin::Natural);
+            farming::precipitation::with_level_random(|level| {
+                self.sim.equip(&mut archer, level, None);
+                Ok(())
+            })?;
+            if let Some(mount) = &mut camel {
+                mount.mount_jockey(&mut archer);
+            }
+            if self.sim.approve_creature(&archer, events::CreatureSpawnReason::Default, || chunk.clone()) {
+                parched = Some(archer);
+            } else if let Some(mount) = &mut camel {
+                mount.camel.rear_mob = None;
             }
         }
         let approved = if kind.cube_size().is_some() {
@@ -742,18 +743,33 @@ impl Pass<'_> {
             self.sim
                 .approve_creature(&mob, events::CreatureSpawnReason::Natural, || chunk.clone())
         };
-        if let Some((mut mount, mut second)) = camel_group {
-            if !approved {
-                let first = mount.camel.rear_mob.take();
-                mount.set_mob_passenger(first);
-                if let Some(rider) = second.as_mut() {
-                    rider.ride_jockey(&mount);
+        if camel.is_some() || parched.is_some() {
+            if let Some(mount) = &mut camel {
+                if !approved {
+                    mount.set_mob_passenger(None);
+                    mount.camel.rear_mob = None;
+                    if let Some(rider) = &mut parched {
+                        rider.brain.mob_mount = None;
+                        mount.mount_jockey(rider);
+                    }
                 }
+                self.bodies.push(mount.body(pos));
             }
-            self.bodies.push(mount.body(pos));
+            if approved {
+                self.bodies.push(mob.body(mob.pose.pos));
+            }
+            if let Some(rider) = &parched {
+                self.bodies.push(rider.body(rider.pose.pos));
+            }
+            if approved && let Some(charge) = charged {
+                self.charges.push(charge);
+            }
+            let _save = self.sim.rewards.read().unwrap();
             let mut state = self.sim.state.lock().unwrap();
-            state.insert(mount);
-            if let Some(rider) = second {
+            if let Some(mount) = camel {
+                state.insert(mount);
+            }
+            if let Some(rider) = parched {
                 state.insert(rider);
             }
             if approved {

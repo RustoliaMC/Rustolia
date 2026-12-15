@@ -33,7 +33,16 @@ impl Target {
         let target = Self {pos,pair,grid};
         for p @ [x,y,z] in target.positions() {
             let part = read(p)?;
-            if ChestPair::from_half(p,part.block(x,y,z)?) != pair
+            let state = part.block(x, y, z)?;
+            let entity_id = if ChestPair::material(state)? == "minecraft:trapped_chest" {
+                "minecraft:trapped_chest"
+            } else {
+                "minecraft:chest"
+            };
+            let (_, entity) = part.find_block_entity_id(p, entity_id).ok()??;
+            if entity.get("lock").is_some()
+                || entity.get("Lock").is_some()
+                || ChestPair::from_half(p, state) != pair
                 || world.sitting_cat(p)
                 || (!world.allow_blocked_chests() && part.block(x,y+1,z).is_some_and(|state| {
                     chunks[&key(p)].registry.as_ref().and_then(|r|r.chunk_metadata(state))
@@ -101,10 +110,17 @@ impl Target {
 
     /// Reopen on each actual inventory assessment, including tick 60.
     /// The right half is first, regardless of the side being approached.
-    pub fn read(&self,sim:&Simulation,chunks:&mut Chunks,world:&World) -> Option<Vec<Option<Item>>> {
+    pub fn read(
+        &self,
+        sim: &Simulation,
+        chunks: &mut Chunks,
+        world: &World,
+        signals: &mut Vec<Pos>,
+    ) -> Option<Vec<Option<Item>>> {
         let mut slots = Vec::new();
         let mut updates = HashMap::new();
-        for pos in self.positions() {
+        let positions = self.positions();
+        for &pos in &positions {
             let mut chunk = updates.remove(&key(pos)).unwrap_or_else(||chunks[&key(pos)].chunk.read().unwrap().clone());
             let changed = if self.grid.chest_roll(&chunk,pos).ok()?.is_some() {
                 world.treasure.unpack(Arc::make_mut(&mut chunk),pos,&sim.registry).ok()?
@@ -120,19 +136,27 @@ impl Target {
                 *loaded.chunk.write().unwrap()=data;
                 sim.dirty.mark(k,loaded);
             }
-            for pos in self.positions(){chunks.get_mut(&key(pos)).unwrap().container_changed(pos);}
+            signals.extend(positions);
         }
         Some(slots)
     }
 
-    pub fn stage(&self, sim:&Simulation, chunks:&Chunks, slots:&[Option<Item>], edits:&mut Changes) -> io::Result<()> {
-        for (pos,half) in self.positions().into_iter().zip(slots.chunks_exact(CHEST_SLOTS)) {
-            let (source,data)=edits.entry(key(pos)).or_insert_with(||{
-                let a=chunks[&key(pos)].chunk.read().unwrap().clone();
-                (a.clone(),a)
-            });
-            self.grid.write(Arc::make_mut(data), pos, half, &sim.registry)?;
-            let _ = source;
+    pub fn stage(
+        &self,
+        sim: &Simulation,
+        slots: &[Option<Item>],
+        edits: &mut Changes,
+    ) -> io::Result<()> {
+        for (pos, half) in self
+            .positions()
+            .into_iter()
+            .zip(slots.chunks_exact(CHEST_SLOTS))
+        {
+            let (_, data) = edits
+                .get_mut(&key(pos))
+                .ok_or_else(|| invalid("missing chest snapshot"))?;
+            self.grid
+                .write(Arc::make_mut(data), pos, half, &sim.registry)?;
         }
         Ok(())
     }
