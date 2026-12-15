@@ -74,6 +74,7 @@ pub mod registry;
 pub mod scheduler;
 pub(crate) mod sculk;
 pub mod server;
+pub mod server_services;
 pub mod smithing;
 pub mod status;
 pub mod stonecutter;
