@@ -615,92 +615,92 @@ paper-api/src/main/java/io/papermc/paper/raytracing/BlockCollisionMode.java	unma
 paper-api/src/main/java/io/papermc/paper/raytracing/PositionedRayTraceConfigurationBuilder.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/raytracing/RayTraceTarget.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/raytracing/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/Reference.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/ReferenceImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/RegistryAccess.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/RegistryAccessHolder.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/RegistryBuilder.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/RegistryBuilderFactory.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/RegistryKey.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/RegistryKeyImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/TypedKey.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/TypedKeyImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/BannerPatternRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/CatTypeRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/ChickenVariantRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/CowVariantRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/DamageTypeRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/DecoratedPotPatternRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/EnchantmentRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/FrogVariantRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/GameEventRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/InlinedRegistryBuilderProvider.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/InstrumentRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/JukeboxSongRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/PaintingVariantRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/PigVariantRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/SoundEventRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/SulfurCubeArchetypeRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/TimelineRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/TrimMaterialRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/TrimPatternRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/WolfVariantRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/WorldClockRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/ZombieNautilusVariantRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/client/ClientTextureAsset.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/client/ClientTextureAssetImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/client/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/ActionButton.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/registry/Reference.java	partial	src/paper_api_registry/mod.rs src/paper_api_registry/access.rs src/paper_api_registry/identity.rs src/paper_api_registry/registry_keys.rs	Paper API core RegistryKey, TypedKey, RegistryAccess, and Reference contracts
+paper-api/src/main/java/io/papermc/paper/registry/ReferenceImpl.java	partial	src/paper_api_registry/mod.rs src/paper_api_registry/access.rs src/paper_api_registry/identity.rs src/paper_api_registry/registry_keys.rs	Paper API core RegistryKey, TypedKey, RegistryAccess, and Reference contracts
+paper-api/src/main/java/io/papermc/paper/registry/RegistryAccess.java	partial	src/paper_api_registry/mod.rs src/paper_api_registry/access.rs src/paper_api_registry/identity.rs src/paper_api_registry/registry_keys.rs	Paper API core RegistryKey, TypedKey, RegistryAccess, and Reference contracts
+paper-api/src/main/java/io/papermc/paper/registry/RegistryAccessHolder.java	partial	src/paper_api_registry/mod.rs src/paper_api_registry/access.rs src/paper_api_registry/identity.rs src/paper_api_registry/registry_keys.rs	Paper API core RegistryKey, TypedKey, RegistryAccess, and Reference contracts
+paper-api/src/main/java/io/papermc/paper/registry/RegistryBuilder.java	partial	src/paper_api_registry/mod.rs src/paper_api_registry/access.rs src/paper_api_registry/identity.rs src/paper_api_registry/registry_keys.rs	Paper API core RegistryKey, TypedKey, RegistryAccess, and Reference contracts
+paper-api/src/main/java/io/papermc/paper/registry/RegistryBuilderFactory.java	partial	src/paper_api_registry/mod.rs src/paper_api_registry/access.rs src/paper_api_registry/identity.rs src/paper_api_registry/registry_keys.rs	Paper API core RegistryKey, TypedKey, RegistryAccess, and Reference contracts
+paper-api/src/main/java/io/papermc/paper/registry/RegistryKey.java	partial	src/paper_api_registry/mod.rs src/paper_api_registry/access.rs src/paper_api_registry/identity.rs src/paper_api_registry/registry_keys.rs	Paper API core RegistryKey, TypedKey, RegistryAccess, and Reference contracts
+paper-api/src/main/java/io/papermc/paper/registry/RegistryKeyImpl.java	partial	src/paper_api_registry/mod.rs src/paper_api_registry/access.rs src/paper_api_registry/identity.rs src/paper_api_registry/registry_keys.rs	Paper API core RegistryKey, TypedKey, RegistryAccess, and Reference contracts
+paper-api/src/main/java/io/papermc/paper/registry/TypedKey.java	partial	src/paper_api_registry/mod.rs src/paper_api_registry/access.rs src/paper_api_registry/identity.rs src/paper_api_registry/registry_keys.rs	Paper API core RegistryKey, TypedKey, RegistryAccess, and Reference contracts
+paper-api/src/main/java/io/papermc/paper/registry/TypedKeyImpl.java	partial	src/paper_api_registry/mod.rs src/paper_api_registry/access.rs src/paper_api_registry/identity.rs src/paper_api_registry/registry_keys.rs	Paper API core RegistryKey, TypedKey, RegistryAccess, and Reference contracts
+paper-api/src/main/java/io/papermc/paper/registry/data/BannerPatternRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/CatTypeRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/ChickenVariantRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/CowVariantRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/DamageTypeRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/DecoratedPotPatternRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/EnchantmentRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/FrogVariantRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/GameEventRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/InlinedRegistryBuilderProvider.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/InstrumentRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/JukeboxSongRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/PaintingVariantRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/PigVariantRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/SoundEventRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/SulfurCubeArchetypeRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/TimelineRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/TrimMaterialRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/TrimPatternRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/WolfVariantRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/WorldClockRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/ZombieNautilusVariantRegistryEntry.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/data/client/ClientTextureAsset.java	partial	src/paper_api_registry/data/client.rs	Paper API client texture asset registry data contract
+paper-api/src/main/java/io/papermc/paper/registry/data/client/ClientTextureAssetImpl.java	partial	src/paper_api_registry/data/client.rs	Paper API client texture asset registry data contract
+paper-api/src/main/java/io/papermc/paper/registry/data/client/package-info.java	partial	src/paper_api_registry/data/client.rs	Paper API client texture asset registry data contract
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/ActionButton.java	partial	src/paper_api_registry/data/dialog/mod.rs src/paper_api_registry/data/dialog/action.rs src/paper_api_registry/data/dialog/body.rs src/paper_api_registry/data/dialog/input.rs src/paper_api_registry/data/dialog/types.rs src/paper_api_registry/data/dialog/variable_chars.rs	Paper API dialog registry data builders, inputs, actions, and types
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/DialogBase.java	partial	src/dialog/registry.rs src/dialog/types.rs	Dialog common metadata and registry anchor
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/DialogInstancesProvider.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/DialogInstancesProvider.java	partial	src/paper_api_registry/data/dialog/mod.rs src/paper_api_registry/data/dialog/action.rs src/paper_api_registry/data/dialog/body.rs src/paper_api_registry/data/dialog/input.rs src/paper_api_registry/data/dialog/types.rs src/paper_api_registry/data/dialog/variable_chars.rs	Paper API dialog registry data builders, inputs, actions, and types
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/DialogRegistryEntry.java	partial	src/dialog/registry.rs	Dialog registry entry definitions
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/action/DialogAction.java	partial	src/dialog/action.rs	Dialog action codec
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/action/DialogActionCallback.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/action/package-info.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/action/DialogActionCallback.java	partial	src/paper_api_registry/data/dialog/mod.rs src/paper_api_registry/data/dialog/action.rs src/paper_api_registry/data/dialog/body.rs src/paper_api_registry/data/dialog/input.rs src/paper_api_registry/data/dialog/types.rs src/paper_api_registry/data/dialog/variable_chars.rs	Paper API dialog registry data builders, inputs, actions, and types
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/action/package-info.java	partial	src/paper_api_registry/data/dialog/mod.rs src/paper_api_registry/data/dialog/action.rs src/paper_api_registry/data/dialog/body.rs src/paper_api_registry/data/dialog/input.rs src/paper_api_registry/data/dialog/types.rs src/paper_api_registry/data/dialog/variable_chars.rs	Paper API dialog registry data builders, inputs, actions, and types
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/body/DialogBody.java	partial	src/dialog/body.rs	Dialog body codec
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/body/ItemDialogBody.java	partial	src/dialog/body.rs	Item dialog body codec
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/body/PlainMessageDialogBody.java	partial	src/dialog/body.rs	Plain message dialog body codec
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/body/package-info.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/body/package-info.java	partial	src/paper_api_registry/data/dialog/mod.rs src/paper_api_registry/data/dialog/action.rs src/paper_api_registry/data/dialog/body.rs src/paper_api_registry/data/dialog/input.rs src/paper_api_registry/data/dialog/types.rs src/paper_api_registry/data/dialog/variable_chars.rs	Paper API dialog registry data builders, inputs, actions, and types
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/BooleanDialogInput.java	partial	src/dialog/input.rs	Boolean dialog input codec
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/DialogInput.java	partial	src/dialog/input.rs	Dialog input control enum
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/NumberRangeDialogInput.java	partial	src/dialog/input.rs	Number-range slider dialog input codec
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/SingleOptionDialogInput.java	partial	src/dialog/input.rs	Single-option dialog input codec
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/TextDialogInput.java	partial	src/dialog/input.rs	Text dialog input codec
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/type/ConfirmationType.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/type/DialogListType.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/type/DialogType.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/type/MultiActionType.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/type/NoticeType.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/type/ServerLinksType.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/type/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/event/RegistryComposeEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/event/RegistryEntryAddEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/event/RegistryEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/event/RegistryEventProvider.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/event/RegistryEventProviderImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/event/RegistryEventTypeProvider.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/event/RegistryEvents.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/event/WritableRegistry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/event/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/event/type/RegistryEntryAddConfiguration.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/event/type/RegistryEntryAddEventType.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/event/type/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/holder/RegistryHolder.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/holder/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/set/RegistryKeySet.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/set/RegistryKeySetImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/set/RegistrySet.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/set/RegistryValueSet.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/set/RegistryValueSetBuilder.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/set/RegistryValueSetImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/set/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/tag/Tag.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/tag/TagKey.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/tag/TagKeyImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/tag/package-info.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/package-info.java	partial	src/paper_api_registry/data/dialog/mod.rs src/paper_api_registry/data/dialog/action.rs src/paper_api_registry/data/dialog/body.rs src/paper_api_registry/data/dialog/input.rs src/paper_api_registry/data/dialog/types.rs src/paper_api_registry/data/dialog/variable_chars.rs	Paper API dialog registry data builders, inputs, actions, and types
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/package-info.java	partial	src/paper_api_registry/data/dialog/mod.rs src/paper_api_registry/data/dialog/action.rs src/paper_api_registry/data/dialog/body.rs src/paper_api_registry/data/dialog/input.rs src/paper_api_registry/data/dialog/types.rs src/paper_api_registry/data/dialog/variable_chars.rs	Paper API dialog registry data builders, inputs, actions, and types
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/type/ConfirmationType.java	partial	src/paper_api_registry/data/dialog/mod.rs src/paper_api_registry/data/dialog/action.rs src/paper_api_registry/data/dialog/body.rs src/paper_api_registry/data/dialog/input.rs src/paper_api_registry/data/dialog/types.rs src/paper_api_registry/data/dialog/variable_chars.rs	Paper API dialog registry data builders, inputs, actions, and types
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/type/DialogListType.java	partial	src/paper_api_registry/data/dialog/mod.rs src/paper_api_registry/data/dialog/action.rs src/paper_api_registry/data/dialog/body.rs src/paper_api_registry/data/dialog/input.rs src/paper_api_registry/data/dialog/types.rs src/paper_api_registry/data/dialog/variable_chars.rs	Paper API dialog registry data builders, inputs, actions, and types
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/type/DialogType.java	partial	src/paper_api_registry/data/dialog/mod.rs src/paper_api_registry/data/dialog/action.rs src/paper_api_registry/data/dialog/body.rs src/paper_api_registry/data/dialog/input.rs src/paper_api_registry/data/dialog/types.rs src/paper_api_registry/data/dialog/variable_chars.rs	Paper API dialog registry data builders, inputs, actions, and types
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/type/MultiActionType.java	partial	src/paper_api_registry/data/dialog/mod.rs src/paper_api_registry/data/dialog/action.rs src/paper_api_registry/data/dialog/body.rs src/paper_api_registry/data/dialog/input.rs src/paper_api_registry/data/dialog/types.rs src/paper_api_registry/data/dialog/variable_chars.rs	Paper API dialog registry data builders, inputs, actions, and types
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/type/NoticeType.java	partial	src/paper_api_registry/data/dialog/mod.rs src/paper_api_registry/data/dialog/action.rs src/paper_api_registry/data/dialog/body.rs src/paper_api_registry/data/dialog/input.rs src/paper_api_registry/data/dialog/types.rs src/paper_api_registry/data/dialog/variable_chars.rs	Paper API dialog registry data builders, inputs, actions, and types
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/type/ServerLinksType.java	partial	src/paper_api_registry/data/dialog/mod.rs src/paper_api_registry/data/dialog/action.rs src/paper_api_registry/data/dialog/body.rs src/paper_api_registry/data/dialog/input.rs src/paper_api_registry/data/dialog/types.rs src/paper_api_registry/data/dialog/variable_chars.rs	Paper API dialog registry data builders, inputs, actions, and types
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/type/package-info.java	partial	src/paper_api_registry/data/dialog/mod.rs src/paper_api_registry/data/dialog/action.rs src/paper_api_registry/data/dialog/body.rs src/paper_api_registry/data/dialog/input.rs src/paper_api_registry/data/dialog/types.rs src/paper_api_registry/data/dialog/variable_chars.rs	Paper API dialog registry data builders, inputs, actions, and types
+paper-api/src/main/java/io/papermc/paper/registry/data/package-info.java	partial	src/paper_api_registry/data/mod.rs src/paper_api_registry/data/entries.rs src/paper_api_registry/data/sulfur_cube.rs	Paper API registry data builders and entry descriptors
+paper-api/src/main/java/io/papermc/paper/registry/event/RegistryComposeEvent.java	partial	src/paper_api_registry/event.rs	Paper API registry compose, freeze, and entry-add events
+paper-api/src/main/java/io/papermc/paper/registry/event/RegistryEntryAddEvent.java	partial	src/paper_api_registry/event.rs	Paper API registry compose, freeze, and entry-add events
+paper-api/src/main/java/io/papermc/paper/registry/event/RegistryEvent.java	partial	src/paper_api_registry/event.rs	Paper API registry compose, freeze, and entry-add events
+paper-api/src/main/java/io/papermc/paper/registry/event/RegistryEventProvider.java	partial	src/paper_api_registry/event.rs	Paper API registry compose, freeze, and entry-add events
+paper-api/src/main/java/io/papermc/paper/registry/event/RegistryEventProviderImpl.java	partial	src/paper_api_registry/event.rs	Paper API registry compose, freeze, and entry-add events
+paper-api/src/main/java/io/papermc/paper/registry/event/RegistryEventTypeProvider.java	partial	src/paper_api_registry/event.rs	Paper API registry compose, freeze, and entry-add events
+paper-api/src/main/java/io/papermc/paper/registry/event/RegistryEvents.java	partial	src/paper_api_registry/event.rs	Paper API registry compose, freeze, and entry-add events
+paper-api/src/main/java/io/papermc/paper/registry/event/WritableRegistry.java	partial	src/paper_api_registry/event.rs	Paper API registry compose, freeze, and entry-add events
+paper-api/src/main/java/io/papermc/paper/registry/event/package-info.java	partial	src/paper_api_registry/event.rs	Paper API registry compose, freeze, and entry-add events
+paper-api/src/main/java/io/papermc/paper/registry/event/type/RegistryEntryAddConfiguration.java	partial	src/paper_api_registry/event.rs	Paper API registry compose, freeze, and entry-add events
+paper-api/src/main/java/io/papermc/paper/registry/event/type/RegistryEntryAddEventType.java	partial	src/paper_api_registry/event.rs	Paper API registry compose, freeze, and entry-add events
+paper-api/src/main/java/io/papermc/paper/registry/event/type/package-info.java	partial	src/paper_api_registry/event.rs	Paper API registry compose, freeze, and entry-add events
+paper-api/src/main/java/io/papermc/paper/registry/holder/RegistryHolder.java	partial	src/paper_api_registry/mod.rs src/paper_api_registry/access.rs src/paper_api_registry/identity.rs src/paper_api_registry/registry_keys.rs	Paper API core RegistryKey, TypedKey, RegistryAccess, and Reference contracts
+paper-api/src/main/java/io/papermc/paper/registry/holder/package-info.java	partial	src/paper_api_registry/mod.rs src/paper_api_registry/access.rs src/paper_api_registry/identity.rs src/paper_api_registry/registry_keys.rs	Paper API core RegistryKey, TypedKey, RegistryAccess, and Reference contracts
+paper-api/src/main/java/io/papermc/paper/registry/set/RegistryKeySet.java	partial	src/paper_api_registry/set.rs	Paper API RegistrySet, RegistryKeySet, and RegistryValueSet builders
+paper-api/src/main/java/io/papermc/paper/registry/set/RegistryKeySetImpl.java	partial	src/paper_api_registry/set.rs	Paper API RegistrySet, RegistryKeySet, and RegistryValueSet builders
+paper-api/src/main/java/io/papermc/paper/registry/set/RegistrySet.java	partial	src/paper_api_registry/set.rs	Paper API RegistrySet, RegistryKeySet, and RegistryValueSet builders
+paper-api/src/main/java/io/papermc/paper/registry/set/RegistryValueSet.java	partial	src/paper_api_registry/set.rs	Paper API RegistrySet, RegistryKeySet, and RegistryValueSet builders
+paper-api/src/main/java/io/papermc/paper/registry/set/RegistryValueSetBuilder.java	partial	src/paper_api_registry/set.rs	Paper API RegistrySet, RegistryKeySet, and RegistryValueSet builders
+paper-api/src/main/java/io/papermc/paper/registry/set/RegistryValueSetImpl.java	partial	src/paper_api_registry/set.rs	Paper API RegistrySet, RegistryKeySet, and RegistryValueSet builders
+paper-api/src/main/java/io/papermc/paper/registry/set/package-info.java	partial	src/paper_api_registry/set.rs	Paper API RegistrySet, RegistryKeySet, and RegistryValueSet builders
+paper-api/src/main/java/io/papermc/paper/registry/tag/Tag.java	partial	src/paper_api_registry/tag.rs	Paper API Tag and TagKey registry contracts
+paper-api/src/main/java/io/papermc/paper/registry/tag/TagKey.java	partial	src/paper_api_registry/tag.rs	Paper API Tag and TagKey registry contracts
+paper-api/src/main/java/io/papermc/paper/registry/tag/TagKeyImpl.java	partial	src/paper_api_registry/tag.rs	Paper API Tag and TagKey registry contracts
+paper-api/src/main/java/io/papermc/paper/registry/tag/package-info.java	partial	src/paper_api_registry/tag.rs	Paper API Tag and TagKey registry contracts
 paper-api/src/main/java/io/papermc/paper/scoreboard/numbers/BlankFormatImpl.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/scoreboard/numbers/FixedFormat.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/scoreboard/numbers/FixedFormatImpl.java	unmapped		
@@ -2031,64 +2031,64 @@ paper-api/src/main/java/org/spigotmc/event/player/PlayerSpawnLocationEvent.java	
 paper-api/src/main/java/org/spigotmc/event/player/package-info.java	unmapped		
 paper-api/src/main/java/org/spigotmc/package-info.java	unmapped		
 paper-api/src/generated/java/com/destroystokyo/paper/entity/ai/VanillaGoal.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/AttributeKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/BannerPatternKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/BiomeKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/BlockTypeKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/CatSoundVariantKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/CatVariantKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/ChickenSoundVariantKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/ChickenVariantKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/CowSoundVariantKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/CowVariantKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/DamageTypeKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/DataComponentTypeKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/DecoratedPotPatternKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/DialogKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/EnchantmentKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/FluidKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/FrogVariantKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/GameEventKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/GameRuleKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/InstrumentKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/ItemTypeKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/JukeboxSongKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/MapDecorationTypeKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/MenuTypeKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/MobEffectKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/PaintingVariantKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/PigSoundVariantKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/PigVariantKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/PoiTypeKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/SoundEventKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/StructureKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/StructureTypeKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/SulfurCubeArchetypeKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/TimelineKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/TrimMaterialKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/TrimPatternKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/VillagerProfessionKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/VillagerTypeKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/WolfSoundVariantKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/WolfVariantKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/WorldClockKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/ZombieNautilusVariantKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/BannerPatternTagKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/BiomeTagKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/BlockTypeTagKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/DamageTypeTagKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/DialogTagKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/EnchantmentTagKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/EntityTypeTagKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/FluidTagKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/GameEventTagKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/InstrumentTagKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/ItemTypeTagKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/PaintingVariantTagKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/PoiTypeTagKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/PotionTypeTagKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/StructureTagKeys.java	unmapped		
-paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/TimelineTagKeys.java	unmapped		
+paper-api/src/generated/java/io/papermc/paper/registry/keys/AttributeKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/BannerPatternKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/BiomeKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/BlockTypeKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/CatSoundVariantKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/CatVariantKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/ChickenSoundVariantKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/ChickenVariantKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/CowSoundVariantKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/CowVariantKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/DamageTypeKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/DataComponentTypeKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/DecoratedPotPatternKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/DialogKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/EnchantmentKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/FluidKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/FrogVariantKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/GameEventKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/GameRuleKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/InstrumentKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/ItemTypeKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/JukeboxSongKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/MapDecorationTypeKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/MenuTypeKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/MobEffectKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/PaintingVariantKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/PigSoundVariantKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/PigVariantKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/PoiTypeKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/SoundEventKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/StructureKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/StructureTypeKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/SulfurCubeArchetypeKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/TimelineKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/TrimMaterialKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/TrimPatternKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/VillagerProfessionKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/VillagerTypeKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/WolfSoundVariantKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/WolfVariantKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/WorldClockKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/ZombieNautilusVariantKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
+paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/BannerPatternTagKeys.java	partial	src/paper_api_registry/keys/tags.rs	Paper API generated registry tag keys
+paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/BiomeTagKeys.java	partial	src/paper_api_registry/keys/tags.rs	Paper API generated registry tag keys
+paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/BlockTypeTagKeys.java	partial	src/paper_api_registry/keys/tags.rs	Paper API generated registry tag keys
+paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/DamageTypeTagKeys.java	partial	src/paper_api_registry/keys/tags.rs	Paper API generated registry tag keys
+paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/DialogTagKeys.java	partial	src/paper_api_registry/keys/tags.rs	Paper API generated registry tag keys
+paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/EnchantmentTagKeys.java	partial	src/paper_api_registry/keys/tags.rs	Paper API generated registry tag keys
+paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/EntityTypeTagKeys.java	partial	src/paper_api_registry/keys/tags.rs	Paper API generated registry tag keys
+paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/FluidTagKeys.java	partial	src/paper_api_registry/keys/tags.rs	Paper API generated registry tag keys
+paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/GameEventTagKeys.java	partial	src/paper_api_registry/keys/tags.rs	Paper API generated registry tag keys
+paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/InstrumentTagKeys.java	partial	src/paper_api_registry/keys/tags.rs	Paper API generated registry tag keys
+paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/ItemTypeTagKeys.java	partial	src/paper_api_registry/keys/tags.rs	Paper API generated registry tag keys
+paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/PaintingVariantTagKeys.java	partial	src/paper_api_registry/keys/tags.rs	Paper API generated registry tag keys
+paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/PoiTypeTagKeys.java	partial	src/paper_api_registry/keys/tags.rs	Paper API generated registry tag keys
+paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/PotionTypeTagKeys.java	partial	src/paper_api_registry/keys/tags.rs	Paper API generated registry tag keys
+paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/StructureTagKeys.java	partial	src/paper_api_registry/keys/tags.rs	Paper API generated registry tag keys
+paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/TimelineTagKeys.java	partial	src/paper_api_registry/keys/tags.rs	Paper API generated registry tag keys
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/PlatformHooks.java	partial	src/paper_components_moonrise/moonrise/platform.rs src/paper_components_moonrise/moonrise/utilities.rs	Moonrise common platform hooks, TickThread checks, and utilities
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/EntityList.java	partial	src/entity/list.rs	partial (Moonrise EntityList O(1) index-map entity list)
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/IntList.java	partial	src/paper_components_moonrise/moonrise/collections.rs	Moonrise ReferenceList, IteratorSafeOrderedReferenceSet, and synchronized maps
