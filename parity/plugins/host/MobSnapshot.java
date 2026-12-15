@@ -118,7 +118,7 @@ final class MobSnapshot {
             int count = length == 28 + LENGTH ? 2 : length == 40 + LENGTH ? 3 : 9;
             // The network type follows the id and UUID in the common actor snapshot.
             boolean wither = input.getInt(20) == BuiltInRegistries.ENTITY_TYPE.getId(net.minecraft.world.entity.EntityTypes.WITHER);
-            Mob golem = count == 2 ? copper(host, input) : count == 3 ? snowman(host, input) : wither ? wither(host, input) : golem(host, input, true, true);
+            Mob golem = count == 2 ? copper(host, input, SpawnReason.BUILD_COPPERGOLEM) : count == 3 ? snowman(host, input) : wither ? wither(host, input) : golem(host, input, true, true);
             var world = golem.getWorld();
             var blocks = new java.util.ArrayList<org.bukkit.block.Block>(count);
             for (int i = 0; i < count; i++) {

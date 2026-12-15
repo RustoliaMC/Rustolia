@@ -261,7 +261,7 @@ final class InteractEvents {
             var event = new io.papermc.paper.event.block.PlayerShearBlockEvent(
                 player, block, CraftItemStack.asBukkitCopy(tool),
                 hand == 0 ? EquipmentSlot.HAND : EquipmentSlot.OFF_HAND, drops);
-            current.set(new Target(block, null, null, null, null));
+            current.set(new Target(block, null, null, null, null, null, null));
             host.manager.callEvent(event);
             if (event.isCancelled() || ItemChanges.encode(tool, event.getItem()) != 0
                 || event.getDrops().size() > 64) return "cancel";
