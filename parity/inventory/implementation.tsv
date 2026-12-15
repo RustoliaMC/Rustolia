@@ -7588,7 +7588,7 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/EntityGetter.java	unm
 canvas-server/src/minecraft/java/net/minecraft/world/level/Explosion.java	partial	src/chunk/heart.rs src/play/world/mobs/hearts.rs src/play/world/mobs/hearts/spawn.rs src/play/world/mobs/hearts/resin.rs src/play/world/circuit/analog.rs src/play/world/farming/blast/containers.rs src/redstone/comparator.rs src/loot.rs	Heart awakening, guardian links and grace period, guardian spawn, resin clumps, comparator power and natural XP
 canvas-server/src/minecraft/java/net/minecraft/world/level/ExplosionDamageCalculator.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/FoliageColor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/GameType.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/GameType.java	partial	src/properties/values.rs	Survival/Creative/Adventure/Spectator game modes
 canvas-server/src/minecraft/java/net/minecraft/world/level/GrassColor.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/ItemLike.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/Level.java	partial	src/mobs/loot.rs src/play/world/mobs.rs src/play/world/mobs/wither_break.rs src/play/world/farming/wither.rs src/play/world/farming/blast.rs src/play/world/mobs/wind.rs src/play/events.rs	Delayed griefing and block edits, Wither roses on resident deaths, extended nether star lifetime and XP
@@ -7601,7 +7601,7 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/LevelSimulatedReader.
 canvas-server/src/minecraft/java/net/minecraft/world/level/LevelWriter.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/LightLayer.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/LocalMobCapCalculator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/MoonPhase.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/MoonPhase.java	partial	src/environment_attributes/types.rs	8-phase lunar cycle enum
 canvas-server/src/minecraft/java/net/minecraft/world/level/NaturalSpawner.java	partial	src/play/world/mobs/natural.rs src/config/drops.rs src/play/limits.rs src/play/roster.rs src/play/world.rs parity/jvm/src/live/limits.rs parity/plugins/host/ServerLimits.java src/play/world/mobs/bat.rs src/mobs.rs parity/plugins/host/AnimalEvents.java	Natural mob spawning and despawning; Spawn limit and tick period defaults, server cap changes, level overrides, redstone clock gates and Bukkit access; Ambient spawn cap, cave checks, bat roost, flight and sleep hook
 canvas-server/src/minecraft/java/net/minecraft/world/level/NoiseColumn.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/PathNavigationRegion.java	unmapped		
@@ -7631,8 +7631,8 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/biome/FeatureSorter.j
 canvas-server/src/minecraft/java/net/minecraft/world/level/biome/FixedBiomeSource.java	partial	src/generation/flat.rs src/terrain/ore/flat.rs src/generation.rs src/play/world/save/spawn.rs	New dedicated flat worlds with configured biome, layers, structures and initial spawn
 canvas-server/src/minecraft/java/net/minecraft/world/level/biome/MobSpawnSettings.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/biome/MultiNoiseBiomeSource.java	partial	src/climate.rs	Biome sampling and presets
-canvas-server/src/minecraft/java/net/minecraft/world/level/biome/MultiNoiseBiomeSourceParameterList.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/biome/MultiNoiseBiomeSourceParameterLists.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/biome/MultiNoiseBiomeSourceParameterList.java	partial	src/climate.rs	Multi-noise climate parameter list and nearest biome search
+canvas-server/src/minecraft/java/net/minecraft/world/level/biome/MultiNoiseBiomeSourceParameterLists.java	partial	src/climate.rs	Built-in multi-noise climate parameter presets
 canvas-server/src/minecraft/java/net/minecraft/world/level/biome/OverworldBiomeBuilder.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/biome/TheEndBiomeSource.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/biome/package-info.java	unmapped		
@@ -8117,8 +8117,8 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/BoxBlockMat
 canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/FilteredSectionCache.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/OrderedBlockMatcher.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/border/BorderChangeListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/border/BorderStatus.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/border/BorderChangeListener.java	partial	src/play/world/border/events.rs, src/level/border.rs	World border change event dispatch and packets
+canvas-server/src/minecraft/java/net/minecraft/world/level/border/BorderStatus.java	partial	src/level/border.rs	World border geometry and lerp state
 canvas-server/src/minecraft/java/net/minecraft/world/level/border/WorldBorder.java	partial	src/level/border.rs src/commands/border.rs src/commands/tree.rs src/commands/suggest.rs src/play/world/border.rs src/play/world.rs src/play/dimensions.rs src/play/game/command/border.rs src/play/game/level_info.rs src/play/game/hazards.rs src/play/game/motion.rs src/play/game/motion/flight.rs src/play/game/portal/destination.rs src/play/world/mobs.rs src/play/world/treasure/maps.rs	Dimension-local global command updates, live interpolation, player deltas and reconnect, saved overlay, outside damage, collision and portal limits
 canvas-server/src/minecraft/java/net/minecraft/world/level/border/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/BlockColumn.java	unmapped		
@@ -8176,9 +8176,9 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/Section
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/SerializableChunkData.java	partial	src/chunk.rs	Modern chunk data and palettes
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/SimpleRegionStorage.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/BuiltinDimensionTypes.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/BuiltinDimensionTypes.java	partial	src/level/dimension.rs	Built-in overworld, nether, and end dimensions
 canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/DimensionDefaults.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/DimensionType.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/DimensionType.java	partial	src/level/dimension.rs	Dimension height/section bounds and properties
 canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/LevelStem.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/end/DragonRespawnStage.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/end/EnderDragonFight.java	partial	src/play/events.rs src/play/world.rs src/play/world/farming.rs src/play/world/farming/dispense.rs src/play/world/farming/dispense/equipment.rs src/play/world/farming/golem.rs src/play/world/farming/golem/wither.rs src/play/world/mobs/construct.rs src/play/world/mobs/portal_piglin.rs src/play/world/mobs/thrown/pot.rs src/play/world/dragon/ritual.rs src/play/roster/criteria.rs src/advancements.rs parity/registry/AdvancementDump.java	Wither pattern and dispenser checks, BuildWither cancellation before consumption, spawn effects and nearby summon criteria for golems, Wither and dragon ritual
@@ -8207,9 +8207,9 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/BlockPositi
 canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/DynamicGameEventListener.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/EntityPositionSource.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/EuclideanGameEventListenerRegistry.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/GameEvent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/GameEventDispatcher.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/GameEventListener.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/GameEvent.java	partial	src/play/events.rs, src/play/world/circuit/vibration.rs	Game event vibration definitions
+canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/GameEventDispatcher.java	partial	src/play/world/circuit/vibration.rs	Sculk/vibration game event dispatch
+canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/GameEventListener.java	partial	src/play/world/circuit/vibration.rs	Game event vibration listener evaluation
 canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/GameEventListenerRegistry.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/PositionSource.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/PositionSourceType.java	unmapped		
@@ -8218,10 +8218,10 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/vibrations/
 canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/vibrations/VibrationSelector.java	partial	src/play/world/circuit/vibration.rs src/play/world/circuit/vibration/listener.rs	Owner-local reception, frequency, occlusion, travel and pending vibration persistence
 canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/vibrations/VibrationSystem.java	partial	src/play/world/circuit/vibration.rs src/play/world/circuit/vibration/listener.rs src/play/world/mobs/lightning.rs src/play/world/mobs/village/bell.rs src/play/world/openers.rs src/play/world/barrels.rs src/play/game/containers.rs src/play/world/circuit/vibration/pulse.rs	Owner-local reception, frequency, occlusion, travel and pending vibration persistence; Vibration sources, container opener transitions and listener delivery
 canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/vibrations/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRule.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRule.java	partial	src/gamerules.rs	Game rule definitions, IDs, and lookup
 canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRuleCategory.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRuleMap.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRuleType.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRuleMap.java	partial	src/gamerules.rs	Boolean/integer game rule storage and accessors
+canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRuleType.java	partial	src/gamerules.rs	Game rule type parsing and bounds validation
 canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRuleTypeVisitor.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRules.java	partial	src/gamerules.rs	Rule definitions and values
 canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/package-info.java	unmapped		
@@ -8551,7 +8551,7 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/St
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/StructureCheck.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/StructureCheckResult.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/StructurePiece.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/StructureSet.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/StructureSet.java	partial	src/terrain/structure/mod.rs	Structure set entry selection and biome filtering
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/StructureSpawnOverride.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/StructureStart.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/StructureType.java	unmapped		
@@ -8565,7 +8565,7 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/pi
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/pieces/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/placement/AbstractSpreadingStructurePlacement.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/placement/ConcentricRingsStructurePlacement.java	partial	src/terrain/structure/rings.rs	Ring generation
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/placement/DimensionOriginStructurePlacement.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/placement/DimensionOriginStructurePlacement.java	partial	src/terrain/structure/mod.rs, src/terrain/structure/spread.rs	Structure placement origin and spread chunk calculation
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/placement/RandomSpreadStructurePlacement.java	partial	src/terrain/structure/spread.rs	Seeded structure candidate chunks
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/placement/RandomSpreadType.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/placement/StructurePlacement.java	partial	src/terrain/structure/spread.rs	Seeded structure candidate chunks
@@ -8591,11 +8591,11 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/po
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/pools/alias/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/pools/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/BuriedTreasurePieces.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/BuriedTreasureStructure.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/BuriedTreasureStructure.java	partial	src/terrain/structure/treasure.rs	Buried treasure structure start and placement
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/DesertPyramidPiece.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/DesertPyramidStructure.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/EndCityPieces.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/EndCityStructure.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/EndCityStructure.java	partial	src/terrain/structure/template/city.rs	End city structure start and piece catalog
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/IglooPieces.java	partial	src/chunk/spawns.rs src/play/world/mobs/residents.rs src/play/world/mobs/residents/igloo.rs src/play/world/mobs/residents/bastion.rs src/play/world/mobs/residents/template.rs src/terrain/structure/template/village/mod.rs src/terrain/structure/template/village/place.rs src/terrain/structure/template/village/read.rs src/terrain/structure/mod.rs src/terrain/ore/structures.rs src/chunk/volume.rs	Promote nested laboratory villagers and zombies with template pose and entity fields; Route template entities to destination chunks by fractional coordinates and materialize structure residents
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/IglooStructure.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/JigsawStructure.java	partial	src/terrain/structure/template/village/layout.rs	Weighted pool expansion, junctions and bounds
@@ -8604,7 +8604,7 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/st
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/MineshaftPieces.java	partial	src/terrain/structure/mineshaft/mod.rs src/terrain/structure/mineshaft/layout.rs src/terrain/structure/mineshaft/place.rs src/terrain/structure/mineshaft/place/corridor.rs src/terrain/ore/structures.rs	Room and corridor layout, clipped placement, supports, rails, spawners and chest cart markers
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/MineshaftStructure.java	partial	src/terrain/structure/mineshaft/mod.rs src/terrain/structure/mineshaft/layout.rs src/terrain/structure/mineshaft/place.rs src/terrain/structure/mineshaft/place/corridor.rs src/terrain/ore/structures.rs	Room and corridor layout, clipped placement, supports, rails, spawners and chest cart markers
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/NetherFortressPieces.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/NetherFortressStructure.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/NetherFortressStructure.java	partial	src/terrain/structure/fortress/mod.rs	Nether fortress structure start
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/NetherFossilPieces.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/NetherFossilStructure.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/OceanMonumentPieces.java	partial	src/terrain/structure/monument/mod.rs	Monument placement
@@ -8618,7 +8618,7 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/st
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/StrongholdPieces.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/StrongholdStructure.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/SwampHutPiece.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/SwampHutStructure.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/SwampHutStructure.java	partial	src/terrain/structure/hut.rs	Swamp hut structure start
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/WoodlandMansionPieces.java	partial	src/terrain/structure/template/mansion/mod.rs src/terrain/structure/template/place/mansion.rs	Mansion layout, placement and resident markers
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/WoodlandMansionStructure.java	partial	src/terrain/structure/template/mansion/mod.rs src/terrain/structure/template/place/mansion.rs	Mansion layout, placement and resident markers
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/structures/package-info.java	unmapped		
@@ -8683,7 +8683,7 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/Perlin
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/SimplexNoise.java	partial	src/noise/simplex.rs	2D/3D simplex noise sampler
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/SmearedPerlinNoise.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/BlockLightEngine.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/BlockLightEngine.java	partial	src/lighting.rs, src/lighting/propagate.rs	Block light flood-fill propagation
 canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/BlockLightSectionStorage.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/ChunkSkyLightSources.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/DataLayerStorageMap.java	unmapped		
@@ -8694,7 +8694,7 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/LevelLightEn
 canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/LeveledPriorityQueue.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/LightEngine.java	partial	src/play/game/light.rs src/play/game/streaming.rs src/play/world/streaming.rs src/play/world/watchers.rs src/play/world/point_light.rs src/play/world/point_light/publication.rs src/play/world/farming.rs src/play/world/mobs/natural.rs	Resident light fringes and validated holder snapshots for farms and natural spawns
 canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/LightEventListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/SkyLightEngine.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/SkyLightEngine.java	partial	src/lighting.rs, src/lighting/propagate.rs	Sky light column and flood-fill computation
 canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/SkyLightSectionStorage.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/SpatialLongSet.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/package-info.java	unmapped		
@@ -8712,22 +8712,22 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/material/WaterFluid.j
 canvas-server/src/minecraft/java/net/minecraft/world/level/material/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/AmphibiousNodeEvaluator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/BinaryHeap.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/BinaryHeap.java	partial	src/mobs/behavior.rs	Pathfinder open-set priority queue
 canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/FlyNodeEvaluator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/Node.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/NodeEvaluator.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/Node.java	partial	src/mobs/behavior.rs	Pathfinding grid node state
+canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/NodeEvaluator.java	partial	src/mobs/behavior.rs	Pathfinding node neighbor and clearance evaluation
 canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/Path.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/PathComputationType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/PathFinder.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/PathFinder.java	partial	src/mobs/behavior.rs	Bounded A* ground pathfinder
 canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/PathType.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/PathTypeCache.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/PathfindingContext.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/SwimNodeEvaluator.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/Target.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/WalkNodeEvaluator.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/WalkNodeEvaluator.java	partial	src/mobs/behavior.rs	Ground walking node support/clearance evaluator
 canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/portal/PortalForcer.java	partial	src/portal.rs src/play/game/portal/destination.rs src/play/game/portal/travel.rs src/play/game/portal/transfer.rs src/play/world/mobs/portal.rs src/play/world/mobs/portal/contact.rs src/play/dimensions/transfer.rs	Frame search, border checks, player travel and destination transfer; Owned mob entry, cooldown, frame search, destination reservation and transfer across generated dimensions
-canvas-server/src/minecraft/java/net/minecraft/world/level/portal/PortalShape.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/portal/PortalShape.java	partial	src/portal.rs	Nether portal frame and interior geometry
 canvas-server/src/minecraft/java/net/minecraft/world/level/portal/TeleportTransition.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/portal/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java	unmapped		
