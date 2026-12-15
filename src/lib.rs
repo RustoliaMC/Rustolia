@@ -56,6 +56,7 @@ pub mod packs;
 pub mod jsonrpc;
 pub mod dialog;
 pub mod profiling;
+pub mod filefix;
 pub mod properties;
 pub mod protocol;
 pub mod queue;

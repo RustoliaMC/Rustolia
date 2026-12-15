@@ -6143,63 +6143,63 @@ canvas-server/src/minecraft/java/net/minecraft/util/eventlog/EventLogDirectory.j
 canvas-server/src/minecraft/java/net/minecraft/util/eventlog/JsonEventLog.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/eventlog/JsonEventLogReader.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/eventlog/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/AbortedFileFixException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/AtomicMoveNotSupportedFileFixException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/CanceledFileFixException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/FailedCleanupFileFixException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileFixException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileFixUtil.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileFixerUpper.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileSystemCapabilities.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/ChunkNbt.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/CompressedNbt.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/FileAccess.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/FileAccessProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/FileRelation.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/FileResourceType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/FileResourceTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/LevelDat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/PlayerData.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/SavedDataNbt.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/DimensionStorageFileFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/GeneratedStructuresRenameFileFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/LegacyStructureFileFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/LevelDatToSavedDataFileFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/PlayerStorageFileFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/ReenableSpectatorsGenerateChunksInHardcoreWorldsFileFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/RemoveObsoleteFilesFileFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/ResourcePackLocationFileFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/ApplyInFolders.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/DeleteFileOrEmptyDirectory.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/FileFixOperation.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/FileFixOperations.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/GroupMove.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/ModifyContent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/Move.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/RegexMove.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/CopyOnWriteFSPath.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/CopyOnWriteFSProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/CopyOnWriteFileStore.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/CopyOnWriteFileSystem.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/DirectoryNode.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/FileMove.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/FileNode.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/Node.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSCreationException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSDirectoryNotEmptyException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSFileAlreadyExistsException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSFileSystemException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSIllegalArgumentException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSNoSuchFileException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSNotDirectoryException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSSymlinkException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/AbortedFileFixException.java	partial	src/filefix/errors.rs	AbortedFileFixException error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/AtomicMoveNotSupportedFileFixException.java	partial	src/filefix/errors.rs	AtomicMoveNotSupportedFileFixException error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/CanceledFileFixException.java	partial	src/filefix/errors.rs	CanceledFileFixException error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/FailedCleanupFileFixException.java	partial	src/filefix/errors.rs	FailedCleanupFileFixException error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileFix.java	partial	src/filefix/runner.rs	FileFix migration runner, schema ladder, and journaled commit
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileFixException.java	partial	src/filefix/errors.rs	FileFixException error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileFixUtil.java	partial	src/filefix/operations.rs	FileFixUtil file fix helper operations
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileFixerUpper.java	partial	src/filefix/runner.rs	FileFixerUpper migration runner, schema ladder, and journaled commit
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileSystemCapabilities.java	partial	src/filefix/vfs.rs	FileSystemCapabilities atomic move and hard-link probe
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/ChunkNbt.java	partial	src/filefix/access/chunk.rs	ChunkNbt region chunk NBT accessor for migrations
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/CompressedNbt.java	partial	src/filefix/access.rs	Filefix CompressedNbt compressed NBT / file relation accessor
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/FileAccess.java	partial	src/filefix/access.rs	Filefix FileAccess compressed NBT / file relation accessor
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/FileAccessProvider.java	partial	src/filefix/access.rs	Filefix FileAccessProvider compressed NBT / file relation accessor
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/FileRelation.java	partial	src/filefix/access.rs	Filefix FileRelation compressed NBT / file relation accessor
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/FileResourceType.java	partial	src/filefix/access.rs	Filefix FileResourceType compressed NBT / file relation accessor
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/FileResourceTypes.java	partial	src/filefix/access.rs	Filefix FileResourceTypes compressed NBT / file relation accessor
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/LevelDat.java	partial	src/filefix/access.rs	Filefix LevelDat compressed NBT / file relation accessor
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/PlayerData.java	partial	src/filefix/access.rs	Filefix PlayerData compressed NBT / file relation accessor
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/SavedDataNbt.java	partial	src/filefix/access.rs	Filefix SavedDataNbt compressed NBT / file relation accessor
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/access/package-info.java	partial	src/filefix/access.rs	Filefix package-info compressed NBT / file relation accessor
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/DimensionStorageFileFix.java	partial	src/filefix/fixes.rs	MC 26.3 DimensionStorageFileFix world file migration
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/GeneratedStructuresRenameFileFix.java	partial	src/filefix/fixes.rs	MC 26.3 GeneratedStructuresRenameFileFix world file migration
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/LegacyStructureFileFix.java	partial	src/filefix/fixes/legacy.rs	LegacyStructureFileFix legacy structure migration
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/LevelDatToSavedDataFileFix.java	partial	src/filefix/fixes.rs	MC 26.3 LevelDatToSavedDataFileFix world file migration
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/PlayerStorageFileFix.java	partial	src/filefix/fixes.rs	MC 26.3 PlayerStorageFileFix world file migration
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/ReenableSpectatorsGenerateChunksInHardcoreWorldsFileFix.java	partial	src/filefix/fixes.rs	MC 26.3 ReenableSpectatorsGenerateChunksInHardcoreWorldsFileFix world file migration
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/RemoveObsoleteFilesFileFix.java	partial	src/filefix/fixes.rs	MC 26.3 RemoveObsoleteFilesFileFix world file migration
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/ResourcePackLocationFileFix.java	partial	src/filefix/fixes.rs	MC 26.3 ResourcePackLocationFileFix world file migration
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/fixes/package-info.java	partial	src/filefix/fixes.rs	MC 26.3 package-info world file migration
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/ApplyInFolders.java	partial	src/filefix/operations.rs	Filefix ApplyInFolders tree/content migration operation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/DeleteFileOrEmptyDirectory.java	partial	src/filefix/operations.rs	Filefix DeleteFileOrEmptyDirectory tree/content migration operation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/FileFixOperation.java	partial	src/filefix/operations.rs	Filefix FileFixOperation tree/content migration operation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/FileFixOperations.java	partial	src/filefix/operations.rs	Filefix FileFixOperations tree/content migration operation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/GroupMove.java	partial	src/filefix/operations.rs	Filefix GroupMove tree/content migration operation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/ModifyContent.java	partial	src/filefix/operations.rs	Filefix ModifyContent tree/content migration operation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/Move.java	partial	src/filefix/operations.rs	Filefix Move tree/content migration operation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/RegexMove.java	partial	src/filefix/operations.rs	Filefix RegexMove tree/content migration operation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/operations/package-info.java	partial	src/filefix/operations.rs	Filefix package-info tree/content migration operation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/package-info.java	partial	src/filefix/mod.rs	Filefix module exports and nullability contract
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/CopyOnWriteFSPath.java	partial	src/filefix/vfs.rs	Copy-on-write VFS CopyOnWriteFSPath implementation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/CopyOnWriteFSProvider.java	partial	src/filefix/vfs.rs	Copy-on-write VFS CopyOnWriteFSProvider implementation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/CopyOnWriteFileStore.java	partial	src/filefix/vfs.rs	Copy-on-write VFS CopyOnWriteFileStore implementation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/CopyOnWriteFileSystem.java	partial	src/filefix/vfs.rs	Copy-on-write VFS CopyOnWriteFileSystem implementation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/DirectoryNode.java	partial	src/filefix/vfs.rs	Copy-on-write VFS DirectoryNode implementation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/FileMove.java	partial	src/filefix/vfs.rs	Copy-on-write VFS FileMove implementation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/FileNode.java	partial	src/filefix/vfs.rs	Copy-on-write VFS FileNode implementation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/Node.java	partial	src/filefix/vfs.rs	Copy-on-write VFS Node implementation
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSCreationException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSCreationException error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSDirectoryNotEmptyException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSDirectoryNotEmptyException error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSFileAlreadyExistsException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSFileAlreadyExistsException error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSFileSystemException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSFileSystemException error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSIllegalArgumentException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSIllegalArgumentException error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSNoSuchFileException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSNoSuchFileException error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSNotDirectoryException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSNotDirectoryException error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSSymlinkException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSSymlinkException error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/package-info.java	partial	src/filefix/errors.rs	Copy-on-write VFS package-info error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/package-info.java	partial	src/filefix/vfs.rs	Copy-on-write VFS package-info implementation
 canvas-server/src/minecraft/java/net/minecraft/util/monitoring/jmx/MinecraftServerStatistics.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/monitoring/jmx/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/package-info.java	unmapped		
