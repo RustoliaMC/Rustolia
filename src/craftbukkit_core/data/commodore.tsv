@@ -1,0 +1,29 @@
+EVIL	org/bukkit/World	(III)I	getBlockTypeIdAt
+EVIL	org/bukkit/World	(Lorg/bukkit/Location;)I	getBlockTypeIdAt
+EVIL	org/bukkit/block/Block	()I	getTypeId
+EVIL	org/bukkit/block/Block	(I)Z	setTypeId
+EVIL	org/bukkit/block/Block	(IZ)Z	setTypeId
+EVIL	org/bukkit/block/Block	(IBZ)Z	setTypeIdAndData
+EVIL	org/bukkit/block/Block	(B)V	setData
+EVIL	org/bukkit/block/Block	(BZ)V	setData
+EVIL	org/bukkit/inventory/ItemStack	()I	getTypeId
+EVIL	org/bukkit/inventory/ItemStack	(I)V	setTypeId
+EVIL	org/bukkit/inventory/ItemStack	(S)V	setDurability
+ENUM_RENAMES	java/lang/Enum	java/lang/Object
+ENUM_RENAMES	java/util/EnumSet	org/bukkit/craftbukkit/legacy/enums/ImposterEnumSet
+ENUM_RENAMES	java/util/EnumMap	org/bukkit/craftbukkit/legacy/enums/ImposterEnumMap
+RENAMES	java/lang/Enum	java/lang/Object
+RENAMES	java/util/EnumSet	org/bukkit/craftbukkit/legacy/enums/ImposterEnumSet
+RENAMES	java/util/EnumMap	org/bukkit/craftbukkit/legacy/enums/ImposterEnumMap
+CLASS_TO_INTERFACE	org/bukkit/inventory/InventoryView	org/bukkit/craftbukkit/inventory/CraftAbstractInventoryView
+CLASS_TO_INTERFACE	org/bukkit/entity/Villager$Type	NOP
+CLASS_TO_INTERFACE	org/bukkit/entity/Villager$Profession	NOP
+CLASS_TO_INTERFACE	org/bukkit/entity/Frog$Variant	NOP
+CLASS_TO_INTERFACE	org/bukkit/entity/Cat$Type	NOP
+CLASS_TO_INTERFACE	org/bukkit/map/MapCursor$Type	NOP
+CLASS_TO_INTERFACE	org/bukkit/block/banner/PatternType	NOP
+CLASS_TO_INTERFACE	org/bukkit/Art	NOP
+CLASS_TO_INTERFACE	org/bukkit/attribute/Attribute	NOP
+CLASS_TO_INTERFACE	org/bukkit/block/Biome	NOP
+CLASS_TO_INTERFACE	org/bukkit/Fluid	NOP
+CLASS_TO_INTERFACE	org/bukkit/Sound	NOP

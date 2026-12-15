@@ -25,6 +25,7 @@ pub mod config;
 pub mod consumption;
 pub mod core_math;
 pub mod craftbukkit_block_data;
+pub mod craftbukkit_core;
 pub mod craftbukkit_entity_am;
 pub mod craftbukkit_entity_nz;
 pub mod craftbukkit_inventory;
