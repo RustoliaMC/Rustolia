@@ -2,6 +2,7 @@
 //! and compression are the caller's responsibility. Block entity delivery
 //! requires separate client update tags, so raw world tags are never sent.
 
+mod anti_xray;
 mod entities;
 mod section;
 
@@ -9,12 +10,17 @@ use crate::chunk::{BlockState, ChunkData};
 use crate::lighting::ChunkLight;
 use crate::protocol::put_varint;
 use crate::region::ChunkPos;
+pub use anti_xray::ChunkAntiXray;
 use std::fmt;
 
 /// Resolve palette names against the recipient's runtime registries. The
 /// default block predicates cover simple flat terrain. Servers with registry
 /// metadata should supply their actual block tags and fluid state flags.
 pub trait ChunkIds {
+    /// Supply the dimension- and recipient-specific context, when enabled.
+    fn anti_xray(&self, _chunk: &ChunkData) -> Option<ChunkAntiXray<'_>> {
+        None
+    }
     fn item_registry(&self) -> Option<&crate::registry::RegistrySnapshot> {
         None
     }
@@ -64,6 +70,8 @@ pub enum ChunkWireError {
     InvalidRegistryWidth(u8),
     InvalidHeightmap(&'static str),
     BlockEntities,
+    AntiXray(crate::paper_server_runtime::antixray::Error),
+    AntiXrayNeighbor,
     TooLarge,
 }
 
@@ -76,12 +84,22 @@ impl fmt::Display for ChunkWireError {
             Self::InvalidRegistryWidth(bits) => write!(f, "invalid global registry width {bits}"),
             Self::InvalidHeightmap(name) => write!(f, "invalid client heightmap {name}"),
             Self::BlockEntities => f.write_str("chunk requires block entity update tags"),
+            Self::AntiXray(error) => write!(f, "invalid Anti-Xray section storage: {error:?}"),
+            Self::AntiXrayNeighbor => {
+                f.write_str("Anti-Xray neighbor is outside its expected chunk position")
+            }
             Self::TooLarge => f.write_str("section payload exceeds the two MiB protocol limit"),
         }
     }
 }
 
 impl std::error::Error for ChunkWireError {}
+
+impl From<crate::paper_server_runtime::antixray::Error> for ChunkWireError {
+    fn from(value: crate::paper_server_runtime::antixray::Error) -> Self {
+        Self::AntiXray(value)
+    }
+}
 
 impl From<ChunkWireError> for std::io::Error {
     fn from(value: ChunkWireError) -> Self {
@@ -140,7 +158,19 @@ pub fn encode_chunk_with(
     section_count: u16,
     lighting: Lighting,
 ) -> Result<Vec<u8>, ChunkWireError> {
-    let mut out = chunk_data(chunk, ids, section_count)?;
+    encode_chunk_with_anti_xray(chunk, ids, section_count, lighting, ids.anti_xray(chunk))
+}
+
+/// Encode with an explicit world and recipient context. Servers can pass the
+/// same registry to every dimension and use a different controller per world.
+pub fn encode_chunk_with_anti_xray(
+    chunk: &ChunkData,
+    ids: &impl ChunkIds,
+    section_count: u16,
+    lighting: Lighting,
+    anti_xray: Option<ChunkAntiXray<'_>>,
+) -> Result<Vec<u8>, ChunkWireError> {
+    let mut out = chunk_data(chunk, ids, section_count, anti_xray)?;
     write_lighting(&mut out, chunk, section_count, lighting);
     Ok(out)
 }
@@ -149,6 +179,7 @@ fn chunk_data(
     chunk: &ChunkData,
     ids: &impl ChunkIds,
     section_count: u16,
+    anti_xray: Option<ChunkAntiXray<'_>>,
 ) -> Result<Vec<u8>, ChunkWireError> {
     let bottom = chunk.min_section_y();
     if section_count == 0
@@ -166,11 +197,30 @@ fn chunk_data(
     }
     let mut sections = Vec::new();
     let mut maps = section::Heightmaps::default();
-    for (index, y) in range.enumerate() {
-        section::encode(&mut sections, ids, chunk.section(y), index, &mut maps)?;
+    let anti_xray =
+        anti_xray.filter(|context| context.controller.should_modify(context.bypass_permission));
+    let mut packets = Vec::new();
+    for (index, y) in range.clone().enumerate() {
+        let start = sections.len();
+        let section = chunk.section(y);
+        section::encode(&mut sections, ids, section, index, &mut maps)?;
+        if let Some(context) = &anti_xray {
+            let metadata = context
+                .controller
+                .preset_states(context.environment(), y)
+                .map(|presets| {
+                    anti_xray::reserve(&mut sections, start, section, presets, ids.block_bits())
+                })
+                .transpose()?
+                .flatten();
+            packets.push(metadata);
+        }
         if sections.len() > 2 * 1024 * 1024 {
             return Err(ChunkWireError::TooLarge);
         }
+    }
+    if let Some(context) = anti_xray {
+        sections = context.finish(ids, chunk, range, packets, sections)?;
     }
     let mut out = Vec::new();
     out.extend_from_slice(&chunk.pos().x.to_be_bytes());
@@ -240,7 +290,7 @@ impl LightPacket {
         if self.pos != chunk.pos() {
             return Err(ChunkWireError::InvalidSections);
         }
-        let mut out = chunk_data(chunk, ids, self.count)?;
+        let mut out = chunk_data(chunk, ids, self.count, ids.anti_xray(chunk))?;
         out.extend_from_slice(&self.update[self.offset..]);
         Ok(out)
     }

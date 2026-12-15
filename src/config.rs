@@ -1,4 +1,4 @@
-//! Read-only Canvas configuration loading. Missing files use the server's
+//! Read-only Canvas and Paper configuration loading. Missing files use the server's
 //! defaults. The original YAML is kept verbatim. A normalized export contains
 //! every effective setting and omits comments and unknown keys.
 //!
@@ -14,6 +14,7 @@ mod drops;
 mod tracking;
 pub use tracking::{TrackingRange, TrackingRanges};
 mod fields;
+mod paper_canvas;
 mod validate;
 
 pub use drops::{
@@ -24,6 +25,10 @@ pub(crate) use drops::{
     DEFAULT_SPAWN_CAPS, DEFAULT_SPAWN_TICKS, spawn_caps, time_affects_all_worlds,
 };
 pub use fields::*;
+pub use paper_canvas::{
+    AntiXraySettings, DimensionConfig, MoonriseSettings, PaperConfig, PaperDocument,
+    WatchdogSettings, WorldUnloadState,
+};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -37,6 +42,8 @@ use std::path::Path;
 pub struct CanvasConfig {
     pub server: ConfigDocument<ServerConfig>,
     pub worlds: ConfigDocument<WorldConfig>,
+    pub paper: PaperConfig,
+    pub console_strip_ansi: bool,
 }
 
 /// Typed settings plus the original source document. For a dimension the
@@ -75,22 +82,41 @@ impl<T: Serialize> ConfigDocument<T> {
 }
 
 impl CanvasConfig {
-    /// Read the two base files relative to the server's working directory.
+    /// Read Canvas and Paper defaults relative to the server's working directory.
     pub fn load(root: impl AsRef<Path>) -> io::Result<Self> {
         let dir = root.as_ref().join("config");
         let server = read_optional(&dir.join("canvas-server.yml"))?;
         let worlds = read_optional(&dir.join("canvas-worlds.yml"))?;
-        Self::from_yaml(&server, &worlds)
+        let mut config = Self::from_yaml(&server, &worlds)?;
+        config.paper = PaperConfig::load(&dir)?;
+        Ok(config)
     }
 
     pub fn from_yaml(server: &str, worlds: &str) -> io::Result<Self> {
-        let server = parse(server, &ServerConfig::default(), false)
+        let mut server = parse(server, &ServerConfig::default(), false)
             .and_then(|doc| doc.validate().map(|()| doc))
             .map_err(|error| invalid(format!("canvas-server.yml: {error}")))?;
         let worlds = parse(worlds, &WorldConfig::default(), false)
             .and_then(|doc| doc.validate().map(|()| doc))
             .map_err(|error| invalid(format!("canvas-worlds.yml: {error}")))?;
-        Ok(Self { server, worlds })
+        let mut console_strip_ansi = false;
+        if let Some(index) = server
+            .ignored
+            .iter()
+            .position(|path| path == "logs.strip-ansi")
+        {
+            let value = parse_yaml(&server.source)?;
+            let mut configured = value["logs"]["strip-ansi"].clone();
+            coerce(&Value::Bool(false), &mut configured, "logs.strip-ansi")?;
+            console_strip_ansi = configured == Value::Bool(true);
+            server.ignored.remove(index);
+        }
+        Ok(Self {
+            server,
+            worlds,
+            console_strip_ansi,
+            paper: PaperConfig::default(),
+        })
     }
 
     /// Read `canvas-patch.yml` from a resolved dimension directory.
@@ -147,13 +173,7 @@ fn parse<T: Serialize + DeserializeOwned>(
         .map(str::trim)
         .any(|line| !line.is_empty() && !line.starts_with('#'))
     {
-        let options = serde_saphyr::options! {
-            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::LastWins,
-            strict_booleans: true,
-            legacy_octal_numbers: true,
-        };
-        let document: Value =
-            serde_saphyr::from_str_with_options(yaml, options).map_err(invalid)?;
+        let document = parse_yaml(yaml)?;
         if !document.is_object() {
             return Err(invalid("expected a YAML mapping"));
         }
@@ -172,6 +192,16 @@ fn parse<T: Serialize + DeserializeOwned>(
         source: source.to_owned(),
         ignored,
     })
+}
+
+fn parse_yaml(source: &str) -> io::Result<Value> {
+    let options = serde_saphyr::options! {
+        duplicate_keys: serde_saphyr::DuplicateKeyPolicy::LastWins,
+        strict_booleans: true,
+        legacy_octal_numbers: true,
+    };
+    serde_saphyr::from_str_with_options(source.trim_start_matches('\u{feff}'), options)
+        .map_err(invalid)
 }
 
 // Canvas NodeDiff repairs malformed sections in a solid config. Patchable
