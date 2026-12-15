@@ -42,9 +42,9 @@ canvas-server/src/main/java/io/canvasmc/canvas/spark/FoliaSparkPlugin.java	unmap
 canvas-server/src/main/java/io/canvasmc/canvas/spark/package-info.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/AbstractFoliaChunkInfo.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/ChunkRegionCenter.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/FoliaTickHook.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/FoliaTickReporter.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/FoliaTickStatistics.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/FoliaTickHook.java	partial	src/scheduler/metrics.rs	Per-region tick hook telemetry
+canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/FoliaTickReporter.java	partial	src/scheduler/metrics.rs	Per-region tick duration reporting
+canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/FoliaTickStatistics.java	partial	src/scheduler/metrics.rs	Per-region tick statistics and TPS metrics
 canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/package-info.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaClassSourceLookup.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaPlayerPingProvider.java	unmapped		
@@ -3824,7 +3824,7 @@ canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/util/NamespaceUtil
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/paper/PaperHooks.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/paper/util/BaseChunkSystemHooks.java	partial	src/play/world.rs src/play/world/liquid.rs src/play/world/liquid/post.rs src/play/world/streaming.rs src/play/world/simulation.rs src/play/world/distances.rs src/play/game/streaming.rs src/play/roster/distances.rs	Promote fluid work on block ticking or selected sends, manage load-only ring and spectator scheduling independently of simulation distance
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/bitstorage/PaletteReadoutCache.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/bitstorage/PaletteReadoutCache.java	partial	src/chunk/palette.rs	Paletted bit-storage readout
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/block_counting/BlockCountingBitStorage.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/block_counting/BlockCountingChunkSection.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/block_counting/BlockCountingEntry.java	unmapped		
@@ -3841,18 +3841,18 @@ canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_gen/noise
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/ChunkSystemConverters.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/MoonriseChunkLoadCounter.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/entity/ChunkSystemEntity.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/io/ChunkSystemRegionFileStorage.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/io/ChunkSystemRegionFileStorage.java	partial	src/play/world/save.rs	Region file storage manager
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO.java	partial	src/play/world/save.rs	Region file chunk read/write/flush I/O
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/io/datacontroller/ChunkDataController.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/io/datacontroller/EntityDataController.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/io/datacontroller/PoiDataController.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/io/datacontroller/PoiDataController.java	partial	src/auxiliary/poi/kind.rs	POI persistence and type lookup controller
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/ChunkSystemLevel.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/ChunkSystemLevelReader.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/ChunkSystemServerLevel.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/chunk/ChunkData.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/chunk/ChunkSystemChunkHolder.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/chunk/ChunkSystemChunkStatus.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/chunk/ChunkSystemDistanceManager.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/chunk/ChunkData.java	partial	src/chunk.rs, src/chunk_wire/section.rs	Chunk section and heightmap data
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/chunk/ChunkSystemChunkHolder.java	partial	src/holder.rs	Chunk holder status and ticket level view
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/chunk/ChunkSystemChunkStatus.java	partial	src/holder.rs	Chunk generation status progression
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/chunk/ChunkSystemDistanceManager.java	partial	src/play/world/distances.rs	Chunk system distance and ticking level manager
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/chunk/ChunkSystemLevelChunk.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/ChunkEntitySlices.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java	unmapped		
@@ -3868,9 +3868,9 @@ canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/pl
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/queue/ChunkUnloadQueue.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java	partial	src/holder.rs src/scheduler/chunks.rs src/play/world.rs src/play/world/simulation.rs src/play/world/streaming.rs src/play/world/watchers.rs src/play/world/save.rs src/play/world/save/activation.rs src/play/world/save/dimension.rs src/play/game/streaming.rs src/scheduler/workers/live.rs	Chunk lifecycle and scheduling; Shared full holder leases across stream and simulation tiles, generation budgets, ownership and ticket ceiling checks
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkTaskScheduler.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/MoonriseChunkHolderMap.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/MoonriseChunkHolderMap.java	partial	src/holder.rs	Chunk holder map storage and advancement
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/NewChunkHolder.java	partial	src/holder.rs src/scheduler/chunks.rs	Chunk lifecycle and scheduling
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/PriorityHolder.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/PriorityHolder.java	partial	src/holder.rs	Chunk holder priority tracking
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ThreadedTicketLevelPropagator.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/ChunkFullTask.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/ChunkLightTask.java	unmapped		
@@ -3884,18 +3884,18 @@ canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/st
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/storage/ChunkSystemRegionFile.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/storage/ChunkSystemSimpleRegionStorage.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/storage/RegionFileRecovery.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/ticket/ChunkSystemTicket.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/ticket/ChunkSystemTicketStorage.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/ticket/ChunkSystemTicketType.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/ticket/ChunkSystemTicket.java	partial	src/ticket.rs	Chunk loading ticket entry
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/ticket/ChunkSystemTicketStorage.java	partial	src/ticket.rs, src/scheduler/chunks.rs	Chunk ticket storage and expiry
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/ticket/ChunkSystemTicketType.java	partial	src/ticket.rs	Chunk ticket type definitions
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/ticks/ChunkSystemLevelChunkTicks.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/util/ChunkSystemSortedArraySet.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/util/ParallelSearchRadiusIteration.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/util/stream/ExternalChunkStreamMarker.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/util/stream/TicketSet.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/util/stream/TicketSet.java	partial	src/ticket.rs	Per-chunk ticket set
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/world/ChunkSystemEntityGetter.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/world/ChunkSystemServerChunkCache.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_tick_iteration/ChunkTickConstants.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_tick_iteration/ChunkTickDistanceManager.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_tick_iteration/ChunkTickDistanceManager.java	partial	src/play/world/distances.rs	Chunk tick and simulation distance tracking
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_tick_iteration/ChunkTickServerLevel.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/CollisionUtil.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/ExplosionBlockCache.java	unmapped		
@@ -3906,27 +3906,27 @@ canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shap
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CollisionVoxelShape.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/MergedORCache.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/util/CollisionDirection.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/util/FluidOcclusionCacheKey.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/util/FluidOcclusionCacheKey.java	partial	src/fluids/engine.rs, src/fluids/read.rs	Fluid state/occlusion helpers
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/entity_tracker/EntityTrackerEntity.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/entity_tracker/EntityTrackerTrackedEntity.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/fast_palette/FastHashMapPalette.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/fluid/FluidFluidState.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/fast_palette/FastHashMapPalette.java	partial	src/chunk/palette.rs	Section block/biome palette lookup and encoding
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/fluid/FluidFluidState.java	partial	src/fluids/engine.rs, src/fluids/read.rs	Fluid state lookup and flow evaluation
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/getblock/GetBlockChunk.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/nbt_rw/CopyingInputStream.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/nbt_rw/CopyingOutputStream.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/nbt_rw/FastNBTParser.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/nbt_rw/FastNBTSerialiser.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/nbt_rw/FastNBTWrite.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/nbt_rw/NBTConstants.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/poi_lookup/PoiAccess.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/nbt_rw/FastNBTParser.java	partial	src/nbt/read.rs	Binary NBT parsing
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/nbt_rw/FastNBTSerialiser.java	partial	src/nbt/write.rs	Binary NBT serialization
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/nbt_rw/FastNBTWrite.java	partial	src/nbt/write.rs	Binary NBT stream writer
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/nbt_rw/NBTConstants.java	partial	src/nbt/read.rs, src/nbt/write.rs	NBT tag ID constants
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/poi_lookup/PoiAccess.java	partial	src/auxiliary/poi/kind.rs	Point-of-interest type and block lookup
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/blockstate/StarlightAbstractBlockState.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/chunk/StarlightChunk.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/light/BlockStarLightEngine.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/light/SWMRNibbleArray.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/light/SkyStarLightEngine.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/light/BlockStarLightEngine.java	partial	src/lighting.rs	Block light propagation engine
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/light/SWMRNibbleArray.java	partial	src/lighting.rs	Nibble array storage for section light levels
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/light/SkyStarLightEngine.java	partial	src/lighting.rs	Sky light propagation engine
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/light/StarLightEngine.java	partial	src/lighting.rs	Block and sky light propagation
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/light/StarLightInterface.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/light/StarLightLightingProvider.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/light/StarLightInterface.java	partial	src/lighting.rs	Starlight lighting engine interface
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/light/StarLightLightingProvider.java	partial	src/lighting.rs	Starlight lighting provider entry points
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/storage/StarlightSectionData.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/util/SaveUtil.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/typed_instance/InternIdentifier.java	unmapped		
@@ -7179,21 +7179,21 @@ canvas-server/src/minecraft/java/net/minecraft/world/food/VillagerFood.java	unma
 canvas-server/src/minecraft/java/net/minecraft/world/food/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/AbstractContainerMenu.java	partial	src/menu.rs	Container clicks and synchronization
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/AbstractCraftingMenu.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/AbstractFurnaceMenu.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/AbstractFurnaceMenu.java	partial	src/menu/furnace.rs, src/furnace.rs	Shared furnace menu data synchronization (lit, burn, cook progress)
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/AbstractMountInventoryMenu.java	partial	src/menu/horse.rs src/play/game/containers/horse.rs src/play/game/husbandry.rs src/play/world/mobs/husbandry/horse.rs src/play/world/mobs/dispensed/equipment.rs src/play/world/mobs/husbandry.rs src/play/world/mobs/equine.rs src/play/world/mobs/equine/gait.rs src/mobs/riding.rs src/play/game/riding.rs src/play/game/riding/dismount.rs src/play/world/mobs/mounts.rs	Llama strength determines chest width, colored carpet gear, no saddle, shears and dispenser handling, untamed riding, trader lead protection, seat offsets and mount statistics
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/AnvilMenu.java	partial	src/anvil.rs src/grindstone.rs src/play/game/containers.rs src/play/world/stations.rs parity/jvm/src/live/repairs.rs parity/plugins/host/RepairEvents.java	Anvil cost and operations; Station take, anvil wear decisions, repair cost and grindstone experience edits
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/ArmorSlot.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/BeaconMenu.java	partial	src/menu/beacon.rs src/play/game/containers/beacon.rs src/menu/wire.rs	Menu updates, payment and effect selection
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/BlastFurnaceMenu.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/BrewingStandMenu.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/CartographyTableMenu.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/BlastFurnaceMenu.java	partial	src/menu/furnace.rs, src/furnace.rs	Blast furnace menu kind and cooking data sync
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/BrewingStandMenu.java	partial	src/menu/brewing.rs, src/brewing.rs	Brewing stand menu, fuel/brew-time container data sync
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/CartographyTableMenu.java	partial	src/menu/cartography.rs	Cartography table menu slots and map copy/scale/lock output
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/ChestMenu.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/ClickAction.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/ClickAction.java	partial	src/menu/action.rs	Primary/secondary click action dispatch for pickup, swap, quick-move, drag
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/ContainerData.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/ContainerInput.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/ContainerInput.java	partial	src/menu.rs	Container click input variants feeding menu action dispatch
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/ContainerLevelAccess.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/ContainerListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/ContainerSynchronizer.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/ContainerSynchronizer.java	partial	src/menu/wire.rs	Remote container slot diffing, state_id increments, and cursor sync
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/CrafterMenu.java	partial	src/chunk/crafter.rs src/menu/crafter.rs src/play/game/containers/crafter.rs src/play/world/circuit/crafter.rs src/play/world/hoppers/crafter.rs src/play/events.rs	Persistent slot controls, pulse activation, output and remainder transfer, comparator and crafting callback
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/CrafterSlot.java	partial	src/chunk/crafter.rs src/menu/crafter.rs src/play/game/containers/crafter.rs src/play/world/circuit/crafter.rs src/play/world/hoppers/crafter.rs src/play/events.rs	Persistent slot controls, pulse activation, output and remainder transfer, comparator and crafting callback
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/CraftingContainer.java	unmapped		
@@ -7201,16 +7201,16 @@ canvas-server/src/minecraft/java/net/minecraft/world/inventory/CraftingMenu.java
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/DataSlot.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/DispenserMenu.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/EnchantmentMenu.java	partial	src/enchanting.rs	Enchanting offers
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/FurnaceFuelSlot.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/FurnaceMenu.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/FurnaceResultSlot.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/FurnaceFuelSlot.java	partial	src/menu/furnace.rs, src/crafting.rs	Furnace fuel slot validation and cooking recipe placement
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/FurnaceMenu.java	partial	src/menu/furnace.rs, src/furnace.rs	Furnace menu wiring and smelting container state
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/FurnaceResultSlot.java	partial	src/menu/furnace.rs, src/crafting.rs	Furnace output slot extraction and cooking menu hooks
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/GrindstoneMenu.java	partial	src/grindstone.rs src/anvil.rs src/play/game/containers.rs src/play/world/stations.rs parity/jvm/src/live/repairs.rs parity/plugins/host/RepairEvents.java	Grindstone transactions; Station take, anvil wear decisions, repair cost and grindstone experience edits
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/HopperMenu.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/HorseInventoryMenu.java	partial	src/menu/horse.rs src/play/game/containers/horse.rs src/play/game/husbandry.rs src/play/world/mobs/husbandry/horse.rs src/play/world/mobs/dispensed/equipment.rs src/play/world/mobs/husbandry.rs src/play/world/mobs/equine.rs src/play/world/mobs/equine/gait.rs src/mobs/riding.rs src/play/game/riding.rs src/play/game/riding/dismount.rs src/play/world/mobs/mounts.rs src/mobs/horse.rs	Llama strength determines chest width, colored carpet gear, no saddle, shears and dispenser handling, untamed riding, trader lead protection, seat offsets and mount statistics; Undead mount attachment and interaction gating, zombie horse persistence, diet and body armor, skeleton underwater retention
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/InventoryMenu.java	partial	src/crafting.rs src/crafting/place.rs src/menu/craft.rs src/menu.rs	Recipe selection, placement hint retention, grid rescans and result consumption
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/ItemCombinerMenu.java	partial	src/anvil.rs src/grindstone.rs src/play/game/containers.rs src/play/world/stations.rs parity/jvm/src/live/repairs.rs parity/plugins/host/RepairEvents.java	Station take, anvil wear decisions, repair cost and grindstone experience edits
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/ItemCombinerMenuSlotDefinition.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/LecternMenu.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/LecternMenu.java	partial	src/play/game/containers/lectern.rs, src/menu.rs	Lectern menu book slot and page button navigation
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/LoomMenu.java	partial	src/loom.rs	Pattern selection
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/MenuConstructor.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/MenuType.java	unmapped		
@@ -7219,21 +7219,21 @@ canvas-server/src/minecraft/java/net/minecraft/world/inventory/MerchantMenu.java
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/MerchantResultSlot.java	partial	src/menu/merchant.rs src/play/game/containers/merchant.rs	Transactions and merchant screen
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/NautilusInventoryMenu.java	partial	src/mobs/nautilus.rs src/mobs/saved/nautilus.rs src/mobs/riding.rs src/mobs/age.rs src/mobs/fish.rs src/mobs/environment.rs src/mobs/motion.rs src/mobs/horse.rs src/mobs/damage.rs src/mobs/loot.rs src/play/world/mobs/fish/nautilus.rs src/play/world/mobs/jockey.rs src/play/world/mobs/natural.rs src/play/world/mobs/husbandry.rs src/play/world/mobs/husbandry/horse.rs src/play/world/mobs/dispensed/equipment.rs src/play/world/mobs/equine.rs src/play/game/containers/horse.rs src/play/game/husbandry.rs src/play/game/riding.rs src/play/game/hazards.rs src/play/game/life.rs src/play/game/mobs.rs src/menu/horse.rs	Ocean and trident mounts, feeding, buckets, taming, gear, ridden dash, breath and save state
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/NonInteractiveResultSlot.java	partial	src/play/game/containers/crafter.rs src/menu/crafter.rs src/menu/action.rs src/play/game.rs	Crafter slot toggles and result restrictions
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/PlayerEnderChestContainer.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/PlayerEnderChestContainer.java	partial	src/play/game/containers/ender.rs	Player ender chest container opening and 27-slot persistence
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/RecipeBookMenu.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/RecipeBookType.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/RecipeCraftingHolder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/RemoteSlot.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/ResultContainer.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/RemoteSlot.java	partial	src/menu/wire.rs	Remote slot state and cursor hash mismatch tracking
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/ResultContainer.java	partial	src/menu/combine.rs	Combiner/crafting result output slot handling
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/ResultSlot.java	partial	src/crafting.rs src/crafting/place.rs src/menu/craft.rs src/menu.rs	Recipe selection, placement hint retention, grid rescans and result consumption
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/ShulkerBoxMenu.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/ShulkerBoxSlot.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/SimpleContainerData.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/Slot.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/SlotRange.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/SlotRanges.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/Slot.java	partial	src/menu.rs, src/menu/action.rs	Container slot access, placement filtering, and stack limits
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/SlotRange.java	partial	src/menu.rs	Slot index mapping between menu and player inventory ranges
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/SlotRanges.java	partial	src/menu.rs	Menu-to-player inventory slot range translation
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/SmithingMenu.java	partial	src/smithing.rs	Smithing transactions
-canvas-server/src/minecraft/java/net/minecraft/world/inventory/SmokerMenu.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/inventory/SmokerMenu.java	partial	src/menu/furnace.rs, src/furnace.rs	Smoker menu kind and cooking data sync
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/StackedContentsCompatible.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/StonecutterMenu.java	partial	src/stonecutter.rs	Stonecutting results
 canvas-server/src/minecraft/java/net/minecraft/world/inventory/TransientCraftingContainer.java	unmapped		
