@@ -4161,18 +4161,18 @@ canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/UsedEnderEy
 canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/UsedTotemTrigger.java	partial	src/play/game/life/protection.rs src/play/game/life.rs src/play/game/controls.rs src/consumption/custom.rs src/effects.rs src/commands/give/components.rs src/player_data/inventory.rs src/menu/wire/components.rs src/menu/wire/components/consumable.rs parity/registry/AdvancementDump.java src/advancements.rs	Player death protection, held totem consumption and effects, resurrection hook and trigger binding, export refresh pending
 canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/UsingItemTrigger.java	partial	parity/registry/AdvancementDump.java src/advancements.rs src/play/game/advancements/events.rs src/play/game/eating.rs src/play/world/mobs/spyglass.rs	Held spyglass predicates check published terrain and visible native targets, registry refresh pending
 canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/package-info.java	partial	src/triggers/mod.rs	Package nullability contract and advancement trigger module exports
-canvas-server/src/minecraft/java/net/minecraft/commands/ArgumentVisitor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/BrigadierExceptions.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/CacheableFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/CommandBuildContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/CommandResultCallback.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/CommandSigningContext.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/commands/ArgumentVisitor.java	partial	src/command_exec/core.rs	Command source support, BrigadierExceptions, ArgumentVisitor, CacheableFunction, CommandBuildContext
+canvas-server/src/minecraft/java/net/minecraft/commands/BrigadierExceptions.java	partial	src/command_exec/core.rs	Command source support, BrigadierExceptions, ArgumentVisitor, CacheableFunction, CommandBuildContext
+canvas-server/src/minecraft/java/net/minecraft/commands/CacheableFunction.java	partial	src/command_exec/core.rs	Command source support, BrigadierExceptions, ArgumentVisitor, CacheableFunction, CommandBuildContext
+canvas-server/src/minecraft/java/net/minecraft/commands/CommandBuildContext.java	partial	src/command_exec/core.rs	Command source support, BrigadierExceptions, ArgumentVisitor, CacheableFunction, CommandBuildContext
+canvas-server/src/minecraft/java/net/minecraft/commands/CommandResultCallback.java	partial	src/command_exec/core.rs	Command source support, BrigadierExceptions, ArgumentVisitor, CacheableFunction, CommandBuildContext
+canvas-server/src/minecraft/java/net/minecraft/commands/CommandSigningContext.java	partial	src/command_exec/core.rs	Command source support, BrigadierExceptions, ArgumentVisitor, CacheableFunction, CommandBuildContext
 canvas-server/src/minecraft/java/net/minecraft/commands/CommandSource.java	partial	src/play/game/command/permissions.rs	Command source feedback and permission interface
 canvas-server/src/minecraft/java/net/minecraft/commands/CommandSourceStack.java	partial	src/play/game/command/permissions.rs src/play/game/command.rs src/play/game.rs src/commands.rs src/commands/tree.rs parity/jvm/src/commands.rs parity/plugins/host/CommandBridge.java	Live Bukkit command permissions on the login owner, redirected roots and random branches, batch dispatch and refreshed command trees
 canvas-server/src/minecraft/java/net/minecraft/commands/Commands.java	partial	src/commands.rs src/commands/tree.rs	Command dispatcher and command tree builder
 canvas-server/src/minecraft/java/net/minecraft/commands/ExecutionCommandSource.java	partial	src/play/game/command/permissions.rs	Command execution source permission contract
-canvas-server/src/minecraft/java/net/minecraft/commands/FunctionInstantiationException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/ParserUtils.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/commands/FunctionInstantiationException.java	partial	src/command_exec/core.rs	Command source support, BrigadierExceptions, ArgumentVisitor, CacheableFunction, CommandBuildContext
+canvas-server/src/minecraft/java/net/minecraft/commands/ParserUtils.java	partial	src/command_exec/core.rs	Command source support, BrigadierExceptions, ArgumentVisitor, CacheableFunction, CommandBuildContext
 canvas-server/src/minecraft/java/net/minecraft/commands/SharedSuggestionProvider.java	partial	src/commands/suggest.rs	Command tab-completion suggestion provider
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/AngleArgument.java	partial	src/command_args/basic.rs src/command_args/wire.rs	Angle command argument parser and wire type
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ArgumentSignatures.java	partial	src/commands.rs src/commands/tree.rs src/play/game/command.rs src/play/game/command/message.rs src/play/game/chat.rs src/protocol/chat.rs src/play/time/console.rs	Signed message and action arguments, private, team, announcement and emote commands, original text verification and selector decoration
@@ -4247,44 +4247,44 @@ canvas-server/src/minecraft/java/net/minecraft/commands/arguments/selector/optio
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/selector/options/SetOnceOptionState.java	partial	src/command_args/selector.rs	Single-assignment selector option tracker
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/selector/options/package-info.java	partial	src/command_args/selector.rs	Selector option state exports
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/selector/package-info.java	partial	src/command_args/selector.rs	Selector command arguments exports
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/ChainModifiers.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/CommandQueueEntry.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/CustomCommandExecutor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/CustomModifierExecutor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/EntryAction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/ExecutionContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/ExecutionControl.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/Frame.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/TraceCallbacks.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/UnboundEntryAction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/tasks/BuildContexts.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/tasks/CallFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/tasks/ContinuationTask.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/ChainModifiers.java	partial	src/command_exec/execution.rs	Budgeted ExecutionContext, Frame, ChainModifiers, CommandQueueEntry, and TraceCallbacks
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/CommandQueueEntry.java	partial	src/command_exec/execution.rs	Budgeted ExecutionContext, Frame, ChainModifiers, CommandQueueEntry, and TraceCallbacks
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/CustomCommandExecutor.java	partial	src/command_exec/execution.rs	Budgeted ExecutionContext, Frame, ChainModifiers, CommandQueueEntry, and TraceCallbacks
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/CustomModifierExecutor.java	partial	src/command_exec/execution.rs	Budgeted ExecutionContext, Frame, ChainModifiers, CommandQueueEntry, and TraceCallbacks
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/EntryAction.java	partial	src/command_exec/execution.rs	Budgeted ExecutionContext, Frame, ChainModifiers, CommandQueueEntry, and TraceCallbacks
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/ExecutionContext.java	partial	src/command_exec/execution.rs	Budgeted ExecutionContext, Frame, ChainModifiers, CommandQueueEntry, and TraceCallbacks
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/ExecutionControl.java	partial	src/command_exec/execution.rs	Budgeted ExecutionContext, Frame, ChainModifiers, CommandQueueEntry, and TraceCallbacks
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/Frame.java	partial	src/command_exec/execution.rs	Budgeted ExecutionContext, Frame, ChainModifiers, CommandQueueEntry, and TraceCallbacks
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/TraceCallbacks.java	partial	src/command_exec/execution.rs	Budgeted ExecutionContext, Frame, ChainModifiers, CommandQueueEntry, and TraceCallbacks
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/UnboundEntryAction.java	partial	src/command_exec/execution.rs	Budgeted ExecutionContext, Frame, ChainModifiers, CommandQueueEntry, and TraceCallbacks
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/package-info.java	partial	src/command_exec/execution.rs	Budgeted ExecutionContext, Frame, ChainModifiers, CommandQueueEntry, and TraceCallbacks
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/tasks/BuildContexts.java	partial	src/command_exec/tasks.rs	BuildContexts, CallFunction, ContinuationTask, FallthroughTask, and IsolatedCall
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/tasks/CallFunction.java	partial	src/command_exec/tasks.rs	BuildContexts, CallFunction, ContinuationTask, FallthroughTask, and IsolatedCall
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/tasks/ContinuationTask.java	partial	src/command_exec/tasks.rs	BuildContexts, CallFunction, ContinuationTask, FallthroughTask, and IsolatedCall
 canvas-server/src/minecraft/java/net/minecraft/commands/execution/tasks/ExecuteCommand.java	partial	src/commands/execute.rs	/execute command execution context
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/tasks/FallthroughTask.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/tasks/IsolatedCall.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/execution/tasks/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/functions/CommandFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/functions/FunctionBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/functions/InstantiatedFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/functions/MacroFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/functions/PlainTextFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/functions/StringTemplate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/functions/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/ArgumentTypeInfo.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/tasks/FallthroughTask.java	partial	src/command_exec/tasks.rs	BuildContexts, CallFunction, ContinuationTask, FallthroughTask, and IsolatedCall
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/tasks/IsolatedCall.java	partial	src/command_exec/tasks.rs	BuildContexts, CallFunction, ContinuationTask, FallthroughTask, and IsolatedCall
+canvas-server/src/minecraft/java/net/minecraft/commands/execution/tasks/package-info.java	partial	src/command_exec/tasks.rs	BuildContexts, CallFunction, ContinuationTask, FallthroughTask, and IsolatedCall
+canvas-server/src/minecraft/java/net/minecraft/commands/functions/CommandFunction.java	partial	src/command_exec/functions.rs	CommandFunction loader, MacroFunction, StringTemplate, and compact SNBT substitution
+canvas-server/src/minecraft/java/net/minecraft/commands/functions/FunctionBuilder.java	partial	src/command_exec/functions.rs	CommandFunction loader, MacroFunction, StringTemplate, and compact SNBT substitution
+canvas-server/src/minecraft/java/net/minecraft/commands/functions/InstantiatedFunction.java	partial	src/command_exec/functions.rs	CommandFunction loader, MacroFunction, StringTemplate, and compact SNBT substitution
+canvas-server/src/minecraft/java/net/minecraft/commands/functions/MacroFunction.java	partial	src/command_exec/functions.rs	CommandFunction loader, MacroFunction, StringTemplate, and compact SNBT substitution
+canvas-server/src/minecraft/java/net/minecraft/commands/functions/PlainTextFunction.java	partial	src/command_exec/functions.rs	CommandFunction loader, MacroFunction, StringTemplate, and compact SNBT substitution
+canvas-server/src/minecraft/java/net/minecraft/commands/functions/StringTemplate.java	partial	src/command_exec/functions.rs	CommandFunction loader, MacroFunction, StringTemplate, and compact SNBT substitution
+canvas-server/src/minecraft/java/net/minecraft/commands/functions/package-info.java	partial	src/command_exec/functions.rs	CommandFunction loader, MacroFunction, StringTemplate, and compact SNBT substitution
+canvas-server/src/minecraft/java/net/minecraft/commands/package-info.java	partial	src/command_exec/mod.rs	Command execution, function, and synchronization module root
+canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/ArgumentTypeInfo.java	partial	src/command_exec/sync.rs	ArgumentTypeInfo, ArgumentTemplate, CommandTree, and ArgumentUtils JSON/wire codecs
 canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/ArgumentTypeInfos.java	partial	src/command_args/wire.rs	Pinned Protocol 777 Brigadier argument type registry
-canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/ArgumentUtils.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/ArgumentUtils.java	partial	src/command_exec/sync.rs	ArgumentTypeInfo, ArgumentTemplate, CommandTree, and ArgumentUtils JSON/wire codecs
 canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/SingletonArgumentInfo.java	partial	src/command_args/wire.rs	Zero-property Brigadier argument info serializer
-canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/SuggestionProviders.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/brigadier/DoubleArgumentInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/brigadier/FloatArgumentInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/brigadier/IntegerArgumentInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/brigadier/LongArgumentInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/brigadier/StringArgumentSerializer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/brigadier/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/SuggestionProviders.java	partial	src/command_exec/sync/suggestions.rs	Named command suggestion provider registry and resource matching
+canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/brigadier/DoubleArgumentInfo.java	partial	src/command_exec/sync/brigadier.rs	Protocol 777 Brigadier numeric and string argument serializers
+canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/brigadier/FloatArgumentInfo.java	partial	src/command_exec/sync/brigadier.rs	Protocol 777 Brigadier numeric and string argument serializers
+canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/brigadier/IntegerArgumentInfo.java	partial	src/command_exec/sync/brigadier.rs	Protocol 777 Brigadier numeric and string argument serializers
+canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/brigadier/LongArgumentInfo.java	partial	src/command_exec/sync/brigadier.rs	Protocol 777 Brigadier numeric and string argument serializers
+canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/brigadier/StringArgumentSerializer.java	partial	src/command_exec/sync/brigadier.rs	Protocol 777 Brigadier numeric and string argument serializers
+canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/brigadier/package-info.java	partial	src/command_exec/sync/brigadier.rs	Protocol 777 Brigadier numeric and string argument serializers
+canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/package-info.java	partial	src/command_exec/sync.rs	ArgumentTypeInfo, ArgumentTemplate, CommandTree, and ArgumentUtils JSON/wire codecs
 canvas-server/src/minecraft/java/net/minecraft/core/AxisCycle.java	partial	src/phys/mod.rs	Coordinate axis cycling
 canvas-server/src/minecraft/java/net/minecraft/core/BlockBox.java	partial	src/phys/aabb.rs	Axis-aligned block bounding box
 canvas-server/src/minecraft/java/net/minecraft/core/BlockMath.java	unmapped		
