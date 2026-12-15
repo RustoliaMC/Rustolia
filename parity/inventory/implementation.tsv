@@ -2161,11 +2161,11 @@ paper-server/src/main/java/com/destroystokyo/paper/profile/PaperMinecraftSession
 paper-server/src/main/java/com/destroystokyo/paper/profile/PaperServicesDiscoveryService.java	unmapped		
 paper-server/src/main/java/com/destroystokyo/paper/profile/SharedPlayerProfile.java	unmapped		
 paper-server/src/main/java/com/destroystokyo/paper/proxy/VelocityProxy.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/PaperBootstrap.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/PaperServerInternalAPIBridge.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/ServerBuildInfoImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/SparksFly.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/advancement/PaperAdvancementDisplay.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/PaperBootstrap.java	partial	src/paper_server_runtime/bridge.rs src/paper_server_runtime/sanitizer.rs	Paper server internal bridge, bootstrap, and runtime helpers
+paper-server/src/main/java/io/papermc/paper/PaperServerInternalAPIBridge.java	partial	src/paper_server_runtime/bridge.rs src/paper_server_runtime/sanitizer.rs	Paper server internal bridge, bootstrap, and runtime helpers
+paper-server/src/main/java/io/papermc/paper/ServerBuildInfoImpl.java	partial	src/paper_server_runtime/build_info.rs	ServerBuildInfoImpl MC 26.3 build metadata
+paper-server/src/main/java/io/papermc/paper/SparksFly.java	partial	src/paper_server_runtime/bridge.rs src/paper_server_runtime/sanitizer.rs	Paper server internal bridge, bootstrap, and runtime helpers
+paper-server/src/main/java/io/papermc/paper/advancement/PaperAdvancementDisplay.java	partial	src/paper_server_runtime/advancement.rs	Paper advancement display and runtime adapters
 paper-server/src/main/java/io/papermc/paper/adventure/AdventureCodecs.java	partial	src/paper_components_moonrise/adventure/codecs.rs	Paper AdventureCodecs serialization codecs
 paper-server/src/main/java/io/papermc/paper/adventure/AdventureComponent.java	partial	src/paper_components_moonrise/adventure/component_values.rs src/paper_components_moonrise/adventure/presentation.rs	PaperAdventure component, style, sound, and key conversions
 paper-server/src/main/java/io/papermc/paper/adventure/BossBarImplementationImpl.java	partial	src/paper_components_moonrise/adventure/component_values.rs src/paper_components_moonrise/adventure/presentation.rs	PaperAdventure component, style, sound, and key conversions
@@ -2186,24 +2186,24 @@ paper-server/src/main/java/io/papermc/paper/adventure/providers/LegacyComponentS
 paper-server/src/main/java/io/papermc/paper/adventure/providers/MiniMessageProviderImpl.java	partial	src/paper_components_moonrise/adventure/component_values.rs src/paper_components_moonrise/adventure/presentation.rs	PaperAdventure component, style, sound, and key conversions
 paper-server/src/main/java/io/papermc/paper/adventure/providers/NBTLegacyHoverEventSerializer.java	partial	src/paper_components_moonrise/adventure/snbt.rs	Paper DisplayNBTComponentSerializer and SNBT component conversion
 paper-server/src/main/java/io/papermc/paper/adventure/providers/PlainTextComponentSerializerProviderImpl.java	partial	src/paper_components_moonrise/adventure/component_values.rs src/paper_components_moonrise/adventure/presentation.rs	PaperAdventure component, style, sound, and key conversions
-paper-server/src/main/java/io/papermc/paper/antixray/BitStorageReader.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/antixray/BitStorageWriter.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/antixray/ChunkPacketBlockController.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/antixray/ChunkPacketBlockControllerAntiXray.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/antixray/ChunkPacketInfo.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/antixray/ChunkPacketInfoAntiXray.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/attribute/UnmodifiableAttributeInstance.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/attribute/UnmodifiableAttributeMap.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/block/bed/BedEnterActionBridgeImpl.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/antixray/BitStorageReader.java	partial	src/paper_server_runtime/antixray.rs	Paper Anti-Xray engine modes 1/2/3 and BitStorageReader/Writer
+paper-server/src/main/java/io/papermc/paper/antixray/BitStorageWriter.java	partial	src/paper_server_runtime/antixray.rs	Paper Anti-Xray engine modes 1/2/3 and BitStorageReader/Writer
+paper-server/src/main/java/io/papermc/paper/antixray/ChunkPacketBlockController.java	partial	src/paper_server_runtime/antixray.rs	Paper Anti-Xray engine modes 1/2/3 and BitStorageReader/Writer
+paper-server/src/main/java/io/papermc/paper/antixray/ChunkPacketBlockControllerAntiXray.java	partial	src/paper_server_runtime/antixray.rs	Paper Anti-Xray engine modes 1/2/3 and BitStorageReader/Writer
+paper-server/src/main/java/io/papermc/paper/antixray/ChunkPacketInfo.java	partial	src/paper_server_runtime/antixray.rs	Paper Anti-Xray engine modes 1/2/3 and BitStorageReader/Writer
+paper-server/src/main/java/io/papermc/paper/antixray/ChunkPacketInfoAntiXray.java	partial	src/paper_server_runtime/antixray.rs	Paper Anti-Xray engine modes 1/2/3 and BitStorageReader/Writer
+paper-server/src/main/java/io/papermc/paper/attribute/UnmodifiableAttributeInstance.java	partial	src/paper_server_runtime/bridge.rs src/paper_server_runtime/sanitizer.rs	Paper server internal bridge, bootstrap, and runtime helpers
+paper-server/src/main/java/io/papermc/paper/attribute/UnmodifiableAttributeMap.java	partial	src/paper_server_runtime/bridge.rs src/paper_server_runtime/sanitizer.rs	Paper server internal bridge, bootstrap, and runtime helpers
+paper-server/src/main/java/io/papermc/paper/block/bed/BedEnterActionBridgeImpl.java	partial	src/paper_server_runtime/block.rs	Paper fluid/block runtime adapters
 paper-server/src/main/java/io/papermc/paper/block/bed/BedEnterActionImpl.java	partial	parity/plugins/host/BedEvents.java	Live bed-enter action constructed from Rust bed rules
-paper-server/src/main/java/io/papermc/paper/block/bed/BedEnterProblemImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/block/fluid/PaperFluidData.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/block/fluid/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/block/fluid/type/PaperFallingFluidData.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/block/fluid/type/PaperFlowingFluidData.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/block/pot/PaperPotPatternType.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/brigadier/NullCommandSender.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/brigadier/TagParseCommandSyntaxException.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/block/bed/BedEnterProblemImpl.java	partial	src/paper_server_runtime/block.rs	Paper fluid/block runtime adapters
+paper-server/src/main/java/io/papermc/paper/block/fluid/PaperFluidData.java	partial	src/paper_server_runtime/block.rs	Paper fluid/block runtime adapters
+paper-server/src/main/java/io/papermc/paper/block/fluid/package-info.java	partial	src/paper_server_runtime/block.rs	Paper fluid/block runtime adapters
+paper-server/src/main/java/io/papermc/paper/block/fluid/type/PaperFallingFluidData.java	partial	src/paper_server_runtime/block.rs	Paper fluid/block runtime adapters
+paper-server/src/main/java/io/papermc/paper/block/fluid/type/PaperFlowingFluidData.java	partial	src/paper_server_runtime/block.rs	Paper fluid/block runtime adapters
+paper-server/src/main/java/io/papermc/paper/block/pot/PaperPotPatternType.java	partial	src/paper_server_runtime/block.rs	Paper fluid/block runtime adapters
+paper-server/src/main/java/io/papermc/paper/brigadier/NullCommandSender.java	partial	src/paper_server_runtime/bridge.rs src/paper_server_runtime/sanitizer.rs	Paper server internal bridge, bootstrap, and runtime helpers
+paper-server/src/main/java/io/papermc/paper/brigadier/TagParseCommandSyntaxException.java	partial	src/paper_server_runtime/bridge.rs src/paper_server_runtime/sanitizer.rs	Paper server internal bridge, bootstrap, and runtime helpers
 paper-server/src/main/java/io/papermc/paper/command/CommandUtil.java	partial	src/paper_registry_commands/commands.rs	PaperCommands Brigadier registration, alias collisions, and dispatch
 paper-server/src/main/java/io/papermc/paper/command/PaperCommand.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
 paper-server/src/main/java/io/papermc/paper/command/PaperCommands.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
@@ -2235,9 +2235,9 @@ paper-server/src/main/java/io/papermc/paper/command/subcommands/MobcapsCommand.j
 paper-server/src/main/java/io/papermc/paper/command/subcommands/ReloadCommand.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
 paper-server/src/main/java/io/papermc/paper/command/subcommands/SyncLoadInfoCommand.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
 paper-server/src/main/java/io/papermc/paper/command/subcommands/VersionCommand.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
-paper-server/src/main/java/io/papermc/paper/commands/DelegatingCommandSource.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/commands/FeedbackForwardingSender.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/commands/PaperCommandBlockHolder.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/commands/DelegatingCommandSource.java	partial	src/paper_server_runtime/bridge.rs src/paper_server_runtime/sanitizer.rs	Paper server internal bridge, bootstrap, and runtime helpers
+paper-server/src/main/java/io/papermc/paper/commands/FeedbackForwardingSender.java	partial	src/paper_server_runtime/bridge.rs src/paper_server_runtime/sanitizer.rs	Paper server internal bridge, bootstrap, and runtime helpers
+paper-server/src/main/java/io/papermc/paper/commands/PaperCommandBlockHolder.java	partial	src/paper_server_runtime/bridge.rs src/paper_server_runtime/sanitizer.rs	Paper server internal bridge, bootstrap, and runtime helpers
 paper-server/src/main/java/io/papermc/paper/configuration/Configuration.java	partial	src/paper_config_runtime/configuration.rs src/paper_config_runtime/defaults.rs src/paper_config_runtime/schema.rs	PaperConfigurations, GlobalConfiguration, and WorldConfiguration loader & schema
 paper-server/src/main/java/io/papermc/paper/configuration/ConfigurationLoaders.java	partial	src/paper_config_runtime/configuration.rs src/paper_config_runtime/defaults.rs src/paper_config_runtime/schema.rs	PaperConfigurations, GlobalConfiguration, and WorldConfiguration loader & schema
 paper-server/src/main/java/io/papermc/paper/configuration/ConfigurationPart.java	partial	src/paper_config_runtime/configuration.rs src/paper_config_runtime/defaults.rs src/paper_config_runtime/schema.rs	PaperConfigurations, GlobalConfiguration, and WorldConfiguration loader & schema
@@ -2315,19 +2315,19 @@ paper-server/src/main/java/io/papermc/paper/configuration/type/time/DateTimeForm
 paper-server/src/main/java/io/papermc/paper/configuration/type/time/Duration.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
 paper-server/src/main/java/io/papermc/paper/configuration/type/time/DurationOrDisabled.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
 paper-server/src/main/java/io/papermc/paper/configuration/type/time/package-info.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
-paper-server/src/main/java/io/papermc/paper/connection/DisconnectionReason.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/connection/HorriblePlayerLoginEventHack.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/connection/DisconnectionReason.java	partial	src/paper_server_runtime/connection.rs	Paper login/configuration/common connection contracts
+paper-server/src/main/java/io/papermc/paper/connection/HorriblePlayerLoginEventHack.java	partial	src/paper_server_runtime/connection.rs	Paper login/configuration/common connection contracts
 paper-server/src/main/java/io/papermc/paper/connection/PaperCommonConnection.java	partial	src/play.rs src/play/configure.rs src/play/roster/channels.rs src/protocol/custom.rs src/protocol/configuration.rs src/protocol/configuration/tasks.rs src/protocol/configuration/session.rs parity/jvm/src/commands.rs parity/jvm/src/live.rs parity/jvm/src/live/connections.rs parity/plugins/host/ConfiguringPlayer.java parity/plugins/host/PlayerChannels.java parity/plugins/host/PlayerConnections.java parity/plugins/host/CommandBridge.java parity/plugins/host/PluginLauncher.java	Dedicated bug report link and per-login links, pre-join configuration callback with profile, channels and cookies
-paper-server/src/main/java/io/papermc/paper/connection/PaperConfigurationTask.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/connection/PaperConfigurationTask.java	partial	src/paper_server_runtime/connection.rs	Paper login/configuration/common connection contracts
 paper-server/src/main/java/io/papermc/paper/connection/PaperPlayerConfigurationConnection.java	partial	src/play.rs src/play/configure.rs src/play/roster/channels.rs src/protocol/custom.rs src/protocol/configuration.rs src/protocol/configuration/tasks.rs src/protocol/configuration/session.rs parity/jvm/src/commands.rs parity/jvm/src/live.rs parity/jvm/src/live/connections.rs parity/plugins/host/ConfiguringPlayer.java parity/plugins/host/PlayerChannels.java parity/plugins/host/PlayerConnections.java parity/plugins/host/CommandBridge.java parity/plugins/host/PluginLauncher.java	Dedicated bug report link and per-login links, pre-join configuration callback with profile, channels and cookies
-paper-server/src/main/java/io/papermc/paper/connection/PaperPlayerGameConnection.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/connection/PaperPlayerLoginConnection.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/connection/PaperPlayerGameConnection.java	partial	src/paper_server_runtime/connection.rs	Paper login/configuration/common connection contracts
+paper-server/src/main/java/io/papermc/paper/connection/PaperPlayerLoginConnection.java	partial	src/paper_server_runtime/connection.rs	Paper login/configuration/common connection contracts
 paper-server/src/main/java/io/papermc/paper/connection/PluginMessageBridgeImpl.java	partial	src/protocol/custom.rs src/protocol/configuration/session.rs src/play/roster/channels.rs src/play/game/channels.rs src/play/game.rs parity/jvm/src/live/connections.rs parity/plugins/host/PlayerChannels.java	Login brand and channel payloads carried to play join, per-connection plugin message dispatch and registration, bounded outgoing queue and invalid payload handling
 paper-server/src/main/java/io/papermc/paper/connection/ReadablePlayerCookieConnectionImpl.java	partial	src/protocol/custom.rs src/play/roster/channels.rs src/play/game/channels.rs parity/jvm/src/live/connections.rs parity/plugins/host/PlayerChannels.java	Play cookie storage and FIFO retrieval with per-login response accounting, optional 5120-byte values and unexpected-response kick hook
-paper-server/src/main/java/io/papermc/paper/console/BrigadierCommandCompleter.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/console/BrigadierCommandHighlighter.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/console/BrigadierCompletionMatcher.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/console/BrigadierConsoleParser.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/console/BrigadierCommandCompleter.java	partial	src/paper_server_runtime/console.rs	Paper console and terminal completion helpers
+paper-server/src/main/java/io/papermc/paper/console/BrigadierCommandHighlighter.java	partial	src/paper_server_runtime/console.rs	Paper console and terminal completion helpers
+paper-server/src/main/java/io/papermc/paper/console/BrigadierCompletionMatcher.java	partial	src/paper_server_runtime/console.rs	Paper console and terminal completion helpers
+paper-server/src/main/java/io/papermc/paper/console/BrigadierConsoleParser.java	partial	src/paper_server_runtime/console.rs	Paper console and terminal completion helpers
 paper-server/src/main/java/io/papermc/paper/datacomponent/PaperDataComponentType.java	partial	src/components/types.rs	Data component type registry and built-in list
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/ItemComponentTypesBridgesImpl.java	partial	src/paper_components_moonrise/components/registry.rs src/paper_components_moonrise/components/types.rs	Paper DataComponentType 122-entry registry and type descriptors
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperAttackRange.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
@@ -2394,39 +2394,39 @@ paper-server/src/main/java/io/papermc/paper/datacomponent/item/consumable/PaperT
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/consumable/package-info.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/package-info.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
 paper-server/src/main/java/io/papermc/paper/datacomponent/package-info.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
-paper-server/src/main/java/io/papermc/paper/datapack/DynamicBuiltinPack.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datapack/DynamicBuiltinPacks.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datapack/PaperDatapack.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datapack/PaperDatapackManager.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datapack/PaperDatapackRegistrar.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datapack/PaperDiscoveredDatapack.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datapack/PluginPackSource.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/dialog/PaperDialog.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/dialog/PaperDialogResponseView.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/entity/PaperBucketable.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/entity/PaperLeashable.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/entity/PaperPlayerGiveResult.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/entity/PaperPlayerPostEffects.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/entity/PaperSchoolableFish.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/entity/PaperShearable.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/entity/activation/ActivationType.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/entity/poi/PaperPoiSearchResult.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/entity/poi/PaperPoiType.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/datapack/DynamicBuiltinPack.java	partial	src/paper_server_runtime/datapack.rs	PaperDatapackManager with Canvas region-threading guard
+paper-server/src/main/java/io/papermc/paper/datapack/DynamicBuiltinPacks.java	partial	src/paper_server_runtime/datapack.rs	PaperDatapackManager with Canvas region-threading guard
+paper-server/src/main/java/io/papermc/paper/datapack/PaperDatapack.java	partial	src/paper_server_runtime/datapack.rs	PaperDatapackManager with Canvas region-threading guard
+paper-server/src/main/java/io/papermc/paper/datapack/PaperDatapackManager.java	partial	src/paper_server_runtime/datapack.rs	PaperDatapackManager with Canvas region-threading guard
+paper-server/src/main/java/io/papermc/paper/datapack/PaperDatapackRegistrar.java	partial	src/paper_server_runtime/datapack.rs	PaperDatapackManager with Canvas region-threading guard
+paper-server/src/main/java/io/papermc/paper/datapack/PaperDiscoveredDatapack.java	partial	src/paper_server_runtime/datapack.rs	PaperDatapackManager with Canvas region-threading guard
+paper-server/src/main/java/io/papermc/paper/datapack/PluginPackSource.java	partial	src/paper_server_runtime/datapack.rs	PaperDatapackManager with Canvas region-threading guard
+paper-server/src/main/java/io/papermc/paper/dialog/PaperDialog.java	partial	src/paper_server_runtime/dialog.rs	Paper dialog runtime builders and adapters
+paper-server/src/main/java/io/papermc/paper/dialog/PaperDialogResponseView.java	partial	src/paper_server_runtime/dialog.rs	Paper dialog runtime builders and adapters
+paper-server/src/main/java/io/papermc/paper/entity/PaperBucketable.java	partial	src/paper_server_runtime/entity.rs	Paper entity runtime helpers
+paper-server/src/main/java/io/papermc/paper/entity/PaperLeashable.java	partial	src/paper_server_runtime/entity.rs	Paper entity runtime helpers
+paper-server/src/main/java/io/papermc/paper/entity/PaperPlayerGiveResult.java	partial	src/paper_server_runtime/entity.rs	Paper entity runtime helpers
+paper-server/src/main/java/io/papermc/paper/entity/PaperPlayerPostEffects.java	partial	src/paper_server_runtime/entity.rs	Paper entity runtime helpers
+paper-server/src/main/java/io/papermc/paper/entity/PaperSchoolableFish.java	partial	src/paper_server_runtime/entity.rs	Paper entity runtime helpers
+paper-server/src/main/java/io/papermc/paper/entity/PaperShearable.java	partial	src/paper_server_runtime/entity.rs	Paper entity runtime helpers
+paper-server/src/main/java/io/papermc/paper/entity/activation/ActivationType.java	partial	src/paper_server_runtime/entity.rs	Paper entity runtime helpers
+paper-server/src/main/java/io/papermc/paper/entity/poi/PaperPoiSearchResult.java	partial	src/paper_server_runtime/entity.rs	Paper entity runtime helpers
+paper-server/src/main/java/io/papermc/paper/entity/poi/PaperPoiType.java	partial	src/paper_server_runtime/entity.rs	Paper entity runtime helpers
 paper-server/src/main/java/io/papermc/paper/event/block/PaperBlockDispenseEvent.java	partial	parity/plugins/host/HopperEvents.java	Live dispenser event dispatch
 paper-server/src/main/java/io/papermc/paper/event/inventory/PaperPrepareHopperTransferEvent.java	partial	parity/plugins/host/HopperEvents.java	Live hopper transfer event dispatch
-paper-server/src/main/java/io/papermc/paper/event/player/PaperPlayerCustomClickEvent.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/event/player/package-info.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/event/player/PaperPlayerCustomClickEvent.java	partial	src/paper_server_runtime/bridge.rs src/paper_server_runtime/sanitizer.rs	Paper server internal bridge, bootstrap, and runtime helpers
+paper-server/src/main/java/io/papermc/paper/event/player/package-info.java	partial	src/paper_server_runtime/bridge.rs src/paper_server_runtime/sanitizer.rs	Paper server internal bridge, bootstrap, and runtime helpers
 paper-server/src/main/java/io/papermc/paper/event/world/PaperWorldGameRuleChangeEvent.java	partial	parity/plugins/host/RuleBridge.java	Live gamerule change event dispatch
-paper-server/src/main/java/io/papermc/paper/inventory/PaperInventoryCustomHolderContainer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/log/CustomLogManager.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/log/LogManagerShutdownThread.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/log/LoggerShutdown.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/logging/SysoutCatcher.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/network/ChannelInitializeListener.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/network/ChannelInitializeListenerHolder.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/network/ConnectionEvent.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/persistence/PaperPersistentDataContainerView.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/persistence/PaperPersistentDataKey.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/inventory/PaperInventoryCustomHolderContainer.java	partial	src/paper_server_runtime/inventory.rs	Paper inventory runtime helpers
+paper-server/src/main/java/io/papermc/paper/log/CustomLogManager.java	partial	src/paper_server_runtime/logging.rs	Paper logging adapters
+paper-server/src/main/java/io/papermc/paper/log/LogManagerShutdownThread.java	partial	src/paper_server_runtime/logging.rs	Paper logging adapters
+paper-server/src/main/java/io/papermc/paper/log/LoggerShutdown.java	partial	src/paper_server_runtime/logging.rs	Paper logging adapters
+paper-server/src/main/java/io/papermc/paper/logging/SysoutCatcher.java	partial	src/paper_server_runtime/logging.rs	Paper logging adapters
+paper-server/src/main/java/io/papermc/paper/network/ChannelInitializeListener.java	partial	src/paper_server_runtime/network.rs	Paper status/network client adapters
+paper-server/src/main/java/io/papermc/paper/network/ChannelInitializeListenerHolder.java	partial	src/paper_server_runtime/network.rs	Paper status/network client adapters
+paper-server/src/main/java/io/papermc/paper/network/ConnectionEvent.java	partial	src/paper_server_runtime/network.rs	Paper status/network client adapters
+paper-server/src/main/java/io/papermc/paper/persistence/PaperPersistentDataContainerView.java	partial	src/paper_server_runtime/persistence.rs	Paper persistent data container view adapters
+paper-server/src/main/java/io/papermc/paper/persistence/PaperPersistentDataKey.java	partial	src/paper_server_runtime/persistence.rs	Paper persistent data container view adapters
 paper-server/src/main/java/io/papermc/paper/plugin/PluginInitializerManager.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
 paper-server/src/main/java/io/papermc/paper/plugin/bootstrap/PluginBootstrapContextImpl.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
 paper-server/src/main/java/io/papermc/paper/plugin/bootstrap/PluginProviderContextImpl.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
@@ -2522,11 +2522,11 @@ paper-server/src/main/java/io/papermc/paper/plugin/storage/SimpleProviderStorage
 paper-server/src/main/java/io/papermc/paper/plugin/storage/package-info.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
 paper-server/src/main/java/io/papermc/paper/plugin/util/EntrypointUtil.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
 paper-server/src/main/java/io/papermc/paper/plugin/util/NamespaceChecker.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
-paper-server/src/main/java/io/papermc/paper/potion/PaperPotionBrewer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/potion/PaperPotionMix.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/profile/MutablePropertyMap.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/profile/PaperFilledProfileCache.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/raytracing/PositionedRayTraceConfigurationBuilderImpl.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/potion/PaperPotionBrewer.java	partial	src/paper_server_runtime/potion.rs	Paper potion mix runtime adapters
+paper-server/src/main/java/io/papermc/paper/potion/PaperPotionMix.java	partial	src/paper_server_runtime/potion.rs	Paper potion mix runtime adapters
+paper-server/src/main/java/io/papermc/paper/profile/MutablePropertyMap.java	partial	src/paper_server_runtime/profile.rs src/paper_server_runtime/profile_texture.rs	Paper player profile and texture encoding
+paper-server/src/main/java/io/papermc/paper/profile/PaperFilledProfileCache.java	partial	src/paper_server_runtime/profile.rs src/paper_server_runtime/profile_texture.rs	Paper player profile and texture encoding
+paper-server/src/main/java/io/papermc/paper/raytracing/PositionedRayTraceConfigurationBuilderImpl.java	partial	src/paper_server_runtime/raytracing.rs	Paper ray-tracing result and builder helpers
 paper-server/src/main/java/io/papermc/paper/registry/HolderableBase.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
 paper-server/src/main/java/io/papermc/paper/registry/PaperRegistries.java	partial	src/paper_registry_commands/catalog.rs	MC 26.3 46-entry PaperRegistries catalog
 paper-server/src/main/java/io/papermc/paper/registry/PaperRegistryAccess.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
@@ -2613,59 +2613,59 @@ paper-server/src/main/java/io/papermc/paper/registry/typed/PaperTypedDataAdapter
 paper-server/src/main/java/io/papermc/paper/registry/typed/PaperTypedDataCollector.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
 paper-server/src/main/java/io/papermc/paper/registry/typed/TypedDataCollector.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
 paper-server/src/main/java/io/papermc/paper/registry/typed/package-info.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
-paper-server/src/main/java/io/papermc/paper/tag/PaperPostFlattenTagRegistrar.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/tag/PaperPreFlattenTagRegistrar.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/tag/PaperTagListenerManager.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/tag/TagEventConfig.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/tag/PaperPostFlattenTagRegistrar.java	partial	src/paper_server_runtime/tag.rs	Paper tag runtime adapters
+paper-server/src/main/java/io/papermc/paper/tag/PaperPreFlattenTagRegistrar.java	partial	src/paper_server_runtime/tag.rs	Paper tag runtime adapters
+paper-server/src/main/java/io/papermc/paper/tag/PaperTagListenerManager.java	partial	src/paper_server_runtime/tag.rs	Paper tag runtime adapters
+paper-server/src/main/java/io/papermc/paper/tag/TagEventConfig.java	partial	src/paper_server_runtime/tag.rs	Paper tag runtime adapters
 paper-server/src/main/java/io/papermc/paper/threadedregions/EntityScheduler.java	partial	src/entity.rs src/scheduler/entities.rs src/play/roster.rs src/entity/list.rs src/scheduler.rs src/region/order.rs	Owner handoff, retirement and queued work; Owner movement receipts independent of plugin task capacity and reentrant worker wait guard; Active entity registration snapshots, transfer, dormant queue handling and retirement order
-paper-server/src/main/java/io/papermc/paper/threadedregions/scheduler/FallbackRegionScheduler.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/threadedregions/scheduler/FallbackRegionScheduler.java	partial	src/paper_server_runtime/bridge.rs src/paper_server_runtime/sanitizer.rs	Paper server internal bridge, bootstrap, and runtime helpers
 paper-server/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaAsyncScheduler.java	partial	parity/plugins/host/PluginAsyncScheduler.java parity/plugins/host/PluginLauncher.java	Plugin asynchronous tasks, fixed rate, delay, cancellation and shutdown
 paper-server/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java	partial	src/entity/list.rs src/entity.rs src/scheduler/entities.rs src/scheduler.rs src/region/order.rs parity/jvm/src/plugins/entities.rs	Active entity registration snapshots, transfer, dormant queue handling and retirement order; Final owner dispatch identity retained in plugin retirement callbacks
 paper-server/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler.java	partial	parity/plugins/host/RustScheduler.java	Live plugin host FoliaGlobalRegionScheduler bridge
-paper-server/src/main/java/io/papermc/paper/util/AtomicFiles.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/CountingOps.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/Hashing.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/Holderable.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/IntervalledCounter.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/JsonObjectWrapper.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/util/AtomicFiles.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/CountingOps.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/Hashing.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/Holderable.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/IntervalledCounter.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/JsonObjectWrapper.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
 paper-server/src/main/java/io/papermc/paper/util/MCUtil.java	partial	parity/plugins/host/ViewerChanges.java	Live plugin host MCUtil bridge
-paper-server/src/main/java/io/papermc/paper/util/OldEnumHolderable.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/PaperCacheDir.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/PaperCodecs.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/PaperScoreboardFormat.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/SafeAutoClosable.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/ServerEnvironment.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/ServerStopRejectedExecutionException.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/ServerWorkerThread.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/util/OldEnumHolderable.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/PaperCacheDir.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/PaperCodecs.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/PaperScoreboardFormat.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/SafeAutoClosable.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/ServerEnvironment.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/ServerStopRejectedExecutionException.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/ServerWorkerThread.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
 paper-server/src/main/java/io/papermc/paper/util/SizeLimitedSet.java	partial	parity/plugins/host/PlayerTags.java	Live plugin host SizeLimitedSet bridge
-paper-server/src/main/java/io/papermc/paper/util/StackWalkerUtil.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/StringPool.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/TraceUtil.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/concurrent/ScalingThreadPool.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/converter/CodecConverter.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/converter/Converter.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/converter/Converters.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/converter/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/sanitizer/ItemComponentSanitizer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/sanitizer/ItemObfuscationBinding.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/sanitizer/ItemObfuscationSession.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/util/sanitizer/OversizedItemComponentSanitizer.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/util/StackWalkerUtil.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/StringPool.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/TraceUtil.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/concurrent/ScalingThreadPool.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/converter/CodecConverter.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/converter/Converter.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/converter/Converters.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/converter/package-info.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/sanitizer/ItemComponentSanitizer.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/sanitizer/ItemObfuscationBinding.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/sanitizer/ItemObfuscationSession.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
+paper-server/src/main/java/io/papermc/paper/util/sanitizer/OversizedItemComponentSanitizer.java	partial	src/paper_server_runtime/util.rs src/paper_server_runtime/util_support.rs	Paper server utility helpers and coordinate math
 paper-server/src/main/java/io/papermc/paper/world/PaperTimeline.java	partial	src/clocks/timeline.rs	Timeline evaluation and marker state
 paper-server/src/main/java/io/papermc/paper/world/PaperWorldClock.java	partial	parity/plugins/host/RustWorld.java parity/plugins/host/WorldMetadata.java src/clocks.rs	Live Paper world clock holder bridge and tick sync
-paper-server/src/main/java/io/papermc/paper/world/PaperWorldLoader.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/world/damagesource/PaperCombatEntryWrapper.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/world/damagesource/PaperCombatTrackerWrapper.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/world/flag/PaperFeatureDependent.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/world/flag/PaperFeatureFlagProviderImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/world/migration/LegacyCraftBukkitWorldMigration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/world/migration/VanillaWorldMigration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/world/migration/WorldFolderMigration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/world/migration/WorldMigrationContext.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/world/migration/WorldMigrationSupport.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/world/PaperWorldLoader.java	partial	src/paper_server_runtime/world.rs	Paper world, chunk, and structure runtime adapters
+paper-server/src/main/java/io/papermc/paper/world/damagesource/PaperCombatEntryWrapper.java	partial	src/paper_server_runtime/world.rs	Paper world, chunk, and structure runtime adapters
+paper-server/src/main/java/io/papermc/paper/world/damagesource/PaperCombatTrackerWrapper.java	partial	src/paper_server_runtime/world.rs	Paper world, chunk, and structure runtime adapters
+paper-server/src/main/java/io/papermc/paper/world/flag/PaperFeatureDependent.java	partial	src/paper_server_runtime/world.rs	Paper world, chunk, and structure runtime adapters
+paper-server/src/main/java/io/papermc/paper/world/flag/PaperFeatureFlagProviderImpl.java	partial	src/paper_server_runtime/world.rs	Paper world, chunk, and structure runtime adapters
+paper-server/src/main/java/io/papermc/paper/world/migration/LegacyCraftBukkitWorldMigration.java	partial	src/paper_server_runtime/world.rs	Paper world, chunk, and structure runtime adapters
+paper-server/src/main/java/io/papermc/paper/world/migration/VanillaWorldMigration.java	partial	src/paper_server_runtime/world.rs	Paper world, chunk, and structure runtime adapters
+paper-server/src/main/java/io/papermc/paper/world/migration/WorldFolderMigration.java	partial	src/paper_server_runtime/world.rs	Paper world, chunk, and structure runtime adapters
+paper-server/src/main/java/io/papermc/paper/world/migration/WorldMigrationContext.java	partial	src/paper_server_runtime/world.rs	Paper world, chunk, and structure runtime adapters
+paper-server/src/main/java/io/papermc/paper/world/migration/WorldMigrationSupport.java	partial	src/paper_server_runtime/world.rs	Paper world, chunk, and structure runtime adapters
 paper-server/src/main/java/io/papermc/paper/world/saveddata/PaperLevelOverrides.java	partial	src/play/game.rs src/play/time/difficulty.rs src/difficulty.rs	Paper suppresses client difficulty changes, game-master lock persists across shared mounts and propagates to recipients
-paper-server/src/main/java/io/papermc/paper/world/saveddata/PaperWorldMetadata.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/world/saveddata/PaperWorldPDC.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/world/worldgen/OptionallyFlatBedrockCondition.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/world/saveddata/PaperWorldMetadata.java	partial	src/paper_server_runtime/world.rs	Paper world, chunk, and structure runtime adapters
+paper-server/src/main/java/io/papermc/paper/world/saveddata/PaperWorldPDC.java	partial	src/paper_server_runtime/world.rs	Paper world, chunk, and structure runtime adapters
+paper-server/src/main/java/io/papermc/paper/world/worldgen/OptionallyFlatBedrockCondition.java	partial	src/paper_server_runtime/world.rs	Paper world, chunk, and structure runtime adapters
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftArt.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftChunk.java	partial	src/chunk.rs parity/plugins/host/RustWorld.java	Chunk data and host world chunk adapter
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftChunkSnapshot.java	unmapped		

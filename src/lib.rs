@@ -76,6 +76,7 @@ pub mod paper_components_moonrise;
 pub mod paper_config_runtime;
 pub mod paper_plugin_lifecycle;
 pub mod paper_registry_commands;
+pub mod paper_server_runtime;
 pub mod phys;
 pub mod physics;
 pub mod play;
