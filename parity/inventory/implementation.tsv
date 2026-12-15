@@ -6534,123 +6534,123 @@ canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/attributes/Ranged
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/attributes/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/AcquirePoi.java	partial	src/play/world/mobs/village/acquire.rs	Job and home acquisition
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/AnimalMakeLove.java	partial	src/play/world/mobs/village/birth.rs	partial (villager/animal mating behavior)
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/AnimalPanic.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/AnimalPanic.java	partial	src/entity_ai_behaviors/animal.rs	partial (AnimalPanic animal/mount AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/AssignProfessionFromJobSite.java	partial	src/play/world/mobs/village/acquire.rs	Job and home acquisition
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/BabyFollowAdult.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/BackUpIfTooClose.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/BecomePassiveIfMemoryPresent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/Behavior.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/BehaviorControl.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/BehaviorUtils.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/BlockPosTracker.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/CelebrateVillagersSurvivedRaid.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/BabyFollowAdult.java	partial	src/entity_ai_behaviors/animal.rs	partial (BabyFollowAdult animal/mount AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/BackUpIfTooClose.java	partial	src/entity_ai_behaviors/combat.rs	partial (BackUpIfTooClose combat AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/BecomePassiveIfMemoryPresent.java	partial	src/entity_ai_behaviors/combat.rs	partial (BecomePassiveIfMemoryPresent combat AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/Behavior.java	partial	src/entity_ai_behaviors/engine.rs	partial (Behavior AI behavior engine/combinator)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/BehaviorControl.java	partial	src/entity_ai_behaviors/engine.rs	partial (BehaviorControl AI behavior engine/combinator)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/BehaviorUtils.java	partial	src/entity_ai_behaviors/utility.rs	partial (BehaviorUtils behavior utility/memory helper)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/BlockPosTracker.java	partial	src/entity_ai_behaviors/trackers.rs	partial (BlockPosTracker behavior position tracker)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/CelebrateVillagersSurvivedRaid.java	partial	src/entity_ai_behaviors/villager/mod.rs	partial (CelebrateVillagersSurvivedRaid villager/raid AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/ChargeAttack.java	partial	src/play/world/mobs/fish/nautilus.rs	partial (charge-attack target selection)
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/CopyMemoryWithExpiry.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/CountDownCooldownTicks.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/Croak.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/CopyMemoryWithExpiry.java	partial	src/entity_ai_behaviors/utility.rs	partial (CopyMemoryWithExpiry behavior utility/memory helper)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/CountDownCooldownTicks.java	partial	src/entity_ai_behaviors/utility.rs	partial (CountDownCooldownTicks behavior utility/memory helper)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/Croak.java	partial	src/entity_ai_behaviors/animal.rs	partial (Croak animal/mount AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/CrossbowAttack.java	partial	src/play/world/mobs/illagers/pillager.rs	partial (pillager crossbow attack behavior)
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/DismountOrSkipMounting.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/DoNothing.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/EntityTracker.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/EraseMemoryIf.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/FollowTemptation.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/GateBehavior.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/DismountOrSkipMounting.java	partial	src/entity_ai_behaviors/animal.rs	partial (DismountOrSkipMounting animal/mount AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/DoNothing.java	partial	src/entity_ai_behaviors/utility.rs	partial (DoNothing behavior utility/memory helper)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/EntityTracker.java	partial	src/entity_ai_behaviors/trackers.rs	partial (EntityTracker behavior position tracker)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/EraseMemoryIf.java	partial	src/entity_ai_behaviors/utility.rs	partial (EraseMemoryIf behavior utility/memory helper)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/FollowTemptation.java	partial	src/entity_ai_behaviors/animal.rs	partial (FollowTemptation animal/mount AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/GateBehavior.java	partial	src/entity_ai_behaviors/engine.rs	partial (GateBehavior AI behavior engine/combinator)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/GiveGiftToHero.java	partial	src/play/world/mobs/village/gifts.rs	partial (hero-of-the-village gift giving)
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/GoAndGiveItemsToTarget.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/GoToClosestVillage.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/GoAndGiveItemsToTarget.java	partial	src/entity_ai_behaviors/movement.rs	partial (GoAndGiveItemsToTarget movement/look/interact AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/GoToClosestVillage.java	partial	src/entity_ai_behaviors/villager/mod.rs	partial (GoToClosestVillage villager/raid AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/GoToPotentialJobSite.java	partial	src/play/world/mobs/village/acquire.rs	Job and home acquisition
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/GoToTargetLocation.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/GoToTargetLocation.java	partial	src/entity_ai_behaviors/movement.rs	partial (GoToTargetLocation movement/look/interact AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/GoToWantedItem.java	partial	src/play/world/mobs/village/food.rs	Villager walk-to-wanted-item behavior
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/HarvestFarmland.java	partial	src/play/world/mobs/village/farmer.rs	Farmer crop and work behavior
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/InsideBrownianWalk.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/InteractWith.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/InsideBrownianWalk.java	partial	src/entity_ai_behaviors/movement.rs	partial (InsideBrownianWalk movement/look/interact AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/InteractWith.java	partial	src/entity_ai_behaviors/movement.rs	partial (InteractWith movement/look/interact AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/InteractWithDoor.java	partial	src/play/world/mobs/village/doors.rs	Villager door use
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/JumpOnBed.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/JumpOnBed.java	partial	src/entity_ai_behaviors/villager/mod.rs	partial (JumpOnBed villager/raid AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/LocateHidingPlace.java	partial	src/play/world/mobs/village/bell.rs	partial (villager raid hiding-place search)
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/LongJumpMidJump.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/LongJumpToPreferredBlock.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/LongJumpToRandomPos.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/LongJumpUtil.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/LookAndFollowTradingPlayerSink.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/LookAtTargetSink.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/MeleeAttack.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/Mount.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/MoveToSkySeeingSpot.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/MoveToTargetSink.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/OneShot.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/PlayTagWithOtherKids.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/PoiCompetitorScan.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/PositionTracker.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/LongJumpMidJump.java	partial	src/entity_ai_behaviors/long_jump.rs	partial (LongJumpMidJump ballistic long-jump behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/LongJumpToPreferredBlock.java	partial	src/entity_ai_behaviors/long_jump.rs	partial (LongJumpToPreferredBlock ballistic long-jump behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/LongJumpToRandomPos.java	partial	src/entity_ai_behaviors/long_jump.rs	partial (LongJumpToRandomPos ballistic long-jump behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/LongJumpUtil.java	partial	src/entity_ai_behaviors/long_jump.rs	partial (LongJumpUtil ballistic long-jump behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/LookAndFollowTradingPlayerSink.java	partial	src/entity_ai_behaviors/villager/trade.rs	partial (LookAndFollowTradingPlayerSink villager trading/farming AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/LookAtTargetSink.java	partial	src/entity_ai_behaviors/movement.rs	partial (LookAtTargetSink movement/look/interact AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/MeleeAttack.java	partial	src/entity_ai_behaviors/combat.rs	partial (MeleeAttack combat AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/Mount.java	partial	src/entity_ai_behaviors/animal.rs	partial (Mount animal/mount AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/MoveToSkySeeingSpot.java	partial	src/entity_ai_behaviors/villager/mod.rs	partial (MoveToSkySeeingSpot villager/raid AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/MoveToTargetSink.java	partial	src/entity_ai_behaviors/movement.rs	partial (MoveToTargetSink movement/look/interact AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/OneShot.java	partial	src/entity_ai_behaviors/engine.rs	partial (OneShot AI behavior engine/combinator)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/PlayTagWithOtherKids.java	partial	src/entity_ai_behaviors/animal.rs	partial (PlayTagWithOtherKids animal/mount AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/PoiCompetitorScan.java	partial	src/entity_ai_behaviors/villager/poi.rs	partial (PoiCompetitorScan villager POI AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/PositionTracker.java	partial	src/entity_ai_behaviors/trackers.rs	partial (PositionTracker behavior position tracker)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/PrepareRamNearestTarget.java	partial	src/mobs/goat.rs src/mobs/age.rs src/mobs/behavior.rs src/mobs/saved.rs src/play/world/mobs/wolf/goat.rs src/play/world/mobs/husbandry.rs src/play/world/mobs/dispensed.rs src/play/game/life/strikes.rs	Loaded goats feed, breed, milk, jump, prepare and land rams, interact with shields and drop instrument horns. Shared navigation and approximate timing
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/RamTarget.java	partial	src/mobs/goat.rs src/mobs/age.rs src/mobs/behavior.rs src/mobs/saved.rs src/play/world/mobs/wolf/goat.rs src/play/world/mobs/husbandry.rs src/play/world/mobs/dispensed.rs src/play/game/life/strikes.rs	Loaded goats feed, breed, milk, jump, prepare and land rams, interact with shields and drop instrument horns. Shared navigation and approximate timing
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/RandomLookAround.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/RandomStroll.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/RandomLookAround.java	partial	src/entity_ai_behaviors/movement.rs	partial (RandomLookAround movement/look/interact AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/RandomStroll.java	partial	src/entity_ai_behaviors/movement.rs	partial (RandomStroll movement/look/interact AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/ReactToBell.java	partial	src/play/world/mobs/village/bell.rs	partial (villager bell reaction behavior)
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/ResetProfession.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/ResetRaidStatus.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/RingBell.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/RunOne.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetClosestHomeAsWalkTarget.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetEntityLookTarget.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetEntityLookTargetSometimes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetHiddenState.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetLookAndInteract.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/ResetProfession.java	partial	src/entity_ai_behaviors/villager/poi.rs	partial (ResetProfession villager POI AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/ResetRaidStatus.java	partial	src/entity_ai_behaviors/villager/mod.rs	partial (ResetRaidStatus villager/raid AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/RingBell.java	partial	src/entity_ai_behaviors/villager/mod.rs	partial (RingBell villager/raid AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/RunOne.java	partial	src/entity_ai_behaviors/engine.rs	partial (RunOne AI behavior engine/combinator)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetClosestHomeAsWalkTarget.java	partial	src/entity_ai_behaviors/villager/poi.rs	partial (SetClosestHomeAsWalkTarget villager POI AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetEntityLookTarget.java	partial	src/entity_ai_behaviors/movement.rs	partial (SetEntityLookTarget movement/look/interact AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetEntityLookTargetSometimes.java	partial	src/entity_ai_behaviors/movement.rs	partial (SetEntityLookTargetSometimes movement/look/interact AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetHiddenState.java	partial	src/entity_ai_behaviors/villager/mod.rs	partial (SetHiddenState villager/raid AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetLookAndInteract.java	partial	src/entity_ai_behaviors/movement.rs	partial (SetLookAndInteract movement/look/interact AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetRaidStatus.java	partial	src/play/world/mobs/village/raid.rs	partial (villager raid status transition)
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetWalkTargetAwayFrom.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetWalkTargetFromAttackTargetIfTargetOutOfReach.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetWalkTargetFromBlockMemory.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetWalkTargetFromLookTarget.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/ShowTradesToPlayer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/ShufflingList.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetWalkTargetAwayFrom.java	partial	src/entity_ai_behaviors/movement.rs	partial (SetWalkTargetAwayFrom movement/look/interact AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetWalkTargetFromAttackTargetIfTargetOutOfReach.java	partial	src/entity_ai_behaviors/movement.rs	partial (SetWalkTargetFromAttackTargetIfTargetOutOfReach movement/look/interact AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetWalkTargetFromBlockMemory.java	partial	src/entity_ai_behaviors/villager/poi.rs	partial (SetWalkTargetFromBlockMemory villager POI AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SetWalkTargetFromLookTarget.java	partial	src/entity_ai_behaviors/movement.rs	partial (SetWalkTargetFromLookTarget movement/look/interact AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/ShowTradesToPlayer.java	partial	src/entity_ai_behaviors/villager/trade.rs	partial (ShowTradesToPlayer villager trading/farming AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/ShufflingList.java	partial	src/entity_ai_behaviors/engine.rs	partial (ShufflingList AI behavior engine/combinator)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SleepInBed.java	partial	src/play/world/mobs/village/rest.rs	Bed occupancy and waking
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SocializeAtBell.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SpearApproach.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SpearAttack.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SpearRetreat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/StartAttacking.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/StartCelebratingIfTargetDead.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SocializeAtBell.java	partial	src/entity_ai_behaviors/villager/mod.rs	partial (SocializeAtBell villager/raid AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SpearApproach.java	partial	src/entity_ai_behaviors/spear.rs	partial (SpearApproach MC 26.3 spear combat behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SpearAttack.java	partial	src/entity_ai_behaviors/spear.rs	partial (SpearAttack MC 26.3 spear combat behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/SpearRetreat.java	partial	src/entity_ai_behaviors/spear.rs	partial (SpearRetreat MC 26.3 spear combat behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/StartAttacking.java	partial	src/entity_ai_behaviors/combat.rs	partial (StartAttacking combat AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/StartCelebratingIfTargetDead.java	partial	src/entity_ai_behaviors/villager/mod.rs	partial (StartCelebratingIfTargetDead villager/raid AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/StayCloseToTarget.java	partial	src/play/world/mobs/allays/flight.rs	partial (allay stay-close-to-target flight)
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/StopAttackingIfTargetInvalid.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/StopBeingAngryIfTargetDead.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/StrollAroundPoi.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/StrollToPoi.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/StopAttackingIfTargetInvalid.java	partial	src/entity_ai_behaviors/combat.rs	partial (StopAttackingIfTargetInvalid combat AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/StopBeingAngryIfTargetDead.java	partial	src/entity_ai_behaviors/combat.rs	partial (StopBeingAngryIfTargetDead combat AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/StrollAroundPoi.java	partial	src/entity_ai_behaviors/villager/poi.rs	partial (StrollAroundPoi villager POI AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/StrollToPoi.java	partial	src/entity_ai_behaviors/villager/poi.rs	partial (StrollToPoi villager POI AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/StrollToPoiList.java	partial	src/play/world/mobs/village/farmer.rs	partial (farmer stroll-to-POI goal)
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/Swim.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/TradeWithVillager.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/Swim.java	partial	src/entity_ai_behaviors/movement.rs	partial (Swim movement/look/interact AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/TradeWithVillager.java	partial	src/entity_ai_behaviors/villager/trade.rs	partial (TradeWithVillager villager trading/farming AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/TransportItemsBetweenContainers.java	partial	src/play/world/mobs/copper.rs	partial (copper golem container item transport)
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/TriggerGate.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/TriggerGate.java	partial	src/entity_ai_behaviors/engine.rs	partial (TriggerGate AI behavior engine/combinator)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/TryFindLand.java	partial	src/play/world/mobs/fish/frog.rs	partial (amphibian seek-land behavior)
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/TryFindLandNearLiquid.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/TryFindLandNearLiquid.java	partial	src/entity_ai_behaviors/movement.rs	partial (TryFindLandNearLiquid movement/look/interact AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/TryFindLiquid.java	partial	src/play/world/mobs/fish/axolotl.rs	partial (axolotl seek-liquid behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/TryLaySpawnOnFluidNearLand.java	partial	src/mobs/frog.rs src/play/world/mobs/fish/frog.rs src/play/world/mobs/fish/frog/jump.rs src/play/world/farming/frogspawn.rs	Feeding, growth, pregnancy, shore selection, egg hatching, variants, tongue, jumping and froglights
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/UpdateActivityFromSchedule.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/UseBonemeal.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/UpdateActivityFromSchedule.java	partial	src/entity_ai_behaviors/utility.rs	partial (UpdateActivityFromSchedule behavior utility/memory helper)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/UseBonemeal.java	partial	src/entity_ai_behaviors/villager/trade.rs	partial (UseBonemeal villager trading/farming AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/ValidateNearbyPoi.java	partial	src/play/world/mobs/village/acquire.rs	partial (nearby POI acquisition and validation)
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/VillageBoundRandomStroll.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/VillagerCalmDown.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/VillageBoundRandomStroll.java	partial	src/entity_ai_behaviors/villager/mod.rs	partial (VillageBoundRandomStroll villager/raid AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/VillagerCalmDown.java	partial	src/entity_ai_behaviors/villager/mod.rs	partial (VillagerCalmDown villager/raid AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/VillagerGoalPackages.java	partial	src/play/world/mobs/village.rs src/mobs/village_ai.rs	Owner-local resident goals
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/VillagerMakeLove.java	partial	src/play/world/mobs/village/birth.rs	Resident breeding
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/VillagerPanicTrigger.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/VillagerPanicTrigger.java	partial	src/entity_ai_behaviors/villager/mod.rs	partial (VillagerPanicTrigger villager/raid AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/WakeUp.java	partial	src/play/world/mobs/village/rest.rs	Bed occupancy and waking
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/WorkAtComposter.java	partial	src/play/world/composter.rs src/play/game/interaction/composter.rs src/hopper/compost.rs src/play/world/mobs/village/food/compost.rs	Composting, maturation, seed handling, bread and automation
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/WorkAtPoi.java	partial	src/play/world/mobs/village/activity.rs	partial (villager work-at-POI activity)
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/YieldJobSite.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/declarative/BehaviorBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/declarative/MemoryAccessor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/declarative/MemoryCondition.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/declarative/Trigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/declarative/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/YieldJobSite.java	partial	src/entity_ai_behaviors/villager/poi.rs	partial (YieldJobSite villager POI AI behavior)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/declarative/BehaviorBuilder.java	partial	src/entity_ai_behaviors/declarative.rs	partial (declarative.BehaviorBuilder declarative BehaviorBuilder DSL)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/declarative/MemoryAccessor.java	partial	src/entity_ai_behaviors/declarative.rs	partial (declarative.MemoryAccessor declarative BehaviorBuilder DSL)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/declarative/MemoryCondition.java	partial	src/entity_ai_behaviors/declarative.rs	partial (declarative.MemoryCondition declarative BehaviorBuilder DSL)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/declarative/Trigger.java	partial	src/entity_ai_behaviors/declarative.rs	partial (declarative.Trigger declarative BehaviorBuilder DSL)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/declarative/package-info.java	partial	src/entity_ai_behaviors/declarative.rs	partial (declarative.package-info declarative BehaviorBuilder DSL)
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/package-info.java	partial	src/entity_ai_behaviors/engine.rs	partial (package-info AI behavior engine/combinator)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/warden/Digging.java	partial	src/play/world/mobs/warden.rs src/mobs/warden.rs	Disturbance investigation, sniffing, combat and emergence or digging timing
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/warden/Emerging.java	partial	src/play/world/mobs/warden.rs src/mobs/warden.rs	Disturbance investigation, sniffing, combat and emergence or digging timing
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/warden/ForceUnmount.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/warden/ForceUnmount.java	partial	src/entity_ai_behaviors/warden.rs	partial (warden.ForceUnmount warden AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/warden/Roar.java	partial	src/play/world/mobs/warden.rs src/mobs/warden.rs	Disturbance investigation, sniffing, combat and emergence or digging timing
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/warden/SetRoarTarget.java	partial	src/play/world/mobs/warden.rs src/mobs/warden.rs	Disturbance investigation, sniffing, combat and emergence or digging timing
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/warden/SetWardenLookTarget.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/warden/SetWardenLookTarget.java	partial	src/entity_ai_behaviors/warden.rs	partial (warden.SetWardenLookTarget warden AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/warden/Sniffing.java	partial	src/play/world/mobs/warden.rs src/mobs/warden.rs	Disturbance investigation, sniffing, combat and emergence or digging timing
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/warden/SonicBoom.java	partial	src/play/world/mobs/warden.rs src/play/world/mobs/sonic.rs src/play/game/life/strikes.rs	Ranged charge, owner damage, knockback and particle path
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/warden/TryToSniff.java	partial	src/play/world/mobs/warden.rs src/mobs/warden.rs	Disturbance investigation, sniffing, combat and emergence or digging timing
-canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/warden/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/warden/package-info.java	partial	src/entity_ai_behaviors/warden.rs	partial (warden.package-info warden AI behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/control/BodyRotationControl.java	partial	src/mobs/behavior.rs	Mob body rotation follow control
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/control/Control.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/control/FlyingMoveControl.java	partial	src/mobs/motion.rs	Flying mob move control vector steering

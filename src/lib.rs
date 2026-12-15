@@ -30,6 +30,7 @@ pub mod effects;
 pub mod enchanting;
 pub mod enchantments;
 pub mod entity;
+pub mod entity_ai_behaviors;
 pub mod environment_attributes;
 pub mod experience;
 pub mod fluids;
