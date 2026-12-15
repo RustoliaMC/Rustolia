@@ -5319,71 +5319,71 @@ canvas-server/src/minecraft/java/net/minecraft/server/gui/MinecraftServerGui.jav
 canvas-server/src/minecraft/java/net/minecraft/server/gui/PlayerListComponent.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/gui/StatsComponent.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/gui/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/Connection.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/IncomingRpcMethod.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/IncomingRpcMethods.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/JsonRPCErrors.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/JsonRPCUtils.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/JsonRpc.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/JsonRpcLogger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/JsonRpcNotificationService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/ManagementServer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/OutgoingRpcMethod.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/OutgoingRpcMethods.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/PendingRpcRequest.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/api/MethodInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/api/ParamInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/api/PlayerDto.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/api/ReferenceUtil.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/api/ResultInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/api/Schema.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/api/SchemaComponent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/api/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/dataprovider/JsonRpcApiSchema.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/dataprovider/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftAllowListService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftAllowListServiceImpl.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftApi.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftBanListService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftBanListServiceImpl.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftExecutorService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftExecutorServiceImpl.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftGameRuleService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftGameRuleServiceImpl.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftOperatorListService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftOperatorListServiceImpl.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftPlayerListService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftPlayerListServiceImpl.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftServerSettingsService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftServerSettingsServiceImpl.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftServerStateService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftServerStateServiceImpl.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/AllowlistService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/BanlistService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/ClientInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/DiscoveryService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/EncodeJsonRpcException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/GameRulesService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/InvalidParameterJsonRpcException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/InvalidRequestJsonRpcException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/IpBanlistService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/Message.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/MethodNotFoundJsonRpcException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/OperatorService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/PlayerService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/RemoteRpcErrorException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/ServerSettingsService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/ServerStateService.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/security/AuthenticationHandler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/security/JsonRpcSslContextProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/security/SecurityConfig.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/security/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/websocket/JsonToWebSocketEncoder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/websocket/WebSocketToJsonCodec.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/websocket/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/Connection.java	partial	src/jsonrpc/connection.rs	JSON-RPC 2.0 connection request/batch/response dispatcher
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/IncomingRpcMethod.java	partial	src/jsonrpc/registry.rs	Incoming JSON-RPC method descriptor and handler
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/IncomingRpcMethods.java	partial	src/jsonrpc/registry.rs	Registry of all 89 incoming Canvas JSON-RPC methods
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/JsonRPCErrors.java	partial	src/jsonrpc/errors.rs	Standard JSON-RPC 2.0 error codes (-32700..-32603)
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/JsonRPCUtils.java	partial	src/jsonrpc/protocol.rs	JSON-RPC 2.0 envelope request/result/error builders
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/JsonRpc.java	partial	src/jsonrpc/server.rs	JsonRpc server bootstrap and configuration
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/JsonRpcLogger.java	partial	src/jsonrpc/connection.rs	Connection-scoped JSON-RPC audit logger
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/JsonRpcNotificationService.java	partial	src/jsonrpc/notifications.rs	Server event-to-JSON-RPC notification fan-out
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/ManagementServer.java	partial	src/jsonrpc/server.rs	ManagementServer WebSocket/TLS listener and connection lifecycle
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/OutgoingRpcMethod.java	partial	src/jsonrpc/registry.rs	Outgoing JSON-RPC notification descriptor
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/OutgoingRpcMethods.java	partial	src/jsonrpc/registry.rs	Registry of outgoing Canvas JSON-RPC notifications
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/PendingRpcRequest.java	partial	src/jsonrpc/connection.rs	Pending outbound RPC request with 5s timeout tracking
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/api/MethodInfo.java	partial	src/jsonrpc/api.rs	OpenRPC method metadata descriptor
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/api/ParamInfo.java	partial	src/jsonrpc/api.rs	OpenRPC parameter metadata descriptor
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/api/PlayerDto.java	partial	src/jsonrpc/api.rs	Player UUID/name JSON-RPC DTO
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/api/ReferenceUtil.java	partial	src/jsonrpc/api.rs	OpenRPC $ref URI helper
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/api/ResultInfo.java	partial	src/jsonrpc/api.rs	OpenRPC result metadata descriptor
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/api/Schema.java	partial	src/jsonrpc/api.rs	JSON Schema builder for RPC DTOs
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/api/SchemaComponent.java	partial	src/jsonrpc/api.rs	Named OpenRPC schema component registry (14 components)
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/api/package-info.java	partial	src/jsonrpc/api.rs	JSON-RPC API schema module
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/dataprovider/JsonRpcApiSchema.java	partial	src/jsonrpc/dataprovider.rs	OpenRPC discovery schema document provider
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/dataprovider/package-info.java	partial	src/jsonrpc/dataprovider.rs	JSON-RPC schema data provider module
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftAllowListService.java	partial	src/jsonrpc/internalapi.rs	Allowlist internal service trait
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftAllowListServiceImpl.java	partial	src/jsonrpc/internalapi.rs	Allowlist internal service adapter
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftApi.java	partial	src/jsonrpc/internalapi.rs	MinecraftApi internal service facade for JSON-RPC
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftBanListService.java	partial	src/jsonrpc/internalapi.rs	Banlist internal service trait
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftBanListServiceImpl.java	partial	src/jsonrpc/internalapi.rs	Banlist internal service adapter
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftExecutorService.java	partial	src/jsonrpc/internalapi.rs	Tick-thread executor internal service trait
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftExecutorServiceImpl.java	partial	src/jsonrpc/internalapi.rs	Tick-thread executor internal service adapter
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftGameRuleService.java	partial	src/jsonrpc/internalapi.rs	Gamerule internal service trait
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftGameRuleServiceImpl.java	partial	src/jsonrpc/internalapi.rs	Gamerule internal service adapter
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftOperatorListService.java	partial	src/jsonrpc/internalapi.rs	Operator list internal service trait
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftOperatorListServiceImpl.java	partial	src/jsonrpc/internalapi.rs	Operator list internal service adapter
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftPlayerListService.java	partial	src/jsonrpc/internalapi.rs	Player list internal service trait
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftPlayerListServiceImpl.java	partial	src/jsonrpc/internalapi.rs	Player list internal service adapter
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftServerSettingsService.java	partial	src/jsonrpc/internalapi.rs	Server settings internal service trait
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftServerSettingsServiceImpl.java	partial	src/jsonrpc/internalapi.rs	Server settings internal service adapter
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftServerStateService.java	partial	src/jsonrpc/internalapi.rs	Server state internal service trait
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/MinecraftServerStateServiceImpl.java	partial	src/jsonrpc/internalapi.rs	Server state internal service adapter
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/internalapi/package-info.java	partial	src/jsonrpc/internalapi.rs	JSON-RPC internal API module
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/AllowlistService.java	partial	src/jsonrpc/methods.rs	minecraft:allowlist RPC endpoints
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/BanlistService.java	partial	src/jsonrpc/methods.rs, src/jsonrpc/instant.rs	minecraft:bans RPC endpoints and expiration timestamps
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/ClientInfo.java	partial	src/jsonrpc/methods.rs	RPC client connection identity metadata
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/DiscoveryService.java	partial	src/jsonrpc/methods.rs	rpc.discover OpenRPC schema endpoint
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/EncodeJsonRpcException.java	partial	src/jsonrpc/errors.rs	RpcError::Encode serialization error
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/GameRulesService.java	partial	src/jsonrpc/methods.rs	minecraft:gamerules RPC endpoints
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/InvalidParameterJsonRpcException.java	partial	src/jsonrpc/errors.rs	RpcError::InvalidParameter (-32602)
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/InvalidRequestJsonRpcException.java	partial	src/jsonrpc/errors.rs	RpcError::InvalidRequest (-32600)
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/IpBanlistService.java	partial	src/jsonrpc/methods.rs, src/jsonrpc/instant.rs	minecraft:ip_bans RPC endpoints
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/Message.java	partial	src/jsonrpc/methods.rs	Translatable/literal RPC chat message DTO
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/MethodNotFoundJsonRpcException.java	partial	src/jsonrpc/errors.rs	RpcError::MethodNotFound (-32601)
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/OperatorService.java	partial	src/jsonrpc/methods.rs	minecraft:operators RPC endpoints
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/PlayerService.java	partial	src/jsonrpc/methods.rs	minecraft:players RPC endpoints
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/RemoteRpcErrorException.java	partial	src/jsonrpc/errors.rs	RpcError::Remote error response
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/ServerSettingsService.java	partial	src/jsonrpc/methods.rs	minecraft:serversettings RPC endpoints
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/ServerStateService.java	partial	src/jsonrpc/methods.rs	minecraft:server state/status RPC endpoints
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/methods/package-info.java	partial	src/jsonrpc/methods.rs	JSON-RPC methods module
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/package-info.java	partial	src/jsonrpc/mod.rs	Server JSON-RPC management module exports
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/security/AuthenticationHandler.java	partial	src/jsonrpc/security.rs	Constant-time Bearer/subprotocol auth and Origin allowlist
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/security/JsonRpcSslContextProvider.java	partial	src/jsonrpc/security.rs	PKCS#12 TLS SslAcceptor loader
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/security/SecurityConfig.java	partial	src/jsonrpc/security.rs	Zeroized SHA-256 management secret config and CSPRNG keygen
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/security/package-info.java	partial	src/jsonrpc/security.rs	JSON-RPC security module
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/websocket/JsonToWebSocketEncoder.java	partial	src/jsonrpc/websocket.rs	JSON-to-RFC 6455 text/control frame encoder
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/websocket/WebSocketToJsonCodec.java	partial	src/jsonrpc/websocket.rs	RFC 6455 upgrade and bounded WebSocket-to-JSON frame decoder
+canvas-server/src/minecraft/java/net/minecraft/server/jsonrpc/websocket/package-info.java	partial	src/jsonrpc/websocket.rs	JSON-RPC WebSocket codec module
 canvas-server/src/minecraft/java/net/minecraft/server/level/BlockDestructionProgress.java	partial	src/play/game/mining.rs	Mining break progress calculation and stage thresholds
 canvas-server/src/minecraft/java/net/minecraft/server/level/ChunkGenerationTask.java	partial	src/generation/brute/active.rs	Staged chunk generation task execution
 canvas-server/src/minecraft/java/net/minecraft/server/level/ChunkHolder.java	partial	src/play/world.rs src/play/world/simulation.rs src/play/world/streaming.rs src/play/world/watchers.rs src/play/world/save.rs src/play/world/save/activation.rs src/play/world/save/dimension.rs src/play/game/streaming.rs src/scheduler/workers/live.rs src/play/game/light.rs src/play/world/point_light.rs src/play/world/point_light/publication.rs src/play/world/farming.rs src/play/world/mobs/natural.rs	Shared full holder leases across stream and simulation tiles, generation budgets, ownership and ticket ceiling checks; Resident light fringes and validated holder snapshots for farms and natural spawns
