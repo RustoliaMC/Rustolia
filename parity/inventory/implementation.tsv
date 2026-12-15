@@ -7564,78 +7564,78 @@ canvas-server/src/minecraft/java/net/minecraft/world/item/trading/TradeSets.java
 canvas-server/src/minecraft/java/net/minecraft/world/item/trading/VillagerTrade.java	partial	src/trading/read.rs	VillagerTrade snapshot definition
 canvas-server/src/minecraft/java/net/minecraft/world/item/trading/VillagerTrades.java	partial	src/trading.rs	Trade selection, prices, item costs and offers
 canvas-server/src/minecraft/java/net/minecraft/world/item/trading/package-info.java	partial	src/item_components_crafting/trading.rs	partial (package-info villager trading registry)
-canvas-server/src/minecraft/java/net/minecraft/world/level/BaseCommandBlock.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/BaseCommandBlock.java	partial	src/world_level_core/structures.rs	partial (BaseCommandBlock structure manager/command block)
 canvas-server/src/minecraft/java/net/minecraft/world/level/BaseSpawner.java	partial	src/chunk/spawner.rs src/play/world/mobs/spawner.rs	Spawner persistence and ticking
-canvas-server/src/minecraft/java/net/minecraft/world/level/BlockAndLightGetter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/BlockCollisions.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/BlockEventData.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/BlockAndLightGetter.java	partial	src/world_level_core/access.rs	partial (BlockAndLightGetter world level accessor contract)
+canvas-server/src/minecraft/java/net/minecraft/world/level/BlockCollisions.java	partial	src/world_level_core/collision.rs	partial (BlockCollisions voxel collision and ray clipping)
+canvas-server/src/minecraft/java/net/minecraft/world/level/BlockEventData.java	partial	src/world_level_core/access.rs	partial (BlockEventData world level accessor contract)
 canvas-server/src/minecraft/java/net/minecraft/world/level/BlockGetter.java	partial	src/portal/movement.rs src/play/game/portal/movements.rs src/play/world/mobs/portal/contact.rs src/play/world/mobs/portal/flight.rs	Axis-ordered swept portal contacts for players, projectiles and other actors with gateway transfers
-canvas-server/src/minecraft/java/net/minecraft/world/level/CardinalLighting.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/ChunkPos.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/ClipBlockStateContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/ClipContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/CollisionGetter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/ColorMapColorUtil.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/ColorResolver.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/CommonLevelAccessor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/CustomSpawner.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/DataPackConfig.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/DryFoliageColor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/EmptyBlockGetter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/EmptyStructureManager.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/EntityBasedExplosionDamageCalculator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/EntityGetter.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/CardinalLighting.java	partial	src/world_level_core/settings.rs	partial (CardinalLighting world settings/color/lighting type)
+canvas-server/src/minecraft/java/net/minecraft/world/level/ChunkPos.java	partial	src/world_level_core/coordinates.rs	partial (ChunkPos chunk coordinates and packing)
+canvas-server/src/minecraft/java/net/minecraft/world/level/ClipBlockStateContext.java	partial	src/world_level_core/collision.rs	partial (ClipBlockStateContext voxel collision and ray clipping)
+canvas-server/src/minecraft/java/net/minecraft/world/level/ClipContext.java	partial	src/world_level_core/collision.rs	partial (ClipContext voxel collision and ray clipping)
+canvas-server/src/minecraft/java/net/minecraft/world/level/CollisionGetter.java	partial	src/world_level_core/collision.rs	partial (CollisionGetter voxel collision and ray clipping)
+canvas-server/src/minecraft/java/net/minecraft/world/level/ColorMapColorUtil.java	partial	src/world_level_core/settings.rs	partial (ColorMapColorUtil world settings/color/lighting type)
+canvas-server/src/minecraft/java/net/minecraft/world/level/ColorResolver.java	partial	src/world_level_core/settings.rs	partial (ColorResolver world settings/color/lighting type)
+canvas-server/src/minecraft/java/net/minecraft/world/level/CommonLevelAccessor.java	partial	src/world_level_core/access.rs	partial (CommonLevelAccessor world level accessor contract)
+canvas-server/src/minecraft/java/net/minecraft/world/level/CustomSpawner.java	partial	src/world_level_core/spawning.rs	partial (CustomSpawner spawning/mob-cap/explosion calculator)
+canvas-server/src/minecraft/java/net/minecraft/world/level/DataPackConfig.java	partial	src/world_level_core/settings.rs	partial (DataPackConfig world settings/color/lighting type)
+canvas-server/src/minecraft/java/net/minecraft/world/level/DryFoliageColor.java	partial	src/world_level_core/settings.rs	partial (DryFoliageColor world settings/color/lighting type)
+canvas-server/src/minecraft/java/net/minecraft/world/level/EmptyBlockGetter.java	partial	src/world_level_core/access.rs	partial (EmptyBlockGetter world level accessor contract)
+canvas-server/src/minecraft/java/net/minecraft/world/level/EmptyStructureManager.java	partial	src/world_level_core/structures.rs	partial (EmptyStructureManager structure manager/command block)
+canvas-server/src/minecraft/java/net/minecraft/world/level/EntityBasedExplosionDamageCalculator.java	partial	src/world_level_core/spawning.rs	partial (EntityBasedExplosionDamageCalculator spawning/mob-cap/explosion calculator)
+canvas-server/src/minecraft/java/net/minecraft/world/level/EntityGetter.java	partial	src/world_level_core/access.rs	partial (EntityGetter world level accessor contract)
 canvas-server/src/minecraft/java/net/minecraft/world/level/Explosion.java	partial	src/chunk/heart.rs src/play/world/mobs/hearts.rs src/play/world/mobs/hearts/spawn.rs src/play/world/mobs/hearts/resin.rs src/play/world/circuit/analog.rs src/play/world/farming/blast/containers.rs src/redstone/comparator.rs src/loot.rs	Heart awakening, guardian links and grace period, guardian spawn, resin clumps, comparator power and natural XP
-canvas-server/src/minecraft/java/net/minecraft/world/level/ExplosionDamageCalculator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/FoliageColor.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/ExplosionDamageCalculator.java	partial	src/world_level_core/spawning.rs	partial (ExplosionDamageCalculator spawning/mob-cap/explosion calculator)
+canvas-server/src/minecraft/java/net/minecraft/world/level/FoliageColor.java	partial	src/world_level_core/settings.rs	partial (FoliageColor world settings/color/lighting type)
 canvas-server/src/minecraft/java/net/minecraft/world/level/GameType.java	partial	src/properties/values.rs	Survival/Creative/Adventure/Spectator game modes
-canvas-server/src/minecraft/java/net/minecraft/world/level/GrassColor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/ItemLike.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/GrassColor.java	partial	src/world_level_core/settings.rs	partial (GrassColor world settings/color/lighting type)
+canvas-server/src/minecraft/java/net/minecraft/world/level/ItemLike.java	partial	src/world_level_core/access.rs	partial (ItemLike world level accessor contract)
 canvas-server/src/minecraft/java/net/minecraft/world/level/Level.java	partial	src/mobs/loot.rs src/play/world/mobs.rs src/play/world/mobs/wither_break.rs src/play/world/farming/wither.rs src/play/world/farming/blast.rs src/play/world/mobs/wind.rs src/play/events.rs	Delayed griefing and block edits, Wither roses on resident deaths, extended nether star lifetime and XP
-canvas-server/src/minecraft/java/net/minecraft/world/level/LevelAccessor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/LevelHeightAccessor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/LevelReader.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/LevelSettings.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/LevelSimulatedRW.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/LevelSimulatedReader.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/LevelWriter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/LightLayer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/LocalMobCapCalculator.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/LevelAccessor.java	partial	src/world_level_core/access.rs	partial (LevelAccessor world level accessor contract)
+canvas-server/src/minecraft/java/net/minecraft/world/level/LevelHeightAccessor.java	partial	src/world_level_core/access.rs	partial (LevelHeightAccessor world level accessor contract)
+canvas-server/src/minecraft/java/net/minecraft/world/level/LevelReader.java	partial	src/world_level_core/access.rs	partial (LevelReader world level accessor contract)
+canvas-server/src/minecraft/java/net/minecraft/world/level/LevelSettings.java	partial	src/world_level_core/settings.rs	partial (LevelSettings world settings/color/lighting type)
+canvas-server/src/minecraft/java/net/minecraft/world/level/LevelSimulatedRW.java	partial	src/world_level_core/access.rs	partial (LevelSimulatedRW world level accessor contract)
+canvas-server/src/minecraft/java/net/minecraft/world/level/LevelSimulatedReader.java	partial	src/world_level_core/access.rs	partial (LevelSimulatedReader world level accessor contract)
+canvas-server/src/minecraft/java/net/minecraft/world/level/LevelWriter.java	partial	src/world_level_core/access.rs	partial (LevelWriter world level accessor contract)
+canvas-server/src/minecraft/java/net/minecraft/world/level/LightLayer.java	partial	src/world_level_core/settings.rs	partial (LightLayer world settings/color/lighting type)
+canvas-server/src/minecraft/java/net/minecraft/world/level/LocalMobCapCalculator.java	partial	src/world_level_core/spawning.rs	partial (LocalMobCapCalculator spawning/mob-cap/explosion calculator)
 canvas-server/src/minecraft/java/net/minecraft/world/level/MoonPhase.java	partial	src/environment_attributes/types.rs	8-phase lunar cycle enum
 canvas-server/src/minecraft/java/net/minecraft/world/level/NaturalSpawner.java	partial	src/play/world/mobs/natural.rs src/config/drops.rs src/play/limits.rs src/play/roster.rs src/play/world.rs parity/jvm/src/live/limits.rs parity/plugins/host/ServerLimits.java src/play/world/mobs/bat.rs src/mobs.rs parity/plugins/host/AnimalEvents.java	Natural mob spawning and despawning; Spawn limit and tick period defaults, server cap changes, level overrides, redstone clock gates and Bukkit access; Ambient spawn cap, cave checks, bat roost, flight and sleep hook
-canvas-server/src/minecraft/java/net/minecraft/world/level/NoiseColumn.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/PathNavigationRegion.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/PotentialCalculator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/ScheduledTickAccess.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/NoiseColumn.java	partial	src/world_level_core/coordinates.rs	partial (NoiseColumn chunk coordinates and packing)
+canvas-server/src/minecraft/java/net/minecraft/world/level/PathNavigationRegion.java	partial	src/world_level_core/collision.rs	partial (PathNavigationRegion voxel collision and ray clipping)
+canvas-server/src/minecraft/java/net/minecraft/world/level/PotentialCalculator.java	partial	src/world_level_core/spawning.rs	partial (PotentialCalculator spawning/mob-cap/explosion calculator)
+canvas-server/src/minecraft/java/net/minecraft/world/level/ScheduledTickAccess.java	partial	src/world_level_core/access.rs	partial (ScheduledTickAccess world level accessor contract)
 canvas-server/src/minecraft/java/net/minecraft/world/level/ServerExplosion.java	partial	src/play/world/mobs/frames.rs src/play/world/mobs/decorations/contact.rs src/play/game/tracking/frames.rs src/play/world/mobs/wind.rs src/play/world/mobs/lightning.rs src/play/world/mobs/crystals.rs src/play/world/mobs.rs src/play/world/farming/blast.rs src/play/events.rs parity/jvm/src/live/crystals.rs parity/plugins/host/CrystalEvents.java parity/plugins/host/CommandBridge.java src/play/game/life.rs src/play/world/circuit/vibration/entities.rs src/play/world/circuit/vibration/pulse.rs src/play/world/mobs/sounds.rs src/play/world/mobs/enderman/teleport.rs src/play/world/mobs/shulker_support.rs src/play/world/mobs/tnt.rs src/play/world/mobs/tnt/saved.rs src/play/world/mobs/tnt/ignite.rs src/play/game/tracking/tnt.rs parity/jvm/src/live/tnt.rs parity/plugins/host/TntEvents.java src/play/world/farming/blast/containers.rs src/play/world/ground/containers.rs src/play/world/campfire.rs src/play/world/mobs/boats/damage.rs src/chunk/wooden_shelf.rs	Frame metadata, displayed items, projectile, blast, piston and lightning contacts; Queue crystal blast chains on owning region turns, prime cancellation, configurable radius, fire and decay yield; Capture and relay entity and explosion game events to listeners on owner ticks; Primed owner simulation, countdown, persistence, ignition and blast chains with event forwarding; Owner-side explosion spills, furnace experience, deferred loot, loaded chest halves and packed shulker stacks for supported records
-canvas-server/src/minecraft/java/net/minecraft/world/level/ServerLevelAccessor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/SignalGetter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/SimpleExplosionDamageCalculator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/SpawnData.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/Spawner.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/StructureManager.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/ServerLevelAccessor.java	partial	src/world_level_core/access.rs	partial (ServerLevelAccessor world level accessor contract)
+canvas-server/src/minecraft/java/net/minecraft/world/level/SignalGetter.java	partial	src/world_level_core/access.rs	partial (SignalGetter world level accessor contract)
+canvas-server/src/minecraft/java/net/minecraft/world/level/SimpleExplosionDamageCalculator.java	partial	src/world_level_core/spawning.rs	partial (SimpleExplosionDamageCalculator spawning/mob-cap/explosion calculator)
+canvas-server/src/minecraft/java/net/minecraft/world/level/SpawnData.java	partial	src/world_level_core/spawning.rs	partial (SpawnData spawning/mob-cap/explosion calculator)
+canvas-server/src/minecraft/java/net/minecraft/world/level/Spawner.java	partial	src/world_level_core/spawning.rs	partial (Spawner spawning/mob-cap/explosion calculator)
+canvas-server/src/minecraft/java/net/minecraft/world/level/StructureManager.java	partial	src/world_level_core/structures.rs	partial (StructureManager structure manager/command block)
 canvas-server/src/minecraft/java/net/minecraft/world/level/TicketStorage.java	partial	src/ticket.rs	Ticket levels and promotion
-canvas-server/src/minecraft/java/net/minecraft/world/level/WorldDataConfiguration.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/WorldGenLevel.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/biome/Biome.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/biome/BiomeGenerationSettings.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/biome/BiomeManager.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/biome/BiomeResolver.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/biome/BiomeSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/biome/BiomeSources.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/biome/BiomeSpecialEffects.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/biome/Biomes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/biome/CheckerboardColumnBiomeSource.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/WorldDataConfiguration.java	partial	src/world_level_core/settings.rs	partial (WorldDataConfiguration world settings/color/lighting type)
+canvas-server/src/minecraft/java/net/minecraft/world/level/WorldGenLevel.java	partial	src/world_level_core/access.rs	partial (WorldGenLevel world level accessor contract)
+canvas-server/src/minecraft/java/net/minecraft/world/level/biome/Biome.java	partial	src/world_level_core/biome/data.rs	partial (Biome biome data/generation/spawn settings)
+canvas-server/src/minecraft/java/net/minecraft/world/level/biome/BiomeGenerationSettings.java	partial	src/world_level_core/biome/data.rs	partial (BiomeGenerationSettings biome data/generation/spawn settings)
+canvas-server/src/minecraft/java/net/minecraft/world/level/biome/BiomeManager.java	partial	src/world_level_core/biome/sources.rs	partial (BiomeManager Voronoi biome manager/source)
+canvas-server/src/minecraft/java/net/minecraft/world/level/biome/BiomeResolver.java	partial	src/world_level_core/biome/sources.rs	partial (BiomeResolver Voronoi biome manager/source)
+canvas-server/src/minecraft/java/net/minecraft/world/level/biome/BiomeSource.java	partial	src/world_level_core/biome/sources.rs	partial (BiomeSource Voronoi biome manager/source)
+canvas-server/src/minecraft/java/net/minecraft/world/level/biome/BiomeSources.java	partial	src/world_level_core/biome/sources.rs	partial (BiomeSources Voronoi biome manager/source)
+canvas-server/src/minecraft/java/net/minecraft/world/level/biome/BiomeSpecialEffects.java	partial	src/world_level_core/biome/data.rs	partial (BiomeSpecialEffects biome data/generation/spawn settings)
+canvas-server/src/minecraft/java/net/minecraft/world/level/biome/Biomes.java	partial	src/world_level_core/biome/keys.rs	partial (Biomes all 67 MC 26.3 biome keys)
+canvas-server/src/minecraft/java/net/minecraft/world/level/biome/CheckerboardColumnBiomeSource.java	partial	src/world_level_core/biome/sources.rs	partial (CheckerboardColumnBiomeSource Voronoi biome manager/source)
 canvas-server/src/minecraft/java/net/minecraft/world/level/biome/Climate.java	partial	src/climate.rs	Biome sampling and presets
-canvas-server/src/minecraft/java/net/minecraft/world/level/biome/FeatureSorter.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/biome/FeatureSorter.java	partial	src/world_level_core/biome/features.rs	partial (FeatureSorter topological feature ordering and cycle check)
 canvas-server/src/minecraft/java/net/minecraft/world/level/biome/FixedBiomeSource.java	partial	src/generation/flat.rs src/terrain/ore/flat.rs src/generation.rs src/play/world/save/spawn.rs	New dedicated flat worlds with configured biome, layers, structures and initial spawn
-canvas-server/src/minecraft/java/net/minecraft/world/level/biome/MobSpawnSettings.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/biome/MobSpawnSettings.java	partial	src/world_level_core/biome/data.rs	partial (MobSpawnSettings biome data/generation/spawn settings)
 canvas-server/src/minecraft/java/net/minecraft/world/level/biome/MultiNoiseBiomeSource.java	partial	src/climate.rs	Biome sampling and presets
 canvas-server/src/minecraft/java/net/minecraft/world/level/biome/MultiNoiseBiomeSourceParameterList.java	partial	src/climate.rs	Multi-noise climate parameter list and nearest biome search
 canvas-server/src/minecraft/java/net/minecraft/world/level/biome/MultiNoiseBiomeSourceParameterLists.java	partial	src/climate.rs	Built-in multi-noise climate parameter presets
-canvas-server/src/minecraft/java/net/minecraft/world/level/biome/OverworldBiomeBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/biome/TheEndBiomeSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/biome/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/biome/OverworldBiomeBuilder.java	partial	src/world_level_core/biome/overworld.rs	partial (OverworldBiomeBuilder 7,594 climate hypercube entries)
+canvas-server/src/minecraft/java/net/minecraft/world/level/biome/TheEndBiomeSource.java	partial	src/world_level_core/biome/sources.rs	partial (TheEndBiomeSource Voronoi biome manager/source)
+canvas-server/src/minecraft/java/net/minecraft/world/level/biome/package-info.java	partial	src/world_level_core/biome/data.rs	partial (package-info biome data/generation/spawn settings)
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/AbstractBannerBlock.java	partial	src/blocks_extra/decoration.rs	partial (AbstractBannerBlock decorative/sign/skull/banner block behavior)
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/AbstractBedBlock.java	partial	src/chunk/bed.rs src/play/world/bed_pair.rs src/play/world/sleep.rs src/play/game/beds.rs src/play/game/life/bed_spawn.rs	Ordinary and straw bed occupancy, sleep height, spawn rules, waking, half removal and dimension failures
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/AbstractCandleBlock.java	partial	src/play/game/interaction/cake.rs src/play/game/interaction/shaped.rs src/play/world/farming/cake.rs src/play/world/farming/plant.rs src/play/world/farming/dispense.rs src/play/game/interaction.rs src/play/game/buckets.rs src/play/world/interact_block.rs src/play/world/liquid.rs src/fluids/read.rs parity/jvm/src/live/interactions.rs parity/plugins/host/EnvironmentEvents.java parity/plugins/host/InteractEvents.java src/play/world/mobs/thrown/ignite.rs src/play/world/farming/fire/light.rs src/play/game/interaction/campfire.rs	Cake bites and stats, candle stack and drop, extinguish, liquid and support changes, redstone and interaction callbacks; Projectile and item ignition hooks
@@ -8110,13 +8110,13 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/propertie
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/WallSide.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/WoodType.java	partial	src/block_state/block_set.rs	BlockSetType and WoodType registries and sound/door/plate config
 canvas-server/src/minecraft/java/net/minecraft/world/level/block/state/properties/package-info.java	partial	src/block_state/enums.rs	Block state property enum domains and RotationSegment
-canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/BlockMatcher.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/BlockScanUtils.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/BlockStateConsumer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/BoxBlockMatcher.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/FilteredSectionCache.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/OrderedBlockMatcher.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/BlockMatcher.java	partial	src/world_level_core/blockscan.rs	partial (blockscan.BlockMatcher MC 26.3 block scan matcher/cache)
+canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/BlockScanUtils.java	partial	src/world_level_core/blockscan.rs	partial (blockscan.BlockScanUtils MC 26.3 block scan matcher/cache)
+canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/BlockStateConsumer.java	partial	src/world_level_core/blockscan.rs	partial (blockscan.BlockStateConsumer MC 26.3 block scan matcher/cache)
+canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/BoxBlockMatcher.java	partial	src/world_level_core/blockscan.rs	partial (blockscan.BoxBlockMatcher MC 26.3 block scan matcher/cache)
+canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/FilteredSectionCache.java	partial	src/world_level_core/blockscan.rs	partial (blockscan.FilteredSectionCache MC 26.3 block scan matcher/cache)
+canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/OrderedBlockMatcher.java	partial	src/world_level_core/blockscan.rs	partial (blockscan.OrderedBlockMatcher MC 26.3 block scan matcher/cache)
+canvas-server/src/minecraft/java/net/minecraft/world/level/blockscan/package-info.java	partial	src/world_level_core/blockscan.rs	partial (blockscan.package-info MC 26.3 block scan matcher/cache)
 canvas-server/src/minecraft/java/net/minecraft/world/level/border/BorderChangeListener.java	partial	src/play/world/border/events.rs, src/level/border.rs	World border change event dispatch and packets
 canvas-server/src/minecraft/java/net/minecraft/world/level/border/BorderStatus.java	partial	src/level/border.rs	World border geometry and lerp state
 canvas-server/src/minecraft/java/net/minecraft/world/level/border/WorldBorder.java	partial	src/level/border.rs src/commands/border.rs src/commands/tree.rs src/commands/suggest.rs src/play/world/border.rs src/play/world.rs src/play/dimensions.rs src/play/game/command/border.rs src/play/game/level_info.rs src/play/game/hazards.rs src/play/game/motion.rs src/play/game/motion/flight.rs src/play/game/portal/destination.rs src/play/world/mobs.rs src/play/world/treasure/maps.rs	Dimension-local global command updates, live interpolation, player deltas and reconnect, saved overlay, outside damage, collision and portal limits
@@ -8177,13 +8177,13 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/Seriali
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/SimpleRegionStorage.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/BuiltinDimensionTypes.java	partial	src/level/dimension.rs	Built-in overworld, nether, and end dimensions
-canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/DimensionDefaults.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/DimensionDefaults.java	partial	src/world_level_core/dimension.rs	partial (dimension.DimensionDefaults dimension defaults/stem/dragon stage)
 canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/DimensionType.java	partial	src/level/dimension.rs	Dimension height/section bounds and properties
-canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/LevelStem.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/end/DragonRespawnStage.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/LevelStem.java	partial	src/world_level_core/dimension.rs	partial (dimension.LevelStem dimension defaults/stem/dragon stage)
+canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/end/DragonRespawnStage.java	partial	src/world_level_core/dimension.rs	partial (dimension.end.DragonRespawnStage dimension defaults/stem/dragon stage)
 canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/end/EnderDragonFight.java	partial	src/play/events.rs src/play/world.rs src/play/world/farming.rs src/play/world/farming/dispense.rs src/play/world/farming/dispense/equipment.rs src/play/world/farming/golem.rs src/play/world/farming/golem/wither.rs src/play/world/mobs/construct.rs src/play/world/mobs/portal_piglin.rs src/play/world/mobs/thrown/pot.rs src/play/world/dragon/ritual.rs src/play/roster/criteria.rs src/advancements.rs parity/registry/AdvancementDump.java	Wither pattern and dispenser checks, BuildWither cancellation before consumption, spawn effects and nearby summon criteria for golems, Wither and dragon ritual
-canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/end/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/end/package-info.java	partial	src/world_level_core/dimension.rs	partial (dimension.end.package-info dimension defaults/stem/dragon stage)
+canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/package-info.java	partial	src/world_level_core/dimension.rs	partial (dimension.package-info dimension defaults/stem/dragon stage)
 canvas-server/src/minecraft/java/net/minecraft/world/level/entity/ChunkEntities.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/entity/ChunkStatusUpdateListener.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntityAccess.java	unmapped		
@@ -8219,12 +8219,12 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/vibrations/
 canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/vibrations/VibrationSystem.java	partial	src/play/world/circuit/vibration.rs src/play/world/circuit/vibration/listener.rs src/play/world/mobs/lightning.rs src/play/world/mobs/village/bell.rs src/play/world/openers.rs src/play/world/barrels.rs src/play/game/containers.rs src/play/world/circuit/vibration/pulse.rs	Owner-local reception, frequency, occlusion, travel and pending vibration persistence; Vibration sources, container opener transitions and listener delivery
 canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/vibrations/package-info.java	partial	src/world_subsystems/gameevent.rs	GameEvent PositionSource codecs and EuclideanGameEventListenerRegistry
 canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRule.java	partial	src/gamerules.rs	Game rule definitions, IDs, and lookup
-canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRuleCategory.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRuleCategory.java	partial	src/world_level_core/gamerules.rs	partial (gamerules.GameRuleCategory game rule category/visitor)
 canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRuleMap.java	partial	src/gamerules.rs	Boolean/integer game rule storage and accessors
 canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRuleType.java	partial	src/gamerules.rs	Game rule type parsing and bounds validation
-canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRuleTypeVisitor.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRuleTypeVisitor.java	partial	src/world_level_core/gamerules.rs	partial (gamerules.GameRuleTypeVisitor game rule category/visitor)
 canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/GameRules.java	partial	src/gamerules.rs	Rule definitions and values
-canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/gamerules/package-info.java	partial	src/world_level_core/gamerules.rs	partial (gamerules.package-info game rule category/visitor)
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/Aquifer.java	partial	src/worldgen_core/aquifer.rs	NoiseBasedAquifer and DisabledAquifer fluid table and barrier math
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/Beardifier.java	partial	src/terrain/structure/beard.rs	Terrain blending around structure pieces
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/BelowZeroRetrogen.java	partial	src/worldgen_core/retrogen.rs	Below-zero chunk retrogen state and missing bedrock handling
@@ -8698,19 +8698,19 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/SkyLightEngi
 canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/SkyLightSectionStorage.java	partial	src/world_subsystems/lighting.rs	Light graph fixed-point propagation, section storage, and ChunkSkyLightSources
 canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/SpatialLongSet.java	partial	src/world_subsystems/lighting.rs	Light graph fixed-point propagation, section storage, and ChunkSkyLightSources
 canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/package-info.java	partial	src/world_subsystems/lighting.rs	Light graph fixed-point propagation, section storage, and ChunkSkyLightSources
-canvas-server/src/minecraft/java/net/minecraft/world/level/material/EmptyFluid.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/material/EmptyFluid.java	partial	src/world_level_core/material.rs	partial (material.EmptyFluid fluid/MapColor/PushReaction/FogType)
 canvas-server/src/minecraft/java/net/minecraft/world/level/material/FlowingFluid.java	partial	src/fluids.rs	Fluid updates
-canvas-server/src/minecraft/java/net/minecraft/world/level/material/Fluid.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/material/FluidIds.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/material/FluidState.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/material/Fluids.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/material/FogType.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/material/Fluid.java	partial	src/world_level_core/material.rs	partial (material.Fluid fluid/MapColor/PushReaction/FogType)
+canvas-server/src/minecraft/java/net/minecraft/world/level/material/FluidIds.java	partial	src/world_level_core/material.rs	partial (material.FluidIds fluid/MapColor/PushReaction/FogType)
+canvas-server/src/minecraft/java/net/minecraft/world/level/material/FluidState.java	partial	src/world_level_core/material.rs	partial (material.FluidState fluid/MapColor/PushReaction/FogType)
+canvas-server/src/minecraft/java/net/minecraft/world/level/material/Fluids.java	partial	src/world_level_core/material.rs	partial (material.Fluids fluid/MapColor/PushReaction/FogType)
+canvas-server/src/minecraft/java/net/minecraft/world/level/material/FogType.java	partial	src/world_level_core/material.rs	partial (material.FogType fluid/MapColor/PushReaction/FogType)
 canvas-server/src/minecraft/java/net/minecraft/world/level/material/LavaFluid.java	partial	src/fluids.rs src/drops.rs src/drops/motion.rs src/drops/contact.rs src/drops/hazard.rs src/drops/wire.rs src/drops/save.rs src/experience/fire.rs src/play/events.rs src/play/game/items.rs src/play/world/ground/hazard.rs src/play/world/ground/data.rs src/play/world/mobs/harm.rs	Fluid updates; Dropped item hazards, fire metadata, hurt and ignite hooks, lethal spills including command and blast, tag persistence
-canvas-server/src/minecraft/java/net/minecraft/world/level/material/MapColor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/material/PushReaction.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/material/MapColor.java	partial	src/world_level_core/material.rs	partial (material.MapColor fluid/MapColor/PushReaction/FogType)
+canvas-server/src/minecraft/java/net/minecraft/world/level/material/PushReaction.java	partial	src/world_level_core/material.rs	partial (material.PushReaction fluid/MapColor/PushReaction/FogType)
 canvas-server/src/minecraft/java/net/minecraft/world/level/material/WaterFluid.java	partial	src/fluids.rs	Fluid updates
-canvas-server/src/minecraft/java/net/minecraft/world/level/material/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/material/package-info.java	partial	src/world_level_core/material.rs	partial (material.package-info fluid/MapColor/PushReaction/FogType)
+canvas-server/src/minecraft/java/net/minecraft/world/level/package-info.java	partial	src/world_level_core/access.rs	partial (package-info world level accessor contract)
 canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/AmphibiousNodeEvaluator.java	partial	src/world_subsystems/pathfinder.rs	Path, Target, PathTypeCache (4096-slot), and amphibious/fly/swim node evaluators
 canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/BinaryHeap.java	partial	src/mobs/behavior.rs	Pathfinder open-set priority queue
 canvas-server/src/minecraft/java/net/minecraft/world/level/pathfinder/FlyNodeEvaluator.java	partial	src/world_subsystems/pathfinder.rs	Path, Target, PathTypeCache (4096-slot), and amphibious/fly/swim node evaluators
@@ -8977,11 +8977,11 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/timers/TimerCallback.
 canvas-server/src/minecraft/java/net/minecraft/world/level/timers/TimerCallbacks.java	partial	src/world_subsystems/timers.rs	TimerQueue scheduled callback min-heap and NBT codecs
 canvas-server/src/minecraft/java/net/minecraft/world/level/timers/TimerQueue.java	partial	src/world_subsystems/timers.rs	TimerQueue scheduled callback min-heap and NBT codecs
 canvas-server/src/minecraft/java/net/minecraft/world/level/timers/package-info.java	partial	src/world_subsystems/timers.rs	TimerQueue scheduled callback min-heap and NBT codecs
-canvas-server/src/minecraft/java/net/minecraft/world/level/validation/ContentValidationException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/validation/DirectoryValidator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/validation/ForbiddenSymlinkInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/validation/PathAllowList.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/validation/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/validation/ContentValidationException.java	partial	src/world_level_core/validation/mod.rs; src/world_level_core/validation/pattern.rs	partial (validation.ContentValidationException symlink allow-list and directory validator)
+canvas-server/src/minecraft/java/net/minecraft/world/level/validation/DirectoryValidator.java	partial	src/world_level_core/validation/mod.rs; src/world_level_core/validation/pattern.rs	partial (validation.DirectoryValidator symlink allow-list and directory validator)
+canvas-server/src/minecraft/java/net/minecraft/world/level/validation/ForbiddenSymlinkInfo.java	partial	src/world_level_core/validation/mod.rs; src/world_level_core/validation/pattern.rs	partial (validation.ForbiddenSymlinkInfo symlink allow-list and directory validator)
+canvas-server/src/minecraft/java/net/minecraft/world/level/validation/PathAllowList.java	partial	src/world_level_core/validation/mod.rs; src/world_level_core/validation/pattern.rs	partial (validation.PathAllowList symlink allow-list and directory validator)
+canvas-server/src/minecraft/java/net/minecraft/world/level/validation/package-info.java	partial	src/world_level_core/validation/mod.rs; src/world_level_core/validation/pattern.rs	partial (validation.package-info symlink allow-list and directory validator)
 canvas-server/src/minecraft/java/net/minecraft/world/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/phys/AABB.java	partial	src/phys/aabb.rs	Axis-aligned bounding box operations, clip, collide, and CollisionBox interop
 canvas-server/src/minecraft/java/net/minecraft/world/phys/BlockHitResult.java	partial	src/phys/hit.rs	Block raycast hit result and stream codec
