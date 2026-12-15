@@ -5606,101 +5606,101 @@ canvas-server/src/minecraft/java/net/minecraft/tags/VillagerTradeTags.java	parti
 canvas-server/src/minecraft/java/net/minecraft/tags/WorldPresetTags.java	partial	src/nbt_tags_server/tags.rs	partial (tags.WorldPresetTags MC 26.3 tag builder/registry)
 canvas-server/src/minecraft/java/net/minecraft/tags/package-info.java	partial	src/nbt_tags_server/tags.rs	partial (tags.package-info MC 26.3 tag builder/registry)
 canvas-server/src/minecraft/java/net/minecraft/util/ARGB.java	partial	src/environment_attributes/lerp.rs; src/maps/colors.rs	partial (ARGB color component unpacking and shading)
-canvas-server/src/minecraft/java/net/minecraft/util/AbortableIterationConsumer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/AbstractListBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/ArrayListDeque.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/BinaryAnimator.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/AbortableIterationConsumer.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
+canvas-server/src/minecraft/java/net/minecraft/util/AbstractListBuilder.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
+canvas-server/src/minecraft/java/net/minecraft/util/ArrayListDeque.java	partial	src/util_core/collections.rs	ByIdMap, SortedArraySet, ArrayListDeque, StaticCache2D, and identity bi-map collections
+canvas-server/src/minecraft/java/net/minecraft/util/BinaryAnimator.java	partial	src/util_core/animation.rs	BinaryAnimator, Ease, EasingType, and Keyframe animation utilities
 canvas-server/src/minecraft/java/net/minecraft/util/BitStorage.java	partial	src/chunk/palette.rs	partial (BitStorage packed bit array read/write)
-canvas-server/src/minecraft/java/net/minecraft/util/BlockUtil.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/BoundedFloatFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/Brightness.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/ByIdMap.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/ClassInstanceMultiMap.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/ClassTreeIdRegistry.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/BlockUtil.java	partial	src/util_core/math.rs	BlockUtil rectangles, LightCoordsUtil, Brightness, LCG, SegmentedAnglePrecision, and SmoothDouble
+canvas-server/src/minecraft/java/net/minecraft/util/BoundedFloatFunction.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
+canvas-server/src/minecraft/java/net/minecraft/util/Brightness.java	partial	src/util_core/math.rs	BlockUtil rectangles, LightCoordsUtil, Brightness, LCG, SegmentedAnglePrecision, and SmoothDouble
+canvas-server/src/minecraft/java/net/minecraft/util/ByIdMap.java	partial	src/util_core/collections.rs	ByIdMap, SortedArraySet, ArrayListDeque, StaticCache2D, and identity bi-map collections
+canvas-server/src/minecraft/java/net/minecraft/util/ClassInstanceMultiMap.java	partial	src/util_core/collections.rs	ByIdMap, SortedArraySet, ArrayListDeque, StaticCache2D, and identity bi-map collections
+canvas-server/src/minecraft/java/net/minecraft/util/ClassTreeIdRegistry.java	partial	src/util_core/collections.rs	ByIdMap, SortedArraySet, ArrayListDeque, StaticCache2D, and identity bi-map collections
 canvas-server/src/minecraft/java/net/minecraft/util/ColorRGBA.java	partial	src/environment_attributes/lerp.rs	partial (ColorRGBA per-component color interpolation)
-canvas-server/src/minecraft/java/net/minecraft/util/CommonColors.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/CommonLinks.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/CompilableString.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/Continuation.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/CrudeIncrementalIntIdentityHashBiMap.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/CommonColors.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
+canvas-server/src/minecraft/java/net/minecraft/util/CommonLinks.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
+canvas-server/src/minecraft/java/net/minecraft/util/CompilableString.java	partial	src/util_core/text.rs	StrictJsonParser, StringRepresentable, StringUtil, IdentifierPattern, and CompilableString
+canvas-server/src/minecraft/java/net/minecraft/util/Continuation.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
+canvas-server/src/minecraft/java/net/minecraft/util/CrudeIncrementalIntIdentityHashBiMap.java	partial	src/util_core/collections.rs	ByIdMap, SortedArraySet, ArrayListDeque, StaticCache2D, and identity bi-map collections
 canvas-server/src/minecraft/java/net/minecraft/util/Crypt.java	partial	src/protocol/online.rs; src/protocol/online/stream.rs	partial (Crypt RSA-1024 PKCS1 and AES-128-CFB8 stream)
-canvas-server/src/minecraft/java/net/minecraft/util/CryptException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/CsvOutput.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/CryptException.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
+canvas-server/src/minecraft/java/net/minecraft/util/CsvOutput.java	partial	src/util_core/io.rs	CsvOutput, FastBufferedInputStream, PngInfo, HttpUtil, and DelegateDataOutput
 canvas-server/src/minecraft/java/net/minecraft/util/CubicSpline.java	partial	src/worldgen_density/spline.rs	partial (CubicSpline Hermite interpolation and compiled sampler)
-canvas-server/src/minecraft/java/net/minecraft/util/DelegateDataOutput.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/DependencySorter.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/DelegateDataOutput.java	partial	src/util_core/io.rs	CsvOutput, FastBufferedInputStream, PngInfo, HttpUtil, and DelegateDataOutput
+canvas-server/src/minecraft/java/net/minecraft/util/DependencySorter.java	partial	src/util_core/graph.rs	Graph and DependencySorter topological ordering
 canvas-server/src/minecraft/java/net/minecraft/util/DirectoryLock.java	partial	src/level/lock.rs	partial (DirectoryLock descriptor-held session lock)
-canvas-server/src/minecraft/java/net/minecraft/util/DummyFileAttributes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/Ease.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/EasingType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/EncoderCache.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/ExceptionCollector.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/DummyFileAttributes.java	partial	src/util_core/filesystem.rs	FileUtil, FileSystemUtil, FileZipper, and DummyFileAttributes
+canvas-server/src/minecraft/java/net/minecraft/util/Ease.java	partial	src/util_core/animation.rs	BinaryAnimator, Ease, EasingType, and Keyframe animation utilities
+canvas-server/src/minecraft/java/net/minecraft/util/EasingType.java	partial	src/util_core/animation.rs	BinaryAnimator, Ease, EasingType, and Keyframe animation utilities
+canvas-server/src/minecraft/java/net/minecraft/util/EncoderCache.java	partial	src/util_core/collections.rs	ByIdMap, SortedArraySet, ArrayListDeque, StaticCache2D, and identity bi-map collections
+canvas-server/src/minecraft/java/net/minecraft/util/ExceptionCollector.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
 canvas-server/src/minecraft/java/net/minecraft/util/ExtraCodecs.java	partial	src/player_data/inventory/profile.rs src/menu/wire/components/profile.rs src/commands/give/components.rs src/chunk/music.rs src/chunk/command.rs src/chunk_wire/entities.rs src/loot.rs src/play/world/mobs/pick/blocks.rs	Signed skull profile data via item components, commands, block placement and drops without remote resolution
-canvas-server/src/minecraft/java/net/minecraft/util/FastBufferedInputStream.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/FileSystemUtil.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/FileUtil.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/FileZipper.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/FastBufferedInputStream.java	partial	src/util_core/io.rs	CsvOutput, FastBufferedInputStream, PngInfo, HttpUtil, and DelegateDataOutput
+canvas-server/src/minecraft/java/net/minecraft/util/FileSystemUtil.java	partial	src/util_core/filesystem.rs	FileUtil, FileSystemUtil, FileZipper, and DummyFileAttributes
+canvas-server/src/minecraft/java/net/minecraft/util/FileUtil.java	partial	src/util_core/filesystem.rs	FileUtil, FileSystemUtil, FileZipper, and DummyFileAttributes
+canvas-server/src/minecraft/java/net/minecraft/util/FileZipper.java	partial	src/util_core/filesystem.rs	FileUtil, FileSystemUtil, FileZipper, and DummyFileAttributes
 canvas-server/src/minecraft/java/net/minecraft/util/FormattedCharSequence.java	partial	src/chat/formatted.rs	partial (FormattedCharSequence ControlFlow character visitor)
 canvas-server/src/minecraft/java/net/minecraft/util/FormattedCharSink.java	partial	src/chat/formatted.rs	partial (FormattedCharSink styled character sink)
-canvas-server/src/minecraft/java/net/minecraft/util/FutureChain.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/Graph.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/FutureChain.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
+canvas-server/src/minecraft/java/net/minecraft/util/Graph.java	partial	src/util_core/graph.rs	Graph and DependencySorter topological ordering
 canvas-server/src/minecraft/java/net/minecraft/util/GsonHelper.java	partial	src/properties/values.rs	partial (GsonHelper strict JSON parsing and escaping)
-canvas-server/src/minecraft/java/net/minecraft/util/HashOps.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/HttpUtil.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/IdentifierPattern.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/HashOps.java	partial	src/util_core/hash_ops.rs	HashOps Guava CRC32C and raw NBT hashing
+canvas-server/src/minecraft/java/net/minecraft/util/HttpUtil.java	partial	src/util_core/io.rs	CsvOutput, FastBufferedInputStream, PngInfo, HttpUtil, and DelegateDataOutput
+canvas-server/src/minecraft/java/net/minecraft/util/IdentifierPattern.java	partial	src/util_core/text.rs	StrictJsonParser, StringRepresentable, StringUtil, IdentifierPattern, and CompilableString
 canvas-server/src/minecraft/java/net/minecraft/util/InclusiveRange.java	partial	src/packs/metadata/pack.rs	Inclusive min/max range container
 canvas-server/src/minecraft/java/net/minecraft/util/Interval.java	partial	src/worldgen_density/interval.rs	partial (Interval arithmetic with NaN/infinity sentinels)
-canvas-server/src/minecraft/java/net/minecraft/util/Keyframe.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/Keyframe.java	partial	src/util_core/animation.rs	BinaryAnimator, Ease, EasingType, and Keyframe animation utilities
 canvas-server/src/minecraft/java/net/minecraft/util/KeyframeTrack.java	partial	src/environment_attributes/system.rs	partial (KeyframeTrack timeline track baking)
 canvas-server/src/minecraft/java/net/minecraft/util/KeyframeTrackSampler.java	partial	src/environment_attributes/sampler.rs	partial (KeyframeTrackSampler world-clock sampling)
 canvas-server/src/minecraft/java/net/minecraft/util/LenientJsonParser.java	partial	src/util_runtime/eventlog/lenient.rs	partial (LenientJsonParser multi-value JSON stream)
-canvas-server/src/minecraft/java/net/minecraft/util/LightCoordsUtil.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/LinearCongruentialGenerator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/ListAndDeque.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/MemoryReserve.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/ModCheck.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/LightCoordsUtil.java	partial	src/util_core/math.rs	BlockUtil rectangles, LightCoordsUtil, Brightness, LCG, SegmentedAnglePrecision, and SmoothDouble
+canvas-server/src/minecraft/java/net/minecraft/util/LinearCongruentialGenerator.java	partial	src/util_core/math.rs	BlockUtil rectangles, LightCoordsUtil, Brightness, LCG, SegmentedAnglePrecision, and SmoothDouble
+canvas-server/src/minecraft/java/net/minecraft/util/ListAndDeque.java	partial	src/util_core/collections.rs	ByIdMap, SortedArraySet, ArrayListDeque, StaticCache2D, and identity bi-map collections
+canvas-server/src/minecraft/java/net/minecraft/util/MemoryReserve.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
+canvas-server/src/minecraft/java/net/minecraft/util/ModCheck.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
 canvas-server/src/minecraft/java/net/minecraft/util/Mth.java	partial	src/physics.rs; src/worldgen_density/ops.rs; src/phys/vec.rs	partial (Mth sine table, clamping, interpolation, and math helpers)
-canvas-server/src/minecraft/java/net/minecraft/util/NativeModuleLister.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/NullOps.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/ParticleUtils.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/PlaceholderLookupProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/PngInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/Prediction.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/NativeModuleLister.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
+canvas-server/src/minecraft/java/net/minecraft/util/NullOps.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
+canvas-server/src/minecraft/java/net/minecraft/util/ParticleUtils.java	partial	src/util_core/particles.rs	ParticleUtils spawn distribution helpers
+canvas-server/src/minecraft/java/net/minecraft/util/PlaceholderLookupProvider.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
+canvas-server/src/minecraft/java/net/minecraft/util/PngInfo.java	partial	src/util_core/io.rs	CsvOutput, FastBufferedInputStream, PngInfo, HttpUtil, and DelegateDataOutput
+canvas-server/src/minecraft/java/net/minecraft/util/Prediction.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
 canvas-server/src/minecraft/java/net/minecraft/util/ProblemReporter.java	partial	src/loot_tables/validation.rs	partial (ProblemReporter path-accumulating validation collector)
-canvas-server/src/minecraft/java/net/minecraft/util/ProgressListener.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/ProgressListener.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
 canvas-server/src/minecraft/java/net/minecraft/util/RandomSource.java	partial	src/random.rs	Random streams, bounded draws and seeds
-canvas-server/src/minecraft/java/net/minecraft/util/RegistryContextSwapper.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/SegmentedAnglePrecision.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/SequencedPriorityIterator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/SignatureUpdater.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/RegistryContextSwapper.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
+canvas-server/src/minecraft/java/net/minecraft/util/SegmentedAnglePrecision.java	partial	src/util_core/math.rs	BlockUtil rectangles, LightCoordsUtil, Brightness, LCG, SegmentedAnglePrecision, and SmoothDouble
+canvas-server/src/minecraft/java/net/minecraft/util/SequencedPriorityIterator.java	partial	src/util_core/collections.rs	ByIdMap, SortedArraySet, ArrayListDeque, StaticCache2D, and identity bi-map collections
+canvas-server/src/minecraft/java/net/minecraft/util/SignatureUpdater.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
 canvas-server/src/minecraft/java/net/minecraft/util/SignatureValidator.java	partial	src/protocol/chat.rs src/protocol/online.rs src/protocol/online/authority.rs src/play/game/chat.rs src/play/game/tracking.rs src/play/roster.rs	Authenticate player certificate against service keys, handle rotation and expiry, publish session data to existing and new viewers
 canvas-server/src/minecraft/java/net/minecraft/util/Signer.java	partial	src/protocol/online/authority.rs	partial (Signer RSA/SHA-1 profile-key verification)
 canvas-server/src/minecraft/java/net/minecraft/util/SimpleBitStorage.java	partial	src/chunk/palette.rs	partial (SimpleBitStorage non-straddling packed bit storage)
-canvas-server/src/minecraft/java/net/minecraft/util/SingleKeyCache.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/SmoothDouble.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/SortedArraySet.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/SingleKeyCache.java	partial	src/util_core/collections.rs	ByIdMap, SortedArraySet, ArrayListDeque, StaticCache2D, and identity bi-map collections
+canvas-server/src/minecraft/java/net/minecraft/util/SmoothDouble.java	partial	src/util_core/math.rs	BlockUtil rectangles, LightCoordsUtil, Brightness, LCG, SegmentedAnglePrecision, and SmoothDouble
+canvas-server/src/minecraft/java/net/minecraft/util/SortedArraySet.java	partial	src/util_core/collections.rs	ByIdMap, SortedArraySet, ArrayListDeque, StaticCache2D, and identity bi-map collections
 canvas-server/src/minecraft/java/net/minecraft/util/SpawnUtil.java	partial	src/chunk/heart.rs src/play/world/mobs/hearts.rs src/play/world/mobs/hearts/spawn.rs src/play/world/mobs/hearts/resin.rs src/play/world/circuit/analog.rs src/play/world/farming/blast/containers.rs src/redstone/comparator.rs src/loot.rs	Heart awakening, guardian links and grace period, guardian spawn, resin clumps, comparator power and natural XP
-canvas-server/src/minecraft/java/net/minecraft/util/SpecialDates.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/StaticCache2D.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/StrictJsonParser.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/SpecialDates.java	partial	src/util_core/time.rs	TimeUtil, TimeSource, TickThrottler, and SpecialDates
+canvas-server/src/minecraft/java/net/minecraft/util/StaticCache2D.java	partial	src/util_core/collections.rs	ByIdMap, SortedArraySet, ArrayListDeque, StaticCache2D, and identity bi-map collections
+canvas-server/src/minecraft/java/net/minecraft/util/StrictJsonParser.java	partial	src/util_core/text.rs	StrictJsonParser, StringRepresentable, StringUtil, IdentifierPattern, and CompilableString
 canvas-server/src/minecraft/java/net/minecraft/util/StringDecomposer.java	partial	src/chat/formatted.rs	partial (StringDecomposer legacy format run decomposition)
-canvas-server/src/minecraft/java/net/minecraft/util/StringRepresentable.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/StringUtil.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/TaskChainer.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/StringRepresentable.java	partial	src/util_core/text.rs	StrictJsonParser, StringRepresentable, StringUtil, IdentifierPattern, and CompilableString
+canvas-server/src/minecraft/java/net/minecraft/util/StringUtil.java	partial	src/util_core/text.rs	StrictJsonParser, StringRepresentable, StringUtil, IdentifierPattern, and CompilableString
+canvas-server/src/minecraft/java/net/minecraft/util/TaskChainer.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
 canvas-server/src/minecraft/java/net/minecraft/util/ThreadingDetector.java	partial	src/entity.rs	partial (ThreadingDetector per-entity thread re-entrancy guard)
-canvas-server/src/minecraft/java/net/minecraft/util/TickThrottler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/TimeSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/TimeUtil.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/ToFloatFunction.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/TickThrottler.java	partial	src/util_core/time.rs	TimeUtil, TimeSource, TickThrottler, and SpecialDates
+canvas-server/src/minecraft/java/net/minecraft/util/TimeSource.java	partial	src/util_core/time.rs	TimeUtil, TimeSource, TickThrottler, and SpecialDates
+canvas-server/src/minecraft/java/net/minecraft/util/TimeUtil.java	partial	src/util_core/time.rs	TimeUtil, TimeSource, TickThrottler, and SpecialDates
+canvas-server/src/minecraft/java/net/minecraft/util/ToFloatFunction.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
 canvas-server/src/minecraft/java/net/minecraft/util/TriState.java	partial	src/environment_attributes/types.rs	Tri-state true/false/default enum
-canvas-server/src/minecraft/java/net/minecraft/util/Unit.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/Util.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/VisibleForDebug.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/Unit.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
+canvas-server/src/minecraft/java/net/minecraft/util/Util.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
+canvas-server/src/minecraft/java/net/minecraft/util/VisibleForDebug.java	partial	src/util_core/support.rs	Core net.minecraft.util support utilities (Util, CommonColors, ModCheck, MemoryReserve, ExceptionCollector, NullOps)
 canvas-server/src/minecraft/java/net/minecraft/util/ZeroBitStorage.java	partial	src/chunk/palette.rs	partial (ZeroBitStorage zero-bit constant storage)
 canvas-server/src/minecraft/java/net/minecraft/util/context/ContextKey.java	partial	src/loot_tables/params.rs	partial (ContextKey typed parameter key)
 canvas-server/src/minecraft/java/net/minecraft/util/context/ContextKeySet.java	partial	src/loot_tables/params.rs	partial (ContextKeySet required/optional parameter set)
 canvas-server/src/minecraft/java/net/minecraft/util/context/ContextMap.java	partial	src/loot_tables/params.rs; src/loot_providers/context.rs	partial (ContextMap typed context parameter lookup)
-canvas-server/src/minecraft/java/net/minecraft/util/context/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/context/package-info.java	partial	src/util_core/mod.rs	Package nullability declarations for net.minecraft.util
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/DataFixTypes.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/DataFixers.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/ExtraDataFixUtils.java	unmapped		
@@ -6202,7 +6202,7 @@ canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/ex
 canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/package-info.java	partial	src/filefix/vfs.rs	Copy-on-write VFS package-info implementation
 canvas-server/src/minecraft/java/net/minecraft/util/monitoring/jmx/MinecraftServerStatistics.java	partial	src/util_runtime/monitoring.rs	MinecraftServerStatistics JMX tick time metrics adapter
 canvas-server/src/minecraft/java/net/minecraft/util/monitoring/jmx/package-info.java	partial	src/util_runtime/monitoring.rs	MinecraftServerStatistics JMX tick time metrics adapter
-canvas-server/src/minecraft/java/net/minecraft/util/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/package-info.java	partial	src/util_core/mod.rs	Package nullability declarations for net.minecraft.util
 canvas-server/src/minecraft/java/net/minecraft/util/parsing/package-info.java	partial	src/util_runtime/mod.rs	Runtime utility parsing/debug/monitoring module root
 canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Atom.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
 canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/CachedParseState.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
@@ -6305,16 +6305,16 @@ canvas-server/src/minecraft/java/net/minecraft/util/profiling/package-info.java	
 canvas-server/src/minecraft/java/net/minecraft/util/random/Weighted.java	partial	src/value_providers/int.rs	Weighted value entry wrapper
 canvas-server/src/minecraft/java/net/minecraft/util/random/WeightedList.java	partial	src/value_providers/int.rs	Total-weight random selection list
 canvas-server/src/minecraft/java/net/minecraft/util/random/WeightedRandom.java	partial	src/value_providers/int.rs	partial (WeightedRandom total-weight random selection)
-canvas-server/src/minecraft/java/net/minecraft/util/random/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/thread/AbstractConsecutiveExecutor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/thread/BlockableEventLoop.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/thread/ConsecutiveExecutor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/thread/ParallelMapTransform.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/thread/PriorityConsecutiveExecutor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/thread/ReentrantBlockableEventLoop.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/thread/StrictQueue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/thread/TaskScheduler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/thread/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/random/package-info.java	partial	src/util_core/mod.rs	Package nullability declarations for net.minecraft.util
+canvas-server/src/minecraft/java/net/minecraft/util/thread/AbstractConsecutiveExecutor.java	partial	src/util_core/thread.rs	ConsecutiveExecutor, BlockableEventLoop, PriorityConsecutiveExecutor, FutureChain, and TaskScheduler
+canvas-server/src/minecraft/java/net/minecraft/util/thread/BlockableEventLoop.java	partial	src/util_core/thread.rs	ConsecutiveExecutor, BlockableEventLoop, PriorityConsecutiveExecutor, FutureChain, and TaskScheduler
+canvas-server/src/minecraft/java/net/minecraft/util/thread/ConsecutiveExecutor.java	partial	src/util_core/thread.rs	ConsecutiveExecutor, BlockableEventLoop, PriorityConsecutiveExecutor, FutureChain, and TaskScheduler
+canvas-server/src/minecraft/java/net/minecraft/util/thread/ParallelMapTransform.java	partial	src/util_core/thread.rs	ConsecutiveExecutor, BlockableEventLoop, PriorityConsecutiveExecutor, FutureChain, and TaskScheduler
+canvas-server/src/minecraft/java/net/minecraft/util/thread/PriorityConsecutiveExecutor.java	partial	src/util_core/thread.rs	ConsecutiveExecutor, BlockableEventLoop, PriorityConsecutiveExecutor, FutureChain, and TaskScheduler
+canvas-server/src/minecraft/java/net/minecraft/util/thread/ReentrantBlockableEventLoop.java	partial	src/util_core/thread.rs	ConsecutiveExecutor, BlockableEventLoop, PriorityConsecutiveExecutor, FutureChain, and TaskScheduler
+canvas-server/src/minecraft/java/net/minecraft/util/thread/StrictQueue.java	partial	src/util_core/thread.rs	ConsecutiveExecutor, BlockableEventLoop, PriorityConsecutiveExecutor, FutureChain, and TaskScheduler
+canvas-server/src/minecraft/java/net/minecraft/util/thread/TaskScheduler.java	partial	src/util_core/thread.rs	ConsecutiveExecutor, BlockableEventLoop, PriorityConsecutiveExecutor, FutureChain, and TaskScheduler
+canvas-server/src/minecraft/java/net/minecraft/util/thread/package-info.java	partial	src/util_core/mod.rs	Package nullability declarations for net.minecraft.util
 canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/BiasedToBottomInt.java	partial	src/value_providers/int.rs	Biased-to-bottom integer value provider and JSON codec
 canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/ClampedInt.java	partial	src/value_providers/int.rs	Clamped integer value provider and JSON codec
 canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/ClampedNormalFloat.java	partial	src/terrain/ore/caverns/speleothem/mod.rs src/terrain/ore/caverns/speleothem/cluster.rs src/terrain/ore/caverns/speleothem/large.rs src/value_providers/float.rs	Clustered and large dripstone, sulfur spikes, merged tips and wind; Clamped normal float value provider and JSON codec
@@ -6337,9 +6337,9 @@ canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/package-info.
 canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/FileToUpgrade.java	partial	src/filefix/operations.rs	partial (FileToUpgrade upgrade path matching)
 canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/RegionStorageUpgrader.java	partial	src/filefix/runner.rs; src/filefix/operations.rs	partial (RegionStorageUpgrader region file upgrade)
 canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/UpgradeProgress.java	partial	src/filefix/runner.rs	partial (UpgradeProgress journal and cancellation state)
-canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/UpgradeStatusTranslator.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/UpgradeStatusTranslator.java	partial	src/util_core/worldupdate.rs	UpgradeStatusTranslator world-upgrade progress helpers
 canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/WorldUpgrader.java	partial	src/filefix/runner.rs	partial (WorldUpgrader world file layout upgrade)
-canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/package-info.java	partial	src/util_core/mod.rs	Package nullability declarations for net.minecraft.util
 canvas-server/src/minecraft/java/net/minecraft/world/BossEvent.java	partial	src/world_misc_core/world.rs	DifficultyInstance, TickRateManager, BossEvent, Stopwatches, InteractionHand, and InteractionResult
 canvas-server/src/minecraft/java/net/minecraft/world/Clearable.java	partial	src/world_misc_core/containers.rs	Container, SimpleContainer, CompoundContainer, WorldlyContainer, LockCode, and MenuProvider
 canvas-server/src/minecraft/java/net/minecraft/world/CompoundContainer.java	partial	src/world_misc_core/containers.rs	Container, SimpleContainer, CompoundContainer, WorldlyContainer, LockCode, and MenuProvider
