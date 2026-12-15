@@ -747,75 +747,75 @@ paper-api/src/main/java/io/papermc/paper/world/flag/package-info.java	partial	sr
 paper-api/src/main/java/io/papermc/paper/world/package-info.java	partial	src/paper_api_surfaces/world.rs	Paper API world, MoonPhase, and chunk contracts
 paper-api/src/main/java/org/bukkit/Art.java	partial	parity/plugins/host/DecorationEvents.java	Painting art variant bridge
 paper-api/src/main/java/org/bukkit/Axis.java	partial	src/phys/mod.rs	Coordinate X/Y/Z axis enum
-paper-api/src/main/java/org/bukkit/BanEntry.java	unmapped		
-paper-api/src/main/java/org/bukkit/BanList.java	unmapped		
-paper-api/src/main/java/org/bukkit/BlockChangeDelegate.java	unmapped		
+paper-api/src/main/java/org/bukkit/BanEntry.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
+paper-api/src/main/java/org/bukkit/BanList.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
+paper-api/src/main/java/org/bukkit/BlockChangeDelegate.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/Bukkit.java	partial	parity/plugins/host/LiveHost.java	Static Bukkit server binding
-paper-api/src/main/java/org/bukkit/ChatColor.java	unmapped		
+paper-api/src/main/java/org/bukkit/ChatColor.java	partial	src/bukkit_api_core/color.rs	Bukkit API Color, DyeColor, and FireworkEffect value types
 paper-api/src/main/java/org/bukkit/Chunk.java	partial	parity/plugins/host/RustWorld.java	Live JVM plugin host proxy/adapter implementation for Chunk
-paper-api/src/main/java/org/bukkit/ChunkSnapshot.java	unmapped		
-paper-api/src/main/java/org/bukkit/CoalType.java	unmapped		
+paper-api/src/main/java/org/bukkit/ChunkSnapshot.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
+paper-api/src/main/java/org/bukkit/CoalType.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/Color.java	partial	parity/plugins/host/CloudEvents.java	RGB/ARGB color bridge
-paper-api/src/main/java/org/bukkit/CropState.java	unmapped		
+paper-api/src/main/java/org/bukkit/CropState.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/Difficulty.java	partial	parity/plugins/host/LauncherClient.java	World difficulty join/update bridge
 paper-api/src/main/java/org/bukkit/DyeColor.java	partial	parity/plugins/host/MobSnapshot.java src/player_data/inventory/banner.rs	Dye color mapping for mobs and banners
 paper-api/src/main/java/org/bukkit/Effect.java	partial	parity/plugins/host/ViewerEffects.java	Viewer world effect bridge
 paper-api/src/main/java/org/bukkit/EntityEffect.java	partial	parity/plugins/host/ViewerEffects.java	Viewer entity status effect bridge
 paper-api/src/main/java/org/bukkit/ExplosionResult.java	partial	parity/plugins/host/ExplosionEvents.java	Explosion block interaction result
-paper-api/src/main/java/org/bukkit/FeatureFlag.java	unmapped		
-paper-api/src/main/java/org/bukkit/FeatureFlagImpl.java	unmapped		
-paper-api/src/main/java/org/bukkit/FireworkEffect.java	unmapped		
-paper-api/src/main/java/org/bukkit/Fluid.java	unmapped		
-paper-api/src/main/java/org/bukkit/FluidCollisionMode.java	unmapped		
+paper-api/src/main/java/org/bukkit/FeatureFlag.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
+paper-api/src/main/java/org/bukkit/FeatureFlagImpl.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
+paper-api/src/main/java/org/bukkit/FireworkEffect.java	partial	src/bukkit_api_core/color.rs	Bukkit API Color, DyeColor, and FireworkEffect value types
+paper-api/src/main/java/org/bukkit/Fluid.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
+paper-api/src/main/java/org/bukkit/FluidCollisionMode.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/GameEvent.java	partial	src/play/events.rs src/play/world/circuit/vibration.rs	Sculk game event definitions
 paper-api/src/main/java/org/bukkit/GameMode.java	partial	parity/plugins/host/CommandBridge.java	Player game mode switching bridge
 paper-api/src/main/java/org/bukkit/GameRule.java	partial	parity/plugins/host/RuleBridge.java src/gamerules.rs	Game rule lookup and host bridge
 paper-api/src/main/java/org/bukkit/GameRules.java	partial	parity/plugins/host/RuleBridge.java src/gamerules.rs	Game rule collection and dimension bridge
-paper-api/src/main/java/org/bukkit/GrassSpecies.java	unmapped		
-paper-api/src/main/java/org/bukkit/HeightMap.java	unmapped		
+paper-api/src/main/java/org/bukkit/GrassSpecies.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
+paper-api/src/main/java/org/bukkit/HeightMap.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/Input.java	partial	parity/plugins/host/CommandBridge.java	Player movement input bitmask bridge
 paper-api/src/main/java/org/bukkit/Instrument.java	partial	parity/plugins/host/EnvironmentEvents.java	Note block instrument bridge
 paper-api/src/main/java/org/bukkit/JukeboxSong.java	partial	src/chunk/jukebox.rs	Jukebox song lookup
 paper-api/src/main/java/org/bukkit/Keyed.java	partial	parity/plugins/host/RecipeEvents.java	Keyed recipe identifier extraction
 paper-api/src/main/java/org/bukkit/Location.java	partial	parity/plugins/host/BucketEvents.java parity/plugins/host/PlayerLocations.java	World/position/rotation Location bridge
 paper-api/src/main/java/org/bukkit/Material.java	partial	parity/plugins/host/BucketEvents.java	Bukkit Material mapping
-paper-api/src/main/java/org/bukkit/MinecraftExperimental.java	unmapped		
-paper-api/src/main/java/org/bukkit/MusicInstrument.java	unmapped		
-paper-api/src/main/java/org/bukkit/Nameable.java	unmapped		
+paper-api/src/main/java/org/bukkit/MinecraftExperimental.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
+paper-api/src/main/java/org/bukkit/MusicInstrument.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
+paper-api/src/main/java/org/bukkit/Nameable.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/NamespacedKey.java	partial	parity/plugins/host/ConfiguringPlayer.java	NamespacedKey bridge
-paper-api/src/main/java/org/bukkit/NetherWartsState.java	unmapped		
+paper-api/src/main/java/org/bukkit/NetherWartsState.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/Note.java	partial	parity/plugins/host/EnvironmentEvents.java	Note block pitch/octave bridge
 paper-api/src/main/java/org/bukkit/OfflinePlayer.java	partial	parity/plugins/host/PlayerOperators.java	Offline player operator profile bridge
 paper-api/src/main/java/org/bukkit/Particle.java	partial	parity/plugins/host/ViewerEffects.java	Viewer particle effect bridge
 paper-api/src/main/java/org/bukkit/PortalType.java	partial	parity/plugins/host/PortalEvents.java	Portal kind bridge
 paper-api/src/main/java/org/bukkit/Raid.java	partial	parity/plugins/host/RaidEvents.java	Live JVM plugin host proxy/adapter implementation for Raid
-paper-api/src/main/java/org/bukkit/RegionAccessor.java	unmapped		
+paper-api/src/main/java/org/bukkit/RegionAccessor.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/Registry.java	partial	parity/plugins/host/AnimalEvents.java	Bukkit Registry lookup bridge
 paper-api/src/main/java/org/bukkit/Rotation.java	partial	parity/plugins/host/FrameEvents.java	Item-frame 8-way rotation bridge
-paper-api/src/main/java/org/bukkit/SandstoneType.java	unmapped		
+paper-api/src/main/java/org/bukkit/SandstoneType.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/Server.java	partial	parity/plugins/host/ServerLimits.java parity/plugins/host/LiveHost.java	Live JVM Server bridge and limits
 paper-api/src/main/java/org/bukkit/ServerLinks.java	partial	parity/plugins/host/ConfiguringPlayer.java	Server links configuration packet bridge
-paper-api/src/main/java/org/bukkit/ServerTickManager.java	unmapped		
-paper-api/src/main/java/org/bukkit/SkullType.java	unmapped		
+paper-api/src/main/java/org/bukkit/ServerTickManager.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
+paper-api/src/main/java/org/bukkit/SkullType.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/Sound.java	partial	parity/plugins/host/PlayerSounds.java	Sound event playback routing
 paper-api/src/main/java/org/bukkit/SoundCategory.java	partial	parity/plugins/host/PlayerSounds.java parity/plugins/host/DeathEvents.java	Sound category channel routing
-paper-api/src/main/java/org/bukkit/SoundGroup.java	unmapped		
+paper-api/src/main/java/org/bukkit/SoundGroup.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/Statistic.java	partial	parity/plugins/host/PlayerStatistics.java src/play/game/statistics.rs	Player statistics counters and host bridge
-paper-api/src/main/java/org/bukkit/StructureType.java	unmapped		
+paper-api/src/main/java/org/bukkit/StructureType.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/Tag.java	partial	src/registry/packet.rs	Registry tag membership lookup
 paper-api/src/main/java/org/bukkit/Translatable.java	partial	src/chat/resolution.rs	Translatable text resolution
-paper-api/src/main/java/org/bukkit/TreeSpecies.java	unmapped		
+paper-api/src/main/java/org/bukkit/TreeSpecies.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/TreeType.java	partial	parity/plugins/host/GrowthEvents.java	Live plugin host TreeType bridge
-paper-api/src/main/java/org/bukkit/UndefinedNullability.java	unmapped		
-paper-api/src/main/java/org/bukkit/UnsafeValues.java	unmapped		
-paper-api/src/main/java/org/bukkit/Utility.java	unmapped		
+paper-api/src/main/java/org/bukkit/UndefinedNullability.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
+paper-api/src/main/java/org/bukkit/UnsafeValues.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
+paper-api/src/main/java/org/bukkit/Utility.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/Vibration.java	partial	src/play/world/circuit/vibration.rs	Sculk vibration travel and reception
-paper-api/src/main/java/org/bukkit/Warning.java	unmapped		
+paper-api/src/main/java/org/bukkit/Warning.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/WeatherType.java	partial	parity/plugins/host/PlayerPresentation.java	Client-local weather presentation bridge
 paper-api/src/main/java/org/bukkit/World.java	partial	parity/plugins/host/RustWorld.java	Live JVM plugin host proxy/adapter implementation for World
 paper-api/src/main/java/org/bukkit/WorldBorder.java	partial	parity/plugins/host/LiveWorldBorder.java	Live JVM plugin host proxy/adapter implementation for WorldBorder
-paper-api/src/main/java/org/bukkit/WorldCreator.java	unmapped		
-paper-api/src/main/java/org/bukkit/WorldType.java	unmapped		
+paper-api/src/main/java/org/bukkit/WorldCreator.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
+paper-api/src/main/java/org/bukkit/WorldType.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/advancement/Advancement.java	partial	src/bukkit_api_misc/advancement/mod.rs	Bukkit API Advancement and AdvancementProgress contracts
 paper-api/src/main/java/org/bukkit/advancement/AdvancementDisplay.java	partial	src/bukkit_api_misc/advancement/mod.rs	Bukkit API Advancement and AdvancementProgress contracts
 paper-api/src/main/java/org/bukkit/advancement/AdvancementDisplayType.java	partial	src/bukkit_api_misc/advancement/mod.rs	Bukkit API Advancement and AdvancementProgress contracts
@@ -1893,7 +1893,7 @@ paper-api/src/main/java/org/bukkit/metadata/MetadataValue.java	partial	src/bukki
 paper-api/src/main/java/org/bukkit/metadata/MetadataValueAdapter.java	partial	src/bukkit_api_misc/metadata/mod.rs	Bukkit API MetadataValue, MetadataStoreBase, and Metadatable contracts
 paper-api/src/main/java/org/bukkit/metadata/Metadatable.java	partial	src/bukkit_api_misc/metadata/mod.rs	Bukkit API MetadataValue, MetadataStoreBase, and Metadatable contracts
 paper-api/src/main/java/org/bukkit/metadata/package-info.java	partial	src/bukkit_api_misc/metadata/mod.rs	Bukkit API MetadataValue, MetadataStoreBase, and Metadatable contracts
-paper-api/src/main/java/org/bukkit/package-info.java	unmapped		
+paper-api/src/main/java/org/bukkit/package-info.java	partial	src/bukkit_api_core/mod.rs src/bukkit_api_core/catalog.rs src/bukkit_api_core/catalog_data.rs src/bukkit_api_core/contracts.rs	Bukkit API root Server, World, Material, Registry, and value contracts
 paper-api/src/main/java/org/bukkit/packs/ResourcePack.java	partial	src/bukkit_api_misc/packs/mod.rs	Bukkit API DataPack and ResourcePack contracts
 paper-api/src/main/java/org/bukkit/packs/package-info.java	partial	src/bukkit_api_misc/packs/mod.rs	Bukkit API DataPack and ResourcePack contracts
 paper-api/src/main/java/org/bukkit/permissions/Permissible.java	partial	src/bukkit_api_misc/permissions/mod.rs src/bukkit_api_misc/permissions/base.rs src/bukkit_api_misc/permissions/permission.rs src/bukkit_api_misc/permissions/default.rs	Bukkit API Permission, PermissionDefault, and PermissibleBase engine
@@ -1912,45 +1912,45 @@ paper-api/src/main/java/org/bukkit/persistence/PersistentDataContainer.java	part
 paper-api/src/main/java/org/bukkit/persistence/PersistentDataHolder.java	partial	src/bukkit_api_misc/persistence/mod.rs	Bukkit API PersistentDataContainer and PersistentDataType codecs
 paper-api/src/main/java/org/bukkit/persistence/PersistentDataType.java	partial	src/bukkit_api_misc/persistence/mod.rs	Bukkit API PersistentDataContainer and PersistentDataType codecs
 paper-api/src/main/java/org/bukkit/persistence/package-info.java	partial	src/bukkit_api_misc/persistence/mod.rs	Bukkit API PersistentDataContainer and PersistentDataType codecs
-paper-api/src/main/java/org/bukkit/plugin/AuthorNagException.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/EventExecutor.java	unmapped		
+paper-api/src/main/java/org/bukkit/plugin/AuthorNagException.java	partial	src/bukkit_api_core/plugin/mod.rs src/bukkit_api_core/plugin/description.rs src/bukkit_api_core/plugin/services.rs	Bukkit API PluginManager, PluginDescriptionFile, and ServicesManager contracts
+paper-api/src/main/java/org/bukkit/plugin/EventExecutor.java	partial	src/bukkit_api_core/plugin/mod.rs src/bukkit_api_core/plugin/description.rs src/bukkit_api_core/plugin/services.rs	Bukkit API PluginManager, PluginDescriptionFile, and ServicesManager contracts
 paper-api/src/main/java/org/bukkit/plugin/IllegalPluginAccessException.java	partial	parity/plugins/host/RustScheduler.java	Disabled-plugin scheduler task rejection
-paper-api/src/main/java/org/bukkit/plugin/InvalidDescriptionException.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/InvalidPluginException.java	unmapped		
+paper-api/src/main/java/org/bukkit/plugin/InvalidDescriptionException.java	partial	src/bukkit_api_core/plugin/mod.rs src/bukkit_api_core/plugin/description.rs src/bukkit_api_core/plugin/services.rs	Bukkit API PluginManager, PluginDescriptionFile, and ServicesManager contracts
+paper-api/src/main/java/org/bukkit/plugin/InvalidPluginException.java	partial	src/bukkit_api_core/plugin/mod.rs src/bukkit_api_core/plugin/description.rs src/bukkit_api_core/plugin/services.rs	Bukkit API PluginManager, PluginDescriptionFile, and ServicesManager contracts
 paper-api/src/main/java/org/bukkit/plugin/Plugin.java	partial	parity/plugins/host/PluginSet.java parity/plugins/host/RustScheduler.java	Plugin identity and lifecycle handle
-paper-api/src/main/java/org/bukkit/plugin/PluginAwareness.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/PluginBase.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/PluginDescriptionFile.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/PluginDescriptionResolver.java	unmapped		
+paper-api/src/main/java/org/bukkit/plugin/PluginAwareness.java	partial	src/bukkit_api_core/plugin/mod.rs src/bukkit_api_core/plugin/description.rs src/bukkit_api_core/plugin/services.rs	Bukkit API PluginManager, PluginDescriptionFile, and ServicesManager contracts
+paper-api/src/main/java/org/bukkit/plugin/PluginBase.java	partial	src/bukkit_api_core/plugin/mod.rs src/bukkit_api_core/plugin/description.rs src/bukkit_api_core/plugin/services.rs	Bukkit API PluginManager, PluginDescriptionFile, and ServicesManager contracts
+paper-api/src/main/java/org/bukkit/plugin/PluginDescriptionFile.java	partial	src/bukkit_api_core/plugin/mod.rs src/bukkit_api_core/plugin/description.rs src/bukkit_api_core/plugin/services.rs	Bukkit API PluginManager, PluginDescriptionFile, and ServicesManager contracts
+paper-api/src/main/java/org/bukkit/plugin/PluginDescriptionResolver.java	partial	src/bukkit_api_core/plugin/mod.rs src/bukkit_api_core/plugin/description.rs src/bukkit_api_core/plugin/services.rs	Bukkit API PluginManager, PluginDescriptionFile, and ServicesManager contracts
 paper-api/src/main/java/org/bukkit/plugin/PluginLoadOrder.java	partial	parity/plugins/host/PluginLauncher.java	STARTUP and POSTWORLD plugin enable phases
-paper-api/src/main/java/org/bukkit/plugin/PluginLoader.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/PluginLogger.java	unmapped		
+paper-api/src/main/java/org/bukkit/plugin/PluginLoader.java	partial	src/bukkit_api_core/plugin/mod.rs src/bukkit_api_core/plugin/description.rs src/bukkit_api_core/plugin/services.rs	Bukkit API PluginManager, PluginDescriptionFile, and ServicesManager contracts
+paper-api/src/main/java/org/bukkit/plugin/PluginLogger.java	partial	src/bukkit_api_core/plugin/mod.rs src/bukkit_api_core/plugin/description.rs src/bukkit_api_core/plugin/services.rs	Bukkit API PluginManager, PluginDescriptionFile, and ServicesManager contracts
 paper-api/src/main/java/org/bukkit/plugin/PluginManager.java	partial	parity/plugins/host/RustWorld.java	Plugin manager event and lifecycle bridge
-paper-api/src/main/java/org/bukkit/plugin/RegisteredListener.java	unmapped		
+paper-api/src/main/java/org/bukkit/plugin/RegisteredListener.java	partial	src/bukkit_api_core/plugin/mod.rs src/bukkit_api_core/plugin/description.rs src/bukkit_api_core/plugin/services.rs	Bukkit API PluginManager, PluginDescriptionFile, and ServicesManager contracts
 paper-api/src/main/java/org/bukkit/plugin/RegisteredServiceProvider.java	partial	parity/plugins/host/RustServices.java	Service provider registration record
 paper-api/src/main/java/org/bukkit/plugin/ServicePriority.java	partial	parity/plugins/host/RustServices.java parity/jvm/src/services.rs	Service provider priority ordering
 paper-api/src/main/java/org/bukkit/plugin/ServicesManager.java	partial	parity/plugins/host/RustServices.java	Live JVM plugin host proxy/adapter implementation for ServicesManager
-paper-api/src/main/java/org/bukkit/plugin/SimplePluginManager.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/SimpleServicesManager.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/TimedRegisteredListener.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/UnknownDependencyException.java	unmapped		
+paper-api/src/main/java/org/bukkit/plugin/SimplePluginManager.java	partial	src/bukkit_api_core/plugin/mod.rs src/bukkit_api_core/plugin/description.rs src/bukkit_api_core/plugin/services.rs	Bukkit API PluginManager, PluginDescriptionFile, and ServicesManager contracts
+paper-api/src/main/java/org/bukkit/plugin/SimpleServicesManager.java	partial	src/bukkit_api_core/plugin/mod.rs src/bukkit_api_core/plugin/description.rs src/bukkit_api_core/plugin/services.rs	Bukkit API PluginManager, PluginDescriptionFile, and ServicesManager contracts
+paper-api/src/main/java/org/bukkit/plugin/TimedRegisteredListener.java	partial	src/bukkit_api_core/plugin/mod.rs src/bukkit_api_core/plugin/description.rs src/bukkit_api_core/plugin/services.rs	Bukkit API PluginManager, PluginDescriptionFile, and ServicesManager contracts
+paper-api/src/main/java/org/bukkit/plugin/UnknownDependencyException.java	partial	src/bukkit_api_core/plugin/mod.rs src/bukkit_api_core/plugin/description.rs src/bukkit_api_core/plugin/services.rs	Bukkit API PluginManager, PluginDescriptionFile, and ServicesManager contracts
 paper-api/src/main/java/org/bukkit/plugin/java/JavaPlugin.java	partial	parity/plugins/host/PluginSet.java	Java plugin loading, enabling, and teardown
-paper-api/src/main/java/org/bukkit/plugin/java/JavaPluginLoader.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/java/LibraryLoader.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/java/PluginClassLoader.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/java/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/messaging/ChannelNameTooLongException.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/messaging/ChannelNotRegisteredException.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/messaging/MessageTooLargeException.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/messaging/Messenger.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/messaging/PluginChannelDirection.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/messaging/PluginMessageListener.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/messaging/PluginMessageListenerRegistration.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/messaging/PluginMessageRecipient.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/messaging/ReservedChannelException.java	unmapped		
+paper-api/src/main/java/org/bukkit/plugin/java/JavaPluginLoader.java	partial	src/bukkit_api_core/plugin/java.rs	Bukkit API JavaPlugin and plugin loader contracts
+paper-api/src/main/java/org/bukkit/plugin/java/LibraryLoader.java	partial	src/bukkit_api_core/plugin/java.rs	Bukkit API JavaPlugin and plugin loader contracts
+paper-api/src/main/java/org/bukkit/plugin/java/PluginClassLoader.java	partial	src/bukkit_api_core/plugin/java.rs	Bukkit API JavaPlugin and plugin loader contracts
+paper-api/src/main/java/org/bukkit/plugin/java/package-info.java	partial	src/bukkit_api_core/plugin/java.rs	Bukkit API JavaPlugin and plugin loader contracts
+paper-api/src/main/java/org/bukkit/plugin/messaging/ChannelNameTooLongException.java	partial	src/bukkit_api_core/plugin/messaging.rs	Bukkit API plugin messaging and StandardMessenger channel validation
+paper-api/src/main/java/org/bukkit/plugin/messaging/ChannelNotRegisteredException.java	partial	src/bukkit_api_core/plugin/messaging.rs	Bukkit API plugin messaging and StandardMessenger channel validation
+paper-api/src/main/java/org/bukkit/plugin/messaging/MessageTooLargeException.java	partial	src/bukkit_api_core/plugin/messaging.rs	Bukkit API plugin messaging and StandardMessenger channel validation
+paper-api/src/main/java/org/bukkit/plugin/messaging/Messenger.java	partial	src/bukkit_api_core/plugin/messaging.rs	Bukkit API plugin messaging and StandardMessenger channel validation
+paper-api/src/main/java/org/bukkit/plugin/messaging/PluginChannelDirection.java	partial	src/bukkit_api_core/plugin/messaging.rs	Bukkit API plugin messaging and StandardMessenger channel validation
+paper-api/src/main/java/org/bukkit/plugin/messaging/PluginMessageListener.java	partial	src/bukkit_api_core/plugin/messaging.rs	Bukkit API plugin messaging and StandardMessenger channel validation
+paper-api/src/main/java/org/bukkit/plugin/messaging/PluginMessageListenerRegistration.java	partial	src/bukkit_api_core/plugin/messaging.rs	Bukkit API plugin messaging and StandardMessenger channel validation
+paper-api/src/main/java/org/bukkit/plugin/messaging/PluginMessageRecipient.java	partial	src/bukkit_api_core/plugin/messaging.rs	Bukkit API plugin messaging and StandardMessenger channel validation
+paper-api/src/main/java/org/bukkit/plugin/messaging/ReservedChannelException.java	partial	src/bukkit_api_core/plugin/messaging.rs	Bukkit API plugin messaging and StandardMessenger channel validation
 paper-api/src/main/java/org/bukkit/plugin/messaging/StandardMessenger.java	partial	parity/plugins/host/PlayerChannels.java	Plugin channel validation and relay
-paper-api/src/main/java/org/bukkit/plugin/messaging/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/package-info.java	unmapped		
+paper-api/src/main/java/org/bukkit/plugin/messaging/package-info.java	partial	src/bukkit_api_core/plugin/messaging.rs	Bukkit API plugin messaging and StandardMessenger channel validation
+paper-api/src/main/java/org/bukkit/plugin/package-info.java	partial	src/bukkit_api_core/plugin/mod.rs src/bukkit_api_core/plugin/description.rs src/bukkit_api_core/plugin/services.rs	Bukkit API PluginManager, PluginDescriptionFile, and ServicesManager contracts
 paper-api/src/main/java/org/bukkit/potion/PotionBrewer.java	partial	src/bukkit_api_misc/potion/mod.rs	Bukkit API PotionEffect, PotionType (46), and PotionData validation
 paper-api/src/main/java/org/bukkit/potion/PotionData.java	partial	src/bukkit_api_misc/potion/mod.rs	Bukkit API PotionEffect, PotionType (46), and PotionData validation
 paper-api/src/main/java/org/bukkit/potion/PotionEffect.java	partial	parity/plugins/host/EffectEvents.java;parity/plugins/host/ViewerEffects.java	Live host potion effect event and viewer bridge
@@ -1991,41 +1991,41 @@ paper-api/src/main/java/org/bukkit/structure/StructureManager.java	partial	src/b
 paper-api/src/main/java/org/bukkit/structure/package-info.java	partial	src/bukkit_api_misc/structure/mod.rs	Bukkit API Structure, StructureManager, and Palette contracts
 paper-api/src/main/java/org/bukkit/tag/DamageTypeTags.java	partial	src/bukkit_api_misc/tag/mod.rs	Bukkit API Tag and DamageTypeTags contracts
 paper-api/src/main/java/org/bukkit/tag/package-info.java	partial	src/bukkit_api_misc/tag/mod.rs	Bukkit API Tag and DamageTypeTags contracts
-paper-api/src/main/java/org/bukkit/util/BiomeSearchResult.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/BlockIterator.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/BlockTransformer.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/BlockVector.java	unmapped		
+paper-api/src/main/java/org/bukkit/util/BiomeSearchResult.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
+paper-api/src/main/java/org/bukkit/util/BlockIterator.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
+paper-api/src/main/java/org/bukkit/util/BlockTransformer.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
+paper-api/src/main/java/org/bukkit/util/BlockVector.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
 paper-api/src/main/java/org/bukkit/util/BoundingBox.java	partial	parity/plugins/host/CanvasRegions.java;src/phys/aabb.rs	Live host region bounding-box view and Rust AABB math
-paper-api/src/main/java/org/bukkit/util/CachedServerIcon.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/ChatPaginator.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/Consumer.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/EntityTransformer.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/EulerAngle.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/FileUtil.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/NumberConversions.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/OldEnum.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/RayTraceResult.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/StringUtil.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/StructureSearchResult.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/Transformation.java	unmapped		
+paper-api/src/main/java/org/bukkit/util/CachedServerIcon.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
+paper-api/src/main/java/org/bukkit/util/ChatPaginator.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
+paper-api/src/main/java/org/bukkit/util/Consumer.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
+paper-api/src/main/java/org/bukkit/util/EntityTransformer.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
+paper-api/src/main/java/org/bukkit/util/EulerAngle.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
+paper-api/src/main/java/org/bukkit/util/FileUtil.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
+paper-api/src/main/java/org/bukkit/util/NumberConversions.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
+paper-api/src/main/java/org/bukkit/util/OldEnum.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
+paper-api/src/main/java/org/bukkit/util/RayTraceResult.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
+paper-api/src/main/java/org/bukkit/util/StringUtil.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
+paper-api/src/main/java/org/bukkit/util/StructureSearchResult.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
+paper-api/src/main/java/org/bukkit/util/Transformation.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
 paper-api/src/main/java/org/bukkit/util/Vector.java	partial	parity/plugins/host/CanvasRegions.java;src/phys/vec.rs	Live host motion/position vector bridge and Rust Vec3 math
-paper-api/src/main/java/org/bukkit/util/VoxelShape.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/io/BukkitObjectInputStream.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/io/BukkitObjectOutputStream.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/io/Wrapper.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/io/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/noise/NoiseGenerator.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/noise/OctaveGenerator.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/noise/PerlinNoiseGenerator.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/noise/PerlinOctaveGenerator.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/noise/SimplexNoiseGenerator.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/noise/SimplexOctaveGenerator.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/noise/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/permissions/BroadcastPermissions.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/permissions/CommandPermissions.java	unmapped		
+paper-api/src/main/java/org/bukkit/util/VoxelShape.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
+paper-api/src/main/java/org/bukkit/util/io/BukkitObjectInputStream.java	partial	src/bukkit_api_core/util/io.rs	Bukkit API object stream wrapper contracts
+paper-api/src/main/java/org/bukkit/util/io/BukkitObjectOutputStream.java	partial	src/bukkit_api_core/util/io.rs	Bukkit API object stream wrapper contracts
+paper-api/src/main/java/org/bukkit/util/io/Wrapper.java	partial	src/bukkit_api_core/util/io.rs	Bukkit API object stream wrapper contracts
+paper-api/src/main/java/org/bukkit/util/io/package-info.java	partial	src/bukkit_api_core/util/io.rs	Bukkit API object stream wrapper contracts
+paper-api/src/main/java/org/bukkit/util/noise/NoiseGenerator.java	partial	src/bukkit_api_core/util/noise.rs	Bukkit API Perlin, Simplex, and Octave noise generators
+paper-api/src/main/java/org/bukkit/util/noise/OctaveGenerator.java	partial	src/bukkit_api_core/util/noise.rs	Bukkit API Perlin, Simplex, and Octave noise generators
+paper-api/src/main/java/org/bukkit/util/noise/PerlinNoiseGenerator.java	partial	src/bukkit_api_core/util/noise.rs	Bukkit API Perlin, Simplex, and Octave noise generators
+paper-api/src/main/java/org/bukkit/util/noise/PerlinOctaveGenerator.java	partial	src/bukkit_api_core/util/noise.rs	Bukkit API Perlin, Simplex, and Octave noise generators
+paper-api/src/main/java/org/bukkit/util/noise/SimplexNoiseGenerator.java	partial	src/bukkit_api_core/util/noise.rs	Bukkit API Perlin, Simplex, and Octave noise generators
+paper-api/src/main/java/org/bukkit/util/noise/SimplexOctaveGenerator.java	partial	src/bukkit_api_core/util/noise.rs	Bukkit API Perlin, Simplex, and Octave noise generators
+paper-api/src/main/java/org/bukkit/util/noise/package-info.java	partial	src/bukkit_api_core/util/noise.rs	Bukkit API Perlin, Simplex, and Octave noise generators
+paper-api/src/main/java/org/bukkit/util/package-info.java	partial	src/bukkit_api_core/util/mod.rs src/bukkit_api_core/util/geometry.rs src/bukkit_api_core/util/text.rs src/bukkit_api_core/util/support.rs	Bukkit API Vector, BoundingBox, RayTraceResult, ChatPaginator, and utilities
+paper-api/src/main/java/org/bukkit/util/permissions/BroadcastPermissions.java	partial	src/bukkit_api_core/util/permissions.rs	Bukkit API default permission registration helpers
+paper-api/src/main/java/org/bukkit/util/permissions/CommandPermissions.java	partial	src/bukkit_api_core/util/permissions.rs	Bukkit API default permission registration helpers
 paper-api/src/main/java/org/bukkit/util/permissions/DefaultPermissions.java	partial	parity/plugins/host/PluginLauncher.java	Live host default Bukkit permission registration
-paper-api/src/main/java/org/bukkit/util/permissions/package-info.java	unmapped		
+paper-api/src/main/java/org/bukkit/util/permissions/package-info.java	partial	src/bukkit_api_core/util/permissions.rs	Bukkit API default permission registration helpers
 paper-api/src/main/java/org/spigotmc/CustomTimingsHandler.java	partial	src/paper_api_legacy/spigot.rs	Spigot API events and legacy compatibility contracts
 paper-api/src/main/java/org/spigotmc/event/player/PlayerSpawnLocationEvent.java	partial	src/paper_api_legacy/spigot.rs	Spigot API events and legacy compatibility contracts
 paper-api/src/main/java/org/spigotmc/event/player/package-info.java	partial	src/paper_api_legacy/spigot.rs	Spigot API events and legacy compatibility contracts

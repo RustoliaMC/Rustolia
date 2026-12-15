@@ -12,6 +12,7 @@ pub use play::boss;
 pub mod brewing;
 pub mod bukkit_api_block_data;
 pub mod bukkit_api_blocks;
+pub mod bukkit_api_core;
 pub mod bukkit_api_entity;
 pub mod bukkit_api_events;
 pub mod bukkit_api_inventory;
