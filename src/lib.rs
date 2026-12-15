@@ -10,6 +10,7 @@ pub mod blocks_extra;
 pub mod books;
 pub use play::boss;
 pub mod brewing;
+pub mod canvas_runtime;
 pub mod chat;
 pub mod chunk;
 pub mod chunk_wire;

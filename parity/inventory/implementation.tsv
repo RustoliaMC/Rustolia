@@ -25,32 +25,32 @@ canvas-api/src/main/java/io/canvasmc/canvas/simd/package-info.java	unmapped
 canvas-server/src/main/java/io/canvasmc/canvas/GlobalConfiguration.java	partial	src/config.rs src/config/fields.rs src/config/validate.rs src/play/dimensions.rs src/play/world/reload.rs src/play/game/command/canvas.rs	Defaults, server document loading and dimension configuration publication on reload
 canvas-server/src/main/java/io/canvasmc/canvas/WorldConfig.java	partial	src/config.rs src/config/fields.rs src/config/validate.rs src/play/dimensions.rs src/play/world/reload.rs src/play/game/command/canvas.rs src/play/world/mobs.rs src/play/world/ground.rs src/play/world/farming.rs src/play/world/circuit.rs src/play/game.rs	Load global, base world and sparse dimension settings, stage validated reload for mounted worlds, update runtime combat, visual, clock, projectile, redstone, item, growth and AI options
 canvas-server/src/main/java/io/canvasmc/canvas/configuration/ConfigurationProvider.java	partial	src/config.rs src/config/fields.rs src/config/validate.rs	Typed defaults and parsed configuration validation before applying patches
-canvas-server/src/main/java/io/canvasmc/canvas/configuration/FieldOrderPropertyUtils.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/configuration/FieldOrderPropertyUtils.java	partial	src/canvas_runtime/configuration/mod.rs	Canvas runtime port for io.canvasmc.canvas.configuration.FieldOrderPropertyUtils
 canvas-server/src/main/java/io/canvasmc/canvas/configuration/NodeDiff.java	partial	src/config.rs	Canvas config section repair and node diff patching
-canvas-server/src/main/java/io/canvasmc/canvas/configuration/Part.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/configuration/Resolver.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/configuration/Style.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/configuration/Token.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/configuration/Undocumented.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/configuration/Part.java	partial	src/canvas_runtime/configuration/mod.rs	Canvas runtime port for io.canvasmc.canvas.configuration.Part
+canvas-server/src/main/java/io/canvasmc/canvas/configuration/Resolver.java	partial	src/canvas_runtime/configuration/mod.rs	Canvas runtime port for io.canvasmc.canvas.configuration.Resolver
+canvas-server/src/main/java/io/canvasmc/canvas/configuration/Style.java	partial	src/canvas_runtime/configuration/style.rs	Canvas runtime port for io.canvasmc.canvas.configuration.Style
+canvas-server/src/main/java/io/canvasmc/canvas/configuration/Token.java	partial	src/canvas_runtime/configuration/mod.rs	Canvas runtime port for io.canvasmc.canvas.configuration.Token
+canvas-server/src/main/java/io/canvasmc/canvas/configuration/Undocumented.java	partial	src/canvas_runtime/configuration/mod.rs	Canvas runtime port for io.canvasmc.canvas.configuration.Undocumented
 canvas-server/src/main/java/io/canvasmc/canvas/configuration/Validator.java	partial	src/config.rs src/config/fields.rs src/config/validate.rs	Typed defaults and parsed configuration validation before applying patches
-canvas-server/src/main/java/io/canvasmc/canvas/configuration/package-info.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/configuration/package-info.java	partial	src/canvas_runtime/configuration/mod.rs	Canvas runtime port for io.canvasmc.canvas.configuration.package-info
 canvas-server/src/main/java/io/canvasmc/canvas/configuration/validation/NumberComparison.java	partial	src/config.rs src/config/fields.rs src/config/validate.rs	Typed defaults and parsed configuration validation before applying patches
 canvas-server/src/main/java/io/canvasmc/canvas/configuration/validation/StringValidation.java	partial	src/config.rs src/config/fields.rs src/config/validate.rs	Typed defaults and parsed configuration validation before applying patches
-canvas-server/src/main/java/io/canvasmc/canvas/configuration/validation/package-info.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/spark/FoliaPlatformInfo.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/spark/FoliaSparkPlugin.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/spark/package-info.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/AbstractFoliaChunkInfo.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/ChunkRegionCenter.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/configuration/validation/package-info.java	partial	src/canvas_runtime/configuration/validation.rs	Canvas runtime port for io.canvasmc.canvas.configuration.validation.package-info
+canvas-server/src/main/java/io/canvasmc/canvas/spark/FoliaPlatformInfo.java	partial	src/canvas_runtime/spark/mod.rs	Canvas runtime port for io.canvasmc.canvas.spark.FoliaPlatformInfo
+canvas-server/src/main/java/io/canvasmc/canvas/spark/FoliaSparkPlugin.java	partial	src/canvas_runtime/spark/mod.rs	Canvas runtime port for io.canvasmc.canvas.spark.FoliaSparkPlugin
+canvas-server/src/main/java/io/canvasmc/canvas/spark/package-info.java	partial	src/canvas_runtime/spark/mod.rs	Canvas runtime port for io.canvasmc.canvas.spark.package-info
+canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/AbstractFoliaChunkInfo.java	partial	src/canvas_runtime/spark/plugin.rs	Canvas runtime port for io.canvasmc.canvas.spark.plugin.AbstractFoliaChunkInfo
+canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/ChunkRegionCenter.java	partial	src/canvas_runtime/spark/plugin.rs	Canvas runtime port for io.canvasmc.canvas.spark.plugin.ChunkRegionCenter
 canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/FoliaTickHook.java	partial	src/scheduler/metrics.rs	Per-region tick hook telemetry
 canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/FoliaTickReporter.java	partial	src/scheduler/metrics.rs	Per-region tick duration reporting
 canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/FoliaTickStatistics.java	partial	src/scheduler/metrics.rs	Per-region tick statistics and TPS metrics
-canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/package-info.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaClassSourceLookup.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaPlayerPingProvider.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaServerConfigProvider.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaWorldInfoProvider.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/package-info.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/package-info.java	partial	src/canvas_runtime/spark/plugin.rs	Canvas runtime port for io.canvasmc.canvas.spark.plugin.package-info
+canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaClassSourceLookup.java	partial	src/canvas_runtime/spark/provider/mod.rs	Canvas runtime port for io.canvasmc.canvas.spark.provider.FoliaClassSourceLookup
+canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaPlayerPingProvider.java	partial	src/canvas_runtime/spark/provider/mod.rs	Canvas runtime port for io.canvasmc.canvas.spark.provider.FoliaPlayerPingProvider
+canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaServerConfigProvider.java	partial	src/canvas_runtime/spark/provider/server_config.rs	Canvas runtime port for io.canvasmc.canvas.spark.provider.FoliaServerConfigProvider
+canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaWorldInfoProvider.java	partial	src/canvas_runtime/spark/provider/world_info.rs	Canvas runtime port for io.canvasmc.canvas.spark.provider.FoliaWorldInfoProvider
+canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/package-info.java	partial	src/canvas_runtime/spark/provider/mod.rs	Canvas runtime port for io.canvasmc.canvas.spark.provider.package-info
 canvas-server/src/main/java/io/canvasmc/canvas/subcommands/MobCapsSubCommand.java	partial	src/commands/canvas.rs src/commands/tree.rs src/commands/suggest.rs src/play/game/command/canvas.rs src/play/game/command.rs src/play/time/console.rs src/play/limits.rs src/play/world/distances.rs	Shared and direct command registration, per-child permissions, completions, live admission, category caps and saved distance overrides
 canvas-server/src/main/java/io/canvasmc/canvas/subcommands/RegionBarSubCommand.java	partial	src/commands/regionbar.rs src/scheduler/metrics.rs	Region metrics and bar controls
 canvas-server/src/main/java/io/canvasmc/canvas/subcommands/RegionDataCommand.java	partial	src/play/diagnostics.rs	Canvas region data diagnostic subcommand
@@ -58,44 +58,44 @@ canvas-server/src/main/java/io/canvasmc/canvas/subcommands/RegionTickSubCommand.
 canvas-server/src/main/java/io/canvasmc/canvas/subcommands/ReloadSubCommand.java	partial	src/config.rs src/config/fields.rs src/config/validate.rs src/play/dimensions.rs src/play/world/reload.rs src/play/game/command/canvas.rs src/play/world/mobs.rs src/play/world/ground.rs src/play/world/farming.rs src/play/world/circuit.rs src/play/game.rs	Load global, base world and sparse dimension settings, stage validated reload for mounted worlds, update runtime combat, visual, clock, projectile, redstone, item, growth and AI options
 canvas-server/src/main/java/io/canvasmc/canvas/subcommands/SetMaxPlayersSubCommand.java	partial	src/commands/canvas.rs src/commands/tree.rs src/commands/suggest.rs src/play/game/command/canvas.rs src/play/game/command.rs src/play/time/console.rs src/play/limits.rs src/play/world/distances.rs	Shared and direct command registration, per-child permissions, completions, live admission, category caps and saved distance overrides
 canvas-server/src/main/java/io/canvasmc/canvas/subcommands/WorldDistanceSubCommand.java	partial	src/commands/canvas.rs src/commands/tree.rs src/commands/suggest.rs src/play/game/command/canvas.rs src/play/game/command.rs src/play/time/console.rs src/play/limits.rs src/play/world/distances.rs	Shared and direct command registration, per-child permissions, completions, live admission, category caps and saved distance overrides
-canvas-server/src/main/java/io/canvasmc/canvas/subcommands/package-info.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/CanonicalReference.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/Codecs.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/CollectingList.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/CpuInfoReport.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/subcommands/package-info.java	partial	src/canvas_runtime/mod.rs	Canvas runtime port for io.canvasmc.canvas.subcommands.package-info
+canvas-server/src/main/java/io/canvasmc/canvas/util/CanonicalReference.java	partial	src/canvas_runtime/util/references.rs	Canvas runtime port for io.canvasmc.canvas.util.CanonicalReference
+canvas-server/src/main/java/io/canvasmc/canvas/util/Codecs.java	partial	src/canvas_runtime/util/codecs.rs	Canvas runtime port for io.canvasmc.canvas.util.Codecs
+canvas-server/src/main/java/io/canvasmc/canvas/util/CollectingList.java	partial	src/canvas_runtime/util/mod.rs	Canvas runtime port for io.canvasmc.canvas.util.CollectingList
+canvas-server/src/main/java/io/canvasmc/canvas/util/CpuInfoReport.java	partial	src/canvas_runtime/util/mod.rs	Canvas runtime port for io.canvasmc.canvas.util.CpuInfoReport
 canvas-server/src/main/java/io/canvasmc/canvas/util/FasterRandomSource.java	partial	src/play/world/farming/index.rs	Xoroshiro-seeded fast random parity
 canvas-server/src/main/java/io/canvasmc/canvas/util/FlowableFluidUtils.java	partial	src/fluids/engine/post.rs	Fluid post-processing prefilter checks
-canvas-server/src/main/java/io/canvasmc/canvas/util/LockedReference.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/ServerLocation.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/SilentLogger.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/StringSuggestionProvider.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/TickGuard.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/util/LockedReference.java	partial	src/canvas_runtime/util/references.rs	Canvas runtime port for io.canvasmc.canvas.util.LockedReference
+canvas-server/src/main/java/io/canvasmc/canvas/util/ServerLocation.java	partial	src/canvas_runtime/util/mod.rs	Canvas runtime port for io.canvasmc.canvas.util.ServerLocation
+canvas-server/src/main/java/io/canvasmc/canvas/util/SilentLogger.java	partial	src/canvas_runtime/util/mod.rs	Canvas runtime port for io.canvasmc.canvas.util.SilentLogger
+canvas-server/src/main/java/io/canvasmc/canvas/util/StringSuggestionProvider.java	partial	src/canvas_runtime/util/mod.rs	Canvas runtime port for io.canvasmc.canvas.util.StringSuggestionProvider
+canvas-server/src/main/java/io/canvasmc/canvas/util/TickGuard.java	partial	src/canvas_runtime/util/tick_guard.rs	Canvas runtime port for io.canvasmc.canvas.util.TickGuard
 canvas-server/src/main/java/io/canvasmc/canvas/util/TimeSpan.java	partial	src/config/validate.rs src/play/autosave.rs	Parse time units and apply autosave interval
-canvas-server/src/main/java/io/canvasmc/canvas/util/Util.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/WeakConcurrentCollection.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/map/ActivityArrayMap.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/map/ActivityBitSet.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/map/BehaviorControlArraySet.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/map/package-info.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/util/Util.java	partial	src/canvas_runtime/util/mod.rs	Canvas runtime port for io.canvasmc.canvas.util.Util
+canvas-server/src/main/java/io/canvasmc/canvas/util/WeakConcurrentCollection.java	partial	src/canvas_runtime/util/references.rs	Canvas runtime port for io.canvasmc.canvas.util.WeakConcurrentCollection
+canvas-server/src/main/java/io/canvasmc/canvas/util/map/ActivityArrayMap.java	partial	src/canvas_runtime/util/map.rs	Canvas runtime port for io.canvasmc.canvas.util.map.ActivityArrayMap
+canvas-server/src/main/java/io/canvasmc/canvas/util/map/ActivityBitSet.java	partial	src/canvas_runtime/util/map.rs	Canvas runtime port for io.canvasmc.canvas.util.map.ActivityBitSet
+canvas-server/src/main/java/io/canvasmc/canvas/util/map/BehaviorControlArraySet.java	partial	src/canvas_runtime/util/map.rs	Canvas runtime port for io.canvasmc.canvas.util.map.BehaviorControlArraySet
+canvas-server/src/main/java/io/canvasmc/canvas/util/map/package-info.java	partial	src/canvas_runtime/util/map.rs	Canvas runtime port for io.canvasmc.canvas.util.map.package-info
 canvas-server/src/main/java/io/canvasmc/canvas/util/migration/CanvasFileMigration.java	partial	src/play/dimensions/pearls.rs src/level/saved.rs src/thrown/saved.rs	Pre-26.1 working-directory pearls and pre-wrapper SavedData migration into namespaced world storage with legacy input retained
 canvas-server/src/main/java/io/canvasmc/canvas/util/migration/Migration.java	partial	src/play/dimensions/pearls.rs src/level/saved.rs src/thrown/saved.rs	Pre-26.1 working-directory pearls and pre-wrapper SavedData migration into namespaced world storage with legacy input retained
 canvas-server/src/main/java/io/canvasmc/canvas/util/migration/PearlsMigration.java	partial	src/play/dimensions/pearls.rs src/level/saved.rs src/thrown/saved.rs	Pre-26.1 working-directory pearls and pre-wrapper SavedData migration into namespaced world storage with legacy input retained
-canvas-server/src/main/java/io/canvasmc/canvas/util/migration/package-info.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/package-info.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/version/CanvasVersionFetcher.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/util/migration/package-info.java	partial	src/canvas_runtime/util/mod.rs	Canvas runtime port for io.canvasmc.canvas.util.migration.package-info
+canvas-server/src/main/java/io/canvasmc/canvas/util/package-info.java	partial	src/canvas_runtime/util/mod.rs	Canvas runtime port for io.canvasmc.canvas.util.package-info
+canvas-server/src/main/java/io/canvasmc/canvas/util/version/CanvasVersionFetcher.java	partial	src/canvas_runtime/util/version.rs	Canvas runtime port for io.canvasmc.canvas.util.version.CanvasVersionFetcher
 canvas-server/src/main/java/io/canvasmc/canvas/world/PerWorldDistanceConfig.java	partial	src/play/world/save/canvas.rs src/play/world/distances.rs src/level/metadata/saved.rs	Read imported level distances and store independent native overrides for mounted levels
 canvas-server/src/main/java/io/canvasmc/canvas/world/RegionResourceBar.java	partial	src/commands/regionbar.rs src/scheduler/metrics.rs	Region metrics and bar controls
 canvas-server/src/main/java/io/canvasmc/canvas/world/RegionizedRamBar.java	partial	src/commands/regionbar.rs src/scheduler/metrics.rs	Region metrics and bar controls
 canvas-server/src/main/java/io/canvasmc/canvas/world/RegionizedTpsBar.java	partial	src/commands/regionbar.rs src/scheduler/metrics.rs	Region metrics and bar controls
 canvas-server/src/main/java/io/canvasmc/canvas/world/block/BlockTags.java	partial	src/play/world/farming/soil.rs	Canvas farmland/block tag membership rules
-canvas-server/src/main/java/io/canvasmc/canvas/world/block/SleepUntilTimeBlockEntityTickInvoker.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/world/block/SleepingBlockEntity.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/world/block/package-info.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/world/block/SleepUntilTimeBlockEntityTickInvoker.java	partial	src/canvas_runtime/world/block.rs	Canvas runtime port for io.canvasmc.canvas.world.block.SleepUntilTimeBlockEntityTickInvoker
+canvas-server/src/main/java/io/canvasmc/canvas/world/block/SleepingBlockEntity.java	partial	src/canvas_runtime/world/block.rs	Canvas runtime port for io.canvasmc.canvas.world.block.SleepingBlockEntity
+canvas-server/src/main/java/io/canvasmc/canvas/world/block/package-info.java	partial	src/canvas_runtime/world/block.rs	Canvas runtime port for io.canvasmc.canvas.world.block.package-info
 canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/CombinedHeightmapUpdate.java	partial	src/worldgen_core/heightmap.rs; src/chunk_wire/section.rs	partial (Canvas CombinedHeightmapUpdate packed heightmap refresh)
 canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/NatureSpawnChunkMap.java	partial	src/play/world/mobs/natural.rs	Natural spawn chunk radius clamping to view distance
-canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/package-info.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/package-info.java	partial	src/canvas_runtime/world/mod.rs	Canvas runtime port for io.canvasmc.canvas.world.chunk.package-info
 canvas-server/src/main/java/io/canvasmc/canvas/world/item/SwordItem.java	partial	src/play/game/eating.rs src/play/game/shield.rs src/menu/wire/components.rs src/menu/wire.rs	Block with registered swords when configured, immediate guard and transient half-damage component on the selected stack
-canvas-server/src/main/java/io/canvasmc/canvas/world/package-info.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/world/package-info.java	partial	src/canvas_runtime/world/mod.rs	Canvas runtime port for io.canvasmc.canvas.world.package-info
 canvas-server/src/main/java/me/lucko/spark/paper/common/command/modules/SamplerModule.java	unmapped		
 canvas-server/src/main/java/me/lucko/spark/paper/common/platform/world/WorldStatisticsProvider.java	unmapped		
 paper-api/src/main/java/co/aikar/timings/FullServerTickHandler.java	unmapped		
@@ -3956,53 +3956,53 @@ canvas-server/src/minecraft/java/com/mojang/serialization/Dynamic.java	unmapped
 canvas-server/src/minecraft/java/io/canvasmc/canvas/commands/CanvasCommands.java	partial	src/commands/canvas.rs src/commands/tree.rs src/commands/suggest.rs src/play/game/command/canvas.rs src/play/game/command.rs src/play/time/console.rs src/play/limits.rs src/play/world/distances.rs src/play/game/command/canvas/help.rs	Shared and direct command registration, per-child permissions, completions, live admission, category caps and saved distance overrides; Standalone aliases, shared root filtering, nested-only help and reload
 canvas-server/src/minecraft/java/io/canvasmc/canvas/commands/HelpCommand.java	partial	src/play/game/command/canvas/help.rs src/commands/canvas.rs src/play/game.rs src/play/time/console.rs	Permission-aware Canvas help, clickable nested direct dialogs, links, clipboard, command, back and console actions
 canvas-server/src/minecraft/java/io/canvasmc/canvas/commands/SubCommand.java	partial	src/commands/canvas.rs src/commands/tree.rs src/commands/suggest.rs src/play/game/command/canvas.rs src/play/game/command.rs src/play/time/console.rs src/play/limits.rs src/play/world/distances.rs src/play/game/command/canvas/help.rs	Shared and direct command registration, per-child permissions, completions, live admission, category caps and saved distance overrides; Standalone aliases, shared root filtering, nested-only help and reload
-canvas-server/src/minecraft/java/io/canvasmc/canvas/commands/package-info.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/commands/package-info.java	partial	src/canvas_runtime/mod.rs	Canvas runtime port for io.canvasmc.canvas.commands.package-info
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/CanvasRegionizedWorldData.java	partial	src/region.rs src/scheduler.rs	Regionized world data ownership and tick scheduling
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ScheduledHandleTickState.java	partial	src/scheduler/metrics.rs src/scheduler/workers/live/regions.rs src/play/game/level_info.rs parity/jvm/src/live/regions.rs src/commands/canvas.rs src/commands/tree.rs src/play/game/command/canvas.rs src/scheduler/workers/executor.rs src/tick.rs src/play/diagnostics.rs	Live regional timing samples, rate controls and client state refresh; Canvas tick rate, pause, play, step and sprint dispatch to server, global and region handles
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/SchedulerRegistry.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/SchedulerRegistry.java	partial	src/canvas_runtime/threadedregions/mod.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.SchedulerRegistry
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ServerRegionTickManager.java	partial	src/scheduler/metrics.rs src/scheduler/workers/live/regions.rs src/play/game/level_info.rs parity/jvm/src/live/regions.rs	Live regional timing samples, rate controls and client state refresh
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/AbstractCommandExecution.java	partial	src/command_exec/execution.rs	partial (Canvas AbstractCommandExecution budgeted frame execution)
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/ExecutionCallbacks.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/functionals/CSEBiConsumer.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/functionals/CSEFunction.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/functionals/CSERunnable.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/functionals/CSESupplier.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/functionals/CSETriObject2IntFunction.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/functionals/package-info.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/package-info.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/package-info.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/ByNameThreadGrouper.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/ExecutionCallbacks.java	partial	src/canvas_runtime/threadedregions/command/mod.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.command.ExecutionCallbacks
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/functionals/CSEBiConsumer.java	partial	src/canvas_runtime/threadedregions/command/functionals.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.command.functionals.CSEBiConsumer
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/functionals/CSEFunction.java	partial	src/canvas_runtime/threadedregions/command/functionals.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.command.functionals.CSEFunction
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/functionals/CSERunnable.java	partial	src/canvas_runtime/threadedregions/command/functionals.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.command.functionals.CSERunnable
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/functionals/CSESupplier.java	partial	src/canvas_runtime/threadedregions/command/functionals.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.command.functionals.CSESupplier
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/functionals/CSETriObject2IntFunction.java	partial	src/canvas_runtime/threadedregions/command/functionals.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.command.functionals.CSETriObject2IntFunction
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/functionals/package-info.java	partial	src/canvas_runtime/threadedregions/command/functionals.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.command.functionals.package-info
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/package-info.java	partial	src/canvas_runtime/threadedregions/command/mod.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.command.package-info
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/package-info.java	partial	src/canvas_runtime/threadedregions/mod.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.package-info
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/ByNameThreadGrouper.java	partial	src/canvas_runtime/threadedregions/profiler.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.profiler.ByNameThreadGrouper
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/RegionProfiler.java	partial	src/scheduler/workers/live/regions.rs src/scheduler/metrics.rs	Per-region tick profiler and metrics report
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/RegionScheduleHandlePinner.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/RegionThreadDumper.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/package-info.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/RegionScheduleHandlePinner.java	partial	src/canvas_runtime/threadedregions/profiler.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.profiler.RegionScheduleHandlePinner
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/RegionThreadDumper.java	partial	src/canvas_runtime/threadedregions/profiler.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.profiler.RegionThreadDumper
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/package-info.java	partial	src/canvas_runtime/threadedregions/profiler.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.profiler.package-info
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/AffinitySchedulerThreadPool.java	partial	src/scheduler/workers/executor.rs	Region worker thread pool executor
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/FastHeapPriorityQueue.java	partial	src/play/world/level_ticks.rs	partial (Canvas FastHeapPriorityQueue Java PriorityQueue tie-break)
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/SchedulableTickFastQueue.java	partial	src/play/world/level_ticks.rs	partial (Canvas SchedulableTickFastQueue section deadline queue)
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/callback/AffinitySchedulerCallbacks.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/callback/NoOpCallbacks.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/callback/SchedulerCallbacks.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/callback/package-info.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/package-info.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/callback/AffinitySchedulerCallbacks.java	partial	src/canvas_runtime/threadedregions/scheduler/callback.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.scheduler.callback.AffinitySchedulerCallbacks
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/callback/NoOpCallbacks.java	partial	src/canvas_runtime/threadedregions/scheduler/callback.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.scheduler.callback.NoOpCallbacks
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/callback/SchedulerCallbacks.java	partial	src/canvas_runtime/threadedregions/scheduler/callback.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.scheduler.callback.SchedulerCallbacks
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/callback/package-info.java	partial	src/canvas_runtime/threadedregions/scheduler/callback.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.scheduler.callback.package-info
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/package-info.java	partial	src/canvas_runtime/threadedregions/scheduler/mod.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.scheduler.package-info
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ticket/SaveAllTicket.java	partial	src/play/world/dirty/region.rs src/play/world/dirty.rs parity/jvm/src/live/regions.rs	Asynchronous save requests, duplicate rejection and retirement, coupled dimension checkpoint
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ticket/TicketHolder.java	partial	src/ticket.rs	Per-chunk ticket holder map
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ticket/UnloadTicket.java	partial	src/holder/unload.rs	Empty-region chunk unload task/batch
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ticket/package-info.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ticket/package-info.java	partial	src/canvas_runtime/threadedregions/mod.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.ticket.package-info
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/WorldShutdownThread.java	partial	src/scheduler/workers/live/regions.rs	Region shutdown lifecycle handling
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/entities/EnderPearls.java	partial	src/play/dimensions/pearls.rs src/play/world/mobs/pearl_save.rs src/play/world/mobs/pearl_log.rs src/play/world/mobs/store/shot_store.rs src/play/autosave.rs src/play/world/pearl_tickets.rs	Global owner lists, serialized suspended pearls by UUID and dimension, native motion restoration, ticket and log handling, selective autosave
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/entities/EntityMoveOutOfRegionException.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/entities/EntityMoveOutOfRegionException.java	partial	src/canvas_runtime/threadedregions/world/entities.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.world.entities.EntityMoveOutOfRegionException
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/entities/EntityRegionTransferState.java	partial	src/scheduler/entities.rs; src/scheduler/workers/live/handoff.rs	partial (Canvas EntityRegionTransferState cross-region handoff)
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/entities/package-info.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/package-info.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/entities/package-info.java	partial	src/canvas_runtime/threadedregions/world/entities.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.world.entities.package-info
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/package-info.java	partial	src/canvas_runtime/threadedregions/world/mod.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.world.package-info
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/scores/ObjectiveData.java	partial	src/play/time/scoreboard.rs	Persisted scoreboard objective data
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/scores/ReadOnlyScore.java	partial	src/play/time/scoreboard.rs	Read-only scoreboard score view
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/scores/TeamData.java	partial	src/play/time/scoreboard/teams.rs	Region-safe scoreboard team membership data
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/scores/package-info.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/scores/package-info.java	partial	src/canvas_runtime/threadedregions/world/mod.rs	Canvas runtime port for io.canvasmc.canvas.threadedregions.world.scores.package-info
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/waypoints/RegionizedWaypointManager.java	partial	src/protocol/waypoint.rs src/protocol/waypoint/icon.rs src/play/game/beds/announce.rs src/play/game/riding.rs src/play/game/tracking.rs src/play/game/tracking/locator.rs src/play/game/command/mailbox/view/display.rs src/play/roster.rs src/mobs.rs src/mobs/saved.rs src/play/world/mobs/waypoints.rs	Locator bar icons and command edits for players and resident mobs
-canvas-server/src/minecraft/java/io/canvasmc/canvas/world/chunk_system/BalancedChunkSystem.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/world/chunk_system/ChunkSystemExecutor.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/world/chunk_system/StreamGroup.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/world/chunk_system/package-info.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/world/chunk_system/BalancedChunkSystem.java	partial	src/canvas_runtime/world/chunk_system.rs	Canvas runtime port for io.canvasmc.canvas.world.chunk_system.BalancedChunkSystem
+canvas-server/src/minecraft/java/io/canvasmc/canvas/world/chunk_system/ChunkSystemExecutor.java	partial	src/canvas_runtime/world/chunk_system.rs	Canvas runtime port for io.canvasmc.canvas.world.chunk_system.ChunkSystemExecutor
+canvas-server/src/minecraft/java/io/canvasmc/canvas/world/chunk_system/StreamGroup.java	partial	src/canvas_runtime/world/chunk_system.rs	Canvas runtime port for io.canvasmc.canvas.world.chunk_system.StreamGroup
+canvas-server/src/minecraft/java/io/canvasmc/canvas/world/chunk_system/package-info.java	partial	src/canvas_runtime/world/chunk_system.rs	Canvas runtime port for io.canvasmc.canvas.world.chunk_system.package-info
 canvas-server/src/minecraft/java/io/papermc/paper/FeatureHooks.java	partial	src/moonrise_paper/paper.rs	Paper server runtime utilities, command/inventory/entity/event/world helpers
 canvas-server/src/minecraft/java/io/papermc/paper/command/subcommands/ChunkDebugCommand.java	partial	src/moonrise_paper/paper.rs	Paper server runtime utilities, command/inventory/entity/event/world helpers
 canvas-server/src/minecraft/java/io/papermc/paper/command/subcommands/FixLightCommand.java	partial	src/moonrise_paper/paper.rs	Paper server runtime utilities, command/inventory/entity/event/world helpers
