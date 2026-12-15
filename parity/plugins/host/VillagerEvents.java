@@ -19,6 +19,12 @@ import org.bukkit.inventory.MerchantRecipe;
 
 /** Bounded views of the villager before the pending change. */
 final class VillagerEvents {
+    private static final int MAX_TRADE_BYTES = 256 * 1024;
+
+    static boolean validTradeLength(int length) {
+        return length >= 118 && length <= MAX_TRADE_BYTES;
+    }
+
     private static NamespacedKey identifier(FriendlyByteBuf input) {
         String name = input.readCharSequence(input.readUnsignedByte(), StandardCharsets.US_ASCII).toString();
         var key = NamespacedKey.fromString(name);
@@ -54,7 +60,6 @@ final class VillagerEvents {
             || wandering != (actor instanceof org.bukkit.entity.WanderingTrader) || level < 1 || level > 5 || (!acquiring && actor.isDead())) {
             throw new IllegalArgumentException("Invalid villager snapshot");
         }
-        MobSnapshot.current.set(villager);
         return villager;
     }
 
@@ -88,17 +93,21 @@ final class VillagerEvents {
     }
 
     static String trade(LiveHost host, Player player, byte[] data, int length) {
-        if (MobSnapshot.current.get() != null) return "cancel";
+        if (!validTradeLength(length) || length > data.length || MobSnapshot.current.get() != null
+            || player != null && !host.ownsEntity(player)) return "cancel";
         var input = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(data, 0, length), CraftRegistry.getMinecraftRegistry());
         try {
             int action = input.readUnsignedByte();
+            if (action > 3 || player == null && (action == 1 || action == 2)
+                || player != null && action == 3) return "cancel";
             // Infection may generate the victim's first offers after lethal damage.
             var villager = merchant(host, input, action == 1 || action == 2 ? player : null, action == 0);
             if (!(villager instanceof Villager) && (action == 3 || villager.isDead())) return "cancel";
-            if (player != null && (player.getWorld() != villager.getWorld() || !host.ownsEntity(player))) return "cancel";
+            if (player != null && player.getWorld() != villager.getWorld()) return "cancel";
             var before = recipe(input);
-            if (action == 2 && player != null) return TradeSelection.call(host, player, villager, before, input);
-            if (input.isReadable()) return "cancel";
+            if (action != 2 && input.isReadable()) return "cancel";
+            MobSnapshot.current.set(villager);
+            if (action == 2) return TradeSelection.call(host, player, villager, before, input);
             var offer = new MerchantRecipe(before);
             if (action == 3) {
                 var event = new VillagerReplenishTradeEvent(villager, offer);
@@ -147,7 +156,6 @@ final class VillagerEvents {
             || actor instanceof org.bukkit.entity.Snowman)
             || actor.isDead()) return null;
         holder.set(actor);
-        MobSnapshot.current.set(actor);
         return actor;
     }
 
@@ -167,6 +175,7 @@ final class VillagerEvents {
                 outcomes.add(CraftItemStack.asBukkitCopy(item));
             }
             if (input.isReadable()) return "cancel";
+            MobSnapshot.current.set(piglin);
             var event = new org.bukkit.event.entity.PiglinBarterEvent(piglin, payment, outcomes);
             host.manager.callEvent(event);
             return event.isCancelled() ? "cancel" : TrialEvents.edits(original, event.getOutcome());
@@ -186,7 +195,6 @@ final class VillagerEvents {
                 input.skipBytes(1);
                 actor = MobSnapshot.read(host, input.readInt(), input, 0, null);
                 if (!actor.isDead()) return "cancel";
-                MobSnapshot.current.set(actor);
             } else {
                 actor = collector(host, input);
                 if (actor == null) return "cancel";
@@ -198,6 +206,7 @@ final class VillagerEvents {
             if (dead && (drop != 1 || item.view.getItemStack().getType() != org.bukkit.Material.WITHER_ROSE)) return "cancel";
             if (drop > 1 || remaining < 0 || input.isReadable()
                 || !host.owns(world, pos.getBlockX() >> 4, pos.getBlockZ() >> 4)) return "cancel";
+            MobSnapshot.current.set(actor);
             HopperEvents.current.set(item.view);
             if (drop == 0) {
                 var event = new org.bukkit.event.entity.EntityPickupItemEvent(actor, item.view, remaining);
@@ -224,6 +233,7 @@ final class VillagerEvents {
             int reason = input.readUnsignedByte();
             var next = Registry.VILLAGER_PROFESSION.getOrThrow(identifier(input));
             if (reason > 1 || input.isReadable()) return "cancel";
+            MobSnapshot.current.set(villager);
             var event = new VillagerCareerChangeEvent(villager, next,
                 reason == 0 ? ChangeReason.EMPLOYED : ChangeReason.LOSING_JOB);
             host.manager.callEvent(event);

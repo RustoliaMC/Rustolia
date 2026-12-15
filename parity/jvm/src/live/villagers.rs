@@ -4,6 +4,8 @@ use crate::commands::Dispatch;
 use rustolia::play::HitMob;
 use std::sync::Arc;
 
+const MAX_TRADE_BYTES: usize = 256 * 1024;
+
 fn identifier(data: &mut Vec<u8>, name: &str) -> Option<()> {
     if !name.starts_with("minecraft:") || !name.is_ascii() {
         return None;
@@ -40,7 +42,7 @@ fn villager(
 pub(super) fn career(callback: Dispatch) -> rustolia::play::CareerEvents {
     Arc::new(move |event| {
         let live = live_access()?;
-        if event.chunk.pos() != event.mob.pose.chunk() {
+        if event.mob.kind != "minecraft:villager" || event.chunk.pos() != event.mob.pose.chunk() {
             return None;
         }
         let frame = Frame::local(&live, &event.owner, event.chunk)?;
@@ -73,6 +75,7 @@ pub(super) fn trade(callback: Dispatch) -> rustolia::play::TradeEvents {
             || (event.mob.kind == "minecraft:wandering_trader") != event.wandering.is_some()
             || event.action > 3
             || (event.action == 2) != event.selection.is_some()
+            || (event.action == 3 && (event.player != -1 || event.wandering.is_some()))
         {
             return None;
         }
@@ -130,6 +133,9 @@ pub(super) fn trade(callback: Dispatch) -> rustolia::play::TradeEvents {
             for item in &slots {
                 rustolia::menu::write_stack(&mut data, &live.registry, item.as_ref()).ok()?;
             }
+        }
+        if data.len() > MAX_TRADE_BYTES {
+            return None;
         }
         let decision = frame.event_reply(&live.players, callback, event.player, 154, data)?;
         let flags = match decision.as_str() {

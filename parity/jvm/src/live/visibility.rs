@@ -28,6 +28,9 @@ pub extern "C" fn rustolia_live_visibility(viewer: i32, target: i32, kind: i32, 
 #[unsafe(no_mangle)]
 pub extern "C" fn rustolia_live_tracked_by(viewer: i32, id: i32, high: i64, low: i64) -> i32 {
     ffi(|| {
+        if viewer <= 0 || id <= 0 || viewer == id {
+            return None;
+        }
         let mut uuid = [0; 16];
         uuid[..8].copy_from_slice(&high.to_be_bytes());
         uuid[8..].copy_from_slice(&low.to_be_bytes());

@@ -7,6 +7,7 @@ import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.Location;
 import org.bukkit.craftbukkit.util.CraftNamespacedKey;
 import org.bukkit.entity.Mob;
+import org.bukkit.entity.Player;
 import org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason;
 import org.bukkit.util.Vector;
 
@@ -389,11 +390,15 @@ final class MobSnapshot {
                 case "isValid" -> spawning == null && active(proxy) && health > 0;
                 case "isInWorld" -> spawning == null && active(proxy);
                 case "getEntitySpawnReason" -> spawning;
-                case "getTrackedBy", "getTrackedPlayers" -> host instanceof PluginLauncher launcher
-                    ? launcher.visibility.trackedBy(id, uuid, method.getName().equals("getTrackedBy"))
-                    : java.util.Set.of();
-                case "isTrackedBy" -> host instanceof PluginLauncher launcher
-                    && launcher.visibility.tracks((org.bukkit.entity.Player) args[0], id, uuid);
+                case "getTrackedBy", "getTrackedPlayers" -> {
+                    boolean immutable = method.getName().equals("getTrackedBy");
+                    if (host instanceof PluginLauncher launcher) yield launcher.visibility.trackedBy(id, uuid, immutable);
+                    yield immutable ? java.util.Set.of() : new java.util.HashSet<Player>();
+                }
+                case "isTrackedBy" -> {
+                    if (args[0] == null) throw new IllegalArgumentException("Player cannot be null");
+                    yield host instanceof PluginLauncher launcher && launcher.visibility.tracks((Player) args[0], id, uuid);
+                }
                 case "isVisibleByDefault" -> !(host instanceof PluginLauncher launcher) || launcher.visibility.mobDefault(uuid);
                 case "setVisibleByDefault" -> {
                     if (host instanceof PluginLauncher launcher) launcher.visibility.setMobDefault((Mob) proxy, (boolean) args[0]);

@@ -64,11 +64,16 @@ final class PlayerVisibility {
 
     boolean tracks(Player viewer, int id, UUID uuid) {
         if (viewer == null) throw new IllegalArgumentException("Player cannot be null");
-        try {
-            return (int) observer.invokeExact(viewer.getEntityId(), id,
-                uuid.getMostSignificantBits(), uuid.getLeastSignificantBits()) == 1;
-        } catch (Throwable error) {
-            throw new IllegalStateException(error);
+        int viewerId = viewer.getEntityId();
+        synchronized (viewers) {
+            var login = viewers.get(viewerId);
+            if (login == null || login.player != viewer) return false;
+            try {
+                return (int) observer.invokeExact(viewerId, id,
+                    uuid.getMostSignificantBits(), uuid.getLeastSignificantBits()) == 1;
+            } catch (Throwable error) {
+                throw new IllegalStateException(error);
+            }
         }
     }
 
@@ -136,14 +141,17 @@ final class PlayerVisibility {
             var uuid = target.getUniqueId();
             synchronized (viewers) {
                 var viewer = viewers.get(id);
-                return viewer != null && hiddenMobs.contains(uuid) == viewer.mobs.containsKey(uuid);
+                return viewer != null && viewer.player == player
+                    && hiddenMobs.contains(uuid) == viewer.mobs.containsKey(uuid);
             }
         }
         if (!(target instanceof Player other)) return host.ownsEntity(target);
         int key = other.getEntityId();
         synchronized (viewers) {
             var subject = viewers.get(key);
-            return subject != null && subject.player == other && call(id, key, CAN_SEE, 0);
+            var viewer = viewers.get(id);
+            return viewer != null && viewer.player == player && subject != null && subject.player == other
+                && call(id, key, CAN_SEE, 0);
         }
     }
 
@@ -169,7 +177,7 @@ final class PlayerVisibility {
         synchronized (viewers) {
             var viewer = viewers.get(id);
             var subject = viewers.get(target);
-            if (viewer == null || subject == null || subject.player != other) return null;
+            if (viewer == null || viewer.player != player || subject == null || subject.player != other) return null;
             var set = viewer.inverted.get(target);
             if (show != call(id, target, DEFAULT, 0)) {
                 if (set != null) {
@@ -179,9 +187,13 @@ final class PlayerVisibility {
                 if (!call(id, target, INVERT, 1)) return null;
                 viewer.inverted.computeIfAbsent(target, ignored -> new HashSet<>()).add(reference);
             } else {
-                if (set == null || !set.remove(reference) || !set.isEmpty()) return null;
-                viewer.inverted.remove(target);
+                if (set == null || !set.contains(reference)) return null;
+                if (set.size() > 1) {
+                    set.remove(reference);
+                    return null;
+                }
                 if (!call(id, target, INVERT, 0)) return null;
+                viewer.inverted.remove(target);
             }
         }
         notify(player, other, show);
@@ -189,9 +201,11 @@ final class PlayerVisibility {
     }
 
     private void reset(Player subject, int target, boolean visible) {
+        if (!host.ownsEntity(subject)) throw new IllegalStateException("Not on entity owner");
         var changed = Collections.newSetFromMap(new IdentityHashMap<Player, Boolean>());
         synchronized (viewers) {
-            if (!viewers.containsKey(target) || call(target, target, DEFAULT, 0) == visible) return;
+            var login = viewers.get(target);
+            if (login == null || login.player != subject || call(target, target, DEFAULT, 0) == visible) return;
             if (!call(target, target, SET_DEFAULT, visible ? 1 : 0)) return;
             for (var viewer : viewers.values()) {
                 if (viewer.player != subject && viewer.inverted.remove(target) == null)
@@ -253,9 +267,13 @@ final class PlayerVisibility {
                 if (!mark(id, uuid, show)) return;
                 viewer.mobs.computeIfAbsent(uuid, ignored -> new HashSet<>()).add(reference);
             } else {
-                if (set == null || !set.remove(reference) || !set.isEmpty()) return;
-                viewer.mobs.remove(uuid);
+                if (set == null || !set.contains(reference)) return;
+                if (set.size() > 1) {
+                    set.remove(reference);
+                    return;
+                }
                 if (!mark(id, uuid, show)) return;
+                viewer.mobs.remove(uuid);
             }
         }
         notify(player, mob, show);

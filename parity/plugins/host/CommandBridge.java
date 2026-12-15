@@ -1,3 +1,4 @@
+import com.destroystokyo.paper.ClientOption;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -10,6 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.logging.Level;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import net.md_5.bungee.api.ChatMessageType;
+import net.md_5.bungee.api.chat.BaseComponent;
 import org.bukkit.command.CommandException;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.command.SimpleCommandMap;
@@ -17,29 +20,10 @@ import org.bukkit.entity.Player;
 import static java.lang.foreign.ValueLayout.*;
 import static org.mockito.Mockito.*;
 
-/** Commands and permissions stay in Java. The player owner performs each
- * synchronous dispatch and returns plain response lines to the network thread. */
+/** Synchronous command and event dispatch. Callback decisions and client packets
+ * have independent return paths. */
 final class CommandBridge {
     private final ThreadLocal<Player> sender = new ThreadLocal<>();
-    private final ThreadLocal<MessageBudget> blockMessages = new ThreadLocal<>();
-
-    // Reserve one full decision line under rustolia_command_write's limits.
-    // Reject oversized messages before they can leave a partial line behind.
-    private static final class MessageBudget {
-        private int lines = 999;
-        private int bytes;
-
-        MessageBudget(int action, int length) {
-            bytes = 65536 - (action == 34 ? GrowthEvents.replyLimit(length) : 8192);
-        }
-
-        boolean accepts(int length) {
-            if (lines == 0 || length > 8192 || length > bytes) return false;
-            lines--;
-            bytes -= length;
-            return true;
-        }
-    }
 
     private final LiveHost host;
     private final SimpleCommandMap map;
@@ -52,7 +36,7 @@ final class CommandBridge {
     final PlayerOperators operators;
     final PlayerChannels channels;
     final PlayerResourcePacks packs;
-    private final MethodHandle read, write, playerState, sleepTicks, living, message;
+    private final MethodHandle read, write, playerState, sleepTicks, living;
     final MemorySegment callback;
 
     CommandBridge(LiveHost host, SimpleCommandMap map, SymbolLookup symbols, Arena arena)
@@ -71,8 +55,6 @@ final class CommandBridge {
         var linker = Linker.nativeLinker();
         living = linker.downcallHandle(symbols.findOrThrow("rustolia_live_player_living"),
             FunctionDescriptor.of(JAVA_LONG, JAVA_INT, JAVA_INT));
-        message = linker.downcallHandle(symbols.findOrThrow("rustolia_live_player_message"),
-            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_INT));
         read = linker.downcallHandle(symbols.findOrThrow("rustolia_command_read"),
             FunctionDescriptor.of(JAVA_LONG, JAVA_INT));
         playerState = linker.downcallHandle(symbols.findOrThrow("rustolia_live_player_state"),
@@ -97,10 +79,7 @@ final class CommandBridge {
     }
 
     private void line(String text) throws Throwable {
-        var budget = blockMessages.get();
-        if (budget != null && text.length() > 8192) return;
         var bytes = text.getBytes(StandardCharsets.UTF_8);
-        if (budget != null && !budget.accepts(bytes.length)) return;
         for (int i = 0; i < bytes.length; i += 8) {
             int count = Math.min(bytes.length - i, 8);
             long word = 0;
@@ -122,30 +101,6 @@ final class CommandBridge {
         long value = (long) living.invokeExact(id, field);
         if (value == Long.MIN_VALUE) throw new IllegalStateException("No living state for player " + id);
         return (int) value;
-    }
-
-    private void send(Player recipient, String text) throws Throwable {
-        if (!recipient.isOnline()) return;
-        if (text.indexOf('§') >= 0 || text.indexOf('\n') >= 0 || text.length() > 8192) {
-            recipient.sendRawMessage(text);
-            return;
-        }
-        if (sender.get() == recipient) {
-            if (text.getBytes(StandardCharsets.UTF_8).length <= 8192) line(text);
-            return;
-        }
-        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > 8192) return;
-        int id = recipient.getEntityId();
-        for (int offset = 0; offset < bytes.length; offset += 8) {
-            int size = Math.min(8, bytes.length - offset);
-            long word = 0;
-            for (int i = 0; i < size; i++)
-                word |= (bytes[offset + i] & 255L) << (56 - 8 * i);
-            if ((int) message.invokeExact(id, offset, word, size) != 1) return;
-        }
-        // Commit even the empty string. A closed or full inbox drops the line.
-        int ignored = (int) message.invokeExact(id, bytes.length, 0L, 0);
     }
 
     void attach(Player player) {
@@ -203,19 +158,22 @@ final class CommandBridge {
         when(player.getRemainingAir()).thenAnswer(call -> (int) (short) (state(id) >>> 32));
         when(player.getFreezeTicks()).thenAnswer(call -> (int) (state(id) >>> 48));
         org.mockito.stubbing.Answer<Void> messages = call -> {
+            if (!player.isOnline()
+                || player.getClientOption(ClientOption.CHAT_VISIBILITY) == ClientOption.ChatVisibility.HIDDEN) return null;
             var arguments = call.getRawArguments();
             var content = arguments[arguments.length - 1];
             if (content instanceof String[] texts) {
-                for (String text : texts) send(player, text);
+                for (String text : texts) player.sendRawMessage(text);
             } else {
-                send(player, (String) content);
+                player.sendRawMessage((String) content);
             }
             return null;
         };
-        doAnswer(messages).when(player).sendMessage(anyString());
+        doAnswer(messages).when(player).sendMessage(nullable(String.class));
         doAnswer(messages).when(player).sendMessage(any(String[].class));
-        doAnswer(messages).when(player).sendMessage(nullable(java.util.UUID.class), anyString());
+        doAnswer(messages).when(player).sendMessage(nullable(java.util.UUID.class), nullable(String.class));
         doAnswer(messages).when(player).sendMessage(nullable(java.util.UUID.class), any(String[].class));
+        doCallRealMethod().when(player).sendMessage(any(ChatMessageType.class), any(BaseComponent[].class));
     }
 
     boolean active() {
@@ -484,7 +442,7 @@ final class CommandBridge {
                 }
             }
             if (action == 154) {
-                if (id < -1 || length < 118 || length > 256 * 1024) return 0;
+                if (id < -1 || !VillagerEvents.validTradeLength(length)) return 0;
                 if (id == -1) {
                     line(host.environment(action, rawInput(length), length));
                     return 1;
@@ -894,70 +852,63 @@ final class CommandBridge {
             if (action == 149 || action == 78 || (action >= 33 && action <= 38) || action == 40 || action == 41
                 || (action >= 44 && action <= 50) || (action >= 54 && action <= 58) || (action >= 60 && action <= 65)
                 || action == 67 || action == 69 || action == 70 || action == 163 || (action >= 74 && action <= 77) || (action >= 79 && action <= 83) || action == 85 || action == 86 || action == 88 || action == 90 || action == 91 || action == 93 || action == 97 || action == 98 || action == 105 || action == 110 || action == 118 || action == 165 || action == 167) {
-                // The decision follows any messages to this player. Block
-                // callbacks also verify ownership of their positions.
-                // A spawn reset instead belongs to the detached old point.
+                // Block callbacks also verify ownership of their positions.
+                // A spawn reset belongs to the detached old point.
                 if (action != 38 && !host.ownsEntity(player)) return 0;
                 sender.set(player);
                 var data = rawInput(length);
-                String decision;
-                blockMessages.set(new MessageBudget(action, length));
-                try {
-                    decision = switch (action) {
-                        case 33 -> EnvironmentEvents.dispatch(host, player, data, length, true);
-                        case 34 -> GrowthEvents.dispatch(host, player, data, length);
-                        case 78 -> PortalCreation.dispatch(host, player, data, length);
-                        case 35 -> FireEvents.dispatch(host, player, data, length);
-                        case 36 -> ItemChanges.fillMap(host.manager, player, data, length);
-                        case 37 -> BedEvents.dispatch(host, player, data, length);
-                        case 38 -> PlayerLocations.setSpawn(host, player, data, length);
-                        case 44, 45 -> SignEvents.dispatch(host, player, data, length, action == 45);
-                        case 46, 47, 48 -> LecternEvents.dispatch(host, player, action, data, length);
-                        case 49 -> InteractEvents.dispatch(host, player, data, length);
-                        case 149 -> InteractEvents.shear(host, player, data, length);
-                        case 50 -> AnimalEvents.dispatch(host, player, data, length);
-                        case 167 -> FireballEvents.deflect(host, player, data, length);
-                        case 54 -> AttackEvents.dispatch(host, player, data, length);
-                        case 55, 56, 57, 60, 62, 63, 67, 69, 118, 165 -> LaunchEvents.dispatch(host, player, data, length, action);
-                        case 58 -> LaunchEvents.cooldown(host, player, data, length);
-                        case 61 -> CloudEvents.apply(host, player, data, length);
-                        case 64 -> EnvironmentEvents.change(host, player, ByteBuffer.wrap(data, 0, length));
-                        case 65 -> EffectEvents.dispatch(host, player, data, length);
-                        case 163 -> EffectEvents.appearance(host, player, data, length);
-                        case 70 -> EffectEvents.tick(host, player, data, length);
-                        case 74, 75 -> PortalEvents.contact(host, player, data, length, action == 75);
-                        case 79, 80 -> PortalEvents.transfer(host, player, data, length, action == 80);
-                        case 81 -> PortalEvents.endContact(host, player, data, length);
-                        case 82 -> PortalEvents.credits(host, player, data, length);
-                        case 76 -> RecipeEvents.recipe(host, player, data, length);
-                        case 77 -> RecipeEvents.settings(host, player, data, length);
-                        case 86, 88 -> CrystalEvents.dispatch(host, player, action, data, length);
-                        case 93 -> RecipeEvents.bundle(host, player, data, length);
-                        case 91, 97, 98 -> BoatEvents.dispatch(host, player, action, data, length);
-                        case 110 -> MobSnapshot.enderman(host, player, data, length);
-                        case 105 -> FrameEvents.dispatch(host, player, data, length);
-                        case 90 -> AnimalEvents.ride(host, player, data, length);
-                        case 85 -> EyeEvents.dispatch(host, player, data, length);
-                        case 83 -> RecipeEvents.slot(host, player, data, length);
-                        case 41 -> {
-                            if (!player.isSleeping() || player.getSleepTicks() != 100) yield "cancel";
-                            var event = new io.papermc.paper.event.player.PlayerDeepSleepEvent(player);
-                            host.manager.callEvent(event);
-                            yield event.isCancelled() ? "cancel" : "allow";
+                String decision = switch (action) {
+                    case 33 -> EnvironmentEvents.dispatch(host, player, data, length, true);
+                    case 34 -> GrowthEvents.dispatch(host, player, data, length);
+                    case 78 -> PortalCreation.dispatch(host, player, data, length);
+                    case 35 -> FireEvents.dispatch(host, player, data, length);
+                    case 36 -> ItemChanges.fillMap(host.manager, player, data, length);
+                    case 37 -> BedEvents.dispatch(host, player, data, length);
+                    case 38 -> PlayerLocations.setSpawn(host, player, data, length);
+                    case 44, 45 -> SignEvents.dispatch(host, player, data, length, action == 45);
+                    case 46, 47, 48 -> LecternEvents.dispatch(host, player, action, data, length);
+                    case 49 -> InteractEvents.dispatch(host, player, data, length);
+                    case 149 -> InteractEvents.shear(host, player, data, length);
+                    case 50 -> AnimalEvents.dispatch(host, player, data, length);
+                    case 167 -> FireballEvents.deflect(host, player, data, length);
+                    case 54 -> AttackEvents.dispatch(host, player, data, length);
+                    case 55, 56, 57, 60, 62, 63, 67, 69, 118, 165 -> LaunchEvents.dispatch(host, player, data, length, action);
+                    case 58 -> LaunchEvents.cooldown(host, player, data, length);
+                    case 61 -> CloudEvents.apply(host, player, data, length);
+                    case 64 -> EnvironmentEvents.change(host, player, ByteBuffer.wrap(data, 0, length));
+                    case 65 -> EffectEvents.dispatch(host, player, data, length);
+                    case 163 -> EffectEvents.appearance(host, player, data, length);
+                    case 70 -> EffectEvents.tick(host, player, data, length);
+                    case 74, 75 -> PortalEvents.contact(host, player, data, length, action == 75);
+                    case 79, 80 -> PortalEvents.transfer(host, player, data, length, action == 80);
+                    case 81 -> PortalEvents.endContact(host, player, data, length);
+                    case 82 -> PortalEvents.credits(host, player, data, length);
+                    case 76 -> RecipeEvents.recipe(host, player, data, length);
+                    case 77 -> RecipeEvents.settings(host, player, data, length);
+                    case 86, 88 -> CrystalEvents.dispatch(host, player, action, data, length);
+                    case 93 -> RecipeEvents.bundle(host, player, data, length);
+                    case 91, 97, 98 -> BoatEvents.dispatch(host, player, action, data, length);
+                    case 110 -> MobSnapshot.enderman(host, player, data, length);
+                    case 105 -> FrameEvents.dispatch(host, player, data, length);
+                    case 90 -> AnimalEvents.ride(host, player, data, length);
+                    case 85 -> EyeEvents.dispatch(host, player, data, length);
+                    case 83 -> RecipeEvents.slot(host, player, data, length);
+                    case 41 -> {
+                        if (!player.isSleeping() || player.getSleepTicks() != 100) yield "cancel";
+                        var event = new io.papermc.paper.event.player.PlayerDeepSleepEvent(player);
+                        host.manager.callEvent(event);
+                        yield event.isCancelled() ? "cancel" : "allow";
+                    }
+                    default -> {
+                        var levels = ByteBuffer.wrap(data);
+                        int old = levels.getInt(), current = levels.getInt();
+                        if (old < 0 || current < 0 || current == old || player.getLevel() != current) {
+                            throw new IllegalStateException("Invalid player level change");
                         }
-                        default -> {
-                            var levels = ByteBuffer.wrap(data);
-                            int old = levels.getInt(), current = levels.getInt();
-                            if (old < 0 || current < 0 || current == old || player.getLevel() != current) {
-                                throw new IllegalStateException("Invalid player level change");
-                            }
-                            org.bukkit.craftbukkit.event.CraftEventFactory.callPlayerLevelChangeEvent(player, old, current);
-                            yield "allow";
-                        }
-                    };
-                } finally {
-                    blockMessages.remove();
-                }
+                        org.bukkit.craftbukkit.event.CraftEventFactory.callPlayerLevelChangeEvent(player, old, current);
+                        yield "allow";
+                    }
+                };
                 line(decision);
                 return 1;
             }
@@ -1191,7 +1142,7 @@ final class CommandBridge {
                 return 0;
             } catch (CommandException error) {
                 command.getPlugin().getLogger().log(Level.WARNING, "Plugin command failed", error);
-                if (action == 2) line("An internal error occurred while attempting to perform this command");
+                if (action == 2) player.sendMessage("An internal error occurred while attempting to perform this command");
                 return 1;
             }
         } catch (Throwable ex) {

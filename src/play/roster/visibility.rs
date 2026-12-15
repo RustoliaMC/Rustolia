@@ -79,8 +79,13 @@ fn components(mut data: &[u8], count: usize) -> bool {
 
 impl PlayerEntities {
     pub fn tracks(&self, viewer: i32, id: i32, uuid: [u8; 16]) -> bool {
-        self.presentation_for(viewer)
-            .is_some_and(|state| state.tracked.lock().unwrap().contains(&(id, uuid)))
+        let Some(peers) = self.peers.upgrade() else {
+            return false;
+        };
+        let peers = peers.lock().unwrap();
+        peers.get(&viewer).is_some_and(|peer| {
+            !peer.quitting && peer.visibility.tracked.lock().unwrap().contains(&(id, uuid))
+        })
     }
 
     fn presentation_for(&self, id: i32) -> Option<Arc<Visibility>> {
