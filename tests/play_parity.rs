@@ -322,16 +322,17 @@ fn canvas_rejoins_saved_nether_and_end_worlds_with_independent_terrain() -> std:
         store.save(&data)?;
         let server = start()?;
         assert!(server.dimension_access(dimension).is_some());
-        // Natural spawns are independent of the saved dimension and terrain.
+        // Natural spawns and ambient random ticks are independent of the saved dimension and terrain.
         let rules = server.game_rule_access_for(dimension).unwrap();
         let (ready, applied) = std::sync::mpsc::channel();
         server
             .world_access()
             .scheduler()
             .schedule_global(1, None, move |_, _| {
-                ready
-                    .send(rules.set(Rule::SpawnMobs, Value::Bool(false)))
-                    .unwrap();
+                let outcome = rules
+                    .set(Rule::SpawnMobs, Value::Bool(false))
+                    .and_then(|_| rules.set(Rule::RandomTickSpeed, Value::Int(0)));
+                ready.send(outcome).unwrap();
             })
             .unwrap();
         assert!(

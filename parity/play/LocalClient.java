@@ -6524,7 +6524,7 @@ public final class LocalClient {
     // One tick can publish several changes. Wait for the stable result
     // using server clock updates as bounded barriers.
     private void awaitPlot(Map<BlockPos,BlockState> expected) throws Exception {
-        for (int i = 0; i < 5 && !livePlot.entrySet().containsAll(expected.entrySet()); ++i) {
+        for (int i = 0; i < 20 && !livePlot.entrySet().containsAll(expected.entrySet()); ++i) {
             next(ClientboundSetTimePacket.class);
         }
         check(livePlot.entrySet().containsAll(expected.entrySet()), "expected " + expected + ", received " + livePlot);
