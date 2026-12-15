@@ -15,8 +15,7 @@ impl Player {
         contact: &Contact,
         before_fire: i32,
     ) -> io::Result<()> {
-        let exposure = &mut self.life.exposure;
-        if exposure.fire > 0 {
+        if self.life.exposure.fire > 0 {
             // Player.fireImmune() is false. Fire resistance and fireDamage
             // gate hurtServer, not the cauldron's isOnFire check.
             let mut clear = contact.water || contact.powder;
@@ -58,11 +57,12 @@ impl Player {
             {
                 // A new ignition from a negative cooldown followed by
                 // clearFire leaves zero until the next inside-block pass.
-                exposure.fire = if before_fire < 0 { 0 } else { -20 };
+                self.life.exposure.fire = if before_fire < 0 { 0 } else { -20 };
             }
         }
         // Java samples wasOnFire after the base tick decrements the timer.
         // A fresh ignition extinguished in the same pass makes no hiss.
+        let exposure = &self.life.exposure;
         let thawed = contact.lava_cauldron && exposure.frozen > 0 && !exposure.freeze_locked;
         if (before_fire > 1 && exposure.fire <= 0) || thawed {
             let pitch = 1.6 + (self.random.next_float() - self.random.next_float()) * 0.4;

@@ -529,7 +529,7 @@ impl Simulation {
         {
             let groups = self.tnt.lock().unwrap();
             for primed in keys.iter().filter_map(|k| groups.get(k)).flatten() {
-                scan.visit(primed.body(), false, || primed.contact_actor());
+                scan.visit(primed.body(), false, || Some(primed.contact_actor()));
             }
         }
         {

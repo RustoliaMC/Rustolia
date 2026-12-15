@@ -2760,7 +2760,7 @@ impl World {
                 return Ok((Some(old.clone()), None));
             }
             if changed_type
-                && crate::chunk::brush::is_brushable(new)
+                && crate::chunk::brush::is_brushable(&new)
                 && (loaded.copied || !matches!(edited.add_brushable([x, y, z]), Ok(true)))
             {
                 return Ok((Some(old.clone()), None));
@@ -2916,6 +2916,7 @@ impl World {
             let next = crate::chunk::ChestPair::from_half(here, &new);
             let bed = crate::chunk::Bed::is_pair(&old.name().to_string_lossy())
                 || crate::chunk::Bed::is_pair(&new.name().to_string_lossy());
+            let copied = loaded.copied;
             let door = if [old, &new].iter().any(|state| {
                 crate::redstone::kind(&state.name().to_string_lossy())
                     == crate::redstone::Kind::Door
@@ -3035,7 +3036,7 @@ impl World {
                     return Ok((Some(old.clone()), None));
                 };
                 Some(Partner::Chest(change))
-            } else if changed_type && !loaded.copied && door.is_none()
+            } else if changed_type && !copied && door.is_none()
                 && matches!(edit.as_ref().map(|e| &e.action), Some(events::Action::Harvest(_) | events::Action::Break))
                 && let Some((other, replacement)) = farming::plant_partner(&edited, here, old)
             {
@@ -3388,7 +3389,7 @@ impl World {
                 // player-broken block counts, even for a two-part container.
                 if let Some((uuid, "minecraft:block_destroy")) = vibration
                     && let Some(sim) = mobs.get()
-                    && sim.registry.id("minecraft:block", previous.name())
+                    && sim.registry.id("minecraft:block", &previous.name().to_string_lossy())
                         .is_some_and(|id| sim.piglin_guarded.contains(&id))
                     && let Some(actor) = sim.players.current_id(uuid)
                 {

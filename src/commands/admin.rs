@@ -29,7 +29,7 @@ impl Request {
     }
 }
 
-pub(super) fn hostname(input: &str) -> Result<(String, &str), CommandError> {
+pub(crate) fn hostname(input: &str) -> Result<(String, &str), CommandError> {
     if input.starts_with(['"', '\'']) {
         let (Tag::String(name), tail) = snbt::prefix(input).map_err(|_| UNKNOWN)? else {
             return Err(UNKNOWN);

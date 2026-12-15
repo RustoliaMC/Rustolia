@@ -39,6 +39,17 @@ fn clear(chunk: &ChunkData, registry: &RegistrySnapshot, [x, y, z]: [i32; 3]) ->
     })
 }
 
+// Check the four neighbors at foot and head height within the same chunk.
+fn clear_sides(chunk: &ChunkData, [x, y, z]: [i32; 3]) -> bool {
+    crate::redstone::DIRECTIONS[2..].iter().all(|&[dx, _, dz]| {
+        [y, y + 1].into_iter().all(|h| {
+            chunk
+                .block(x + dx, h, z + dz)
+                .is_some_and(|state| !hazard(state))
+        })
+    })
+}
+
 fn solid(state: &BlockState, registry: &RegistrySnapshot) -> bool {
     registry.chunk_metadata(state).is_some_and(|meta| {
         meta.blocks_motion_no_leaves

@@ -5,7 +5,6 @@ use crate::attributes::{Attributes, Key, Native};
 use crate::commands::attribute::{Action, Request};
 use crate::nbt::Tag;
 use crate::play::dimensions::Worlds;
-use crate::protocol::invalid;
 use std::io;
 use team::{Arg, Reply, failure, translated};
 
@@ -185,11 +184,10 @@ fn select(
                 .as_ref()
                 .map_or(label, |name| Arg(team::string(name), name.to_owned()));
             let Some(native) = mob.native_attribute(key) else {
-                return Err(invalid(format!(
-                    "Entity {} has no attribute {}",
-                    name.1,
-                    key.label()
-                )));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Entity {} has no attribute {}", name.1, key.label()),
+                ));
             };
             let reply = modify(&mut mob.attributes, key, &native, action, name);
             if reply.failed {

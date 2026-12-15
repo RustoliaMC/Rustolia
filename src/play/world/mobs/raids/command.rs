@@ -110,7 +110,7 @@ impl World {
                         groups: raid.groups,
                         omen: raid.omen,
                         mobs: members.len(),
-                        health: members.iter().map(|(_, m)| m.health).sum(),
+                        health: members.iter().map(|(_, m, _, _)| m.health).sum(),
                         total: raid.total,
                     })
                 }
@@ -118,7 +118,7 @@ impl World {
                     let members = raid.members(sim, &live);
                     claim.commit(|| {
                         let mut state = sim.state.lock().unwrap();
-                        for (id, member) in members {
+                        for (id, member, _, _) in members {
                             let Some(mob) =
                                 state
                                     .by_chunk

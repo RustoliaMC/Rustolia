@@ -98,6 +98,7 @@ impl Player {
         const NEUTRAL: u8 = 6;
         let (sound_name, category) = match kind {
             Kind::Arrow(_)
+            | Kind::Spit
             | Kind::BreezeWindCharge
             | Kind::DragonFireball
             | Kind::SmallFireball { .. }

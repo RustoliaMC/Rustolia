@@ -105,7 +105,7 @@ impl Simulation {
             let [x, y, z] = self.biomes.zoomed_cell(mob.pose.pos.map(|v| v.floor() as i32));
             let biome = chunks.get(&ChunkPos::new(x >> 4, z >> 4))
                 .and_then(|c| c.chunk.read().unwrap().biome(x, y, z)
-                    .map(|b| b.to_string_lossy().into_owned()))
+                    .map(|b| b.to_string_lossy()))
                 .unwrap_or_else(|| "minecraft:plains".to_owned());
             farming::precipitation::with_level_random(|level| {
                 frog.initialize(&biome, level);

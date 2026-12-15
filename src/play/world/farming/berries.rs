@@ -1,5 +1,5 @@
 //! SweetBerryBushBlock and CaveVines share player harvesting and its editable drops.
-use super::{BlockState, Item, Patch, Pos, ground, reward_random};
+use super::{BlockState, Item, Patch, Pos, fire, ground, reward_random};
 use crate::random::RandomSource;
 use std::io;
 

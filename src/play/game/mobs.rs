@@ -256,7 +256,7 @@ impl Tracker {
                 use crate::protocol::boss::{Bar,Color};
                 let title = mob.custom_name.as_ref().map_or_else(
                     || Tag::Compound([("translate",Tag::String("entity.minecraft.wither".into()))].into_iter().collect()),
-                    |name| Tag::String(name.to_string()),
+                    |name| Tag::String(name.as_str().into()),
                 );
                 let mut id = mob.uuid;
                 id[15] ^= 0x80;

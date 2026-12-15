@@ -22,8 +22,7 @@ pub(super) fn power(mob: &Mob) -> f64 {
     } else {
         0.5
     };
-    let boost =
-        f32::from(mob.effects.level(Buff::Speed)) - f32::from(mob.effects.level(Buff::Slowness));
+    let boost = (mob.effects.level(Buff::Speed) - mob.effects.level(Buff::Slowness)) as f32;
     f64::from(((speed * mob.movement_speed()).clamp(0.2, 2.) + 0.25 * boost) * 2.)
 }
 

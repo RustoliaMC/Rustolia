@@ -828,8 +828,9 @@ impl Mob {
         let slow = self.effects.get(Effect::SlowFalling).is_some();
         let lift = self.effects.level(Effect::Levitation);
         let base_gravity = self.custom_value(Key::Gravity).unwrap_or(GRAVITY);
+        let no_gravity = self.no_gravity || self.phantom.is_some() || flying && self.brain.hovering;
         let gravity = |y: f64| {
-            if self.no_gravity || self.phantom.is_some() || flying && self.brain.hovering {
+            if no_gravity {
                 0.
             } else if slow && y <= 0. {
                 base_gravity.min(0.01)

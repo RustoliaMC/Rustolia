@@ -1,6 +1,5 @@
 //! CakeBlock, CandleCakeBlock and CandleBlock use player-owned, staged block edits.
 //! In particular a food veto does not veto the bite or retain the candle.
-use super::actions::Decision;
 use super::*;
 use crate::play::{EntityChangeBlockEvent, EntityChangeSource, LifeChange, PlayerControl, PlayerControls};
 
@@ -87,8 +86,17 @@ impl World {
             return Ok(None);
         }
         let owner = self.live.clone();
-        self.apply_player_patch(center, vec![key], None, move |patch, chunks| {
-            let stale = || Ok(Decision::Return(None));
+        // The eat vibration needs the owner's live chunks before the bite
+        // is installed. Reserve the column through the save and publication.
+        let _guard = self.files[stripe(key)].lock().unwrap();
+        let residents = self.mobs.clone();
+        let ground = self.ground.clone();
+        let (reply, staged) = self.call(center, move |chunks| -> io::Result<_> {
+            let stale = || Ok((None, None));
+            let (Some(sim), Some(ground)) = (residents.get(), ground.get()) else {
+                return stale();
+            };
+            let mut patch = Patch::new(sim, chunks, ground);
             let name = expected.name().to_string_lossy();
             if !block(&name) || !owner.owns(key) || patch.writing.contains(&key)
                 || patch.sim.players.shot_player(id, &owner) != Some(uuid)
@@ -134,7 +142,7 @@ impl World {
                     owner,
                 })
             {
-                return Ok(Decision::Return(Some(Reply { veto: true, ..Reply::default() })));
+                return Ok((Some(Reply { veto: true, ..Reply::default() }), None));
             }
             let mut reply = Reply::default();
             if let Action::Eat(food, controls) = action {
@@ -152,15 +160,41 @@ impl World {
                 if let Some(circuits) = patch.sim.circuit.upgrade()
                     && let Some(power) = circuits.get()
                 {
-                    power.game_event(chunks, pos.map(|v| f64::from(v) + 0.5), "minecraft:eat", Some(id));
+                    power.game_event(
+                        chunks,
+                        pos.map(|v| f64::from(v) + 0.5),
+                        "minecraft:eat",
+                        Some(id),
+                    );
                 }
-                drop_candles(patch, pos, &expected)?;
+                drop_candles(&mut patch, pos, &expected)?;
             }
             if !patch.set(pos, next)? {
                 return stale();
             }
             patch.batch.notify_neighbors.push(patch.batch.edits.len() - 1);
-            Ok(Decision::Publish(Some(reply)))
-        })
+            let batch = patch.finish(chunks)?;
+            if batch.updated.len() != 1 || !batch.updated.contains_key(&key) {
+                return Err(invalid("cake edit exceeded its reserved column"));
+            }
+            let token = chunks.get_mut(&key).unwrap().begin_write();
+            Ok((Some(reply), Some((batch, token))))
+        })??;
+        if let Some((batch, _token)) = staged {
+            self.save.write_group(&[batch.updated[&key].as_ref()])?;
+            let residents = self.mobs.clone();
+            let ground = self.ground.clone();
+            let flow = self.liquid.clone();
+            self.commit(center, move |chunks| {
+                batch.publish(
+                    residents.get().unwrap(),
+                    chunks,
+                    ground.get().unwrap(),
+                    flow.get(),
+                    None,
+                )
+            })??;
+        }
+        Ok(reply)
     }
 }

@@ -92,7 +92,7 @@ impl Batch {
         let Some(fox) = mob.fox.as_mut() else {
             return Ok(None);
         };
-        let ripe = |[x, y, z]| {
+        let ripe = |[x, y, z]: Pos| {
             block(x, y, z)
                 .and_then(|id| sim.registry.block_state(id))
                 .is_some_and(|s| match s.name.as_str() {

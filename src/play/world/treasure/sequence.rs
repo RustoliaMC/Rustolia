@@ -428,7 +428,9 @@ impl Sequence {
         roll: impl FnOnce(MapLoot<'_>) -> io::Result<T>,
     ) -> io::Result<T> {
         let maps = self.maps.get();
-        let biome = if table.key() == "minecraft:chests/abandoned_camp_common_chest" {
+        let biome = if ChestTable::Template(table).key()
+            == "minecraft:chests/abandoned_camp_common_chest"
+        {
             maps.map(|maps| maps.biome(pos)).transpose()?
         } else {
             None

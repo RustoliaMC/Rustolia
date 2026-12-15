@@ -7,7 +7,7 @@ use crate::loot::{archaeology, fishing, gift::Gift, trial};
 use crate::player_data::Item;
 
 fn no_table(id: &str) -> io::Error {
-    invalid(format!("Unknown loot table {id}"))
+    io::Error::new(io::ErrorKind::InvalidData, format!("Unknown loot table {id}"))
 }
 
 impl World {
@@ -31,7 +31,7 @@ impl World {
                 })
                 .map(|loaded| loaded.chunk.read().unwrap().clone())
                 .ok_or_else(|| invalid("That position is not loaded"))
-        })
+        })?
     }
 
     pub(in crate::play) fn roll_named_loot(
@@ -210,7 +210,12 @@ impl World {
             self.treasure.0.by_key(&table, |rng| {
                 tables
                     .command_drops(registry, state, tool, rng, player)
-                    .ok_or_else(|| invalid(format!("Block {name} has no loot table")))
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("Block {name} has no loot table"),
+                        )
+                    })
             })?
         };
         if items.len() == 1 && items[0].id == name {
@@ -263,6 +268,6 @@ impl World {
                 return Err(invalid("Ground storage busy"));
             }
             Ok(())
-        })
+        })?
     }
 }

@@ -43,7 +43,7 @@ pub(super) struct PlantState {
     pub(super) replaceable: bool,
     fluid: bool,
     pub(super) source: super::liquids::Source,
-    water: bool,
+    pub(super) water: bool,
     no_leaves: bool,
 }
 

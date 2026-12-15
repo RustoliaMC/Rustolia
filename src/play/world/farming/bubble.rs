@@ -204,6 +204,8 @@ impl World {
                     pos,
                     open,
                     down: state.property("drag").is_none_or(|v| *v == "true"),
+                    // Player contacts come from the current hitbox.
+                    precise: true,
                 };
                 inside(sim, chunks, column, || crate::play::PlateEntity::Player(id))?;
             }

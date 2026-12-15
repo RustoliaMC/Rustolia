@@ -3,7 +3,7 @@
 use super::*;
 
 fn near_block(registry: &RegistrySnapshot, read: &Read<'_>, pos: [i32; 3]) -> bool {
-    let air = |[x, y, z]| read(x, y, z).and_then(|id| registry.block_metadata(id)).map(|m| m.is_air);
+    let air = |[x, y, z]: [i32; 3]| read(x, y, z).and_then(|id| registry.block_metadata(id)).map(|m| m.is_air);
     if air(pos) != Some(true) {
         return false;
     }
