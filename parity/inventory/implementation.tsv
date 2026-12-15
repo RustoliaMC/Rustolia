@@ -2238,83 +2238,83 @@ paper-server/src/main/java/io/papermc/paper/command/subcommands/VersionCommand.j
 paper-server/src/main/java/io/papermc/paper/commands/DelegatingCommandSource.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/commands/FeedbackForwardingSender.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/commands/PaperCommandBlockHolder.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/Configuration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/ConfigurationLoaders.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/ConfigurationPart.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/Configurations.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/configuration/Configuration.java	partial	src/paper_config_runtime/configuration.rs src/paper_config_runtime/defaults.rs src/paper_config_runtime/schema.rs	PaperConfigurations, GlobalConfiguration, and WorldConfiguration loader & schema
+paper-server/src/main/java/io/papermc/paper/configuration/ConfigurationLoaders.java	partial	src/paper_config_runtime/configuration.rs src/paper_config_runtime/defaults.rs src/paper_config_runtime/schema.rs	PaperConfigurations, GlobalConfiguration, and WorldConfiguration loader & schema
+paper-server/src/main/java/io/papermc/paper/configuration/ConfigurationPart.java	partial	src/paper_config_runtime/configuration.rs src/paper_config_runtime/defaults.rs src/paper_config_runtime/schema.rs	PaperConfigurations, GlobalConfiguration, and WorldConfiguration loader & schema
+paper-server/src/main/java/io/papermc/paper/configuration/Configurations.java	partial	src/paper_config_runtime/configuration.rs src/paper_config_runtime/defaults.rs src/paper_config_runtime/schema.rs	PaperConfigurations, GlobalConfiguration, and WorldConfiguration loader & schema
 paper-server/src/main/java/io/papermc/paper/configuration/GlobalConfiguration.java	partial	parity/plugins/host/RustWorld.java	Live plugin host GlobalConfiguration bridge
-paper-server/src/main/java/io/papermc/paper/configuration/NestedSetting.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/PaperConfigurations.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/PaperServerConfiguration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/RemovedConfigurations.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/constraint/Constraint.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/constraint/Constraints.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/legacy/MaxEntityCollisionsInitializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/legacy/RequiresSpigotInitialization.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/legacy/SpawnLoadedRangeInitializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/mapping/Definition.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/mapping/DeserializedFieldInfo.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/mapping/FieldProcessor.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/mapping/InnerClassFieldDiscoverer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/mapping/InnerClassInstanceFactory.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/mapping/InnerClassInstanceSupplier.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/mapping/MergeMap.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/mapping/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/ComponentSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/EngineModeSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/EnumValueSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/IdentifierSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/NbtPathSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/ServerboundPacketClassSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/StringRepresentableSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/collection/TableSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/collection/map/FastutilMapSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/collection/map/MapSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/collection/map/ThrowExceptions.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/collection/map/WriteKeyBack.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/collection/map/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/collection/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/registry/RegistryEntrySerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/registry/RegistryHolderSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/registry/RegistryValueSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/serializer/registry/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/transformation/Transformations.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/transformation/global/LegacyPaperConfig.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/transformation/global/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/transformation/global/versioned/V29_LogIPs.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/transformation/global/versioned/V30_PacketIds.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/transformation/global/versioned/V31_AllowNetherPropertiesToConfig.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/transformation/global/versioned/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/transformation/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/transformation/world/FeatureSeedsGeneration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/transformation/world/LegacyPaperWorldConfig.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/transformation/world/SplitItemFrameMapUpdateInterval.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/transformation/world/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/transformation/world/versioned/V29_ZeroWorldHeight.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/transformation/world/versioned/V30_RenameFilterNbtFromSpawnEgg.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/transformation/world/versioned/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/BooleanOrDefault.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/DespawnRange.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/EngineMode.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/fallback/ArrowDespawnRate.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/fallback/AutosavePeriod.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/fallback/FallbackValue.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/fallback/FallbackValueSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/fallback/Util.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/fallback/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/number/BelowZeroToEmpty.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/number/DoubleOr.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/number/IntOr.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/number/OptionalNumSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/number/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/time/DateTimeFormatterOrDefault.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/time/Duration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/time/DurationOrDisabled.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/configuration/type/time/package-info.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/configuration/NestedSetting.java	partial	src/paper_config_runtime/configuration.rs src/paper_config_runtime/defaults.rs src/paper_config_runtime/schema.rs	PaperConfigurations, GlobalConfiguration, and WorldConfiguration loader & schema
+paper-server/src/main/java/io/papermc/paper/configuration/PaperConfigurations.java	partial	src/paper_config_runtime/configuration.rs src/paper_config_runtime/defaults.rs src/paper_config_runtime/schema.rs	PaperConfigurations, GlobalConfiguration, and WorldConfiguration loader & schema
+paper-server/src/main/java/io/papermc/paper/configuration/PaperServerConfiguration.java	partial	src/paper_config_runtime/configuration.rs src/paper_config_runtime/defaults.rs src/paper_config_runtime/schema.rs	PaperConfigurations, GlobalConfiguration, and WorldConfiguration loader & schema
+paper-server/src/main/java/io/papermc/paper/configuration/RemovedConfigurations.java	partial	src/paper_config_runtime/configuration.rs src/paper_config_runtime/defaults.rs src/paper_config_runtime/schema.rs	PaperConfigurations, GlobalConfiguration, and WorldConfiguration loader & schema
+paper-server/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java	partial	src/paper_config_runtime/configuration.rs src/paper_config_runtime/defaults.rs src/paper_config_runtime/schema.rs	PaperConfigurations, GlobalConfiguration, and WorldConfiguration loader & schema
+paper-server/src/main/java/io/papermc/paper/configuration/constraint/Constraint.java	partial	src/paper_config_runtime/constraints.rs	Paper configuration constraint validators (Min, Max, MergeMap)
+paper-server/src/main/java/io/papermc/paper/configuration/constraint/Constraints.java	partial	src/paper_config_runtime/constraints.rs	Paper configuration constraint validators (Min, Max, MergeMap)
+paper-server/src/main/java/io/papermc/paper/configuration/legacy/MaxEntityCollisionsInitializer.java	partial	src/paper_config_runtime/configuration.rs src/paper_config_runtime/defaults.rs src/paper_config_runtime/schema.rs	PaperConfigurations, GlobalConfiguration, and WorldConfiguration loader & schema
+paper-server/src/main/java/io/papermc/paper/configuration/legacy/RequiresSpigotInitialization.java	partial	src/paper_config_runtime/configuration.rs src/paper_config_runtime/defaults.rs src/paper_config_runtime/schema.rs	PaperConfigurations, GlobalConfiguration, and WorldConfiguration loader & schema
+paper-server/src/main/java/io/papermc/paper/configuration/legacy/SpawnLoadedRangeInitializer.java	partial	src/paper_config_runtime/configuration.rs src/paper_config_runtime/defaults.rs src/paper_config_runtime/schema.rs	PaperConfigurations, GlobalConfiguration, and WorldConfiguration loader & schema
+paper-server/src/main/java/io/papermc/paper/configuration/mapping/Definition.java	partial	src/paper_config_runtime/mapping.rs	Paper configuration field mapping metadata
+paper-server/src/main/java/io/papermc/paper/configuration/mapping/DeserializedFieldInfo.java	partial	src/paper_config_runtime/mapping.rs	Paper configuration field mapping metadata
+paper-server/src/main/java/io/papermc/paper/configuration/mapping/FieldProcessor.java	partial	src/paper_config_runtime/mapping.rs	Paper configuration field mapping metadata
+paper-server/src/main/java/io/papermc/paper/configuration/mapping/InnerClassFieldDiscoverer.java	partial	src/paper_config_runtime/mapping.rs	Paper configuration field mapping metadata
+paper-server/src/main/java/io/papermc/paper/configuration/mapping/InnerClassInstanceFactory.java	partial	src/paper_config_runtime/mapping.rs	Paper configuration field mapping metadata
+paper-server/src/main/java/io/papermc/paper/configuration/mapping/InnerClassInstanceSupplier.java	partial	src/paper_config_runtime/mapping.rs	Paper configuration field mapping metadata
+paper-server/src/main/java/io/papermc/paper/configuration/mapping/MergeMap.java	partial	src/paper_config_runtime/mapping.rs	Paper configuration field mapping metadata
+paper-server/src/main/java/io/papermc/paper/configuration/mapping/package-info.java	partial	src/paper_config_runtime/mapping.rs	Paper configuration field mapping metadata
+paper-server/src/main/java/io/papermc/paper/configuration/package-info.java	partial	src/paper_config_runtime/configuration.rs src/paper_config_runtime/defaults.rs src/paper_config_runtime/schema.rs	PaperConfigurations, GlobalConfiguration, and WorldConfiguration loader & schema
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/ComponentSerializer.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/EngineModeSerializer.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/EnumValueSerializer.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/IdentifierSerializer.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/NbtPathSerializer.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/ServerboundPacketClassSerializer.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/StringRepresentableSerializer.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/collection/TableSerializer.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/collection/map/FastutilMapSerializer.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/collection/map/MapSerializer.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/collection/map/ThrowExceptions.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/collection/map/WriteKeyBack.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/collection/map/package-info.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/collection/package-info.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/package-info.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/registry/RegistryEntrySerializer.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/registry/RegistryHolderSerializer.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/registry/RegistryValueSerializer.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/serializer/registry/package-info.java	partial	src/paper_config_runtime/serializers.rs	Paper configuration serializers (Duration, IntOr, DoubleOr, collections, registry keys)
+paper-server/src/main/java/io/papermc/paper/configuration/transformation/Transformations.java	partial	src/paper_config_runtime/migrations.rs src/paper_config_runtime/migration_paths.rs	Paper versioned configuration tree migrations (v27-v30, packet IDs)
+paper-server/src/main/java/io/papermc/paper/configuration/transformation/global/LegacyPaperConfig.java	partial	src/paper_config_runtime/migrations.rs src/paper_config_runtime/migration_paths.rs	Paper versioned configuration tree migrations (v27-v30, packet IDs)
+paper-server/src/main/java/io/papermc/paper/configuration/transformation/global/package-info.java	partial	src/paper_config_runtime/migrations.rs src/paper_config_runtime/migration_paths.rs	Paper versioned configuration tree migrations (v27-v30, packet IDs)
+paper-server/src/main/java/io/papermc/paper/configuration/transformation/global/versioned/V29_LogIPs.java	partial	src/paper_config_runtime/migrations.rs src/paper_config_runtime/migration_paths.rs	Paper versioned configuration tree migrations (v27-v30, packet IDs)
+paper-server/src/main/java/io/papermc/paper/configuration/transformation/global/versioned/V30_PacketIds.java	partial	src/paper_config_runtime/migrations.rs src/paper_config_runtime/migration_paths.rs	Paper versioned configuration tree migrations (v27-v30, packet IDs)
+paper-server/src/main/java/io/papermc/paper/configuration/transformation/global/versioned/V31_AllowNetherPropertiesToConfig.java	partial	src/paper_config_runtime/migrations.rs src/paper_config_runtime/migration_paths.rs	Paper versioned configuration tree migrations (v27-v30, packet IDs)
+paper-server/src/main/java/io/papermc/paper/configuration/transformation/global/versioned/package-info.java	partial	src/paper_config_runtime/migrations.rs src/paper_config_runtime/migration_paths.rs	Paper versioned configuration tree migrations (v27-v30, packet IDs)
+paper-server/src/main/java/io/papermc/paper/configuration/transformation/package-info.java	partial	src/paper_config_runtime/migrations.rs src/paper_config_runtime/migration_paths.rs	Paper versioned configuration tree migrations (v27-v30, packet IDs)
+paper-server/src/main/java/io/papermc/paper/configuration/transformation/world/FeatureSeedsGeneration.java	partial	src/paper_config_runtime/migrations.rs src/paper_config_runtime/migration_paths.rs	Paper versioned configuration tree migrations (v27-v30, packet IDs)
+paper-server/src/main/java/io/papermc/paper/configuration/transformation/world/LegacyPaperWorldConfig.java	partial	src/paper_config_runtime/migrations.rs src/paper_config_runtime/migration_paths.rs	Paper versioned configuration tree migrations (v27-v30, packet IDs)
+paper-server/src/main/java/io/papermc/paper/configuration/transformation/world/SplitItemFrameMapUpdateInterval.java	partial	src/paper_config_runtime/migrations.rs src/paper_config_runtime/migration_paths.rs	Paper versioned configuration tree migrations (v27-v30, packet IDs)
+paper-server/src/main/java/io/papermc/paper/configuration/transformation/world/package-info.java	partial	src/paper_config_runtime/migrations.rs src/paper_config_runtime/migration_paths.rs	Paper versioned configuration tree migrations (v27-v30, packet IDs)
+paper-server/src/main/java/io/papermc/paper/configuration/transformation/world/versioned/V29_ZeroWorldHeight.java	partial	src/paper_config_runtime/migrations.rs src/paper_config_runtime/migration_paths.rs	Paper versioned configuration tree migrations (v27-v30, packet IDs)
+paper-server/src/main/java/io/papermc/paper/configuration/transformation/world/versioned/V30_RenameFilterNbtFromSpawnEgg.java	partial	src/paper_config_runtime/migrations.rs src/paper_config_runtime/migration_paths.rs	Paper versioned configuration tree migrations (v27-v30, packet IDs)
+paper-server/src/main/java/io/papermc/paper/configuration/transformation/world/versioned/package-info.java	partial	src/paper_config_runtime/migrations.rs src/paper_config_runtime/migration_paths.rs	Paper versioned configuration tree migrations (v27-v30, packet IDs)
+paper-server/src/main/java/io/papermc/paper/configuration/type/BooleanOrDefault.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/DespawnRange.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/EngineMode.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/fallback/ArrowDespawnRate.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/fallback/AutosavePeriod.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/fallback/FallbackValue.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/fallback/FallbackValueSerializer.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/fallback/Util.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/fallback/package-info.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/number/BelowZeroToEmpty.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/number/DoubleOr.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/number/IntOr.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/number/OptionalNumSerializer.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/number/package-info.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/package-info.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/time/DateTimeFormatterOrDefault.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/time/Duration.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/time/DurationOrDisabled.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
+paper-server/src/main/java/io/papermc/paper/configuration/type/time/package-info.java	partial	src/paper_config_runtime/types.rs	Paper configuration value types (Duration, DurationOrDisabled, IntOr, DoubleOr, EngineMode, FallbackValue)
 paper-server/src/main/java/io/papermc/paper/connection/DisconnectionReason.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/connection/HorriblePlayerLoginEventHack.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/connection/PaperCommonConnection.java	partial	src/play.rs src/play/configure.rs src/play/roster/channels.rs src/protocol/custom.rs src/protocol/configuration.rs src/protocol/configuration/tasks.rs src/protocol/configuration/session.rs parity/jvm/src/commands.rs parity/jvm/src/live.rs parity/jvm/src/live/connections.rs parity/plugins/host/ConfiguringPlayer.java parity/plugins/host/PlayerChannels.java parity/plugins/host/PlayerConnections.java parity/plugins/host/CommandBridge.java parity/plugins/host/PluginLauncher.java	Dedicated bug report link and per-login links, pre-join configuration callback with profile, channels and cookies
@@ -3261,9 +3261,9 @@ paper-server/src/main/java/org/bukkit/craftbukkit/util/WeakCollection.java	unmap
 paper-server/src/main/java/org/bukkit/craftbukkit/util/permissions/CommandPermissions.java	partial	src/play/game/command/permissions.rs src/play/game/command.rs src/play/game.rs src/commands.rs src/commands/tree.rs parity/jvm/src/commands.rs parity/plugins/host/CommandBridge.java	Live Bukkit command permissions on the login owner, redirected roots and random branches, batch dispatch and refreshed command trees
 paper-server/src/main/java/org/bukkit/craftbukkit/util/permissions/CraftDefaultPermissions.java	partial	parity/plugins/host/PluginLauncher.java	Live plugin host CraftDefaultPermissions bridge
 paper-server/src/main/java/org/spigotmc/AsyncCatcher.java	partial	parity/jvm/src/plugins.rs; parity/plugins/host/RustScheduler.java	partial (Spigot AsyncCatcher region/main-thread guard)
-paper-server/src/main/java/org/spigotmc/LimitStream.java	unmapped		
-paper-server/src/main/java/org/spigotmc/RestartCommand.java	unmapped		
-paper-server/src/main/java/org/spigotmc/SpigotCommand.java	unmapped		
+paper-server/src/main/java/org/spigotmc/LimitStream.java	partial	src/paper_config_runtime/spigot.rs	Spigot LimitStream byte budget and region-threaded restart/reload commands
+paper-server/src/main/java/org/spigotmc/RestartCommand.java	partial	src/paper_config_runtime/spigot.rs	Spigot LimitStream byte budget and region-threaded restart/reload commands
+paper-server/src/main/java/org/spigotmc/SpigotCommand.java	partial	src/paper_config_runtime/spigot.rs	Spigot LimitStream byte budget and region-threaded restart/reload commands
 paper-server/src/main/java/org/spigotmc/SpigotConfig.java	partial	src/config/fields.rs; src/config/drops.rs	partial (SpigotConfig settings schema and validation)
 paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java	partial	src/config/drops.rs src/play.rs src/play/dimensions.rs src/play/world/mobs/decorations.rs src/play/world/mobs/paintings.rs src/play/world/mobs/frames.rs src/play/world/mobs/leads/knots.rs	Dimension-specific hanging tick frequency and postincrement timing
 paper-server/src/main/java/org/spigotmc/TickLimiter.java	partial	src/tick.rs	partial (Spigot TickLimiter tick duration/rate limiting)
