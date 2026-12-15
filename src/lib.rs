@@ -20,6 +20,7 @@ pub mod commands;
 pub mod components;
 pub mod config;
 pub mod consumption;
+pub mod core_math;
 pub mod crafting;
 pub mod data;
 mod difficulty;

@@ -3942,16 +3942,16 @@ canvas-server/src/minecraft/java/com/mojang/brigadier/tree/LiteralCommandNode.ja
 canvas-server/src/minecraft/java/com/mojang/datafixers/DataFixerBuilder.java	unmapped		
 canvas-server/src/minecraft/java/com/mojang/datafixers/util/Either.java	unmapped		
 canvas-server/src/minecraft/java/com/mojang/logging/LogUtils.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/math/Axis.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/math/Constants.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/math/Divisor.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/math/GivensParameters.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/math/MatrixUtil.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/math/OctahedralGroup.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/math/Quadrant.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/math/SymmetricGroup3.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/math/Transformation.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/math/package-info.java	unmapped		
+canvas-server/src/minecraft/java/com/mojang/math/Axis.java	partial	src/core_math/math.rs	Mojang math Axis, Divisor, GivensParameters, and MatrixUtil SVD
+canvas-server/src/minecraft/java/com/mojang/math/Constants.java	partial	src/core_math/math.rs	Mojang math Axis, Divisor, GivensParameters, and MatrixUtil SVD
+canvas-server/src/minecraft/java/com/mojang/math/Divisor.java	partial	src/core_math/math.rs	Mojang math Axis, Divisor, GivensParameters, and MatrixUtil SVD
+canvas-server/src/minecraft/java/com/mojang/math/GivensParameters.java	partial	src/core_math/math.rs	Mojang math Axis, Divisor, GivensParameters, and MatrixUtil SVD
+canvas-server/src/minecraft/java/com/mojang/math/MatrixUtil.java	partial	src/core_math/math.rs	Mojang math Axis, Divisor, GivensParameters, and MatrixUtil SVD
+canvas-server/src/minecraft/java/com/mojang/math/OctahedralGroup.java	partial	src/core_math/octahedral.rs	48-element OctahedralGroup, SymmetricGroup3, and Quadrant rotations
+canvas-server/src/minecraft/java/com/mojang/math/Quadrant.java	partial	src/core_math/octahedral.rs	48-element OctahedralGroup, SymmetricGroup3, and Quadrant rotations
+canvas-server/src/minecraft/java/com/mojang/math/SymmetricGroup3.java	partial	src/core_math/octahedral.rs	48-element OctahedralGroup, SymmetricGroup3, and Quadrant rotations
+canvas-server/src/minecraft/java/com/mojang/math/Transformation.java	partial	src/core_math/transform.rs	TRSR Transformation matrix decomposition, composition, and slerp
+canvas-server/src/minecraft/java/com/mojang/math/package-info.java	partial	src/core_math/math.rs	Mojang math Axis, Divisor, GivensParameters, and MatrixUtil SVD
 canvas-server/src/minecraft/java/com/mojang/serialization/Dynamic.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/commands/CanvasCommands.java	partial	src/commands/canvas.rs src/commands/tree.rs src/commands/suggest.rs src/play/game/command/canvas.rs src/play/game/command.rs src/play/time/console.rs src/play/limits.rs src/play/world/distances.rs src/play/game/command/canvas/help.rs	Shared and direct command registration, per-child permissions, completions, live admission, category caps and saved distance overrides; Standalone aliases, shared root filtering, nested-only help and reload
 canvas-server/src/minecraft/java/io/canvasmc/canvas/commands/HelpCommand.java	partial	src/play/game/command/canvas/help.rs src/commands/canvas.rs src/play/game.rs src/play/time/console.rs	Permission-aware Canvas help, clickable nested direct dialogs, links, clipboard, command, back and console actions
@@ -4287,45 +4287,45 @@ canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/brigadie
 canvas-server/src/minecraft/java/net/minecraft/commands/synchronization/package-info.java	partial	src/command_exec/sync.rs	ArgumentTypeInfo, ArgumentTemplate, CommandTree, and ArgumentUtils JSON/wire codecs
 canvas-server/src/minecraft/java/net/minecraft/core/AxisCycle.java	partial	src/phys/mod.rs	Coordinate axis cycling
 canvas-server/src/minecraft/java/net/minecraft/core/BlockBox.java	partial	src/phys/aabb.rs	Axis-aligned block bounding box
-canvas-server/src/minecraft/java/net/minecraft/core/BlockMath.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/core/BlockMath.java	partial	src/core_math/transform.rs	BlockMath face UV-lock and center/corner transforms
 canvas-server/src/minecraft/java/net/minecraft/core/BlockPos.java	partial	src/phys/mod.rs	Integer 3D block position
-canvas-server/src/minecraft/java/net/minecraft/core/ClientAsset.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/Cloner.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/CompositeDirection.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/Cursor3D.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/DefaultedMappedRegistry.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/core/ClientAsset.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
+canvas-server/src/minecraft/java/net/minecraft/core/Cloner.java	partial	src/core_math/registries.rs	Core registry lookup, IdMapper, DefaultedMappedRegistry, and RegistrySetBuilder
+canvas-server/src/minecraft/java/net/minecraft/core/CompositeDirection.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
+canvas-server/src/minecraft/java/net/minecraft/core/Cursor3D.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
+canvas-server/src/minecraft/java/net/minecraft/core/DefaultedMappedRegistry.java	partial	src/core_math/registries.rs	Core registry lookup, IdMapper, DefaultedMappedRegistry, and RegistrySetBuilder
 canvas-server/src/minecraft/java/net/minecraft/core/DefaultedRegistry.java	partial	src/registry.rs	Defaulted registry lookup
 canvas-server/src/minecraft/java/net/minecraft/core/Direction.java	partial	src/phys/mod.rs	6-way cardinal/vertical direction enum
-canvas-server/src/minecraft/java/net/minecraft/core/Directional.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/FrontAndTop.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/GlobalPos.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/core/Directional.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
+canvas-server/src/minecraft/java/net/minecraft/core/FrontAndTop.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
+canvas-server/src/minecraft/java/net/minecraft/core/GlobalPos.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
 canvas-server/src/minecraft/java/net/minecraft/core/Holder.java	partial	src/components/predicates.rs src/dialog/types.rs	Direct/referenced registry holder
-canvas-server/src/minecraft/java/net/minecraft/core/HolderGetter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/HolderLookup.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/HolderOwner.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/core/HolderGetter.java	partial	src/core_math/registries.rs	Core registry lookup, IdMapper, DefaultedMappedRegistry, and RegistrySetBuilder
+canvas-server/src/minecraft/java/net/minecraft/core/HolderLookup.java	partial	src/core_math/registries.rs	Core registry lookup, IdMapper, DefaultedMappedRegistry, and RegistrySetBuilder
+canvas-server/src/minecraft/java/net/minecraft/core/HolderOwner.java	partial	src/core_math/registries.rs	Core registry lookup, IdMapper, DefaultedMappedRegistry, and RegistrySetBuilder
 canvas-server/src/minecraft/java/net/minecraft/core/HolderSet.java	partial	src/components/predicates.rs src/dialog/types.rs	Direct or tag registry holder set
 canvas-server/src/minecraft/java/net/minecraft/core/IdMap.java	partial	src/registry.rs	Numeric ID lookup table
-canvas-server/src/minecraft/java/net/minecraft/core/IdMapper.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/core/IdMapper.java	partial	src/core_math/registries.rs	Core registry lookup, IdMapper, DefaultedMappedRegistry, and RegistrySetBuilder
 canvas-server/src/minecraft/java/net/minecraft/core/LayeredRegistryAccess.java	partial	src/registry/read.rs	Layered multi-registry access
 canvas-server/src/minecraft/java/net/minecraft/core/MappedRegistry.java	partial	src/registry.rs	Mapped name-to-ID registry table
-canvas-server/src/minecraft/java/net/minecraft/core/NonNullList.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/Position.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/PositionAndRotation.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/QuartPos.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/RegistrationInfo.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/core/NonNullList.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
+canvas-server/src/minecraft/java/net/minecraft/core/Position.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
+canvas-server/src/minecraft/java/net/minecraft/core/PositionAndRotation.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
+canvas-server/src/minecraft/java/net/minecraft/core/QuartPos.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
+canvas-server/src/minecraft/java/net/minecraft/core/RegistrationInfo.java	partial	src/core_math/registries.rs	Core registry lookup, IdMapper, DefaultedMappedRegistry, and RegistrySetBuilder
 canvas-server/src/minecraft/java/net/minecraft/core/Registry.java	partial	src/registry.rs	Name-to-ID registry table
 canvas-server/src/minecraft/java/net/minecraft/core/RegistryAccess.java	partial	src/registry/read.rs	Frozen multi-registry access
-canvas-server/src/minecraft/java/net/minecraft/core/RegistrySetBuilder.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/core/RegistrySetBuilder.java	partial	src/core_math/registries.rs	Core registry lookup, IdMapper, DefaultedMappedRegistry, and RegistrySetBuilder
 canvas-server/src/minecraft/java/net/minecraft/core/RegistrySynchronization.java	partial	src/registry/packet.rs	Configuration-phase registry synchronization packets
 canvas-server/src/minecraft/java/net/minecraft/core/Rotations.java	partial	src/terrain/structure/template/read.rs	Euler rotation triples
 canvas-server/src/minecraft/java/net/minecraft/core/SectionPos.java	partial	src/region.rs	16x16x16 chunk section coordinates
-canvas-server/src/minecraft/java/net/minecraft/core/TypedInstance.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/core/TypedInstance.java	partial	src/core_math/registries.rs	Core registry lookup, IdMapper, DefaultedMappedRegistry, and RegistrySetBuilder
 canvas-server/src/minecraft/java/net/minecraft/core/UUIDUtil.java	partial	src/protocol/login.rs	Offline player UUID generation and wire UUID codec
 canvas-server/src/minecraft/java/net/minecraft/core/Vec3i.java	partial	src/phys/mod.rs	Integer 3D vector coordinates
-canvas-server/src/minecraft/java/net/minecraft/core/WritableRegistry.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/core/WritableRegistry.java	partial	src/core_math/registries.rs	Core registry lookup, IdMapper, DefaultedMappedRegistry, and RegistrySetBuilder
 canvas-server/src/minecraft/java/net/minecraft/core/cauldron/CauldronInteraction.java	partial	src/fluids/containers.rs	Cauldron fluid/item interaction rules
 canvas-server/src/minecraft/java/net/minecraft/core/cauldron/CauldronInteractions.java	partial	src/fluids/containers.rs	Built-in cauldron interaction registry
-canvas-server/src/minecraft/java/net/minecraft/core/cauldron/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/core/cauldron/package-info.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
 canvas-server/src/minecraft/java/net/minecraft/core/component/BlockTransformer.java	partial	src/components/block_transformer.rs	Block transformation data component
 canvas-server/src/minecraft/java/net/minecraft/core/component/DataComponentExactPredicate.java	partial	src/components/exact.rs src/components/wire.rs	Exact data component predicate and stream codec
 canvas-server/src/minecraft/java/net/minecraft/core/component/DataComponentGetter.java	partial	src/components/map.rs	DataComponentGetter trait
@@ -4370,18 +4370,18 @@ canvas-server/src/minecraft/java/net/minecraft/core/dispenser/ProjectileDispense
 canvas-server/src/minecraft/java/net/minecraft/core/dispenser/ShearsDispenseItemBehavior.java	partial	src/play/world/farming/dispense.rs	Dispenser shears behavior
 canvas-server/src/minecraft/java/net/minecraft/core/dispenser/ShulkerBoxDispenseBehavior.java	partial	src/play/world/hoppers/dispense.rs	Dispenser shulker box placement behavior
 canvas-server/src/minecraft/java/net/minecraft/core/dispenser/SpawnEggItemBehavior.java	partial	src/play/world/mobs/dispensed.rs	Dispenser spawn-egg mob spawn behavior
-canvas-server/src/minecraft/java/net/minecraft/core/dispenser/SulfurCubeBlockDispenseItemBehavior.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/dispenser/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/core/dispenser/SulfurCubeBlockDispenseItemBehavior.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
+canvas-server/src/minecraft/java/net/minecraft/core/dispenser/package-info.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
+canvas-server/src/minecraft/java/net/minecraft/core/package-info.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
 canvas-server/src/minecraft/java/net/minecraft/core/particles/BlockParticleOption.java	partial	src/protocol/particle.rs src/protocol.rs src/commands/particle.rs src/play/world/farming/effects.rs	Registered particle options and default randomization level packets including colors, item templates, block states, trails and block vibrations
 canvas-server/src/minecraft/java/net/minecraft/core/particles/ColorParticleOption.java	partial	src/protocol/particle.rs src/protocol.rs src/commands/particle.rs src/play/world/farming/effects.rs	Registered particle options and default randomization level packets including colors, item templates, block states, trails and block vibrations
 canvas-server/src/minecraft/java/net/minecraft/core/particles/DustColorTransitionOptions.java	partial	src/protocol/particle.rs src/protocol.rs src/commands/particle.rs src/play/world/farming/effects.rs	Registered particle options and default randomization level packets including colors, item templates, block states, trails and block vibrations
 canvas-server/src/minecraft/java/net/minecraft/core/particles/DustParticleOptions.java	partial	src/protocol/particle.rs src/protocol.rs src/commands/particle.rs src/play/world/farming/effects.rs	Registered particle options and default randomization level packets including colors, item templates, block states, trails and block vibrations
-canvas-server/src/minecraft/java/net/minecraft/core/particles/ExplosionParticleInfo.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/core/particles/ExplosionParticleInfo.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
 canvas-server/src/minecraft/java/net/minecraft/core/particles/GeyserBaseParticleOptions.java	partial	src/protocol/particle.rs src/protocol.rs src/commands/particle.rs src/play/world/farming/effects.rs	Registered particle options and default randomization level packets including colors, item templates, block states, trails and block vibrations
 canvas-server/src/minecraft/java/net/minecraft/core/particles/GeyserParticleOptions.java	partial	src/protocol/particle.rs src/protocol.rs src/commands/particle.rs src/play/world/farming/effects.rs	Registered particle options and default randomization level packets including colors, item templates, block states, trails and block vibrations
 canvas-server/src/minecraft/java/net/minecraft/core/particles/ItemParticleOption.java	partial	src/protocol/particle.rs src/protocol.rs src/commands/particle.rs src/play/world/farming/effects.rs	Registered particle options and default randomization level packets including colors, item templates, block states, trails and block vibrations
-canvas-server/src/minecraft/java/net/minecraft/core/particles/ParticleLimit.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/core/particles/ParticleLimit.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
 canvas-server/src/minecraft/java/net/minecraft/core/particles/ParticleOptions.java	partial	src/protocol/particle.rs src/protocol.rs src/commands/particle.rs src/play/world/farming/effects.rs	Registered particle options and default randomization level packets including colors, item templates, block states, trails and block vibrations
 canvas-server/src/minecraft/java/net/minecraft/core/particles/ParticleType.java	partial	src/protocol/particle.rs src/commands/particle.rs	Particle option encoding and command parsing
 canvas-server/src/minecraft/java/net/minecraft/core/particles/ParticleTypes.java	partial	src/protocol/particle.rs src/protocol.rs src/commands/particle.rs src/play/world/farming/effects.rs	Registered particle options and default randomization level packets including colors, item templates, block states, trails and block vibrations
@@ -4393,21 +4393,21 @@ canvas-server/src/minecraft/java/net/minecraft/core/particles/SimpleParticleType
 canvas-server/src/minecraft/java/net/minecraft/core/particles/SpellParticleOption.java	partial	src/protocol/particle.rs src/protocol.rs src/commands/particle.rs src/play/world/farming/effects.rs	Registered particle options and default randomization level packets including colors, item templates, block states, trails and block vibrations
 canvas-server/src/minecraft/java/net/minecraft/core/particles/TrailParticleOption.java	partial	src/protocol/particle.rs src/protocol.rs src/commands/particle.rs src/play/world/farming/effects.rs	Registered particle options and default randomization level packets including colors, item templates, block states, trails and block vibrations
 canvas-server/src/minecraft/java/net/minecraft/core/particles/VibrationParticleOption.java	partial	src/protocol/particle.rs src/protocol.rs src/commands/particle.rs src/play/world/farming/effects.rs	Registered particle options and default randomization level packets including colors, item templates, block states, trails and block vibrations
-canvas-server/src/minecraft/java/net/minecraft/core/particles/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/registries/BootstrapRegistry.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/registries/BuiltInRegistries.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/registries/ConcurrentHolderGetter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/registries/EmptyTagLookupWrapper.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/registries/MultiRegistryBootstrap.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/registries/PatchedRegistry.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/registries/Registries.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/registries/SingleRegistryBootstrap.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/core/particles/package-info.java	partial	src/core_math/core.rs	Core Cursor3D, FrontAndTop, GlobalPos, ClientAsset, dispenser, and particles
+canvas-server/src/minecraft/java/net/minecraft/core/registries/BootstrapRegistry.java	partial	src/core_math/registries.rs	BootstrapRegistry, PatchedRegistry, and concurrent holder getters
+canvas-server/src/minecraft/java/net/minecraft/core/registries/BuiltInRegistries.java	partial	src/core_math/registries/keys.rs	MC 26.3 Registries (156 keys) and BuiltInRegistries (95 specs)
+canvas-server/src/minecraft/java/net/minecraft/core/registries/ConcurrentHolderGetter.java	partial	src/core_math/registries.rs	BootstrapRegistry, PatchedRegistry, and concurrent holder getters
+canvas-server/src/minecraft/java/net/minecraft/core/registries/EmptyTagLookupWrapper.java	partial	src/core_math/registries.rs	BootstrapRegistry, PatchedRegistry, and concurrent holder getters
+canvas-server/src/minecraft/java/net/minecraft/core/registries/MultiRegistryBootstrap.java	partial	src/core_math/registries.rs	BootstrapRegistry, PatchedRegistry, and concurrent holder getters
+canvas-server/src/minecraft/java/net/minecraft/core/registries/PatchedRegistry.java	partial	src/core_math/registries.rs	BootstrapRegistry, PatchedRegistry, and concurrent holder getters
+canvas-server/src/minecraft/java/net/minecraft/core/registries/Registries.java	partial	src/core_math/registries/keys.rs	MC 26.3 Registries (156 keys) and BuiltInRegistries (95 specs)
+canvas-server/src/minecraft/java/net/minecraft/core/registries/SingleRegistryBootstrap.java	partial	src/core_math/registries.rs	BootstrapRegistry, PatchedRegistry, and concurrent holder getters
 canvas-server/src/minecraft/java/net/minecraft/core/registries/codec/HolderSetCodec.java	partial	src/registry.rs src/registry/read.rs src/registry/packet.rs src/player_data/inventory.rs src/player_data/inventory/resistance.rs src/menu/wire/components.rs src/menu/wire/components/resistance.rs src/commands/give/components.rs src/drops/hazard.rs	Damage resistance components with resource tag or direct damage type sets for item entities
-canvas-server/src/minecraft/java/net/minecraft/core/registries/codec/RegistryCodecs.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/registries/codec/RegistryFileCodec.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/registries/codec/RegistryFixedCodec.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/registries/codec/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/core/registries/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/core/registries/codec/RegistryCodecs.java	partial	src/core_math/registries/codec.rs	RegistryCodecs, RegistryFileCodec, and RegistryFixedCodec
+canvas-server/src/minecraft/java/net/minecraft/core/registries/codec/RegistryFileCodec.java	partial	src/core_math/registries/codec.rs	RegistryCodecs, RegistryFileCodec, and RegistryFixedCodec
+canvas-server/src/minecraft/java/net/minecraft/core/registries/codec/RegistryFixedCodec.java	partial	src/core_math/registries/codec.rs	RegistryCodecs, RegistryFileCodec, and RegistryFixedCodec
+canvas-server/src/minecraft/java/net/minecraft/core/registries/codec/package-info.java	partial	src/core_math/registries/codec.rs	RegistryCodecs, RegistryFileCodec, and RegistryFixedCodec
+canvas-server/src/minecraft/java/net/minecraft/core/registries/package-info.java	partial	src/core_math/registries.rs	BootstrapRegistry, PatchedRegistry, and concurrent holder getters
 canvas-server/src/minecraft/java/net/minecraft/data/AtlasIds.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/data/BlockFamilies.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/data/BlockFamily.java	unmapped		
@@ -4630,21 +4630,21 @@ canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestReporter.j
 canvas-server/src/minecraft/java/net/minecraft/gametest/framework/UnknownGameTestException.java	partial	src/gametest/errors.rs	UnknownGameTestException unexpected error wrapper
 canvas-server/src/minecraft/java/net/minecraft/gametest/framework/package-info.java	partial	src/gametest/mod.rs	GameTest framework module exports and nullability contract
 canvas-server/src/minecraft/java/net/minecraft/gametest/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gizmos/ArrowGizmo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gizmos/CircleGizmo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gizmos/CuboidGizmo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gizmos/Gizmo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gizmos/GizmoCollector.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gizmos/GizmoPrimitives.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gizmos/GizmoProperties.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gizmos/GizmoStyle.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gizmos/Gizmos.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gizmos/LineGizmo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gizmos/PointGizmo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gizmos/RectGizmo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gizmos/SimpleGizmoCollector.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gizmos/TextGizmo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gizmos/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/gizmos/ArrowGizmo.java	partial	src/core_math/gizmos.rs	Debug Gizmo primitives, GizmoStyle, and thread-local SimpleGizmoCollector
+canvas-server/src/minecraft/java/net/minecraft/gizmos/CircleGizmo.java	partial	src/core_math/gizmos.rs	Debug Gizmo primitives, GizmoStyle, and thread-local SimpleGizmoCollector
+canvas-server/src/minecraft/java/net/minecraft/gizmos/CuboidGizmo.java	partial	src/core_math/gizmos.rs	Debug Gizmo primitives, GizmoStyle, and thread-local SimpleGizmoCollector
+canvas-server/src/minecraft/java/net/minecraft/gizmos/Gizmo.java	partial	src/core_math/gizmos.rs	Debug Gizmo primitives, GizmoStyle, and thread-local SimpleGizmoCollector
+canvas-server/src/minecraft/java/net/minecraft/gizmos/GizmoCollector.java	partial	src/core_math/gizmos.rs	Debug Gizmo primitives, GizmoStyle, and thread-local SimpleGizmoCollector
+canvas-server/src/minecraft/java/net/minecraft/gizmos/GizmoPrimitives.java	partial	src/core_math/gizmos.rs	Debug Gizmo primitives, GizmoStyle, and thread-local SimpleGizmoCollector
+canvas-server/src/minecraft/java/net/minecraft/gizmos/GizmoProperties.java	partial	src/core_math/gizmos.rs	Debug Gizmo primitives, GizmoStyle, and thread-local SimpleGizmoCollector
+canvas-server/src/minecraft/java/net/minecraft/gizmos/GizmoStyle.java	partial	src/core_math/gizmos.rs	Debug Gizmo primitives, GizmoStyle, and thread-local SimpleGizmoCollector
+canvas-server/src/minecraft/java/net/minecraft/gizmos/Gizmos.java	partial	src/core_math/gizmos.rs	Debug Gizmo primitives, GizmoStyle, and thread-local SimpleGizmoCollector
+canvas-server/src/minecraft/java/net/minecraft/gizmos/LineGizmo.java	partial	src/core_math/gizmos.rs	Debug Gizmo primitives, GizmoStyle, and thread-local SimpleGizmoCollector
+canvas-server/src/minecraft/java/net/minecraft/gizmos/PointGizmo.java	partial	src/core_math/gizmos.rs	Debug Gizmo primitives, GizmoStyle, and thread-local SimpleGizmoCollector
+canvas-server/src/minecraft/java/net/minecraft/gizmos/RectGizmo.java	partial	src/core_math/gizmos.rs	Debug Gizmo primitives, GizmoStyle, and thread-local SimpleGizmoCollector
+canvas-server/src/minecraft/java/net/minecraft/gizmos/SimpleGizmoCollector.java	partial	src/core_math/gizmos.rs	Debug Gizmo primitives, GizmoStyle, and thread-local SimpleGizmoCollector
+canvas-server/src/minecraft/java/net/minecraft/gizmos/TextGizmo.java	partial	src/core_math/gizmos.rs	Debug Gizmo primitives, GizmoStyle, and thread-local SimpleGizmoCollector
+canvas-server/src/minecraft/java/net/minecraft/gizmos/package-info.java	partial	src/core_math/gizmos.rs	Debug Gizmo primitives, GizmoStyle, and thread-local SimpleGizmoCollector
 canvas-server/src/minecraft/java/net/minecraft/locale/DeprecatedTranslationsInfo.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/locale/Language.java	partial	src/chat/component.rs src/registry/display.rs	Translation key lookup and fallback formatting
 canvas-server/src/minecraft/java/net/minecraft/locale/package-info.java	unmapped		
@@ -6394,17 +6394,17 @@ canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/ListModi
 canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/MobSpawnSettingsModifier.java	partial	src/environment_attributes/modifier.rs	Mob spawn settings overlay and modifier operations
 canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/package-info.java	partial	src/environment_attributes/modifier.rs	Environment attribute modifier exports
 canvas-server/src/minecraft/java/net/minecraft/world/attribute/package-info.java	partial	src/environment_attributes/mod.rs	Environment attribute module exports
-canvas-server/src/minecraft/java/net/minecraft/world/clock/ClockInstance.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/clock/ClockInstance.java	partial	src/core_math/clock.rs	MC 26.3 WorldClocks, ClockState, ClockTimeMarkers, and ServerClockManager
 canvas-server/src/minecraft/java/net/minecraft/world/clock/ClockManager.java	partial	src/clocks.rs src/play/time.rs src/play/world.rs src/play/world/save.rs src/play/world/save/copied.rs parity/plugins/host/WorldMetadata.java parity/plugins/host/MountedWorlds.java parity/plugins/host/RustWorld.java parity/jvm/src/live/dimensions.rs	Mounted-world metadata and clock API, global ownership and time change callbacks
-canvas-server/src/minecraft/java/net/minecraft/world/clock/ClockNetworkState.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/clock/ClockState.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/clock/ClockTimeMarker.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/clock/ClockTimeMarkers.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/clock/PackedClockStates.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/clock/ServerClockManager.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/clock/WorldClock.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/clock/WorldClocks.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/clock/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/clock/ClockNetworkState.java	partial	src/core_math/clock.rs	MC 26.3 WorldClocks, ClockState, ClockTimeMarkers, and ServerClockManager
+canvas-server/src/minecraft/java/net/minecraft/world/clock/ClockState.java	partial	src/core_math/clock.rs	MC 26.3 WorldClocks, ClockState, ClockTimeMarkers, and ServerClockManager
+canvas-server/src/minecraft/java/net/minecraft/world/clock/ClockTimeMarker.java	partial	src/core_math/clock.rs	MC 26.3 WorldClocks, ClockState, ClockTimeMarkers, and ServerClockManager
+canvas-server/src/minecraft/java/net/minecraft/world/clock/ClockTimeMarkers.java	partial	src/core_math/clock.rs	MC 26.3 WorldClocks, ClockState, ClockTimeMarkers, and ServerClockManager
+canvas-server/src/minecraft/java/net/minecraft/world/clock/PackedClockStates.java	partial	src/core_math/clock.rs	MC 26.3 WorldClocks, ClockState, ClockTimeMarkers, and ServerClockManager
+canvas-server/src/minecraft/java/net/minecraft/world/clock/ServerClockManager.java	partial	src/core_math/clock.rs	MC 26.3 WorldClocks, ClockState, ClockTimeMarkers, and ServerClockManager
+canvas-server/src/minecraft/java/net/minecraft/world/clock/WorldClock.java	partial	src/core_math/clock.rs	MC 26.3 WorldClocks, ClockState, ClockTimeMarkers, and ServerClockManager
+canvas-server/src/minecraft/java/net/minecraft/world/clock/WorldClocks.java	partial	src/core_math/clock.rs	MC 26.3 WorldClocks, ClockState, ClockTimeMarkers, and ServerClockManager
+canvas-server/src/minecraft/java/net/minecraft/world/clock/package-info.java	partial	src/core_math/clock.rs	MC 26.3 WorldClocks, ClockState, ClockTimeMarkers, and ServerClockManager
 canvas-server/src/minecraft/java/net/minecraft/world/damagesource/CombatEntry.java	partial	src/play/game/life/combat_tracker.rs src/play/game/life.rs src/play/game/life/death.rs src/play/game/life/credit.rs	Player combat timing, damage history, owner-scoped assisted falls and death messages
 canvas-server/src/minecraft/java/net/minecraft/world/damagesource/CombatRules.java	partial	src/armor.rs	Armor toughness and protection damage reduction math
 canvas-server/src/minecraft/java/net/minecraft/world/damagesource/CombatTracker.java	partial	src/play/game/life/combat_tracker.rs src/play/game/life.rs src/play/game/life/death.rs src/play/game/life/credit.rs	Player combat timing, damage history, owner-scoped assisted falls and death messages
