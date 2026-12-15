@@ -6232,76 +6232,76 @@ canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/Tag
 canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/UnquotedStringParseRule.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/ActiveProfiler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/ContinuousProfiler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/EmptyProfileResults.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/FilledProfileResults.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/InactiveProfiler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/ProfileCollector.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/ProfileResults.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/Profiler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/ProfilerFiller.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/ProfilerPathEntry.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/ResultField.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/SingleTickProfiler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/TracyZoneFiller.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/Zone.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/Environment.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/JfrProfiler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/JvmProfiler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/Percentiles.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/SummaryReporter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/callback/ProfiledDuration.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/callback/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/ChunkGenerationEvent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/ChunkRegionIoEvent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/ChunkRegionReadEvent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/ChunkRegionWriteEvent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/ClientFpsEvent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/NetworkSummaryEvent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/PacketEvent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/PacketReceivedEvent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/PacketSentEvent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/ServerTickTimeEvent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/StructureGenerationEvent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/WorldLoadFinishedEvent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/parse/JfrStatsParser.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/parse/JfrStatsResult.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/parse/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/serialize/JfrResultJsonSerializer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/serialize/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/ChunkGenStat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/ChunkIdentification.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/CpuLoadStat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/FileIOStat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/FpsStat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/GcHeapStat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/IoSummary.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/PacketIdentification.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/StructureGenStat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/ThreadAllocationStat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/TickTimeStat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/TimedStat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/TimedStatSummary.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/MetricCategory.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/MetricSampler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/MetricsRegistry.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/MetricsSamplerProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/ProfilerMeasured.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/profiling/ActiveMetricsRecorder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/profiling/InactiveMetricsRecorder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/profiling/MetricsRecorder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/profiling/ProfilerSamplerAdapter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/profiling/ServerMetricsSamplersProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/profiling/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/storage/MetricsPersister.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/storage/RecordedDeviation.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/storage/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/profiling/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/ActiveProfiler.java	partial	src/profiling/profiler.rs	ActiveProfiler profiler/zone/filler implementation
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/ContinuousProfiler.java	partial	src/profiling/profiler.rs	ContinuousProfiler profiler/zone/filler implementation
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/EmptyProfileResults.java	partial	src/profiling/results.rs	EmptyProfileResults profiler tree and formatted report
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/FilledProfileResults.java	partial	src/profiling/results.rs	FilledProfileResults profiler tree and formatted report
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/InactiveProfiler.java	partial	src/profiling/profiler.rs	InactiveProfiler profiler/zone/filler implementation
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/ProfileCollector.java	partial	src/profiling/profiler.rs	ProfileCollector profiler/zone/filler implementation
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/ProfileResults.java	partial	src/profiling/results.rs	ProfileResults profiler tree and formatted report
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/Profiler.java	partial	src/profiling/profiler.rs	Profiler profiler/zone/filler implementation
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/ProfilerFiller.java	partial	src/profiling/profiler.rs	ProfilerFiller profiler/zone/filler implementation
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/ProfilerPathEntry.java	partial	src/profiling/results.rs	ProfilerPathEntry profiler tree and formatted report
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/ResultField.java	partial	src/profiling/results.rs	ResultField profiler tree and formatted report
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/SingleTickProfiler.java	partial	src/profiling/profiler.rs	SingleTickProfiler profiler/zone/filler implementation
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/TracyZoneFiller.java	partial	src/profiling/profiler.rs	TracyZoneFiller profiler/zone/filler implementation
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/Zone.java	partial	src/profiling/profiler.rs	Zone profiler/zone/filler implementation
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/Environment.java	partial	src/profiling/jfr/mod.rs	JFR Environment flight recorder and percentile utilities
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/JfrProfiler.java	partial	src/profiling/jfr/mod.rs	JFR JfrProfiler flight recorder and percentile utilities
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/JvmProfiler.java	partial	src/profiling/jfr/mod.rs	JFR JvmProfiler flight recorder and percentile utilities
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/Percentiles.java	partial	src/profiling/jfr/mod.rs	JFR Percentiles flight recorder and percentile utilities
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/SummaryReporter.java	partial	src/profiling/jfr/mod.rs	JFR SummaryReporter flight recorder and percentile utilities
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/callback/ProfiledDuration.java	partial	src/profiling/jfr/callback.rs	JFR ProfiledDuration RAII callback
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/callback/package-info.java	partial	src/profiling/jfr/callback.rs	JFR ProfiledDuration RAII callback
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/ChunkGenerationEvent.java	partial	src/profiling/jfr/events.rs	JFR ChunkGenerationEvent event record
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/ChunkRegionIoEvent.java	partial	src/profiling/jfr/events.rs	JFR ChunkRegionIoEvent event record
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/ChunkRegionReadEvent.java	partial	src/profiling/jfr/events.rs	JFR ChunkRegionReadEvent event record
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/ChunkRegionWriteEvent.java	partial	src/profiling/jfr/events.rs	JFR ChunkRegionWriteEvent event record
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/ClientFpsEvent.java	partial	src/profiling/jfr/events.rs	JFR ClientFpsEvent event record
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/NetworkSummaryEvent.java	partial	src/profiling/jfr/events.rs	JFR NetworkSummaryEvent event record
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/PacketEvent.java	partial	src/profiling/jfr/events.rs	JFR PacketEvent event record
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/PacketReceivedEvent.java	partial	src/profiling/jfr/events.rs	JFR PacketReceivedEvent event record
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/PacketSentEvent.java	partial	src/profiling/jfr/events.rs	JFR PacketSentEvent event record
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/ServerTickTimeEvent.java	partial	src/profiling/jfr/events.rs	JFR ServerTickTimeEvent event record
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/StructureGenerationEvent.java	partial	src/profiling/jfr/events.rs	JFR StructureGenerationEvent event record
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/WorldLoadFinishedEvent.java	partial	src/profiling/jfr/events.rs	JFR WorldLoadFinishedEvent event record
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/event/package-info.java	partial	src/profiling/jfr/events.rs	JFR package-info event record
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/package-info.java	partial	src/profiling/jfr/mod.rs	JFR package-info flight recorder and percentile utilities
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/parse/JfrStatsParser.java	partial	src/profiling/jfr/parse.rs	JFR JfrStatsParser recording parser and summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/parse/JfrStatsResult.java	partial	src/profiling/jfr/parse.rs	JFR JfrStatsResult recording parser and summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/parse/package-info.java	partial	src/profiling/jfr/parse.rs	JFR package-info recording parser and summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/serialize/JfrResultJsonSerializer.java	partial	src/profiling/jfr/serialize.rs	JfrResultJsonSerializer Canvas-exact JSON serializer
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/serialize/package-info.java	partial	src/profiling/jfr/serialize.rs	JfrResultJsonSerializer Canvas-exact JSON serializer
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/ChunkGenStat.java	partial	src/profiling/jfr/stats.rs	JFR ChunkGenStat statistic summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/ChunkIdentification.java	partial	src/profiling/jfr/stats.rs	JFR ChunkIdentification statistic summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/CpuLoadStat.java	partial	src/profiling/jfr/stats.rs	JFR CpuLoadStat statistic summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/FileIOStat.java	partial	src/profiling/jfr/stats.rs	JFR FileIOStat statistic summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/FpsStat.java	partial	src/profiling/jfr/stats.rs	JFR FpsStat statistic summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/GcHeapStat.java	partial	src/profiling/jfr/stats.rs	JFR GcHeapStat statistic summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/IoSummary.java	partial	src/profiling/jfr/stats.rs	JFR IoSummary statistic summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/PacketIdentification.java	partial	src/profiling/jfr/stats.rs	JFR PacketIdentification statistic summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/StructureGenStat.java	partial	src/profiling/jfr/stats.rs	JFR StructureGenStat statistic summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/ThreadAllocationStat.java	partial	src/profiling/jfr/stats.rs	JFR ThreadAllocationStat statistic summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/TickTimeStat.java	partial	src/profiling/jfr/stats.rs	JFR TickTimeStat statistic summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/TimedStat.java	partial	src/profiling/jfr/stats.rs	JFR TimedStat statistic summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/TimedStatSummary.java	partial	src/profiling/jfr/stats.rs	JFR TimedStatSummary statistic summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/package-info.java	partial	src/profiling/jfr/stats.rs	JFR package-info statistic summary
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/MetricCategory.java	partial	src/profiling/metrics/mod.rs	Metrics MetricCategory category, sampler, and registry
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/MetricSampler.java	partial	src/profiling/metrics/mod.rs	Metrics MetricSampler category, sampler, and registry
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/MetricsRegistry.java	partial	src/profiling/metrics/mod.rs	Metrics MetricsRegistry category, sampler, and registry
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/MetricsSamplerProvider.java	partial	src/profiling/metrics/mod.rs	Metrics MetricsSamplerProvider category, sampler, and registry
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/ProfilerMeasured.java	partial	src/profiling/metrics/mod.rs	Metrics ProfilerMeasured category, sampler, and registry
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/package-info.java	partial	src/profiling/metrics/mod.rs	Metrics package-info category, sampler, and registry
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/profiling/ActiveMetricsRecorder.java	partial	src/profiling/metrics/recorder.rs	Metrics ActiveMetricsRecorder tick sampling and deviation recorder
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/profiling/InactiveMetricsRecorder.java	partial	src/profiling/metrics/recorder.rs	Metrics InactiveMetricsRecorder tick sampling and deviation recorder
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/profiling/MetricsRecorder.java	partial	src/profiling/metrics/recorder.rs	Metrics MetricsRecorder tick sampling and deviation recorder
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/profiling/ProfilerSamplerAdapter.java	partial	src/profiling/metrics/recorder.rs	Metrics ProfilerSamplerAdapter tick sampling and deviation recorder
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/profiling/ServerMetricsSamplersProvider.java	partial	src/profiling/metrics/recorder.rs	Metrics ServerMetricsSamplersProvider tick sampling and deviation recorder
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/profiling/package-info.java	partial	src/profiling/metrics/recorder.rs	Metrics package-info tick sampling and deviation recorder
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/storage/MetricsPersister.java	partial	src/profiling/metrics/storage.rs	Metrics MetricsPersister CSV/deviation/ZIP persister
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/storage/RecordedDeviation.java	partial	src/profiling/metrics/storage.rs	Metrics RecordedDeviation CSV/deviation/ZIP persister
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/storage/package-info.java	partial	src/profiling/metrics/storage.rs	Metrics package-info CSV/deviation/ZIP persister
+canvas-server/src/minecraft/java/net/minecraft/util/profiling/package-info.java	partial	src/profiling/mod.rs	Profiling module exports and nullability contract
 canvas-server/src/minecraft/java/net/minecraft/util/random/Weighted.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/random/WeightedList.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/random/WeightedRandom.java	unmapped		
