@@ -117,14 +117,14 @@ paper-api/src/main/java/co/aikar/util/JSONUtil.java	unmapped
 paper-api/src/main/java/co/aikar/util/LoadingIntMap.java	unmapped		
 paper-api/src/main/java/co/aikar/util/LoadingMap.java	unmapped		
 paper-api/src/main/java/co/aikar/util/MRUMapCache.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/ClientOption.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/ClientOption.java	partial	parity/plugins/host/PlayerChannels.java	Live host client-option queries on configuring/connected players
 paper-api/src/main/java/com/destroystokyo/paper/MaterialSetTag.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/MaterialTags.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/Namespaced.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/NamespacedTag.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/ParticleBuilder.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/SkinParts.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/Title.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/Title.java	partial	parity/plugins/host/PlayerFeedback.java	Live host legacy title dispatch bridge
 paper-api/src/main/java/com/destroystokyo/paper/block/BlockSoundGroup.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/block/TargetBlockInfo.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/block/package-info.java	unmapped		
@@ -235,7 +235,7 @@ paper-api/src/main/java/com/destroystokyo/paper/network/NetworkClient.java	unmap
 paper-api/src/main/java/com/destroystokyo/paper/network/StatusClient.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/network/package-info.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/profile/PlayerProfile.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/profile/ProfileProperty.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/profile/ProfileProperty.java	partial	parity/plugins/host/ConfiguringPlayer.java	Live host player profile property bridge
 paper-api/src/main/java/com/destroystokyo/paper/profile/package-info.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/util/SneakyThrow.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/util/VersionFetcher.java	unmapped		
@@ -824,8 +824,8 @@ paper-api/src/main/java/org/bukkit/advancement/AdvancementRequirement.java	unmap
 paper-api/src/main/java/org/bukkit/advancement/AdvancementRequirements.java	unmapped		
 paper-api/src/main/java/org/bukkit/advancement/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/attribute/Attributable.java	unmapped		
-paper-api/src/main/java/org/bukkit/attribute/Attribute.java	unmapped		
-paper-api/src/main/java/org/bukkit/attribute/AttributeInstance.java	unmapped		
+paper-api/src/main/java/org/bukkit/attribute/Attribute.java	partial	parity/plugins/host/StandEvents.java;parity/plugins/host/PlayerInventoryView.java	Live host entity/player attribute bridge
+paper-api/src/main/java/org/bukkit/attribute/AttributeInstance.java	partial	parity/plugins/host/StandEvents.java;parity/plugins/host/PlayerInventoryView.java	Live host entity/player attribute instance bridge
 paper-api/src/main/java/org/bukkit/attribute/AttributeModifier.java	unmapped		
 paper-api/src/main/java/org/bukkit/attribute/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/ban/IpBanList.java	unmapped		
@@ -1033,17 +1033,17 @@ paper-api/src/main/java/org/bukkit/block/structure/Mirror.java	unmapped
 paper-api/src/main/java/org/bukkit/block/structure/StructureRotation.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/structure/UsageMode.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/structure/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/boss/BarColor.java	unmapped		
+paper-api/src/main/java/org/bukkit/boss/BarColor.java	partial	parity/plugins/host/RaidEvents.java	Live host raid boss-bar color enum bridge
 paper-api/src/main/java/org/bukkit/boss/BarFlag.java	unmapped		
-paper-api/src/main/java/org/bukkit/boss/BarStyle.java	unmapped		
+paper-api/src/main/java/org/bukkit/boss/BarStyle.java	partial	parity/plugins/host/RaidEvents.java	Live host raid boss-bar style enum bridge
 paper-api/src/main/java/org/bukkit/boss/BossBar.java	partial	parity/plugins/host/RaidEvents.java	Live JVM plugin host proxy/adapter implementation for BossBar
-paper-api/src/main/java/org/bukkit/boss/DragonBattle.java	unmapped		
+paper-api/src/main/java/org/bukkit/boss/DragonBattle.java	partial	parity/plugins/host/EnvironmentEvents.java	Live host Ender dragon-battle adapter view
 paper-api/src/main/java/org/bukkit/boss/KeyedBossBar.java	unmapped		
 paper-api/src/main/java/org/bukkit/boss/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/command/BlockCommandSender.java	unmapped		
 paper-api/src/main/java/org/bukkit/command/BufferedCommandSender.java	unmapped		
 paper-api/src/main/java/org/bukkit/command/Command.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/CommandException.java	unmapped		
+paper-api/src/main/java/org/bukkit/command/CommandException.java	partial	parity/plugins/host/CommandBridge.java	Live host plugin command execution exception handling
 paper-api/src/main/java/org/bukkit/command/CommandExecutor.java	unmapped		
 paper-api/src/main/java/org/bukkit/command/CommandMap.java	unmapped		
 paper-api/src/main/java/org/bukkit/command/CommandSender.java	unmapped		
@@ -1051,12 +1051,12 @@ paper-api/src/main/java/org/bukkit/command/ConsoleCommandSender.java	unmapped
 paper-api/src/main/java/org/bukkit/command/FormattedCommandAlias.java	unmapped		
 paper-api/src/main/java/org/bukkit/command/MessageCommandSender.java	unmapped		
 paper-api/src/main/java/org/bukkit/command/MultipleCommandAlias.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/PluginCommand.java	unmapped		
+paper-api/src/main/java/org/bukkit/command/PluginCommand.java	partial	parity/plugins/host/CommandBridge.java	Live host PluginCommand registration and dispatch bridge
 paper-api/src/main/java/org/bukkit/command/PluginCommandYamlParser.java	unmapped		
 paper-api/src/main/java/org/bukkit/command/PluginIdentifiableCommand.java	unmapped		
 paper-api/src/main/java/org/bukkit/command/ProxiedCommandSender.java	unmapped		
 paper-api/src/main/java/org/bukkit/command/RemoteConsoleCommandSender.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/SimpleCommandMap.java	unmapped		
+paper-api/src/main/java/org/bukkit/command/SimpleCommandMap.java	partial	parity/plugins/host/LiveHost.java;parity/plugins/host/CommandBridge.java	Live host SimpleCommandMap registration and lookup
 paper-api/src/main/java/org/bukkit/command/TabCompleter.java	unmapped		
 paper-api/src/main/java/org/bukkit/command/TabExecutor.java	unmapped		
 paper-api/src/main/java/org/bukkit/command/defaults/BukkitCommand.java	unmapped		
@@ -1897,9 +1897,9 @@ paper-api/src/main/java/org/bukkit/package-info.java	unmapped
 paper-api/src/main/java/org/bukkit/packs/ResourcePack.java	unmapped		
 paper-api/src/main/java/org/bukkit/packs/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/permissions/Permissible.java	unmapped		
-paper-api/src/main/java/org/bukkit/permissions/PermissibleBase.java	unmapped		
-paper-api/src/main/java/org/bukkit/permissions/Permission.java	unmapped		
-paper-api/src/main/java/org/bukkit/permissions/PermissionAttachment.java	unmapped		
+paper-api/src/main/java/org/bukkit/permissions/PermissibleBase.java	partial	parity/plugins/host/LiveGame.java;parity/plugins/host/PluginLauncher.java	Live host per-player PermissibleBase evaluation
+paper-api/src/main/java/org/bukkit/permissions/Permission.java	partial	parity/plugins/host/PluginLauncher.java	Live host plugin permission registration
+paper-api/src/main/java/org/bukkit/permissions/PermissionAttachment.java	partial	parity/plugins/host/LiveGame.java;parity/plugins/host/PluginLauncher.java	Live host plugin permission attachment lifecycle
 paper-api/src/main/java/org/bukkit/permissions/PermissionAttachmentInfo.java	unmapped		
 paper-api/src/main/java/org/bukkit/permissions/PermissionDefault.java	unmapped		
 paper-api/src/main/java/org/bukkit/permissions/PermissionRemovedExecutor.java	unmapped		
@@ -1953,8 +1953,8 @@ paper-api/src/main/java/org/bukkit/plugin/messaging/package-info.java	unmapped
 paper-api/src/main/java/org/bukkit/plugin/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/potion/PotionBrewer.java	unmapped		
 paper-api/src/main/java/org/bukkit/potion/PotionData.java	unmapped		
-paper-api/src/main/java/org/bukkit/potion/PotionEffect.java	unmapped		
-paper-api/src/main/java/org/bukkit/potion/PotionEffectType.java	unmapped		
+paper-api/src/main/java/org/bukkit/potion/PotionEffect.java	partial	parity/plugins/host/EffectEvents.java;parity/plugins/host/ViewerEffects.java	Live host potion effect event and viewer bridge
+paper-api/src/main/java/org/bukkit/potion/PotionEffectType.java	partial	parity/plugins/host/EffectEvents.java;parity/plugins/host/BeaconEvents.java	Live host potion effect type resolution
 paper-api/src/main/java/org/bukkit/potion/PotionEffectTypeCategory.java	unmapped		
 paper-api/src/main/java/org/bukkit/potion/PotionEffectTypeWrapper.java	unmapped		
 paper-api/src/main/java/org/bukkit/potion/PotionType.java	unmapped		
@@ -1995,7 +1995,7 @@ paper-api/src/main/java/org/bukkit/util/BiomeSearchResult.java	unmapped
 paper-api/src/main/java/org/bukkit/util/BlockIterator.java	unmapped		
 paper-api/src/main/java/org/bukkit/util/BlockTransformer.java	unmapped		
 paper-api/src/main/java/org/bukkit/util/BlockVector.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/BoundingBox.java	unmapped		
+paper-api/src/main/java/org/bukkit/util/BoundingBox.java	partial	parity/plugins/host/CanvasRegions.java;src/phys/aabb.rs	Live host region bounding-box view and Rust AABB math
 paper-api/src/main/java/org/bukkit/util/CachedServerIcon.java	unmapped		
 paper-api/src/main/java/org/bukkit/util/ChatPaginator.java	unmapped		
 paper-api/src/main/java/org/bukkit/util/Consumer.java	unmapped		
@@ -2008,7 +2008,7 @@ paper-api/src/main/java/org/bukkit/util/RayTraceResult.java	unmapped
 paper-api/src/main/java/org/bukkit/util/StringUtil.java	unmapped		
 paper-api/src/main/java/org/bukkit/util/StructureSearchResult.java	unmapped		
 paper-api/src/main/java/org/bukkit/util/Transformation.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/Vector.java	unmapped		
+paper-api/src/main/java/org/bukkit/util/Vector.java	partial	parity/plugins/host/CanvasRegions.java;src/phys/vec.rs	Live host motion/position vector bridge and Rust Vec3 math
 paper-api/src/main/java/org/bukkit/util/VoxelShape.java	unmapped		
 paper-api/src/main/java/org/bukkit/util/io/BukkitObjectInputStream.java	unmapped		
 paper-api/src/main/java/org/bukkit/util/io/BukkitObjectOutputStream.java	unmapped		
@@ -2024,7 +2024,7 @@ paper-api/src/main/java/org/bukkit/util/noise/package-info.java	unmapped
 paper-api/src/main/java/org/bukkit/util/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/util/permissions/BroadcastPermissions.java	unmapped		
 paper-api/src/main/java/org/bukkit/util/permissions/CommandPermissions.java	unmapped		
-paper-api/src/main/java/org/bukkit/util/permissions/DefaultPermissions.java	unmapped		
+paper-api/src/main/java/org/bukkit/util/permissions/DefaultPermissions.java	partial	parity/plugins/host/PluginLauncher.java	Live host default Bukkit permission registration
 paper-api/src/main/java/org/bukkit/util/permissions/package-info.java	unmapped		
 paper-api/src/main/java/org/spigotmc/CustomTimingsHandler.java	unmapped		
 paper-api/src/main/java/org/spigotmc/event/player/PlayerSpawnLocationEvent.java	unmapped		
