@@ -87,4 +87,5 @@ pub mod ticket;
 pub mod trading;
 pub mod value_providers;
 pub mod weather;
+pub mod worldgen_density;
 pub mod worldgen_placement;

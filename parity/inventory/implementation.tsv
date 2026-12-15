@@ -8265,9 +8265,9 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/WorldOptions
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/WorldgenRandom.java	partial	src/random/worldgen.rs	Counted worldgen feature RNG with Gaussian state
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/Xoroshiro128PlusPlus.java	partial	src/random/xoroshiro.rs	128-bit Xoroshiro128++ seed pair and stream
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/XoroshiroRandomSource.java	partial	src/random.rs	Random streams, bounded draws and seeds
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blending/Blender.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blending/BlendingData.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blending/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blending/Blender.java	partial	src/worldgen_density/blending.rs	Chunk border terrain and biome BlendingData/Blender
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blending/BlendingData.java	partial	src/worldgen_density/blending.rs	Chunk border terrain and biome BlendingData/Blender
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blending/package-info.java	partial	src/worldgen_density/blending.rs	Chunk border terrain and biome BlendingData/Blender
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/AllOfPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/AnyOfPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/BlockPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
@@ -8292,49 +8292,49 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredica
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/CanyonWorldCarver.java	partial	src/terrain/surface/carve/mod.rs, src/terrain/surface/carve/tunnel.rs	Canyon carver
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/CaveWorldCarver.java	partial	src/terrain/surface/carve/mod.rs, src/terrain/surface/carve/tunnel.rs	Cave worm carver
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/WorldCarver.java	partial	src/terrain/surface/carve/mod.rs	Shared world carver pipeline
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/WorldCarverTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/CacheId.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/CachingDensitySampler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/ContextBoundSampler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensityBuffer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensityBufferArena.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensityBufferPool.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensityFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensityFunctionCompiler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensityFunctions.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensitySampler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensitySamplerSet.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensityVolume.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DfRewriteRule.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DistanceMetric.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/SamplerContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/ScopedDensityBuffer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/TilingMode.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/generator/ConstantFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/generator/DistanceToPointFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/generator/EndIslandFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/generator/GradientFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/generator/NoiseFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/generator/ShiftNoiseFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/generator/SimpleDensityFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/generator/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/BinaryFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/BlendDensityFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/CacheFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/ClampFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/FindTopSurfaceFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/InterpolatedFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/IntervalSelectFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/LerpFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/PowFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/RangeChoiceFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/RoundFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/SliceFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/SplineFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/UnaryFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/WorldCarverTypes.java	partial	src/worldgen_density/carver.rs	WorldCarverTypes cave and canyon codecs
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/package-info.java	partial	src/worldgen_density/carver.rs	WorldCarverTypes cave and canyon codecs
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/CacheId.java	partial	src/worldgen_density/sampler.rs	Worker-local SamplerContext, CachingDensitySampler, and DensitySampler traits
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/CachingDensitySampler.java	partial	src/worldgen_density/sampler.rs	Worker-local SamplerContext, CachingDensitySampler, and DensitySampler traits
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/ContextBoundSampler.java	partial	src/worldgen_density/sampler.rs	Worker-local SamplerContext, CachingDensitySampler, and DensitySampler traits
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensityBuffer.java	partial	src/worldgen_density/buffer.rs	Y-fastest DensityVolume, DensityBuffer, and pooled ScopedDensityBuffer arena
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensityBufferArena.java	partial	src/worldgen_density/buffer.rs	Y-fastest DensityVolume, DensityBuffer, and pooled ScopedDensityBuffer arena
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensityBufferPool.java	partial	src/worldgen_density/buffer.rs	Y-fastest DensityVolume, DensityBuffer, and pooled ScopedDensityBuffer arena
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensityFunction.java	partial	src/worldgen_density/ops.rs	DensityFunction core AST, codecs, and interval range bounds
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensityFunctionCompiler.java	partial	src/worldgen_density/compiler.rs	DensityFunctionCompiler AST rewrite rules and compiled samplers
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensityFunctions.java	partial	src/worldgen_density/ops.rs	DensityFunction core AST, codecs, and interval range bounds
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensitySampler.java	partial	src/worldgen_density/sampler.rs	Worker-local SamplerContext, CachingDensitySampler, and DensitySampler traits
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensitySamplerSet.java	partial	src/worldgen_density/sampler.rs	Worker-local SamplerContext, CachingDensitySampler, and DensitySampler traits
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DensityVolume.java	partial	src/worldgen_density/buffer.rs	Y-fastest DensityVolume, DensityBuffer, and pooled ScopedDensityBuffer arena
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DfRewriteRule.java	partial	src/worldgen_density/compiler.rs	DensityFunctionCompiler AST rewrite rules and compiled samplers
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/DistanceMetric.java	partial	src/worldgen_density/generators.rs	DensityFunction DistanceMetric and TilingMode enums
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/SamplerContext.java	partial	src/worldgen_density/sampler.rs	Worker-local SamplerContext, CachingDensitySampler, and DensitySampler traits
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/ScopedDensityBuffer.java	partial	src/worldgen_density/buffer.rs	Y-fastest DensityVolume, DensityBuffer, and pooled ScopedDensityBuffer arena
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/TilingMode.java	partial	src/worldgen_density/generators.rs	DensityFunction DistanceMetric and TilingMode enums
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/generator/ConstantFunction.java	partial	src/worldgen_density/generators.rs	DensityFunction generators (constant, noise, shift, gradient, distance, end island)
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/generator/DistanceToPointFunction.java	partial	src/worldgen_density/generators.rs	DensityFunction generators (constant, noise, shift, gradient, distance, end island)
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/generator/EndIslandFunction.java	partial	src/worldgen_density/generators.rs	DensityFunction generators (constant, noise, shift, gradient, distance, end island)
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/generator/GradientFunction.java	partial	src/worldgen_density/generators.rs	DensityFunction generators (constant, noise, shift, gradient, distance, end island)
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/generator/NoiseFunction.java	partial	src/worldgen_density/generators.rs	DensityFunction generators (constant, noise, shift, gradient, distance, end island)
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/generator/ShiftNoiseFunction.java	partial	src/worldgen_density/generators.rs	DensityFunction generators (constant, noise, shift, gradient, distance, end island)
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/generator/SimpleDensityFunction.java	partial	src/worldgen_density/generators.rs	DensityFunction generators (constant, noise, shift, gradient, distance, end island)
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/generator/package-info.java	partial	src/worldgen_density/generators.rs	DensityFunction generators (constant, noise, shift, gradient, distance, end island)
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/BinaryFunction.java	partial	src/worldgen_density/ops.rs	DensityFunction unary/binary/cache/select/lerp/clamp/surface operators
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/BlendDensityFunction.java	partial	src/worldgen_density/ops.rs	DensityFunction unary/binary/cache/select/lerp/clamp/surface operators
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/CacheFunction.java	partial	src/worldgen_density/ops.rs	DensityFunction unary/binary/cache/select/lerp/clamp/surface operators
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/ClampFunction.java	partial	src/worldgen_density/ops.rs	DensityFunction unary/binary/cache/select/lerp/clamp/surface operators
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/FindTopSurfaceFunction.java	partial	src/worldgen_density/ops.rs	DensityFunction unary/binary/cache/select/lerp/clamp/surface operators
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/InterpolatedFunction.java	partial	src/worldgen_density/ops.rs	DensityFunction unary/binary/cache/select/lerp/clamp/surface operators
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/IntervalSelectFunction.java	partial	src/worldgen_density/ops.rs	DensityFunction unary/binary/cache/select/lerp/clamp/surface operators
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/LerpFunction.java	partial	src/worldgen_density/ops.rs	DensityFunction unary/binary/cache/select/lerp/clamp/surface operators
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/PowFunction.java	partial	src/worldgen_density/ops.rs	DensityFunction unary/binary/cache/select/lerp/clamp/surface operators
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/RangeChoiceFunction.java	partial	src/worldgen_density/ops.rs	DensityFunction unary/binary/cache/select/lerp/clamp/surface operators
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/RoundFunction.java	partial	src/worldgen_density/ops.rs	DensityFunction unary/binary/cache/select/lerp/clamp/surface operators
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/SliceFunction.java	partial	src/worldgen_density/ops.rs	DensityFunction unary/binary/cache/select/lerp/clamp/surface operators
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/SplineFunction.java	partial	src/worldgen_density/spline.rs	Recursive CubicSpline Hermite interpolation and SplineSampler
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/UnaryFunction.java	partial	src/worldgen_density/ops.rs	DensityFunction unary/binary/cache/select/lerp/clamp/surface operators
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/op/package-info.java	partial	src/worldgen_density/ops.rs	DensityFunction unary/binary/cache/select/lerp/clamp/surface operators
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/densityfunction/package-info.java	partial	src/worldgen_density/mod.rs	Worldgen density function module root
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/AbstractHugeMushroomFeature.java	partial	src/terrain/ore/vegetation/tree/woodlands/mushroom.rs	Large mushroom trunks, cap placement and face states
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/AbstractOreFeature.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/BambooFeature.java	unmapped		
@@ -8471,10 +8471,10 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/trun
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/trunkplacers/UpwardsBranchingTrunkPlacer.java	partial	parity/terrain/OreDump.java src/terrain/ore/vegetation/tree/woodlands/mangrove.rs src/terrain/ore/vegetation/tree/woodlands/decorate.rs src/terrain/ore/vegetation/tree/woodlands/grow.rs src/terrain/trees/mangrove.rs src/play/world/farming/saplings/mangrove.rs src/play/world/farming/saplings/growth.rs parity/jvm/src/live/growth.rs	Mangrove roots, branching, foliage, vines, propagules and bee nests; Shared mangrove roots, branches, propagules, vines and nests for native owner growth and generation
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/feature/trunkplacers/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/flat/FlatLayerInfo.java	partial	src/generation/flat.rs src/terrain/ore/flat.rs src/generation.rs src/play/world/save/spawn.rs	New dedicated flat worlds with configured biome, layers, structures and initial spawn
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/flat/FlatLevelGeneratorPreset.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/flat/FlatLevelGeneratorPresets.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/flat/FlatLevelGeneratorPreset.java	partial	src/worldgen_density/flat.rs	FlatLevelGeneratorPreset codecs and vanilla preset bootstrap
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/flat/FlatLevelGeneratorPresets.java	partial	src/worldgen_density/flat.rs	FlatLevelGeneratorPreset codecs and vanilla preset bootstrap
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/flat/FlatLevelGeneratorSettings.java	partial	src/generation/flat.rs src/terrain/ore/flat.rs src/generation.rs src/play/world/save/spawn.rs	New dedicated flat worlds with configured biome, layers, structures and initial spawn
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/flat/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/flat/package-info.java	partial	src/worldgen_density/flat.rs	FlatLevelGeneratorPreset codecs and vanilla preset bootstrap
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/BiasedToBottomHeight.java	partial	src/worldgen_placement/height_providers.rs	Worldgen HeightProvider dispatch, codecs, and seeded sampling
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/ConstantHeight.java	partial	src/worldgen_placement/height_providers.rs	Worldgen HeightProvider dispatch, codecs, and seeded sampling
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/HeightProvider.java	partial	src/worldgen_placement/height_providers.rs	Worldgen HeightProvider dispatch, codecs, and seeded sampling
@@ -8484,32 +8484,32 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightprovid
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/VeryBiasedToBottomHeight.java	partial	src/worldgen_placement/height_providers.rs	Worldgen HeightProvider dispatch, codecs, and seeded sampling
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/WeightedListHeight.java	partial	src/worldgen_placement/height_providers.rs	Worldgen HeightProvider dispatch, codecs, and seeded sampling
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/package-info.java	partial	src/worldgen_placement/height_providers.rs	Worldgen HeightProvider dispatch, codecs, and seeded sampling
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/MaterialRuleContext.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/MaterialRuleContext.java	partial	src/worldgen_density/material.rs	MaterialRuleContext, MaterialCondition, MaterialRule, and evaluators
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/MaterialRules.java	partial	src/terrain/surface/rule.rs	Surface material rule AST
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/MaterialSystem.java	partial	src/terrain/surface/mod.rs	Material-rule compiler and surface sampler
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/AbovePreliminarySurfaceCondition.java	partial	src/terrain/surface/rule.rs	Above preliminary surface condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/BiomeCondition.java	partial	src/terrain/surface/rule.rs	Biome match surface condition
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/ConditionEvaluator.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/ConditionEvaluator.java	partial	src/worldgen_density/material.rs	MaterialRuleContext, MaterialCondition, MaterialRule, and evaluators
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/HoleCondition.java	partial	src/terrain/surface/rule.rs	Surface hole condition
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/MaterialCondition.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/MaterialCondition.java	partial	src/worldgen_density/material.rs	MaterialRuleContext, MaterialCondition, MaterialRule, and evaluators
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/NoiseThresholdCondition.java	partial	src/terrain/surface/rule.rs	Noise threshold surface condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/NotCondition.java	partial	src/terrain/surface/rule.rs	Negated surface material condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/SteepCondition.java	partial	src/terrain/surface/rule.rs	Surface steep slope condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/StoneDepthCondition.java	partial	src/terrain/surface/rule.rs	Stone depth surface condition
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/TemperatureCondition.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/TemperatureCondition.java	partial	src/worldgen_density/material.rs	MaterialRuleContext, MaterialCondition, MaterialRule, and evaluators
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/VerticalGradientCondition.java	partial	src/terrain/surface/rule.rs	Vertical gradient surface condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/WaterCondition.java	partial	src/terrain/surface/rule.rs	Water surface condition
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/YCondition.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/YCondition.java	partial	src/worldgen_density/material.rs	MaterialRuleContext, MaterialCondition, MaterialRule, and evaluators
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/condition/package-info.java	partial	src/worldgen_density/material.rs	MaterialRuleContext, MaterialCondition, MaterialRule, and evaluators
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/package-info.java	partial	src/worldgen_density/material.rs	MaterialRuleContext, MaterialCondition, MaterialRule, and evaluators
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/BandlandsRule.java	partial	src/terrain/surface/rule.rs	Terracotta badlands bands surface rule
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/BlockRule.java	partial	src/terrain/surface/rule.rs	Block-state output surface rule
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/ConditionRule.java	partial	src/terrain/surface/rule.rs	Conditional surface material rule
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/MaterialRule.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/MaterialRule.java	partial	src/worldgen_density/material.rs	MaterialRuleContext, MaterialCondition, MaterialRule, and evaluators
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/OreVeinRule.java	partial	src/terrain/surface/rule.rs	Copper/iron ore-vein material rule
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/RuleEvaluator.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/RuleEvaluator.java	partial	src/worldgen_density/material.rs	MaterialRuleContext, MaterialCondition, MaterialRule, and evaluators
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/SequenceRule.java	partial	src/terrain/surface/rule.rs	Ordered sequence surface material rule
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/package-info.java	partial	src/worldgen_density/material.rs	MaterialRuleContext, MaterialCondition, MaterialRule, and evaluators
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/BiomeFilter.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/BlockPredicateFilter.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
@@ -8537,9 +8537,9 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/Re
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/SurfaceRelativeThresholdFilter.java	partial	src/terrain/ore/caverns/threshold.rs src/terrain/ore/caverns/threshold/lichen.rs	Lichen growth, support, face spreading, occlusion and underwater magma
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/SurfaceWaterDepthFilter.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/package-info.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/presets/WorldPreset.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/presets/WorldPresets.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/presets/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/presets/WorldPreset.java	partial	src/worldgen_density/presets.rs	WorldPreset dimensions and vanilla WorldPresets bootstrap
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/presets/WorldPresets.java	partial	src/worldgen_density/presets.rs	WorldPreset dimensions and vanilla WorldPresets bootstrap
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/presets/package-info.java	partial	src/worldgen_density/presets.rs	WorldPreset dimensions and vanilla WorldPresets bootstrap
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/BoundingBox.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/BuiltinStructureSets.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/BuiltinStructures.java	unmapped		
@@ -8674,15 +8674,15 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/te
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/templatesystem/rule/blockentity/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/BlendedNoise.java	partial	src/terrain/blended.rs	Legacy three-stack blended noise field
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/GradientNoise.java	partial	src/noise.rs	3D gradient lattice noise
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/LegacyFbmInitializer.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/LegacyFbmInitializer.java	partial	src/worldgen_density/synth.rs	LegacyFbmInitializer, NoiseUtils, and bit-exact SmearedPerlinNoise
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/Noise.java	partial	src/noise.rs	Noise sampler interface and bulk accumulation
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/NoiseStack.java	partial	src/noise/normal.rs	Multi-octave stacked noise
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/NoiseUtils.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/NoiseUtils.java	partial	src/worldgen_density/synth.rs	LegacyFbmInitializer, NoiseUtils, and bit-exact SmearedPerlinNoise
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/NormalNoise.java	partial	src/noise.rs	Noise sampling
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/PerlinNoise.java	partial	src/noise.rs	Noise sampling
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/SimplexNoise.java	partial	src/noise/simplex.rs	2D/3D simplex noise sampler
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/SmearedPerlinNoise.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/SmearedPerlinNoise.java	partial	src/worldgen_density/synth.rs	LegacyFbmInitializer, NoiseUtils, and bit-exact SmearedPerlinNoise
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/synth/package-info.java	partial	src/worldgen_density/synth.rs	LegacyFbmInitializer, NoiseUtils, and bit-exact SmearedPerlinNoise
 canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/BlockLightEngine.java	partial	src/lighting.rs, src/lighting/propagate.rs	Block light flood-fill propagation
 canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/BlockLightSectionStorage.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/lighting/ChunkSkyLightSources.java	unmapped		
