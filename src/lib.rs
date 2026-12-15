@@ -67,6 +67,7 @@ pub mod enchantment_system;
 pub mod loot_tables;
 pub mod properties;
 pub mod protocol;
+pub mod protocol_game;
 pub mod queue;
 pub mod random;
 mod redstone;
