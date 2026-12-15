@@ -25,6 +25,7 @@ pub mod consumption;
 pub mod core_math;
 pub mod crafting;
 pub mod data;
+pub mod data_core;
 mod difficulty;
 pub mod drops;
 pub mod effects;

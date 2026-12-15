@@ -4408,15 +4408,15 @@ canvas-server/src/minecraft/java/net/minecraft/core/registries/codec/RegistryFil
 canvas-server/src/minecraft/java/net/minecraft/core/registries/codec/RegistryFixedCodec.java	partial	src/core_math/registries/codec.rs	RegistryCodecs, RegistryFileCodec, and RegistryFixedCodec
 canvas-server/src/minecraft/java/net/minecraft/core/registries/codec/package-info.java	partial	src/core_math/registries/codec.rs	RegistryCodecs, RegistryFileCodec, and RegistryFixedCodec
 canvas-server/src/minecraft/java/net/minecraft/core/registries/package-info.java	partial	src/core_math/registries.rs	BootstrapRegistry, PatchedRegistry, and concurrent holder getters
-canvas-server/src/minecraft/java/net/minecraft/data/AtlasIds.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/BlockFamilies.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/BlockFamily.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/CachedOutput.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/DataGenerator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/DataProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/HashCache.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/Main.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/PackOutput.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/data/AtlasIds.java	partial	src/data_core/atlas_ids.rs	AtlasIds identifier constants
+canvas-server/src/minecraft/java/net/minecraft/data/BlockFamilies.java	partial	src/data_core/block_family.rs	BlockFamily variants and vanilla BlockFamilies definitions
+canvas-server/src/minecraft/java/net/minecraft/data/BlockFamily.java	partial	src/data_core/block_family.rs	BlockFamily variants and vanilla BlockFamilies definitions
+canvas-server/src/minecraft/java/net/minecraft/data/CachedOutput.java	partial	src/data_core/output.rs	PackOutput, PathProvider, CachedOutput, and DataProvider contracts
+canvas-server/src/minecraft/java/net/minecraft/data/DataGenerator.java	partial	src/data_core/generator.rs	DataGenerator and PackGenerator orchestration
+canvas-server/src/minecraft/java/net/minecraft/data/DataProvider.java	partial	src/data_core/output.rs	PackOutput, PathProvider, CachedOutput, and DataProvider contracts
+canvas-server/src/minecraft/java/net/minecraft/data/HashCache.java	partial	src/data_core/cache.rs	SHA-1 HashCache incremental output tracking
+canvas-server/src/minecraft/java/net/minecraft/data/Main.java	partial	src/data_core/main.rs	Data generator CLI entrypoint
+canvas-server/src/minecraft/java/net/minecraft/data/PackOutput.java	partial	src/data_core/output.rs	PackOutput, PathProvider, CachedOutput, and DataProvider contracts
 canvas-server/src/minecraft/java/net/minecraft/data/advancements/AdvancementProvider.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/data/advancements/AdvancementSubProvider.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/data/advancements/package-info.java	unmapped		
@@ -4427,14 +4427,14 @@ canvas-server/src/minecraft/java/net/minecraft/data/advancements/packs/VanillaNe
 canvas-server/src/minecraft/java/net/minecraft/data/advancements/packs/VanillaStoryAdvancements.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/data/advancements/packs/VanillaTheEndAdvancements.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/data/advancements/packs/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/info/BiomeParametersDumpReport.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/info/BlockListReport.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/info/CommandsReport.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/info/DatapackStructureReport.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/info/PacketReport.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/info/RegistryComponentsReport.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/info/RegistryDumpReport.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/info/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/data/info/BiomeParametersDumpReport.java	partial	src/data_core/info.rs	Data report generators (BiomeParameters, BlockList, Commands, DatapackStructure, Packet, RegistryDump)
+canvas-server/src/minecraft/java/net/minecraft/data/info/BlockListReport.java	partial	src/data_core/info.rs	Data report generators (BiomeParameters, BlockList, Commands, DatapackStructure, Packet, RegistryDump)
+canvas-server/src/minecraft/java/net/minecraft/data/info/CommandsReport.java	partial	src/data_core/info.rs	Data report generators (BiomeParameters, BlockList, Commands, DatapackStructure, Packet, RegistryDump)
+canvas-server/src/minecraft/java/net/minecraft/data/info/DatapackStructureReport.java	partial	src/data_core/info.rs	Data report generators (BiomeParameters, BlockList, Commands, DatapackStructure, Packet, RegistryDump)
+canvas-server/src/minecraft/java/net/minecraft/data/info/PacketReport.java	partial	src/data_core/info.rs	Data report generators (BiomeParameters, BlockList, Commands, DatapackStructure, Packet, RegistryDump)
+canvas-server/src/minecraft/java/net/minecraft/data/info/RegistryComponentsReport.java	partial	src/data_core/info.rs	Data report generators (BiomeParameters, BlockList, Commands, DatapackStructure, Packet, RegistryDump)
+canvas-server/src/minecraft/java/net/minecraft/data/info/RegistryDumpReport.java	partial	src/data_core/info.rs	Data report generators (BiomeParameters, BlockList, Commands, DatapackStructure, Packet, RegistryDump)
+canvas-server/src/minecraft/java/net/minecraft/data/info/package-info.java	partial	src/data_core/info.rs	Data report generators (BiomeParameters, BlockList, Commands, DatapackStructure, Packet, RegistryDump)
 canvas-server/src/minecraft/java/net/minecraft/data/loot/BlockLootSubProvider.java	partial	src/chunk/filled.rs src/chunk/beacon.rs src/chunk/brewing.rs src/chunk/chest.rs src/chunk/crafter.rs src/chunk/furnace.rs src/chunk/hopper.rs src/chunk/pot.rs src/chunk/wooden_shelf.rs src/play/game/containers.rs src/play/world/hoppers/endpoint.rs src/loot.rs src/play/events.rs src/play/world/circuit/pistons.rs src/play/world/circuit/pistons/movement.rs src/play/world/circuit/pistons/breakage.rs src/play/world/farming/blast/containers.rs	Container item placement, supported machine names and live data, automation and drop preservation; Piston destruction callbacks and editable loot, deferred pots, packed shulkers, skulls, bells and brushable blocks
 canvas-server/src/minecraft/java/net/minecraft/data/loot/EntityLootSubProvider.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/data/loot/LootTableProvider.java	unmapped		
@@ -4456,68 +4456,68 @@ canvas-server/src/minecraft/java/net/minecraft/data/loot/packs/VanillaLootTableP
 canvas-server/src/minecraft/java/net/minecraft/data/loot/packs/VanillaPiglinBarterLoot.java	partial	src/loot/barter.rs src/play/world/treasure/sequence.rs src/play/world/treasure.rs	Barter pool weighted draws, soul speed and potions from persistent random sequence
 canvas-server/src/minecraft/java/net/minecraft/data/loot/packs/VanillaShearingLoot.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/data/loot/packs/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/metadata/PackMetadataGenerator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/metadata/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/BrewingProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/BrewingRecipeBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/CustomCraftingRecipeBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/RecipeBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/RecipeCategory.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/RecipeOutput.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/RecipeProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/RecipeUnlockAdvancementBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/ShapedRecipeBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/ShapelessRecipeBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/SimpleCookingRecipeBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/SingleItemRecipeBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/SmithingTransformRecipeBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/SmithingTrimRecipeBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/SpecialRecipeBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/TransmuteRecipeBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/packs/VanillaBrewingProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/packs/VanillaRecipeProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/recipes/packs/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/registries/RegistriesDatapackGenerator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/registries/RegistryPatchGenerator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/registries/TradeRebalanceRegistries.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/registries/VanillaRegistries.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/registries/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/structures/NbtToSnbt.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/structures/SnbtDatafixer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/structures/SnbtToNbt.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/structures/StructureUpdater.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/structures/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/BannerPatternTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/BiomeTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/BlockItemTagAppender.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/BlockItemTagsProvider.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/data/metadata/PackMetadataGenerator.java	partial	src/data_core/metadata.rs	PackMetadataGenerator pack.mcmeta emitter
+canvas-server/src/minecraft/java/net/minecraft/data/metadata/package-info.java	partial	src/data_core/metadata.rs	PackMetadataGenerator pack.mcmeta emitter
+canvas-server/src/minecraft/java/net/minecraft/data/package-info.java	partial	src/data_core/mod.rs	Core net.minecraft.data package declarations
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/BrewingProvider.java	partial	src/data_core/recipes/brewing.rs	MC 26.3 brewing recipe generator (279 brewing recipes)
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/BrewingRecipeBuilder.java	partial	src/data_core/recipes/brewing.rs	MC 26.3 brewing recipe generator (279 brewing recipes)
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/CustomCraftingRecipeBuilder.java	partial	src/data_core/recipes/builders.rs	Shaped, shapeless, cooking, stonecutting, smithing, and transmute recipe builders
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/RecipeBuilder.java	partial	src/data_core/recipes/builders.rs	Shaped, shapeless, cooking, stonecutting, smithing, and transmute recipe builders
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/RecipeCategory.java	partial	src/data_core/recipes/mod.rs	RecipeOutput, RecipeCategory, and recipe data-generation primitives
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/RecipeOutput.java	partial	src/data_core/recipes/mod.rs	RecipeOutput, RecipeCategory, and recipe data-generation primitives
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/RecipeProvider.java	partial	src/data_core/recipes/provider.rs	Vanilla and feature-pack RecipeProvider implementations
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/RecipeUnlockAdvancementBuilder.java	partial	src/data_core/recipes/builders.rs	Shaped, shapeless, cooking, stonecutting, smithing, and transmute recipe builders
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/ShapedRecipeBuilder.java	partial	src/data_core/recipes/builders.rs	Shaped, shapeless, cooking, stonecutting, smithing, and transmute recipe builders
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/ShapelessRecipeBuilder.java	partial	src/data_core/recipes/builders.rs	Shaped, shapeless, cooking, stonecutting, smithing, and transmute recipe builders
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/SimpleCookingRecipeBuilder.java	partial	src/data_core/recipes/builders.rs	Shaped, shapeless, cooking, stonecutting, smithing, and transmute recipe builders
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/SingleItemRecipeBuilder.java	partial	src/data_core/recipes/builders.rs	Shaped, shapeless, cooking, stonecutting, smithing, and transmute recipe builders
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/SmithingTransformRecipeBuilder.java	partial	src/data_core/recipes/builders.rs	Shaped, shapeless, cooking, stonecutting, smithing, and transmute recipe builders
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/SmithingTrimRecipeBuilder.java	partial	src/data_core/recipes/builders.rs	Shaped, shapeless, cooking, stonecutting, smithing, and transmute recipe builders
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/SpecialRecipeBuilder.java	partial	src/data_core/recipes/builders.rs	Shaped, shapeless, cooking, stonecutting, smithing, and transmute recipe builders
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/TransmuteRecipeBuilder.java	partial	src/data_core/recipes/builders.rs	Shaped, shapeless, cooking, stonecutting, smithing, and transmute recipe builders
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/package-info.java	partial	src/data_core/recipes/mod.rs	RecipeOutput, RecipeCategory, and recipe data-generation primitives
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/packs/VanillaBrewingProvider.java	partial	src/data_core/recipes/brewing.rs	MC 26.3 brewing recipe generator (279 brewing recipes)
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/packs/VanillaRecipeProvider.java	partial	src/data_core/recipes/provider.rs	Vanilla and feature-pack RecipeProvider implementations
+canvas-server/src/minecraft/java/net/minecraft/data/recipes/packs/package-info.java	partial	src/data_core/recipes/provider.rs	Vanilla and feature-pack RecipeProvider implementations
+canvas-server/src/minecraft/java/net/minecraft/data/registries/RegistriesDatapackGenerator.java	partial	src/data_core/registries.rs	RegistriesDatapackGenerator, VanillaRegistries, and TradeRebalanceRegistries
+canvas-server/src/minecraft/java/net/minecraft/data/registries/RegistryPatchGenerator.java	partial	src/data_core/registries.rs	RegistriesDatapackGenerator, VanillaRegistries, and TradeRebalanceRegistries
+canvas-server/src/minecraft/java/net/minecraft/data/registries/TradeRebalanceRegistries.java	partial	src/data_core/registries.rs	RegistriesDatapackGenerator, VanillaRegistries, and TradeRebalanceRegistries
+canvas-server/src/minecraft/java/net/minecraft/data/registries/VanillaRegistries.java	partial	src/data_core/registries.rs	RegistriesDatapackGenerator, VanillaRegistries, and TradeRebalanceRegistries
+canvas-server/src/minecraft/java/net/minecraft/data/registries/package-info.java	partial	src/data_core/registries.rs	RegistriesDatapackGenerator, VanillaRegistries, and TradeRebalanceRegistries
+canvas-server/src/minecraft/java/net/minecraft/data/structures/NbtToSnbt.java	partial	src/data_core/structures/text.rs src/data_core/structures/mod.rs	NbtToSnbt and SnbtToNbt structure text conversion
+canvas-server/src/minecraft/java/net/minecraft/data/structures/SnbtDatafixer.java	partial	src/data_core/structures/update.rs src/data_core/structures/palette.rs	StructureUpdater and SnbtDatafixer template upgrader
+canvas-server/src/minecraft/java/net/minecraft/data/structures/SnbtToNbt.java	partial	src/data_core/structures/text.rs src/data_core/structures/mod.rs	NbtToSnbt and SnbtToNbt structure text conversion
+canvas-server/src/minecraft/java/net/minecraft/data/structures/StructureUpdater.java	partial	src/data_core/structures/update.rs src/data_core/structures/palette.rs	StructureUpdater and SnbtDatafixer template upgrader
+canvas-server/src/minecraft/java/net/minecraft/data/structures/package-info.java	partial	src/data_core/structures/mod.rs	Structure data-generation package
+canvas-server/src/minecraft/java/net/minecraft/data/tags/BannerPatternTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/BiomeTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/BlockItemTagAppender.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/BlockItemTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
 canvas-server/src/minecraft/java/net/minecraft/data/tags/DamageTypeTagsProvider.java	partial	src/commands.rs src/commands/harm.rs src/commands/summon.rs src/commands/tree.rs src/commands/suggest.rs src/console.rs src/play/time/console.rs src/play/game/command.rs src/play/game/command/targets.rs src/play/game/command/mailbox.rs src/play/game/command/mailbox/harm.rs src/play/world/mobs/harm.rs src/armor/tags.rs src/mobs/damage.rs src/play/game/life.rs src/play/game/life/death.rs src/play/game/life/combat_tracker.rs src/play/game/controls.rs parity/jvm/src/commands/life.rs	Kill and damage commands with owner routing, mixed native and player feedback, typed sources, position and direct and causing actor attribution
-canvas-server/src/minecraft/java/net/minecraft/data/tags/DialogTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/EnchantmentTagsProvider.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/data/tags/DialogTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/EnchantmentTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
 canvas-server/src/minecraft/java/net/minecraft/data/tags/EntityTypeTagsProvider.java	partial	src/thrown.rs src/thrown/summon.rs src/thrown/saved.rs src/play/game/throw.rs src/play/game/tracking/thrown.rs src/play/world/mobs/summon.rs src/play/world/mobs/store.rs src/play/world/mobs/thrown.rs src/play/world/mobs/thrown/wind.rs src/play/world/mobs/thrown/pot.rs	Wither skull data flag, summon fields and UUID persistence, flight drag, owner and hit routing
-canvas-server/src/minecraft/java/net/minecraft/data/tags/FeatureTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/FlatLevelGeneratorPresetTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/FluidTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/GameEventTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/InstrumentTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/PaintingVariantTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/PoiTypeTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/PotionTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/StructureTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/TagAppender.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/TagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/TimelineTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/TradeRebalanceEnchantmentTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/TradeRebalanceTradeTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/VanillaBlockItemTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/VanillaBlockTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/VanillaEnchantmentTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/VanillaItemTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/VillagerTradesTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/WorldPresetTagsProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/data/tags/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/data/tags/FeatureTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/FlatLevelGeneratorPresetTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/FluidTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/GameEventTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/InstrumentTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/PaintingVariantTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/PoiTypeTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/PotionTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/StructureTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/TagAppender.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/TagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/TimelineTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/TradeRebalanceEnchantmentTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/TradeRebalanceTradeTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/VanillaBlockItemTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/VanillaBlockTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/VanillaEnchantmentTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/VanillaItemTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/VillagerTradesTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/WorldPresetTagsProvider.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
+canvas-server/src/minecraft/java/net/minecraft/data/tags/package-info.java	partial	src/data_core/tags.rs	Vanilla tag providers, TagAppender, and shared block/item tag emitters
 canvas-server/src/minecraft/java/net/minecraft/data/worldgen/AbandonedCampStructurePools.java	partial	parity/terrain/AbandonedCampsDump.java src/terrain/structure/template/village/read.rs src/terrain/structure/template/village/layout.rs src/terrain/structure/template/village/place.rs src/terrain/ore/structures.rs src/terrain/structure/locate.rs	Abandoned camps, tent and campsite pools, trees, terrain adaptation, starts, search and loot markers
 canvas-server/src/minecraft/java/net/minecraft/data/worldgen/AncientCityStructurePieces.java	partial	src/terrain/structure/template/city.rs src/terrain/structure/template/jigsaw.rs	Template selection, jigsaw generation and city placement
 canvas-server/src/minecraft/java/net/minecraft/data/worldgen/AncientCityStructurePools.java	partial	src/terrain/structure/template/city.rs src/terrain/structure/template/jigsaw.rs	Template selection, jigsaw generation and city placement

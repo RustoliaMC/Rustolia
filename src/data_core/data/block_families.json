@@ -1,0 +1,1054 @@
+{
+  "acacia_planks": {
+    "variants": {
+      "BUTTON": "acacia_button",
+      "DOOR": "acacia_door",
+      "FENCE": "acacia_fence",
+      "FENCE_GATE": "acacia_fence_gate",
+      "HANGING_SIGN": "acacia_hanging_sign",
+      "LOG": "acacia_log",
+      "PRESSURE_PLATE": "acacia_pressure_plate",
+      "SIGN": "acacia_sign",
+      "SLAB": "acacia_slab",
+      "STAIRS": "acacia_stairs",
+      "STRIPPED_LOG": "stripped_acacia_log",
+      "TRAPDOOR": "acacia_trapdoor",
+      "WALL_HANGING_SIGN": "acacia_wall_hanging_sign",
+      "WALL_SIGN": "acacia_wall_sign"
+    },
+    "group": "wooden",
+    "unlocked_by": "has_planks"
+  },
+  "andesite": {
+    "variants": {
+      "POLISHED": "polished_andesite",
+      "SLAB": "andesite_slab",
+      "STAIRS": "andesite_stairs",
+      "WALL": "andesite_wall"
+    },
+    "stonecutting": true
+  },
+  "bamboo_mosaic": {
+    "variants": {
+      "SLAB": "bamboo_mosaic_slab",
+      "STAIRS": "bamboo_mosaic_stairs"
+    }
+  },
+  "bamboo_planks": {
+    "variants": {
+      "BUTTON": "bamboo_button",
+      "CUSTOM_FENCE": "bamboo_fence",
+      "CUSTOM_FENCE_GATE": "bamboo_fence_gate",
+      "CUSTOM_HANGING_SIGN": "bamboo_hanging_sign",
+      "CUSTOM_WALL_HANGING_SIGN": "bamboo_wall_hanging_sign",
+      "DOOR": "bamboo_door",
+      "LOG": "bamboo_block",
+      "MOSAIC": "bamboo_mosaic",
+      "PRESSURE_PLATE": "bamboo_pressure_plate",
+      "SIGN": "bamboo_sign",
+      "SLAB": "bamboo_slab",
+      "STAIRS": "bamboo_stairs",
+      "STRIPPED_LOG": "stripped_bamboo_block",
+      "TRAPDOOR": "bamboo_trapdoor",
+      "WALL_SIGN": "bamboo_wall_sign"
+    },
+    "group": "wooden",
+    "unlocked_by": "has_planks"
+  },
+  "birch_planks": {
+    "variants": {
+      "BUTTON": "birch_button",
+      "DOOR": "birch_door",
+      "FENCE": "birch_fence",
+      "FENCE_GATE": "birch_fence_gate",
+      "HANGING_SIGN": "birch_hanging_sign",
+      "LOG": "birch_log",
+      "PRESSURE_PLATE": "birch_pressure_plate",
+      "SIGN": "birch_sign",
+      "SLAB": "birch_slab",
+      "STAIRS": "birch_stairs",
+      "STRIPPED_LOG": "stripped_birch_log",
+      "TRAPDOOR": "birch_trapdoor",
+      "WALL_HANGING_SIGN": "birch_wall_hanging_sign",
+      "WALL_SIGN": "birch_wall_sign"
+    },
+    "group": "wooden",
+    "unlocked_by": "has_planks"
+  },
+  "black_concrete": {
+    "variants": {
+      "SLAB": "black_concrete_slab",
+      "STAIRS": "black_concrete_stairs"
+    },
+    "stonecutting": true,
+    "group": "concrete"
+  },
+  "black_wool": {
+    "variants": {
+      "CARPET": "black_carpet",
+      "SLAB": "black_wool_slab",
+      "STAIRS": "black_wool_stairs"
+    },
+    "group": "woolen"
+  },
+  "blackstone": {
+    "variants": {
+      "POLISHED": "polished_blackstone",
+      "SLAB": "blackstone_slab",
+      "STAIRS": "blackstone_stairs",
+      "WALL": "blackstone_wall"
+    },
+    "stonecutting": true
+  },
+  "blue_concrete": {
+    "variants": {
+      "SLAB": "blue_concrete_slab",
+      "STAIRS": "blue_concrete_stairs"
+    },
+    "stonecutting": true,
+    "group": "concrete"
+  },
+  "blue_wool": {
+    "variants": {
+      "CARPET": "blue_carpet",
+      "SLAB": "blue_wool_slab",
+      "STAIRS": "blue_wool_stairs"
+    },
+    "group": "woolen"
+  },
+  "bricks": {
+    "variants": {
+      "SLAB": "brick_slab",
+      "STAIRS": "brick_stairs",
+      "WALL": "brick_wall"
+    },
+    "stonecutting": true
+  },
+  "brown_concrete": {
+    "variants": {
+      "SLAB": "brown_concrete_slab",
+      "STAIRS": "brown_concrete_stairs"
+    },
+    "stonecutting": true,
+    "group": "concrete"
+  },
+  "brown_wool": {
+    "variants": {
+      "CARPET": "brown_carpet",
+      "SLAB": "brown_wool_slab",
+      "STAIRS": "brown_wool_stairs"
+    },
+    "group": "woolen"
+  },
+  "cherry_planks": {
+    "variants": {
+      "BUTTON": "cherry_button",
+      "DOOR": "cherry_door",
+      "FENCE": "cherry_fence",
+      "FENCE_GATE": "cherry_fence_gate",
+      "HANGING_SIGN": "cherry_hanging_sign",
+      "LOG": "cherry_log",
+      "PRESSURE_PLATE": "cherry_pressure_plate",
+      "SIGN": "cherry_sign",
+      "SLAB": "cherry_slab",
+      "STAIRS": "cherry_stairs",
+      "STRIPPED_LOG": "stripped_cherry_log",
+      "TRAPDOOR": "cherry_trapdoor",
+      "WALL_HANGING_SIGN": "cherry_wall_hanging_sign",
+      "WALL_SIGN": "cherry_wall_sign"
+    },
+    "group": "wooden",
+    "unlocked_by": "has_planks"
+  },
+  "cinnabar": {
+    "variants": {
+      "CHISELED": "chiseled_cinnabar",
+      "POLISHED": "polished_cinnabar",
+      "SLAB": "cinnabar_slab",
+      "STAIRS": "cinnabar_stairs",
+      "WALL": "cinnabar_wall"
+    },
+    "stonecutting": true
+  },
+  "cinnabar_bricks": {
+    "variants": {
+      "SLAB": "cinnabar_brick_slab",
+      "STAIRS": "cinnabar_brick_stairs",
+      "WALL": "cinnabar_brick_wall"
+    },
+    "stonecutting": true
+  },
+  "cobbled_deepslate": {
+    "variants": {
+      "CHISELED": "chiseled_deepslate",
+      "POLISHED": "polished_deepslate",
+      "SLAB": "cobbled_deepslate_slab",
+      "STAIRS": "cobbled_deepslate_stairs",
+      "WALL": "cobbled_deepslate_wall"
+    },
+    "stonecutting": true
+  },
+  "cobblestone": {
+    "variants": {
+      "SLAB": "cobblestone_slab",
+      "STAIRS": "cobblestone_stairs",
+      "WALL": "cobblestone_wall"
+    },
+    "stonecutting": true
+  },
+  "copper_block": {
+    "variants": {
+      "CUT": "cut_copper"
+    },
+    "model": false
+  },
+  "crimson_planks": {
+    "variants": {
+      "BUTTON": "crimson_button",
+      "DOOR": "crimson_door",
+      "FENCE": "crimson_fence",
+      "FENCE_GATE": "crimson_fence_gate",
+      "HANGING_SIGN": "crimson_hanging_sign",
+      "LOG": "crimson_stem",
+      "PRESSURE_PLATE": "crimson_pressure_plate",
+      "SIGN": "crimson_sign",
+      "SLAB": "crimson_slab",
+      "STAIRS": "crimson_stairs",
+      "STRIPPED_LOG": "stripped_crimson_stem",
+      "TRAPDOOR": "crimson_trapdoor",
+      "WALL_HANGING_SIGN": "crimson_wall_hanging_sign",
+      "WALL_SIGN": "crimson_wall_sign"
+    },
+    "group": "wooden",
+    "unlocked_by": "has_planks"
+  },
+  "cut_copper": {
+    "variants": {
+      "CHISELED": "chiseled_copper",
+      "SLAB": "cut_copper_slab",
+      "STAIRS": "cut_copper_stairs"
+    },
+    "model": false,
+    "stonecutting": true
+  },
+  "cut_red_sandstone": {
+    "variants": {
+      "SLAB": "cut_red_sandstone_slab"
+    },
+    "stonecutting": true
+  },
+  "cut_sandstone": {
+    "variants": {
+      "SLAB": "cut_sandstone_slab"
+    },
+    "stonecutting": true
+  },
+  "cyan_concrete": {
+    "variants": {
+      "SLAB": "cyan_concrete_slab",
+      "STAIRS": "cyan_concrete_stairs"
+    },
+    "stonecutting": true,
+    "group": "concrete"
+  },
+  "cyan_wool": {
+    "variants": {
+      "CARPET": "cyan_carpet",
+      "SLAB": "cyan_wool_slab",
+      "STAIRS": "cyan_wool_stairs"
+    },
+    "group": "woolen"
+  },
+  "dark_oak_planks": {
+    "variants": {
+      "BUTTON": "dark_oak_button",
+      "DOOR": "dark_oak_door",
+      "FENCE": "dark_oak_fence",
+      "FENCE_GATE": "dark_oak_fence_gate",
+      "HANGING_SIGN": "dark_oak_hanging_sign",
+      "LOG": "dark_oak_log",
+      "PRESSURE_PLATE": "dark_oak_pressure_plate",
+      "SIGN": "dark_oak_sign",
+      "SLAB": "dark_oak_slab",
+      "STAIRS": "dark_oak_stairs",
+      "STRIPPED_LOG": "stripped_dark_oak_log",
+      "TRAPDOOR": "dark_oak_trapdoor",
+      "WALL_HANGING_SIGN": "dark_oak_wall_hanging_sign",
+      "WALL_SIGN": "dark_oak_wall_sign"
+    },
+    "group": "wooden",
+    "unlocked_by": "has_planks"
+  },
+  "dark_prismarine": {
+    "variants": {
+      "SLAB": "dark_prismarine_slab",
+      "STAIRS": "dark_prismarine_stairs"
+    },
+    "stonecutting": true
+  },
+  "deepslate": {
+    "variants": {
+      "COBBLED": "cobbled_deepslate"
+    },
+    "stonecutting": true
+  },
+  "deepslate_bricks": {
+    "variants": {
+      "CRACKED": "cracked_deepslate_bricks",
+      "SLAB": "deepslate_brick_slab",
+      "STAIRS": "deepslate_brick_stairs",
+      "TILES": "deepslate_tiles",
+      "WALL": "deepslate_brick_wall"
+    },
+    "stonecutting": true
+  },
+  "deepslate_tiles": {
+    "variants": {
+      "CRACKED": "cracked_deepslate_tiles",
+      "SLAB": "deepslate_tile_slab",
+      "STAIRS": "deepslate_tile_stairs",
+      "WALL": "deepslate_tile_wall"
+    },
+    "stonecutting": true
+  },
+  "diorite": {
+    "variants": {
+      "POLISHED": "polished_diorite",
+      "SLAB": "diorite_slab",
+      "STAIRS": "diorite_stairs",
+      "WALL": "diorite_wall"
+    },
+    "stonecutting": true
+  },
+  "end_stone": {
+    "variants": {
+      "BRICKS": "end_stone_bricks"
+    },
+    "stonecutting": true
+  },
+  "end_stone_bricks": {
+    "variants": {
+      "SLAB": "end_stone_brick_slab",
+      "STAIRS": "end_stone_brick_stairs",
+      "WALL": "end_stone_brick_wall"
+    },
+    "stonecutting": true
+  },
+  "exposed_copper": {
+    "variants": {
+      "CUT": "exposed_cut_copper"
+    },
+    "model": false
+  },
+  "exposed_cut_copper": {
+    "variants": {
+      "CHISELED": "exposed_chiseled_copper",
+      "SLAB": "exposed_cut_copper_slab",
+      "STAIRS": "exposed_cut_copper_stairs"
+    },
+    "model": false,
+    "stonecutting": true
+  },
+  "granite": {
+    "variants": {
+      "POLISHED": "polished_granite",
+      "SLAB": "granite_slab",
+      "STAIRS": "granite_stairs",
+      "WALL": "granite_wall"
+    },
+    "stonecutting": true
+  },
+  "gray_concrete": {
+    "variants": {
+      "SLAB": "gray_concrete_slab",
+      "STAIRS": "gray_concrete_stairs"
+    },
+    "stonecutting": true,
+    "group": "concrete"
+  },
+  "gray_wool": {
+    "variants": {
+      "CARPET": "gray_carpet",
+      "SLAB": "gray_wool_slab",
+      "STAIRS": "gray_wool_stairs"
+    },
+    "group": "woolen"
+  },
+  "green_concrete": {
+    "variants": {
+      "SLAB": "green_concrete_slab",
+      "STAIRS": "green_concrete_stairs"
+    },
+    "stonecutting": true,
+    "group": "concrete"
+  },
+  "green_wool": {
+    "variants": {
+      "CARPET": "green_carpet",
+      "SLAB": "green_wool_slab",
+      "STAIRS": "green_wool_stairs"
+    },
+    "group": "woolen"
+  },
+  "jungle_planks": {
+    "variants": {
+      "BUTTON": "jungle_button",
+      "DOOR": "jungle_door",
+      "FENCE": "jungle_fence",
+      "FENCE_GATE": "jungle_fence_gate",
+      "HANGING_SIGN": "jungle_hanging_sign",
+      "LOG": "jungle_log",
+      "PRESSURE_PLATE": "jungle_pressure_plate",
+      "SIGN": "jungle_sign",
+      "SLAB": "jungle_slab",
+      "STAIRS": "jungle_stairs",
+      "STRIPPED_LOG": "stripped_jungle_log",
+      "TRAPDOOR": "jungle_trapdoor",
+      "WALL_HANGING_SIGN": "jungle_wall_hanging_sign",
+      "WALL_SIGN": "jungle_wall_sign"
+    },
+    "group": "wooden",
+    "unlocked_by": "has_planks"
+  },
+  "light_blue_concrete": {
+    "variants": {
+      "SLAB": "light_blue_concrete_slab",
+      "STAIRS": "light_blue_concrete_stairs"
+    },
+    "stonecutting": true,
+    "group": "concrete"
+  },
+  "light_blue_wool": {
+    "variants": {
+      "CARPET": "light_blue_carpet",
+      "SLAB": "light_blue_wool_slab",
+      "STAIRS": "light_blue_wool_stairs"
+    },
+    "group": "woolen"
+  },
+  "light_gray_concrete": {
+    "variants": {
+      "SLAB": "light_gray_concrete_slab",
+      "STAIRS": "light_gray_concrete_stairs"
+    },
+    "stonecutting": true,
+    "group": "concrete"
+  },
+  "light_gray_wool": {
+    "variants": {
+      "CARPET": "light_gray_carpet",
+      "SLAB": "light_gray_wool_slab",
+      "STAIRS": "light_gray_wool_stairs"
+    },
+    "group": "woolen"
+  },
+  "lime_concrete": {
+    "variants": {
+      "SLAB": "lime_concrete_slab",
+      "STAIRS": "lime_concrete_stairs"
+    },
+    "stonecutting": true,
+    "group": "concrete"
+  },
+  "lime_wool": {
+    "variants": {
+      "CARPET": "lime_carpet",
+      "SLAB": "lime_wool_slab",
+      "STAIRS": "lime_wool_stairs"
+    },
+    "group": "woolen"
+  },
+  "magenta_concrete": {
+    "variants": {
+      "SLAB": "magenta_concrete_slab",
+      "STAIRS": "magenta_concrete_stairs"
+    },
+    "stonecutting": true,
+    "group": "concrete"
+  },
+  "magenta_wool": {
+    "variants": {
+      "CARPET": "magenta_carpet",
+      "SLAB": "magenta_wool_slab",
+      "STAIRS": "magenta_wool_stairs"
+    },
+    "group": "woolen"
+  },
+  "mangrove_planks": {
+    "variants": {
+      "BUTTON": "mangrove_button",
+      "DOOR": "mangrove_door",
+      "FENCE": "mangrove_fence",
+      "FENCE_GATE": "mangrove_fence_gate",
+      "HANGING_SIGN": "mangrove_hanging_sign",
+      "LOG": "mangrove_log",
+      "PRESSURE_PLATE": "mangrove_pressure_plate",
+      "SIGN": "mangrove_sign",
+      "SLAB": "mangrove_slab",
+      "STAIRS": "mangrove_stairs",
+      "STRIPPED_LOG": "stripped_mangrove_log",
+      "TRAPDOOR": "mangrove_trapdoor",
+      "WALL_HANGING_SIGN": "mangrove_wall_hanging_sign",
+      "WALL_SIGN": "mangrove_wall_sign"
+    },
+    "group": "wooden",
+    "unlocked_by": "has_planks"
+  },
+  "mossy_cobblestone": {
+    "variants": {
+      "SLAB": "mossy_cobblestone_slab",
+      "STAIRS": "mossy_cobblestone_stairs",
+      "WALL": "mossy_cobblestone_wall"
+    },
+    "stonecutting": true
+  },
+  "mossy_stone_bricks": {
+    "variants": {
+      "SLAB": "mossy_stone_brick_slab",
+      "STAIRS": "mossy_stone_brick_stairs",
+      "WALL": "mossy_stone_brick_wall"
+    },
+    "stonecutting": true
+  },
+  "mud_bricks": {
+    "variants": {
+      "SLAB": "mud_brick_slab",
+      "STAIRS": "mud_brick_stairs",
+      "WALL": "mud_brick_wall"
+    },
+    "stonecutting": true
+  },
+  "nether_bricks": {
+    "variants": {
+      "CHISELED": "chiseled_nether_bricks",
+      "CRACKED": "cracked_nether_bricks",
+      "FENCE": "nether_brick_fence",
+      "SLAB": "nether_brick_slab",
+      "STAIRS": "nether_brick_stairs",
+      "WALL": "nether_brick_wall"
+    },
+    "stonecutting": true
+  },
+  "oak_planks": {
+    "variants": {
+      "BUTTON": "oak_button",
+      "DOOR": "oak_door",
+      "FENCE": "oak_fence",
+      "FENCE_GATE": "oak_fence_gate",
+      "HANGING_SIGN": "oak_hanging_sign",
+      "LOG": "oak_log",
+      "PRESSURE_PLATE": "oak_pressure_plate",
+      "SIGN": "oak_sign",
+      "SLAB": "oak_slab",
+      "STAIRS": "oak_stairs",
+      "STRIPPED_LOG": "stripped_oak_log",
+      "TRAPDOOR": "oak_trapdoor",
+      "WALL_HANGING_SIGN": "oak_wall_hanging_sign",
+      "WALL_SIGN": "oak_wall_sign"
+    },
+    "group": "wooden",
+    "unlocked_by": "has_planks"
+  },
+  "orange_concrete": {
+    "variants": {
+      "SLAB": "orange_concrete_slab",
+      "STAIRS": "orange_concrete_stairs"
+    },
+    "stonecutting": true,
+    "group": "concrete"
+  },
+  "orange_wool": {
+    "variants": {
+      "CARPET": "orange_carpet",
+      "SLAB": "orange_wool_slab",
+      "STAIRS": "orange_wool_stairs"
+    },
+    "group": "woolen"
+  },
+  "oxidized_copper": {
+    "variants": {
+      "CUT": "oxidized_cut_copper"
+    },
+    "model": false
+  },
+  "oxidized_cut_copper": {
+    "variants": {
+      "CHISELED": "oxidized_chiseled_copper",
+      "SLAB": "oxidized_cut_copper_slab",
+      "STAIRS": "oxidized_cut_copper_stairs"
+    },
+    "model": false,
+    "stonecutting": true
+  },
+  "pale_oak_planks": {
+    "variants": {
+      "BUTTON": "pale_oak_button",
+      "DOOR": "pale_oak_door",
+      "FENCE": "pale_oak_fence",
+      "FENCE_GATE": "pale_oak_fence_gate",
+      "HANGING_SIGN": "pale_oak_hanging_sign",
+      "LOG": "pale_oak_log",
+      "PRESSURE_PLATE": "pale_oak_pressure_plate",
+      "SIGN": "pale_oak_sign",
+      "SLAB": "pale_oak_slab",
+      "STAIRS": "pale_oak_stairs",
+      "STRIPPED_LOG": "stripped_pale_oak_log",
+      "TRAPDOOR": "pale_oak_trapdoor",
+      "WALL_HANGING_SIGN": "pale_oak_wall_hanging_sign",
+      "WALL_SIGN": "pale_oak_wall_sign"
+    },
+    "group": "wooden",
+    "unlocked_by": "has_planks"
+  },
+  "pink_concrete": {
+    "variants": {
+      "SLAB": "pink_concrete_slab",
+      "STAIRS": "pink_concrete_stairs"
+    },
+    "stonecutting": true,
+    "group": "concrete"
+  },
+  "pink_wool": {
+    "variants": {
+      "CARPET": "pink_carpet",
+      "SLAB": "pink_wool_slab",
+      "STAIRS": "pink_wool_stairs"
+    },
+    "group": "woolen"
+  },
+  "polished_andesite": {
+    "variants": {
+      "SLAB": "polished_andesite_slab",
+      "STAIRS": "polished_andesite_stairs"
+    },
+    "stonecutting": true
+  },
+  "polished_blackstone": {
+    "variants": {
+      "BRICKS": "polished_blackstone_bricks",
+      "BUTTON": "polished_blackstone_button",
+      "CHISELED": "chiseled_polished_blackstone",
+      "PRESSURE_PLATE": "polished_blackstone_pressure_plate",
+      "SLAB": "polished_blackstone_slab",
+      "STAIRS": "polished_blackstone_stairs",
+      "WALL": "polished_blackstone_wall"
+    },
+    "stonecutting": true
+  },
+  "polished_blackstone_bricks": {
+    "variants": {
+      "CRACKED": "cracked_polished_blackstone_bricks",
+      "SLAB": "polished_blackstone_brick_slab",
+      "STAIRS": "polished_blackstone_brick_stairs",
+      "WALL": "polished_blackstone_brick_wall"
+    },
+    "stonecutting": true
+  },
+  "polished_cinnabar": {
+    "variants": {
+      "BRICKS": "cinnabar_bricks",
+      "SLAB": "polished_cinnabar_slab",
+      "STAIRS": "polished_cinnabar_stairs",
+      "WALL": "polished_cinnabar_wall"
+    },
+    "stonecutting": true
+  },
+  "polished_deepslate": {
+    "variants": {
+      "BRICKS": "deepslate_bricks",
+      "SLAB": "polished_deepslate_slab",
+      "STAIRS": "polished_deepslate_stairs",
+      "WALL": "polished_deepslate_wall"
+    },
+    "stonecutting": true
+  },
+  "polished_diorite": {
+    "variants": {
+      "SLAB": "polished_diorite_slab",
+      "STAIRS": "polished_diorite_stairs"
+    },
+    "stonecutting": true
+  },
+  "polished_granite": {
+    "variants": {
+      "SLAB": "polished_granite_slab",
+      "STAIRS": "polished_granite_stairs"
+    },
+    "stonecutting": true
+  },
+  "polished_sulfur": {
+    "variants": {
+      "BRICKS": "sulfur_bricks",
+      "SLAB": "polished_sulfur_slab",
+      "STAIRS": "polished_sulfur_stairs",
+      "WALL": "polished_sulfur_wall"
+    },
+    "stonecutting": true
+  },
+  "polished_tuff": {
+    "variants": {
+      "BRICKS": "tuff_bricks",
+      "SLAB": "polished_tuff_slab",
+      "STAIRS": "polished_tuff_stairs",
+      "WALL": "polished_tuff_wall"
+    },
+    "stonecutting": true
+  },
+  "poplar_planks": {
+    "variants": {
+      "BUTTON": "poplar_button",
+      "DOOR": "poplar_door",
+      "FENCE": "poplar_fence",
+      "FENCE_GATE": "poplar_fence_gate",
+      "HANGING_SIGN": "poplar_hanging_sign",
+      "LOG": "poplar_log",
+      "PRESSURE_PLATE": "poplar_pressure_plate",
+      "SIGN": "poplar_sign",
+      "SLAB": "poplar_slab",
+      "STAIRS": "poplar_stairs",
+      "STRIPPED_LOG": "stripped_poplar_log",
+      "TRAPDOOR": "poplar_trapdoor",
+      "WALL_HANGING_SIGN": "poplar_wall_hanging_sign",
+      "WALL_SIGN": "poplar_wall_sign"
+    },
+    "group": "wooden",
+    "unlocked_by": "has_planks"
+  },
+  "prismarine": {
+    "variants": {
+      "SLAB": "prismarine_slab",
+      "STAIRS": "prismarine_stairs",
+      "WALL": "prismarine_wall"
+    },
+    "stonecutting": true
+  },
+  "prismarine_bricks": {
+    "variants": {
+      "SLAB": "prismarine_brick_slab",
+      "STAIRS": "prismarine_brick_stairs"
+    },
+    "stonecutting": true
+  },
+  "purple_concrete": {
+    "variants": {
+      "SLAB": "purple_concrete_slab",
+      "STAIRS": "purple_concrete_stairs"
+    },
+    "stonecutting": true,
+    "group": "concrete"
+  },
+  "purple_wool": {
+    "variants": {
+      "CARPET": "purple_carpet",
+      "SLAB": "purple_wool_slab",
+      "STAIRS": "purple_wool_stairs"
+    },
+    "group": "woolen"
+  },
+  "purpur_block": {
+    "variants": {
+      "PILLAR": "purpur_pillar",
+      "SLAB": "purpur_slab",
+      "STAIRS": "purpur_stairs"
+    },
+    "crafting": false,
+    "stonecutting": true
+  },
+  "quartz_block": {
+    "variants": {
+      "BRICKS": "quartz_bricks",
+      "CHISELED": "chiseled_quartz_block",
+      "PILLAR": "quartz_pillar",
+      "SLAB": "quartz_slab",
+      "STAIRS": "quartz_stairs"
+    },
+    "crafting": false,
+    "stonecutting": true
+  },
+  "red_concrete": {
+    "variants": {
+      "SLAB": "red_concrete_slab",
+      "STAIRS": "red_concrete_stairs"
+    },
+    "stonecutting": true,
+    "group": "concrete"
+  },
+  "red_nether_bricks": {
+    "variants": {
+      "SLAB": "red_nether_brick_slab",
+      "STAIRS": "red_nether_brick_stairs",
+      "WALL": "red_nether_brick_wall"
+    },
+    "stonecutting": true
+  },
+  "red_sandstone": {
+    "variants": {
+      "CHISELED": "chiseled_red_sandstone",
+      "CUT": "cut_red_sandstone",
+      "SLAB": "red_sandstone_slab",
+      "STAIRS": "red_sandstone_stairs",
+      "WALL": "red_sandstone_wall"
+    },
+    "crafting": false,
+    "stonecutting": true
+  },
+  "red_wool": {
+    "variants": {
+      "CARPET": "red_carpet",
+      "SLAB": "red_wool_slab",
+      "STAIRS": "red_wool_stairs"
+    },
+    "group": "woolen"
+  },
+  "resin_bricks": {
+    "variants": {
+      "CHISELED": "chiseled_resin_bricks",
+      "SLAB": "resin_brick_slab",
+      "STAIRS": "resin_brick_stairs",
+      "WALL": "resin_brick_wall"
+    },
+    "stonecutting": true
+  },
+  "sandstone": {
+    "variants": {
+      "CHISELED": "chiseled_sandstone",
+      "CUT": "cut_sandstone",
+      "SLAB": "sandstone_slab",
+      "STAIRS": "sandstone_stairs",
+      "WALL": "sandstone_wall"
+    },
+    "crafting": false,
+    "stonecutting": true
+  },
+  "smooth_quartz": {
+    "variants": {
+      "SLAB": "smooth_quartz_slab",
+      "STAIRS": "smooth_quartz_stairs"
+    },
+    "stonecutting": true
+  },
+  "smooth_red_sandstone": {
+    "variants": {
+      "SLAB": "smooth_red_sandstone_slab",
+      "STAIRS": "smooth_red_sandstone_stairs"
+    },
+    "stonecutting": true
+  },
+  "smooth_sandstone": {
+    "variants": {
+      "SLAB": "smooth_sandstone_slab",
+      "STAIRS": "smooth_sandstone_stairs"
+    },
+    "stonecutting": true
+  },
+  "spruce_planks": {
+    "variants": {
+      "BUTTON": "spruce_button",
+      "DOOR": "spruce_door",
+      "FENCE": "spruce_fence",
+      "FENCE_GATE": "spruce_fence_gate",
+      "HANGING_SIGN": "spruce_hanging_sign",
+      "LOG": "spruce_log",
+      "PRESSURE_PLATE": "spruce_pressure_plate",
+      "SIGN": "spruce_sign",
+      "SLAB": "spruce_slab",
+      "STAIRS": "spruce_stairs",
+      "STRIPPED_LOG": "stripped_spruce_log",
+      "TRAPDOOR": "spruce_trapdoor",
+      "WALL_HANGING_SIGN": "spruce_wall_hanging_sign",
+      "WALL_SIGN": "spruce_wall_sign"
+    },
+    "group": "wooden",
+    "unlocked_by": "has_planks"
+  },
+  "stone": {
+    "variants": {
+      "BRICKS": "stone_bricks",
+      "BUTTON": "stone_button",
+      "COBBLED": "cobblestone",
+      "PRESSURE_PLATE": "stone_pressure_plate",
+      "SLAB": "stone_slab",
+      "STAIRS": "stone_stairs"
+    },
+    "stonecutting": true
+  },
+  "stone_bricks": {
+    "variants": {
+      "CHISELED": "chiseled_stone_bricks",
+      "CRACKED": "cracked_stone_bricks",
+      "SLAB": "stone_brick_slab",
+      "STAIRS": "stone_brick_stairs",
+      "WALL": "stone_brick_wall"
+    },
+    "crafting": false,
+    "stonecutting": true
+  },
+  "sulfur": {
+    "variants": {
+      "CHISELED": "chiseled_sulfur",
+      "POLISHED": "polished_sulfur",
+      "SLAB": "sulfur_slab",
+      "STAIRS": "sulfur_stairs",
+      "WALL": "sulfur_wall"
+    },
+    "stonecutting": true
+  },
+  "sulfur_bricks": {
+    "variants": {
+      "SLAB": "sulfur_brick_slab",
+      "STAIRS": "sulfur_brick_stairs",
+      "WALL": "sulfur_brick_wall"
+    },
+    "stonecutting": true
+  },
+  "tuff": {
+    "variants": {
+      "CHISELED": "chiseled_tuff",
+      "POLISHED": "polished_tuff",
+      "SLAB": "tuff_slab",
+      "STAIRS": "tuff_stairs",
+      "WALL": "tuff_wall"
+    },
+    "stonecutting": true
+  },
+  "tuff_bricks": {
+    "variants": {
+      "CHISELED": "chiseled_tuff_bricks",
+      "SLAB": "tuff_brick_slab",
+      "STAIRS": "tuff_brick_stairs",
+      "WALL": "tuff_brick_wall"
+    },
+    "stonecutting": true
+  },
+  "warped_planks": {
+    "variants": {
+      "BUTTON": "warped_button",
+      "DOOR": "warped_door",
+      "FENCE": "warped_fence",
+      "FENCE_GATE": "warped_fence_gate",
+      "HANGING_SIGN": "warped_hanging_sign",
+      "LOG": "warped_stem",
+      "PRESSURE_PLATE": "warped_pressure_plate",
+      "SIGN": "warped_sign",
+      "SLAB": "warped_slab",
+      "STAIRS": "warped_stairs",
+      "STRIPPED_LOG": "stripped_warped_stem",
+      "TRAPDOOR": "warped_trapdoor",
+      "WALL_HANGING_SIGN": "warped_wall_hanging_sign",
+      "WALL_SIGN": "warped_wall_sign"
+    },
+    "group": "wooden",
+    "unlocked_by": "has_planks"
+  },
+  "waxed_copper_block": {
+    "variants": {
+      "CUT": "waxed_cut_copper"
+    },
+    "model": false,
+    "group": "waxed_cut_copper"
+  },
+  "waxed_cut_copper": {
+    "variants": {
+      "SLAB": "waxed_cut_copper_slab",
+      "STAIRS": "waxed_cut_copper_stairs"
+    },
+    "model": false,
+    "stonecutting": true,
+    "group": "waxed_cut_copper"
+  },
+  "waxed_exposed_copper": {
+    "variants": {
+      "CUT": "waxed_exposed_cut_copper"
+    },
+    "model": false,
+    "group": "waxed_exposed_cut_copper"
+  },
+  "waxed_exposed_cut_copper": {
+    "variants": {
+      "SLAB": "waxed_exposed_cut_copper_slab",
+      "STAIRS": "waxed_exposed_cut_copper_stairs"
+    },
+    "model": false,
+    "stonecutting": true,
+    "group": "waxed_exposed_cut_copper"
+  },
+  "waxed_oxidized_copper": {
+    "variants": {
+      "CUT": "waxed_oxidized_cut_copper"
+    },
+    "model": false,
+    "group": "waxed_oxidized_cut_copper"
+  },
+  "waxed_oxidized_cut_copper": {
+    "variants": {
+      "SLAB": "waxed_oxidized_cut_copper_slab",
+      "STAIRS": "waxed_oxidized_cut_copper_stairs"
+    },
+    "model": false,
+    "stonecutting": true,
+    "group": "waxed_oxidized_cut_copper"
+  },
+  "waxed_weathered_copper": {
+    "variants": {
+      "CUT": "waxed_weathered_cut_copper"
+    },
+    "model": false,
+    "group": "waxed_weathered_cut_copper"
+  },
+  "waxed_weathered_cut_copper": {
+    "variants": {
+      "SLAB": "waxed_weathered_cut_copper_slab",
+      "STAIRS": "waxed_weathered_cut_copper_stairs"
+    },
+    "model": false,
+    "stonecutting": true,
+    "group": "waxed_weathered_cut_copper"
+  },
+  "weathered_copper": {
+    "variants": {
+      "CUT": "weathered_cut_copper"
+    },
+    "model": false
+  },
+  "weathered_cut_copper": {
+    "variants": {
+      "CHISELED": "weathered_chiseled_copper",
+      "SLAB": "weathered_cut_copper_slab",
+      "STAIRS": "weathered_cut_copper_stairs"
+    },
+    "model": false,
+    "stonecutting": true
+  },
+  "white_concrete": {
+    "variants": {
+      "SLAB": "white_concrete_slab",
+      "STAIRS": "white_concrete_stairs"
+    },
+    "stonecutting": true,
+    "group": "concrete"
+  },
+  "white_wool": {
+    "variants": {
+      "CARPET": "white_carpet",
+      "SLAB": "white_wool_slab",
+      "STAIRS": "white_wool_stairs"
+    },
+    "group": "woolen"
+  },
+  "yellow_concrete": {
+    "variants": {
+      "SLAB": "yellow_concrete_slab",
+      "STAIRS": "yellow_concrete_stairs"
+    },
+    "stonecutting": true,
+    "group": "concrete"
+  },
+  "yellow_wool": {
+    "variants": {
+      "CARPET": "yellow_carpet",
+      "SLAB": "yellow_wool_slab",
+      "STAIRS": "yellow_wool_stairs"
+    },
+    "group": "woolen"
+  }
+}
