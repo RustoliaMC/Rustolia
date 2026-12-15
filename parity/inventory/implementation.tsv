@@ -7539,18 +7539,18 @@ canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/trim/TrimPat
 canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/trim/TrimPatterns.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/trim/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/item/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/slot/CompositeSlotSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/slot/ContentsSlotSource.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/slot/CompositeSlotSource.java	partial	src/loot_tables/slots.rs	Composite/group slot source base
+canvas-server/src/minecraft/java/net/minecraft/world/item/slot/ContentsSlotSource.java	partial	src/loot_tables/slots.rs	minecraft:contents container-component slot source
 canvas-server/src/minecraft/java/net/minecraft/world/item/slot/CountingModifier.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/slot/EmptySlotSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/slot/FilteredSlotSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/slot/GroupSlotSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/slot/LimitSlotSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/slot/RangeSlotSource.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/slot/EmptySlotSource.java	partial	src/loot_tables/slots.rs	minecraft:empty slot source
+canvas-server/src/minecraft/java/net/minecraft/world/item/slot/FilteredSlotSource.java	partial	src/loot_tables/slots.rs	minecraft:filtered item-predicate slot source
+canvas-server/src/minecraft/java/net/minecraft/world/item/slot/GroupSlotSource.java	partial	src/loot_tables/slots.rs	minecraft:group slot source
+canvas-server/src/minecraft/java/net/minecraft/world/item/slot/LimitSlotSource.java	partial	src/loot_tables/slots.rs	minecraft:limit_slots slot source
+canvas-server/src/minecraft/java/net/minecraft/world/item/slot/RangeSlotSource.java	partial	src/loot_tables/slots.rs	minecraft:slot_range entity/container/block-entity slot source
 canvas-server/src/minecraft/java/net/minecraft/world/item/slot/SlotCollection.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/item/slot/SlotSelector.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/slot/SlotSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/slot/SlotSources.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/slot/SlotSource.java	partial	src/loot_tables/slots.rs	SlotSource JSON codec, evaluation, and validation
+canvas-server/src/minecraft/java/net/minecraft/world/item/slot/SlotSources.java	partial	src/loot_tables/slots.rs	SlotSources minecraft:slot_source registry codecs
 canvas-server/src/minecraft/java/net/minecraft/world/item/slot/TransformedSlotSource.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/item/slot/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/item/trading/ItemCost.java	unmapped		
@@ -8777,96 +8777,96 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/storage/ValueOutput.j
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/WorldData.java	partial	src/level/metadata.rs	World level.dat metadata and save version model
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/WritableLevelData.java	partial	src/level/metadata.rs	Mutable level metadata accessors
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/BuiltInLootTables.java	partial	src/loot/barter.rs src/play/world/treasure/sequence.rs src/play/world/treasure.rs	Barter pool weighted draws, soul speed and potions from persistent random sequence
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/ContainerComponentManipulator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/ContainerComponentManipulators.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/ContainerComponentManipulator.java	partial	src/loot_tables/manipulators.rs	ContainerComponentManipulator container component slot manipulator
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/ContainerComponentManipulators.java	partial	src/loot_tables/manipulators.rs	ContainerComponentManipulators container component slot manipulator
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/FloatRangePredicate.java	partial	src/triggers/loot.rs	Float point/min-max loot range predicate
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/IntLimit.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/IntLimit.java	partial	src/loot_tables/mod.rs	IntLimit inclusive min/max clamping range
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/IntRangePredicate.java	partial	src/triggers/loot.rs	Integer point/min-max loot range predicate
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/LootContext.java	partial	src/triggers/loot.rs	Loot evaluation context with entity, block, tool, and runtime accessors
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/LootContextArg.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/LootContextUser.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/LootDataType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/LootParams.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/LootContextArg.java	partial	src/loot_tables/params.rs	LootContextArg loot parameter container/target
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/LootContextUser.java	partial	src/loot_tables/validation.rs	LootContextUser path-aware loot validation and cycle checks
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/LootDataType.java	partial	src/loot_tables/validation.rs	LootDataType path-aware loot validation and cycle checks
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/LootParams.java	partial	src/loot_tables/params.rs	LootParams loot parameter container/target
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/LootPool.java	partial	src/loot.rs, src/loot/read.rs	Weighted loot pool parsing and roll evaluation
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/LootTable.java	partial	src/commands.rs src/commands/item.rs src/commands/loot.rs src/commands/particle.rs src/commands/selection.rs src/commands/suggest.rs src/commands/tree.rs src/console.rs src/play/time/console.rs src/play/game/command.rs src/play/game/command/permissions.rs src/play/game/command/item.rs src/play/game/command/item/holders.rs src/play/game/command/item/inventory.rs src/play/game/command/item/loot.rs src/loot.rs src/loot/fishing.rs src/loot/treasure.rs src/loot/treasure/city.rs src/loot/treasure/dungeon.rs src/loot/treasure/stronghold.rs src/loot/treasure/templates.rs src/mobs/loot.rs src/play/world/treasure.rs src/play/world/treasure/sequence.rs src/play/world/treasure/command.rs	Player and console loot command sources and destinations, suggestions and owner-routed inventory updates using supported native tables
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/Validatable.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/ValidationContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/ValidationContextSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/AlternativesEntry.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/ComposableEntryContainer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/CompositeEntryBase.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/DynamicLoot.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/EmptyLootItem.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/EntryGroup.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/ExpandableContainerBase.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/LootItem.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/LootPoolEntries.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/LootPoolEntry.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/LootPoolEntryContainer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/NestedLootTable.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/SequentialEntry.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/SingleEntryContainerBase.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/SlotLoot.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/TagEntry.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/UniformContainerBase.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/Validatable.java	partial	src/loot_tables/validation.rs	Validatable path-aware loot validation and cycle checks
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/ValidationContext.java	partial	src/loot_tables/validation.rs	ValidationContext path-aware loot validation and cycle checks
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/ValidationContextSource.java	partial	src/loot_tables/validation.rs	ValidationContextSource path-aware loot validation and cycle checks
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/AlternativesEntry.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	AlternativesEntry loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/ComposableEntryContainer.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	ComposableEntryContainer loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/CompositeEntryBase.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	CompositeEntryBase loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/DynamicLoot.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	DynamicLoot loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/EmptyLootItem.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	EmptyLootItem loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/EntryGroup.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	EntryGroup loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/ExpandableContainerBase.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	ExpandableContainerBase loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/LootItem.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	LootItem loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/LootPoolEntries.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	LootPoolEntries loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/LootPoolEntry.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	LootPoolEntry loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/LootPoolEntryContainer.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	LootPoolEntryContainer loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/NestedLootTable.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	NestedLootTable loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/SequentialEntry.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	SequentialEntry loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/SingleEntryContainerBase.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	SingleEntryContainerBase loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/SlotLoot.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	SlotLoot loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/TagEntry.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	TagEntry loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/UniformContainerBase.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	UniformContainerBase loot pool entry container and expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/entries/package-info.java	partial	src/loot_tables/entries.rs src/loot_tables/table.rs	package-info loot pool entry container and expansion
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/ApplyBonusCount.java	partial	src/loot.rs, src/loot/read.rs	Loot function applying fortune/uniform/binomial bonus count
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/ApplyExplosionDecay.java	partial	src/loot.rs	Loot function applying explosion decay survival roll
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/CopyBlockState.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/CopyComponentsFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/CopyCustomDataFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/CopyNameFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/DiscardItem.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/CopyBlockState.java	partial	src/loot_tables/functions/copy.rs	CopyBlockState loot copy modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/CopyComponentsFunction.java	partial	src/loot_tables/functions/copy.rs	CopyComponentsFunction loot copy modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/CopyCustomDataFunction.java	partial	src/loot_tables/functions/copy.rs	CopyCustomDataFunction loot copy modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/CopyNameFunction.java	partial	src/loot_tables/functions/copy.rs	CopyNameFunction loot copy modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/DiscardItem.java	partial	src/loot_tables/functions/items.rs	DiscardItem loot item modifier function
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/EnchantRandomlyFunction.java	partial	src/loot/barter.rs src/play/world/treasure/sequence.rs src/play/world/treasure.rs	Barter pool weighted draws, soul speed and potions from persistent random sequence
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/EnchantWithLevelsFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/EnchantedCountIncreaseFunction.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/EnchantWithLevelsFunction.java	partial	src/loot_tables/functions/items.rs	EnchantWithLevelsFunction loot item modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/EnchantedCountIncreaseFunction.java	partial	src/loot_tables/functions/items.rs	EnchantedCountIncreaseFunction loot item modifier function
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction.java	partial	src/loot/treasure/templates/camp.rs src/loot/treasure/templates/data.rs src/play/world/treasure/maps.rs src/player_data/inventory/maps.rs src/menu/wire/components.rs src/config/drops.rs	Camp chest and barrel tables, biome selectors, translated maps, discovery options and persistent claims
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/FillPlayerHead.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/FilteredFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/FunctionUserBuilder.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/FillPlayerHead.java	partial	src/loot_tables/functions/items.rs	FillPlayerHead loot item modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/FilteredFunction.java	partial	src/loot_tables/functions/mod.rs	FilteredFunction loot function dispatch and composition
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/FunctionUserBuilder.java	partial	src/loot_tables/functions/mod.rs	FunctionUserBuilder loot function dispatch and composition
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/LimitCount.java	partial	src/loot.rs	Loot function clamping stack count to min/max bounds
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/ListOperation.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/LootItemConditionalFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/LootItemFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/LootItemFunctions.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/ModifyContainerContents.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SequenceFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetAttributesFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetBannerPatternFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetBookCoverFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetComponentsFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetContainerContents.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetContainerLootTable.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetCustomDataFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetCustomModelDataFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetEnchantmentsFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetFireworkExplosionFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetFireworksFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetInstrumentFunction.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/ListOperation.java	partial	src/loot_tables/functions/list_operation.rs	ListOperation replace_all/replace_section/insert/append modes
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/LootItemConditionalFunction.java	partial	src/loot_tables/functions/mod.rs	LootItemConditionalFunction loot function dispatch and composition
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/LootItemFunction.java	partial	src/loot_tables/functions/mod.rs	LootItemFunction loot function dispatch and composition
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/LootItemFunctions.java	partial	src/loot_tables/functions/mod.rs	LootItemFunctions loot function dispatch and composition
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/ModifyContainerContents.java	partial	src/loot_tables/functions/components.rs	ModifyContainerContents loot component modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SequenceFunction.java	partial	src/loot_tables/functions/mod.rs	SequenceFunction loot function dispatch and composition
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetAttributesFunction.java	partial	src/loot_tables/functions/components.rs	SetAttributesFunction loot component modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetBannerPatternFunction.java	partial	src/loot_tables/functions/components.rs	SetBannerPatternFunction loot component modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetBookCoverFunction.java	partial	src/loot_tables/functions/components.rs	SetBookCoverFunction loot component modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetComponentsFunction.java	partial	src/loot_tables/functions/components.rs	SetComponentsFunction loot component modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetContainerContents.java	partial	src/loot_tables/functions/components.rs	SetContainerContents loot component modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetContainerLootTable.java	partial	src/loot_tables/functions/components.rs	SetContainerLootTable loot component modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetCustomDataFunction.java	partial	src/loot_tables/functions/components.rs	SetCustomDataFunction loot component modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetCustomModelDataFunction.java	partial	src/loot_tables/functions/components.rs	SetCustomModelDataFunction loot component modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetEnchantmentsFunction.java	partial	src/loot_tables/functions/items.rs	SetEnchantmentsFunction loot item modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetFireworkExplosionFunction.java	partial	src/loot_tables/functions/components.rs	SetFireworkExplosionFunction loot component modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetFireworksFunction.java	partial	src/loot_tables/functions/components.rs	SetFireworksFunction loot component modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetInstrumentFunction.java	partial	src/loot_tables/functions/items.rs	SetInstrumentFunction loot item modifier function
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetItemCountFunction.java	partial	src/loot.rs, src/loot/read.rs	Loot function setting or adding item counts
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetItemDamageFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetItemFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetLoreFunction.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetItemDamageFunction.java	partial	src/loot_tables/functions/items.rs	SetItemDamageFunction loot item modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetItemFunction.java	partial	src/loot_tables/functions/items.rs	SetItemFunction loot item modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetLoreFunction.java	partial	src/loot_tables/functions/components.rs	SetLoreFunction loot component modifier function
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetNameFunction.java	partial	src/loot/treasure/templates/camp.rs src/loot/treasure/templates/data.rs src/play/world/treasure/maps.rs src/player_data/inventory/maps.rs src/menu/wire/components.rs src/config/drops.rs	Camp chest and barrel tables, biome selectors, translated maps, discovery options and persistent claims
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetOminousBottleAmplifierFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetPotionFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetRandomDyesFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetRandomPotionFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetStewEffectFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetWritableBookPagesFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetWrittenBookPagesFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SmeltItemFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/ToggleTooltips.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/parameters/LootContextParamSets.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/parameters/LootContextParams.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/parameters/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetOminousBottleAmplifierFunction.java	partial	src/loot_tables/functions/items.rs	SetOminousBottleAmplifierFunction loot item modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetPotionFunction.java	partial	src/loot_tables/functions/items.rs	SetPotionFunction loot item modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetRandomDyesFunction.java	partial	src/loot_tables/functions/items.rs	SetRandomDyesFunction loot item modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetRandomPotionFunction.java	partial	src/loot_tables/functions/items.rs	SetRandomPotionFunction loot item modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetStewEffectFunction.java	partial	src/loot_tables/functions/items.rs	SetStewEffectFunction loot item modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetWritableBookPagesFunction.java	partial	src/loot_tables/functions/components.rs	SetWritableBookPagesFunction loot component modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SetWrittenBookPagesFunction.java	partial	src/loot_tables/functions/components.rs	SetWrittenBookPagesFunction loot component modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/SmeltItemFunction.java	partial	src/loot_tables/functions/items.rs	SmeltItemFunction loot item modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/ToggleTooltips.java	partial	src/loot_tables/functions/components.rs	ToggleTooltips loot component modifier function
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/functions/package-info.java	partial	src/loot_tables/functions/mod.rs	package-info loot function dispatch and composition
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/package-info.java	partial	src/loot_tables/mod.rs	Loot table module exports and nullability contract
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/parameters/LootContextParamSets.java	partial	src/loot_tables/params.rs	LootContextParamSets MC 26.3 loot context parameters and 31 param sets
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/parameters/LootContextParams.java	partial	src/loot_tables/params.rs	LootContextParams MC 26.3 loot context parameters and 31 param sets
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/parameters/package-info.java	partial	src/loot_tables/params.rs	package-info MC 26.3 loot context parameters and 31 param sets
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/AllOfCondition.java	partial	src/triggers/loot.rs, src/loot.rs	All-of composite loot predicate
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/AnyOfCondition.java	partial	src/triggers/loot.rs, src/loot.rs	Any-of composite loot predicate
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/BonusLevelTableCondition.java	partial	src/triggers/loot.rs, src/loot.rs	Enchantment-level table bonus loot condition
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/CompositeLootItemCondition.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/ConditionUserBuilder.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/CompositeLootItemCondition.java	partial	src/loot_tables/predicates.rs	CompositeLootItemCondition loot condition registry and holder wrapper
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/ConditionUserBuilder.java	partial	src/loot_tables/predicates.rs	ConditionUserBuilder loot condition registry and holder wrapper
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/DamageSourceCondition.java	partial	src/triggers/loot.rs	Damage source properties loot condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/EnchantmentActiveCheck.java	partial	src/triggers/loot.rs	Enchantment active check loot condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/EntityHasScoreCondition.java	partial	src/triggers/loot.rs	Entity scoreboard score range loot condition
@@ -8876,18 +8876,18 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicat
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/IntValueCheck.java	partial	src/triggers/loot.rs	Integer provider range check loot condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/InvertedLootItemCondition.java	partial	src/triggers/loot.rs, src/loot.rs	Negated loot condition predicate
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/LocationCheck.java	partial	src/loot/treasure/templates/camp.rs src/loot/treasure/templates/data.rs src/play/world/treasure/maps.rs src/player_data/inventory/maps.rs src/menu/wire/components.rs src/config/drops.rs	Camp chest and barrel tables, biome selectors, translated maps, discovery options and persistent claims
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/LootItemCondition.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/LootItemConditionTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/LootItemEntityPropertyCondition.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/LootItemCondition.java	partial	src/loot_tables/predicates.rs	LootItemCondition loot condition registry and holder wrapper
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/LootItemConditionTypes.java	partial	src/loot_tables/predicates.rs	LootItemConditionTypes loot condition registry and holder wrapper
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/LootItemEntityPropertyCondition.java	partial	src/loot_tables/predicates.rs	LootItemEntityPropertyCondition loot condition registry and holder wrapper
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/LootItemKilledByPlayerCondition.java	partial	src/triggers/loot.rs	Killed-by-player loot condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/LootItemRandomChanceCondition.java	partial	src/triggers/loot.rs	Random chance loot condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/LootItemRandomChanceWithEnchantedBonusCondition.java	partial	src/triggers/loot.rs	Random chance with enchanted bonus loot condition codec
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/LootPredicates.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/LootPredicates.java	partial	src/loot_tables/predicates.rs	LootPredicates loot condition registry and holder wrapper
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/MatchBlock.java	partial	src/triggers/loot.rs	Block state and block-entity predicate loot condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/MatchTool.java	partial	src/triggers/loot.rs	Tool item predicate loot condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/TimeCheck.java	partial	src/triggers/loot.rs	World clock period/range loot condition
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/WeatherCheck.java	partial	src/triggers/loot.rs	Raining/thundering weather loot condition
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/predicates/package-info.java	partial	src/loot_tables/predicates.rs	package-info loot condition registry and holder wrapper
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/nbt/ContextNbtProvider.java	partial	src/loot_providers/nbt.rs	Loot NBT provider ContextNbtProvider
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/nbt/NbtProvider.java	partial	src/loot_providers/nbt.rs	Loot NBT provider NbtProvider
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/nbt/NbtProviders.java	partial	src/loot_providers/nbt.rs	Loot NBT provider NbtProviders

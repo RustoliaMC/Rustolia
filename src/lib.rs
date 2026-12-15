@@ -60,6 +60,7 @@ pub mod filefix;
 pub mod loot_providers;
 pub mod gametest;
 pub mod enchantment_system;
+pub mod loot_tables;
 pub mod properties;
 pub mod protocol;
 pub mod queue;
