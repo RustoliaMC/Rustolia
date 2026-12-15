@@ -7477,53 +7477,53 @@ canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/Smith
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/StonecutterRecipeDisplay.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/ConditionalEffect.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/Enchantable.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/EnchantedItemInUse.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/Enchantment.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/EnchantmentEffectComponents.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/EnchantmentHelper.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/EnchantmentInstance.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/EnchantmentTarget.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/Enchantments.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/ItemEnchantments.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/LevelBasedValue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/Repairable.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/TargetedConditionalEffect.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/AddValue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/AllOf.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/ApplyEntityImpulse.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/ApplyExhaustion.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/ApplyMobEffect.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/ChangeItemDamage.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/DamageEntity.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/DamageImmunity.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/EnchantmentAttributeEffect.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/EnchantmentEntityEffect.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/EnchantmentLocationBasedEffect.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/EnchantmentValueEffect.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/ExplodeEffect.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/Ignite.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/MultiplyValue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/PlaySoundEffect.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/RemoveBinomial.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/ReplaceBlock.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/ReplaceDisk.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/RunFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/ScaleExponentially.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/SetBlockProperties.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/SetValue.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/SpawnParticlesEffect.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/SummonEntityEffect.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/EnchantmentProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/EnchantmentProviderTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/EnchantmentsByCost.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/EnchantmentsByCostWithDifficulty.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/SingleEnchantment.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/VanillaEnchantmentProviders.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/ConditionalEffect.java	partial	src/enchantment_system/conditional.rs	Enchantment conditional effect wrapper ConditionalEffect
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/Enchantable.java	partial	src/enchantment_system/item.rs	Enchantment item component/type Enchantable
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/EnchantedItemInUse.java	partial	src/enchantment_system/item.rs	Enchantment item component/type EnchantedItemInUse
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/Enchantment.java	partial	src/enchantment_system/definition.rs	Enchantment definition, cost curves, and active location effects
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/EnchantmentEffectComponents.java	partial	src/enchantment_system/components.rs	All 31 enchantment effect component type IDs and codecs
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/EnchantmentHelper.java	partial	src/enchantment_system/helper.rs	Enchantment cost, weighted selection, compatibility, and application helpers
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/EnchantmentInstance.java	partial	src/enchantment_system/item.rs	Enchantment item component/type EnchantmentInstance
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/EnchantmentTarget.java	partial	src/enchantment_system/conditional.rs	Enchantment conditional effect wrapper EnchantmentTarget
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/Enchantments.java	partial	src/enchantment_system/registry.rs src/enchantment_system/vanilla/enchantments.json	Vanilla MC 26.3 registry of 43 enchantments
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/ItemEnchantments.java	partial	src/enchantment_system/item.rs	Enchantment item component/type ItemEnchantments
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/LevelBasedValue.java	partial	src/enchantment_system/level_value.rs	LevelBasedValue 7-variant codec and calculate(level)
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/Repairable.java	partial	src/enchantment_system/item.rs	Enchantment item component/type Repairable
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/TargetedConditionalEffect.java	partial	src/enchantment_system/conditional.rs	Enchantment conditional effect wrapper TargetedConditionalEffect
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/AddValue.java	partial	src/enchantment_system/effects/value.rs	Enchantment value effect AddValue
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/AllOf.java	partial	src/enchantment_system/effects/mod.rs	Enchantment effect AllOf
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/ApplyEntityImpulse.java	partial	src/enchantment_system/effects/entity.rs	Enchantment entity/world effect ApplyEntityImpulse
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/ApplyExhaustion.java	partial	src/enchantment_system/effects/entity.rs	Enchantment entity/world effect ApplyExhaustion
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/ApplyMobEffect.java	partial	src/enchantment_system/effects/entity.rs	Enchantment entity/world effect ApplyMobEffect
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/ChangeItemDamage.java	partial	src/enchantment_system/effects/entity.rs	Enchantment entity/world effect ChangeItemDamage
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/DamageEntity.java	partial	src/enchantment_system/effects/entity.rs	Enchantment entity/world effect DamageEntity
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/DamageImmunity.java	partial	src/enchantment_system/effects/mod.rs	Enchantment effect DamageImmunity
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/EnchantmentAttributeEffect.java	partial	src/enchantment_system/effects/location.rs	Enchantment location-based effect EnchantmentAttributeEffect
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/EnchantmentEntityEffect.java	partial	src/enchantment_system/effects/entity.rs	Enchantment entity/world effect EnchantmentEntityEffect
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/EnchantmentLocationBasedEffect.java	partial	src/enchantment_system/effects/location.rs	Enchantment location-based effect EnchantmentLocationBasedEffect
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/EnchantmentValueEffect.java	partial	src/enchantment_system/effects/value.rs	Enchantment value effect EnchantmentValueEffect
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/ExplodeEffect.java	partial	src/enchantment_system/effects/entity.rs	Enchantment entity/world effect ExplodeEffect
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/Ignite.java	partial	src/enchantment_system/effects/entity.rs	Enchantment entity/world effect Ignite
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/MultiplyValue.java	partial	src/enchantment_system/effects/value.rs	Enchantment value effect MultiplyValue
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/PlaySoundEffect.java	partial	src/enchantment_system/effects/entity.rs	Enchantment entity/world effect PlaySoundEffect
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/RemoveBinomial.java	partial	src/enchantment_system/effects/value.rs	Enchantment value effect RemoveBinomial
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/ReplaceBlock.java	partial	src/enchantment_system/effects/entity.rs	Enchantment entity/world effect ReplaceBlock
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/ReplaceDisk.java	partial	src/enchantment_system/effects/entity.rs	Enchantment entity/world effect ReplaceDisk
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/RunFunction.java	partial	src/enchantment_system/effects/entity.rs	Enchantment entity/world effect RunFunction
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/ScaleExponentially.java	partial	src/enchantment_system/effects/value.rs	Enchantment value effect ScaleExponentially
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/SetBlockProperties.java	partial	src/enchantment_system/effects/entity.rs	Enchantment entity/world effect SetBlockProperties
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/SetValue.java	partial	src/enchantment_system/effects/value.rs	Enchantment value effect SetValue
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/SpawnParticlesEffect.java	partial	src/enchantment_system/effects/entity.rs	Enchantment entity/world effect SpawnParticlesEffect
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/SummonEntityEffect.java	partial	src/enchantment_system/effects/entity.rs	Enchantment entity/world effect SummonEntityEffect
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/effects/package-info.java	partial	src/enchantment_system/effects/mod.rs	Enchantment effect package-info
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/package-info.java	partial	src/enchantment_system/mod.rs	Enchantment system module exports and nullability contract
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/EnchantmentProvider.java	partial	src/enchantment_system/providers/mod.rs	Enchantment provider EnchantmentProvider
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/EnchantmentProviderTypes.java	partial	src/enchantment_system/providers/mod.rs	Enchantment provider EnchantmentProviderTypes
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/EnchantmentsByCost.java	partial	src/enchantment_system/providers/mod.rs	Enchantment provider EnchantmentsByCost
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/EnchantmentsByCostWithDifficulty.java	partial	src/enchantment_system/providers/mod.rs	Enchantment provider EnchantmentsByCostWithDifficulty
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/SingleEnchantment.java	partial	src/enchantment_system/providers/mod.rs	Enchantment provider SingleEnchantment
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/VanillaEnchantmentProviders.java	partial	src/enchantment_system/providers/mod.rs	Enchantment provider VanillaEnchantmentProviders
+canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/package-info.java	partial	src/enchantment_system/providers/mod.rs	Enchantment provider package-info
 canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/AllowedEntitiesProvider.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/ArmorMaterial.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/ArmorMaterials.java	unmapped		
