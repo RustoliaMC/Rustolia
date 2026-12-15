@@ -5701,11 +5701,11 @@ canvas-server/src/minecraft/java/net/minecraft/util/context/ContextKey.java	part
 canvas-server/src/minecraft/java/net/minecraft/util/context/ContextKeySet.java	partial	src/loot_tables/params.rs	partial (ContextKeySet required/optional parameter set)
 canvas-server/src/minecraft/java/net/minecraft/util/context/ContextMap.java	partial	src/loot_tables/params.rs; src/loot_providers/context.rs	partial (ContextMap typed context parameter lookup)
 canvas-server/src/minecraft/java/net/minecraft/util/context/package-info.java	partial	src/util_core/mod.rs	Package nullability declarations for net.minecraft.util
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/DataFixTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/DataFixers.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/ExtraDataFixUtils.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/LegacyComponentDataFixUtils.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/PackedBitStorage.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/DataFixTypes.java	partial	src/datafix_schemas_modern/data_fix_types.rs	All 32 DataFixTypes entries and DATA_VERSION = 5023 codecs
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/DataFixers.java	partial	src/datafix_schemas_modern/pipeline.rs src/datafix_schemas_modern/pipeline/schedule.rs	DataFixers ordered migration schedule and schema chain
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/ExtraDataFixUtils.java	partial	src/datafix_schemas_modern/extra_data_fix_utils.rs	ExtraDataFixUtils block-pos and NBT helpers
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/LegacyComponentDataFixUtils.java	partial	src/datafix_schemas_modern/legacy_component_data_fix_utils.rs src/datafix_schemas_modern/legacy_component_data_fix_utils/json.rs	LegacyComponentDataFixUtils JSON/text conversion helpers
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/PackedBitStorage.java	partial	src/datafix_schemas_modern/packed_bit_storage.rs	PackedBitStorage 1..=32-bit straddling word layout
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/AbstractArrowPickupFix.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/AbstractPoiSectionFix.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/AbstractUUIDFix.java	unmapped		
@@ -5988,7 +5988,7 @@ canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/WrittenBookPag
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ZombieVillagerRebuildXpFix.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ZombieVillagerSetVillagerDataFinalized.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/package-info.java	partial	src/datafix_schemas_modern/mod.rs	net.minecraft.util.datafix package declarations
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/NamespacedSchema.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V100.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V102.java	unmapped		
@@ -6024,84 +6024,84 @@ canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1928.java	u
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1929.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1931.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2100.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2501.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2502.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2505.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2509.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2511_1.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2519.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2522.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2551.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2568.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2571.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2684.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2686.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2688.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2704.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2707.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2831.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2832.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2842.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3076.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3078.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3081.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3082.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3083.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3202.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3203.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3204.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3325.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3326.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3327.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3328.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3438.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3439.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3439_1.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3448.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3682.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3683.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3685.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3689.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3799.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3807.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3808.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3808_1.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3808_2.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3813.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3816.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3818.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3818_3.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3818_4.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3818_5.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3825.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3938.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4059.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4067.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4070.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4071.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4290.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4292.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4300.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4301.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4302.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4306.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4307.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4312.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4420.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4421.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4531.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4532.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4533.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4543.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4648.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4656.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4771.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4881.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4885.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4996.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4996_1.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4997.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V5000.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2501.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2501 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2502.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2502 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2505.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2505 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2509.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2509 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2511_1.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2511_1 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2519.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2519 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2522.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2522 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2551.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2551 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2568.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2568 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2571.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2571 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2684.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2684 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2686.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2686 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2688.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2688 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2704.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2704 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2707.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2707 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2831.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2831 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2832.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2832 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2842.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2842 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3076.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3076 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3078.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3078 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3081.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3081 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3082.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3082 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3083.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3083 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3202.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3202 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3203.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3203 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3204.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3204 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3325.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3325 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3326.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3326 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3327.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3327 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3328.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3328 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3438.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3438 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3439.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3439 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3439_1.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3439_1 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3448.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3448 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3682.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3682 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3683.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3683 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3685.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3685 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3689.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3689 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3799.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3799 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3807.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3807 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3808.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3808 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3808_1.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3808_1 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3808_2.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3808_2 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3813.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3813 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3816.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3816 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3818.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3818 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3818_3.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3818_3 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3818_4.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3818_4 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3818_5.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3818_5 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3825.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3825 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V3938.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V3938 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4059.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4059 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4067.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4067 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4070.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4070 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4071.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4071 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4290.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4290 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4292.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4292 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4300.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4300 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4301.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4301 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4302.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4302 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4306.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4306 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4307.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4307 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4312.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4312 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4420.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4420 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4421.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4421 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4531.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4531 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4532.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4532 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4533.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4533 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4543.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4543 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4648.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4648 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4656.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4656 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4771.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4771 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4881.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4881 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4885.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4885 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4996.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4996 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4996_1.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4996_1 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4997.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4997 entity, block-entity, and type registrations
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V5000.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V5000 entity, block-entity, and type registrations
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V501.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V700.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V701.java	unmapped		
