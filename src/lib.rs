@@ -13,6 +13,7 @@ pub mod chunk_wire;
 pub mod climate;
 pub mod clocks;
 pub mod commands;
+pub mod components;
 pub mod config;
 pub mod consumption;
 pub mod crafting;
