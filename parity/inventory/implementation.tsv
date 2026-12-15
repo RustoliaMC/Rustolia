@@ -816,21 +816,21 @@ paper-api/src/main/java/org/bukkit/World.java	partial	parity/plugins/host/RustWo
 paper-api/src/main/java/org/bukkit/WorldBorder.java	partial	parity/plugins/host/LiveWorldBorder.java	Live JVM plugin host proxy/adapter implementation for WorldBorder
 paper-api/src/main/java/org/bukkit/WorldCreator.java	unmapped		
 paper-api/src/main/java/org/bukkit/WorldType.java	unmapped		
-paper-api/src/main/java/org/bukkit/advancement/Advancement.java	unmapped		
-paper-api/src/main/java/org/bukkit/advancement/AdvancementDisplay.java	unmapped		
-paper-api/src/main/java/org/bukkit/advancement/AdvancementDisplayType.java	unmapped		
-paper-api/src/main/java/org/bukkit/advancement/AdvancementProgress.java	unmapped		
-paper-api/src/main/java/org/bukkit/advancement/AdvancementRequirement.java	unmapped		
-paper-api/src/main/java/org/bukkit/advancement/AdvancementRequirements.java	unmapped		
-paper-api/src/main/java/org/bukkit/advancement/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/attribute/Attributable.java	unmapped		
+paper-api/src/main/java/org/bukkit/advancement/Advancement.java	partial	src/bukkit_api_misc/advancement/mod.rs	Bukkit API Advancement and AdvancementProgress contracts
+paper-api/src/main/java/org/bukkit/advancement/AdvancementDisplay.java	partial	src/bukkit_api_misc/advancement/mod.rs	Bukkit API Advancement and AdvancementProgress contracts
+paper-api/src/main/java/org/bukkit/advancement/AdvancementDisplayType.java	partial	src/bukkit_api_misc/advancement/mod.rs	Bukkit API Advancement and AdvancementProgress contracts
+paper-api/src/main/java/org/bukkit/advancement/AdvancementProgress.java	partial	src/bukkit_api_misc/advancement/mod.rs	Bukkit API Advancement and AdvancementProgress contracts
+paper-api/src/main/java/org/bukkit/advancement/AdvancementRequirement.java	partial	src/bukkit_api_misc/advancement/mod.rs	Bukkit API Advancement and AdvancementProgress contracts
+paper-api/src/main/java/org/bukkit/advancement/AdvancementRequirements.java	partial	src/bukkit_api_misc/advancement/mod.rs	Bukkit API Advancement and AdvancementProgress contracts
+paper-api/src/main/java/org/bukkit/advancement/package-info.java	partial	src/bukkit_api_misc/advancement/mod.rs	Bukkit API Advancement and AdvancementProgress contracts
+paper-api/src/main/java/org/bukkit/attribute/Attributable.java	partial	src/bukkit_api_misc/attribute/mod.rs	Bukkit API Attribute, AttributeInstance, and AttributeModifier math
 paper-api/src/main/java/org/bukkit/attribute/Attribute.java	partial	parity/plugins/host/StandEvents.java;parity/plugins/host/PlayerInventoryView.java	Live host entity/player attribute bridge
 paper-api/src/main/java/org/bukkit/attribute/AttributeInstance.java	partial	parity/plugins/host/StandEvents.java;parity/plugins/host/PlayerInventoryView.java	Live host entity/player attribute instance bridge
-paper-api/src/main/java/org/bukkit/attribute/AttributeModifier.java	unmapped		
-paper-api/src/main/java/org/bukkit/attribute/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/ban/IpBanList.java	unmapped		
-paper-api/src/main/java/org/bukkit/ban/ProfileBanList.java	unmapped		
-paper-api/src/main/java/org/bukkit/ban/package-info.java	unmapped		
+paper-api/src/main/java/org/bukkit/attribute/AttributeModifier.java	partial	src/bukkit_api_misc/attribute/mod.rs	Bukkit API Attribute, AttributeInstance, and AttributeModifier math
+paper-api/src/main/java/org/bukkit/attribute/package-info.java	partial	src/bukkit_api_misc/attribute/mod.rs	Bukkit API Attribute, AttributeInstance, and AttributeModifier math
+paper-api/src/main/java/org/bukkit/ban/IpBanList.java	partial	src/bukkit_api_misc/ban/mod.rs	Bukkit API BanList and BanEntry contracts
+paper-api/src/main/java/org/bukkit/ban/ProfileBanList.java	partial	src/bukkit_api_misc/ban/mod.rs	Bukkit API BanList and BanEntry contracts
+paper-api/src/main/java/org/bukkit/ban/package-info.java	partial	src/bukkit_api_misc/ban/mod.rs	Bukkit API BanList and BanEntry contracts
 paper-api/src/main/java/org/bukkit/block/Banner.java	partial	src/chunk/banner.rs	Banner pattern layers block-entity state
 paper-api/src/main/java/org/bukkit/block/Barrel.java	partial	src/play/world/barrels.rs	Barrel container open state
 paper-api/src/main/java/org/bukkit/block/Beacon.java	partial	parity/plugins/host/RustWorld.java	Beacon block-state host snapshot view
@@ -1034,93 +1034,93 @@ paper-api/src/main/java/org/bukkit/block/structure/StructureRotation.java	partia
 paper-api/src/main/java/org/bukkit/block/structure/UsageMode.java	partial	src/bukkit_api_blocks/block/structure.rs	Bukkit API structure block UsageMode and Mirror/Rotation contracts
 paper-api/src/main/java/org/bukkit/block/structure/package-info.java	partial	src/bukkit_api_blocks/block/structure.rs	Bukkit API structure block UsageMode and Mirror/Rotation contracts
 paper-api/src/main/java/org/bukkit/boss/BarColor.java	partial	parity/plugins/host/RaidEvents.java	Live host raid boss-bar color enum bridge
-paper-api/src/main/java/org/bukkit/boss/BarFlag.java	unmapped		
+paper-api/src/main/java/org/bukkit/boss/BarFlag.java	partial	src/bukkit_api_misc/boss/mod.rs	Bukkit API BossBar, KeyedBossBar, BarColor, BarStyle, and BarFlag contracts
 paper-api/src/main/java/org/bukkit/boss/BarStyle.java	partial	parity/plugins/host/RaidEvents.java	Live host raid boss-bar style enum bridge
 paper-api/src/main/java/org/bukkit/boss/BossBar.java	partial	parity/plugins/host/RaidEvents.java	Live JVM plugin host proxy/adapter implementation for BossBar
 paper-api/src/main/java/org/bukkit/boss/DragonBattle.java	partial	parity/plugins/host/EnvironmentEvents.java	Live host Ender dragon-battle adapter view
-paper-api/src/main/java/org/bukkit/boss/KeyedBossBar.java	unmapped		
-paper-api/src/main/java/org/bukkit/boss/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/BlockCommandSender.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/BufferedCommandSender.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/Command.java	unmapped		
+paper-api/src/main/java/org/bukkit/boss/KeyedBossBar.java	partial	src/bukkit_api_misc/boss/mod.rs	Bukkit API BossBar, KeyedBossBar, BarColor, BarStyle, and BarFlag contracts
+paper-api/src/main/java/org/bukkit/boss/package-info.java	partial	src/bukkit_api_misc/boss/mod.rs	Bukkit API BossBar, KeyedBossBar, BarColor, BarStyle, and BarFlag contracts
+paper-api/src/main/java/org/bukkit/command/BlockCommandSender.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/BufferedCommandSender.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/Command.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
 paper-api/src/main/java/org/bukkit/command/CommandException.java	partial	parity/plugins/host/CommandBridge.java	Live host plugin command execution exception handling
-paper-api/src/main/java/org/bukkit/command/CommandExecutor.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/CommandMap.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/CommandSender.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/ConsoleCommandSender.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/FormattedCommandAlias.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/MessageCommandSender.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/MultipleCommandAlias.java	unmapped		
+paper-api/src/main/java/org/bukkit/command/CommandExecutor.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/CommandMap.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/CommandSender.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/ConsoleCommandSender.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/FormattedCommandAlias.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/MessageCommandSender.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/MultipleCommandAlias.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
 paper-api/src/main/java/org/bukkit/command/PluginCommand.java	partial	parity/plugins/host/CommandBridge.java	Live host PluginCommand registration and dispatch bridge
-paper-api/src/main/java/org/bukkit/command/PluginCommandYamlParser.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/PluginIdentifiableCommand.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/ProxiedCommandSender.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/RemoteConsoleCommandSender.java	unmapped		
+paper-api/src/main/java/org/bukkit/command/PluginCommandYamlParser.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/PluginIdentifiableCommand.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/ProxiedCommandSender.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/RemoteConsoleCommandSender.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
 paper-api/src/main/java/org/bukkit/command/SimpleCommandMap.java	partial	parity/plugins/host/LiveHost.java;parity/plugins/host/CommandBridge.java	Live host SimpleCommandMap registration and lookup
-paper-api/src/main/java/org/bukkit/command/TabCompleter.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/TabExecutor.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/defaults/BukkitCommand.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/defaults/HelpCommand.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/defaults/PluginsCommand.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/defaults/ReloadCommand.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/defaults/VersionCommand.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/defaults/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/command/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/Configuration.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/ConfigurationOptions.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/ConfigurationSection.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/InvalidConfigurationException.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/MemoryConfiguration.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/MemoryConfigurationOptions.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/MemorySection.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/SectionPathData.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/file/FileConfiguration.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/file/FileConfigurationOptions.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/file/YamlConfiguration.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/file/YamlConfigurationOptions.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/file/YamlConstructor.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/file/YamlRepresenter.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/file/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/serialization/ConfigurationSerializable.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/serialization/ConfigurationSerialization.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/serialization/DelegateDeserialization.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/serialization/SerializableAs.java	unmapped		
-paper-api/src/main/java/org/bukkit/configuration/serialization/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/BooleanPrompt.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/Conversable.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/Conversation.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/ConversationAbandonedEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/ConversationAbandonedListener.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/ConversationCanceller.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/ConversationContext.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/ConversationFactory.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/ConversationPrefix.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/ExactMatchConversationCanceller.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/FixedSetPrompt.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/InactivityConversationCanceller.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/ManuallyAbandonedConversationCanceller.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/MessagePrompt.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/NullConversationPrefix.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/NumericPrompt.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/PlayerNamePrompt.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/PluginNameConversationPrefix.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/Prompt.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/RegexPrompt.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/StringPrompt.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/ValidatingPrompt.java	unmapped		
-paper-api/src/main/java/org/bukkit/conversations/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/damage/DamageEffect.java	unmapped		
-paper-api/src/main/java/org/bukkit/damage/DamageScaling.java	unmapped		
+paper-api/src/main/java/org/bukkit/command/TabCompleter.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/TabExecutor.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/defaults/BukkitCommand.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/defaults/HelpCommand.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/defaults/PluginsCommand.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/defaults/ReloadCommand.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/defaults/VersionCommand.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/defaults/package-info.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/command/package-info.java	partial	src/bukkit_api_systems/command/mod.rs src/bukkit_api_systems/command/defaults.rs	Bukkit API Command, CommandSender, SimpleCommandMap, and default commands
+paper-api/src/main/java/org/bukkit/configuration/Configuration.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/ConfigurationOptions.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/ConfigurationSection.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/InvalidConfigurationException.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/MemoryConfiguration.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/MemoryConfigurationOptions.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/MemorySection.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/SectionPathData.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/file/FileConfiguration.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/file/FileConfigurationOptions.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/file/YamlConfiguration.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/file/YamlConfigurationOptions.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/file/YamlConstructor.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/file/YamlRepresenter.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/file/package-info.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/package-info.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/serialization/ConfigurationSerializable.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/serialization/ConfigurationSerialization.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/serialization/DelegateDeserialization.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/serialization/SerializableAs.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/configuration/serialization/package-info.java	partial	src/bukkit_api_systems/configuration/mod.rs src/bukkit_api_systems/configuration/file.rs src/bukkit_api_systems/configuration/serialization.rs	Bukkit API Configuration, MemorySection, YamlConfiguration, and ConfigurationSerialization
+paper-api/src/main/java/org/bukkit/conversations/BooleanPrompt.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/Conversable.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/Conversation.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/ConversationAbandonedEvent.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/ConversationAbandonedListener.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/ConversationCanceller.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/ConversationContext.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/ConversationFactory.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/ConversationPrefix.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/ExactMatchConversationCanceller.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/FixedSetPrompt.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/InactivityConversationCanceller.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/ManuallyAbandonedConversationCanceller.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/MessagePrompt.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/NullConversationPrefix.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/NumericPrompt.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/PlayerNamePrompt.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/PluginNameConversationPrefix.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/Prompt.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/RegexPrompt.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/StringPrompt.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/ValidatingPrompt.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/conversations/package-info.java	partial	src/bukkit_api_systems/conversations.rs	Bukkit API interactive Conversation, Prompt, and ConversationCanceller state machine
+paper-api/src/main/java/org/bukkit/damage/DamageEffect.java	partial	src/bukkit_api_misc/damage/mod.rs	Bukkit API DamageSource and MC 26.3 DamageType catalog
+paper-api/src/main/java/org/bukkit/damage/DamageScaling.java	partial	src/bukkit_api_misc/damage/mod.rs	Bukkit API DamageSource and MC 26.3 DamageType catalog
 paper-api/src/main/java/org/bukkit/damage/DamageSource.java	partial	parity/plugins/host/DecorationEvents.java	Live JVM plugin host proxy/adapter implementation for DamageSource
-paper-api/src/main/java/org/bukkit/damage/DamageType.java	unmapped		
-paper-api/src/main/java/org/bukkit/damage/DeathMessageType.java	unmapped		
-paper-api/src/main/java/org/bukkit/damage/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/enchantments/Enchantment.java	unmapped		
-paper-api/src/main/java/org/bukkit/enchantments/EnchantmentOffer.java	unmapped		
-paper-api/src/main/java/org/bukkit/enchantments/EnchantmentTarget.java	unmapped		
-paper-api/src/main/java/org/bukkit/enchantments/EnchantmentWrapper.java	unmapped		
-paper-api/src/main/java/org/bukkit/enchantments/package-info.java	unmapped		
+paper-api/src/main/java/org/bukkit/damage/DamageType.java	partial	src/bukkit_api_misc/damage/mod.rs	Bukkit API DamageSource and MC 26.3 DamageType catalog
+paper-api/src/main/java/org/bukkit/damage/DeathMessageType.java	partial	src/bukkit_api_misc/damage/mod.rs	Bukkit API DamageSource and MC 26.3 DamageType catalog
+paper-api/src/main/java/org/bukkit/damage/package-info.java	partial	src/bukkit_api_misc/damage/mod.rs	Bukkit API DamageSource and MC 26.3 DamageType catalog
+paper-api/src/main/java/org/bukkit/enchantments/Enchantment.java	partial	src/bukkit_api_misc/enchantments/mod.rs	Bukkit API Enchantment, EnchantmentTarget, and EnchantmentWrapper contracts
+paper-api/src/main/java/org/bukkit/enchantments/EnchantmentOffer.java	partial	src/bukkit_api_misc/enchantments/mod.rs	Bukkit API Enchantment, EnchantmentTarget, and EnchantmentWrapper contracts
+paper-api/src/main/java/org/bukkit/enchantments/EnchantmentTarget.java	partial	src/bukkit_api_misc/enchantments/mod.rs	Bukkit API Enchantment, EnchantmentTarget, and EnchantmentWrapper contracts
+paper-api/src/main/java/org/bukkit/enchantments/EnchantmentWrapper.java	partial	src/bukkit_api_misc/enchantments/mod.rs	Bukkit API Enchantment, EnchantmentTarget, and EnchantmentWrapper contracts
+paper-api/src/main/java/org/bukkit/enchantments/package-info.java	partial	src/bukkit_api_misc/enchantments/mod.rs	Bukkit API Enchantment, EnchantmentTarget, and EnchantmentWrapper contracts
 paper-api/src/main/java/org/bukkit/entity/AbstractArrow.java	partial	parity/plugins/host/ArrowEvents.java;parity/plugins/host/DecorationEvents.java	Live plugin host AbstractArrow entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/AbstractCow.java	partial	src/bukkit_api_entity/mod.rs src/bukkit_api_entity/interfaces.rs src/bukkit_api_entity/handle.rs src/bukkit_api_entity/values.rs	Bukkit API entity interfaces, enums, handles, and capability hierarchy
 paper-api/src/main/java/org/bukkit/entity/AbstractCubeMob.java	partial	src/bukkit_api_entity/mod.rs src/bukkit_api_entity/interfaces.rs src/bukkit_api_entity/handle.rs src/bukkit_api_entity/values.rs	Bukkit API entity interfaces, enums, handles, and capability hierarchy
@@ -1651,25 +1651,25 @@ paper-api/src/main/java/org/bukkit/event/world/WorldLoadEvent.java	partial	parit
 paper-api/src/main/java/org/bukkit/event/world/WorldSaveEvent.java	partial	src/bukkit_api_events/world.rs src/bukkit_api_events/catalog.rs	Bukkit API world event payloads and descriptors
 paper-api/src/main/java/org/bukkit/event/world/WorldUnloadEvent.java	partial	src/bukkit_api_events/world.rs src/bukkit_api_events/catalog.rs	Bukkit API world event payloads and descriptors
 paper-api/src/main/java/org/bukkit/event/world/package-info.java	partial	src/bukkit_api_events/world.rs src/bukkit_api_events/catalog.rs	Bukkit API world event payloads and descriptors
-paper-api/src/main/java/org/bukkit/generator/BiomeParameterPoint.java	unmapped		
-paper-api/src/main/java/org/bukkit/generator/BiomeProvider.java	unmapped		
-paper-api/src/main/java/org/bukkit/generator/BlockPopulator.java	unmapped		
-paper-api/src/main/java/org/bukkit/generator/ChunkGenerator.java	unmapped		
-paper-api/src/main/java/org/bukkit/generator/LimitedRegion.java	unmapped		
-paper-api/src/main/java/org/bukkit/generator/WorldInfo.java	unmapped		
-paper-api/src/main/java/org/bukkit/generator/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/generator/structure/GeneratedStructure.java	unmapped		
+paper-api/src/main/java/org/bukkit/generator/BiomeParameterPoint.java	partial	src/bukkit_api_systems/generator/mod.rs src/bukkit_api_systems/generator/structure.rs	Bukkit API ChunkGenerator, BiomeProvider, BlockPopulator, and structure contracts
+paper-api/src/main/java/org/bukkit/generator/BiomeProvider.java	partial	src/bukkit_api_systems/generator/mod.rs src/bukkit_api_systems/generator/structure.rs	Bukkit API ChunkGenerator, BiomeProvider, BlockPopulator, and structure contracts
+paper-api/src/main/java/org/bukkit/generator/BlockPopulator.java	partial	src/bukkit_api_systems/generator/mod.rs src/bukkit_api_systems/generator/structure.rs	Bukkit API ChunkGenerator, BiomeProvider, BlockPopulator, and structure contracts
+paper-api/src/main/java/org/bukkit/generator/ChunkGenerator.java	partial	src/bukkit_api_systems/generator/mod.rs src/bukkit_api_systems/generator/structure.rs	Bukkit API ChunkGenerator, BiomeProvider, BlockPopulator, and structure contracts
+paper-api/src/main/java/org/bukkit/generator/LimitedRegion.java	partial	src/bukkit_api_systems/generator/mod.rs src/bukkit_api_systems/generator/structure.rs	Bukkit API ChunkGenerator, BiomeProvider, BlockPopulator, and structure contracts
+paper-api/src/main/java/org/bukkit/generator/WorldInfo.java	partial	src/bukkit_api_systems/generator/mod.rs src/bukkit_api_systems/generator/structure.rs	Bukkit API ChunkGenerator, BiomeProvider, BlockPopulator, and structure contracts
+paper-api/src/main/java/org/bukkit/generator/package-info.java	partial	src/bukkit_api_systems/generator/mod.rs src/bukkit_api_systems/generator/structure.rs	Bukkit API ChunkGenerator, BiomeProvider, BlockPopulator, and structure contracts
+paper-api/src/main/java/org/bukkit/generator/structure/GeneratedStructure.java	partial	src/bukkit_api_systems/generator/mod.rs src/bukkit_api_systems/generator/structure.rs	Bukkit API ChunkGenerator, BiomeProvider, BlockPopulator, and structure contracts
 paper-api/src/main/java/org/bukkit/generator/structure/Structure.java	partial	parity/plugins/host/StructureEvents.java	Live plugin host Structure bridge
-paper-api/src/main/java/org/bukkit/generator/structure/StructurePiece.java	unmapped		
-paper-api/src/main/java/org/bukkit/generator/structure/StructureType.java	unmapped		
-paper-api/src/main/java/org/bukkit/generator/structure/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/help/GenericCommandHelpTopic.java	unmapped		
-paper-api/src/main/java/org/bukkit/help/HelpMap.java	unmapped		
-paper-api/src/main/java/org/bukkit/help/HelpTopic.java	unmapped		
-paper-api/src/main/java/org/bukkit/help/HelpTopicComparator.java	unmapped		
-paper-api/src/main/java/org/bukkit/help/HelpTopicFactory.java	unmapped		
-paper-api/src/main/java/org/bukkit/help/IndexHelpTopic.java	unmapped		
-paper-api/src/main/java/org/bukkit/help/package-info.java	unmapped		
+paper-api/src/main/java/org/bukkit/generator/structure/StructurePiece.java	partial	src/bukkit_api_systems/generator/mod.rs src/bukkit_api_systems/generator/structure.rs	Bukkit API ChunkGenerator, BiomeProvider, BlockPopulator, and structure contracts
+paper-api/src/main/java/org/bukkit/generator/structure/StructureType.java	partial	src/bukkit_api_systems/generator/mod.rs src/bukkit_api_systems/generator/structure.rs	Bukkit API ChunkGenerator, BiomeProvider, BlockPopulator, and structure contracts
+paper-api/src/main/java/org/bukkit/generator/structure/package-info.java	partial	src/bukkit_api_systems/generator/mod.rs src/bukkit_api_systems/generator/structure.rs	Bukkit API ChunkGenerator, BiomeProvider, BlockPopulator, and structure contracts
+paper-api/src/main/java/org/bukkit/help/GenericCommandHelpTopic.java	partial	src/bukkit_api_misc/help/mod.rs	Bukkit API HelpMap, HelpTopic, and IndexHelpTopic contracts
+paper-api/src/main/java/org/bukkit/help/HelpMap.java	partial	src/bukkit_api_misc/help/mod.rs	Bukkit API HelpMap, HelpTopic, and IndexHelpTopic contracts
+paper-api/src/main/java/org/bukkit/help/HelpTopic.java	partial	src/bukkit_api_misc/help/mod.rs	Bukkit API HelpMap, HelpTopic, and IndexHelpTopic contracts
+paper-api/src/main/java/org/bukkit/help/HelpTopicComparator.java	partial	src/bukkit_api_misc/help/mod.rs	Bukkit API HelpMap, HelpTopic, and IndexHelpTopic contracts
+paper-api/src/main/java/org/bukkit/help/HelpTopicFactory.java	partial	src/bukkit_api_misc/help/mod.rs	Bukkit API HelpMap, HelpTopic, and IndexHelpTopic contracts
+paper-api/src/main/java/org/bukkit/help/IndexHelpTopic.java	partial	src/bukkit_api_misc/help/mod.rs	Bukkit API HelpMap, HelpTopic, and IndexHelpTopic contracts
+paper-api/src/main/java/org/bukkit/help/package-info.java	partial	src/bukkit_api_misc/help/mod.rs	Bukkit API HelpMap, HelpTopic, and IndexHelpTopic contracts
 paper-api/src/main/java/org/bukkit/inventory/AbstractHorseInventory.java	partial	src/bukkit_api_inventory/mod.rs src/bukkit_api_inventory/inventory.rs src/bukkit_api_inventory/item.rs	Bukkit API Inventory, ItemStack, ItemFlag, and EquipmentSlotGroup contracts
 paper-api/src/main/java/org/bukkit/inventory/AnvilInventory.java	partial	parity/plugins/host/RepairEvents.java	Live JVM plugin host proxy/adapter implementation for AnvilInventory
 paper-api/src/main/java/org/bukkit/inventory/ArmoredHorseInventory.java	partial	src/bukkit_api_inventory/mod.rs src/bukkit_api_inventory/inventory.rs src/bukkit_api_inventory/item.rs	Bukkit API Inventory, ItemStack, ItemFlag, and EquipmentSlotGroup contracts
@@ -1800,20 +1800,20 @@ paper-api/src/main/java/org/bukkit/inventory/view/builder/LocationInventoryViewB
 paper-api/src/main/java/org/bukkit/inventory/view/builder/MerchantInventoryViewBuilder.java	partial	src/bukkit_api_inventory/view.rs	Bukkit API typed InventoryView and builder contracts
 paper-api/src/main/java/org/bukkit/inventory/view/builder/package-info.java	partial	src/bukkit_api_inventory/view.rs	Bukkit API typed InventoryView and builder contracts
 paper-api/src/main/java/org/bukkit/inventory/view/package-info.java	partial	src/bukkit_api_inventory/view.rs	Bukkit API typed InventoryView and builder contracts
-paper-api/src/main/java/org/bukkit/loot/LootContext.java	unmapped		
+paper-api/src/main/java/org/bukkit/loot/LootContext.java	partial	src/bukkit_api_misc/loot/mod.rs	Bukkit API LootTable, LootContext, Lootable, and 228 LootTables
 paper-api/src/main/java/org/bukkit/loot/LootTable.java	partial	parity/plugins/host/TrialEvents.java	Live JVM plugin host proxy/adapter implementation for LootTable
-paper-api/src/main/java/org/bukkit/loot/LootTables.java	unmapped		
-paper-api/src/main/java/org/bukkit/loot/Lootable.java	unmapped		
-paper-api/src/main/java/org/bukkit/loot/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/map/MapCanvas.java	unmapped		
-paper-api/src/main/java/org/bukkit/map/MapCursor.java	unmapped		
-paper-api/src/main/java/org/bukkit/map/MapCursorCollection.java	unmapped		
-paper-api/src/main/java/org/bukkit/map/MapFont.java	unmapped		
-paper-api/src/main/java/org/bukkit/map/MapPalette.java	unmapped		
-paper-api/src/main/java/org/bukkit/map/MapRenderer.java	unmapped		
-paper-api/src/main/java/org/bukkit/map/MapView.java	unmapped		
-paper-api/src/main/java/org/bukkit/map/MinecraftFont.java	unmapped		
-paper-api/src/main/java/org/bukkit/map/package-info.java	unmapped		
+paper-api/src/main/java/org/bukkit/loot/LootTables.java	partial	src/bukkit_api_misc/loot/mod.rs	Bukkit API LootTable, LootContext, Lootable, and 228 LootTables
+paper-api/src/main/java/org/bukkit/loot/Lootable.java	partial	src/bukkit_api_misc/loot/mod.rs	Bukkit API LootTable, LootContext, Lootable, and 228 LootTables
+paper-api/src/main/java/org/bukkit/loot/package-info.java	partial	src/bukkit_api_misc/loot/mod.rs	Bukkit API LootTable, LootContext, Lootable, and 228 LootTables
+paper-api/src/main/java/org/bukkit/map/MapCanvas.java	partial	src/bukkit_api_misc/map/mod.rs src/bukkit_api_misc/map/palette.rs src/bukkit_api_misc/map/font.rs src/bukkit_api_misc/map/cursor.rs src/bukkit_api_misc/map/view.rs	Bukkit API MapView, MapPalette (248 colors), MinecraftFont, and MapCursor
+paper-api/src/main/java/org/bukkit/map/MapCursor.java	partial	src/bukkit_api_misc/map/mod.rs src/bukkit_api_misc/map/palette.rs src/bukkit_api_misc/map/font.rs src/bukkit_api_misc/map/cursor.rs src/bukkit_api_misc/map/view.rs	Bukkit API MapView, MapPalette (248 colors), MinecraftFont, and MapCursor
+paper-api/src/main/java/org/bukkit/map/MapCursorCollection.java	partial	src/bukkit_api_misc/map/mod.rs src/bukkit_api_misc/map/palette.rs src/bukkit_api_misc/map/font.rs src/bukkit_api_misc/map/cursor.rs src/bukkit_api_misc/map/view.rs	Bukkit API MapView, MapPalette (248 colors), MinecraftFont, and MapCursor
+paper-api/src/main/java/org/bukkit/map/MapFont.java	partial	src/bukkit_api_misc/map/mod.rs src/bukkit_api_misc/map/palette.rs src/bukkit_api_misc/map/font.rs src/bukkit_api_misc/map/cursor.rs src/bukkit_api_misc/map/view.rs	Bukkit API MapView, MapPalette (248 colors), MinecraftFont, and MapCursor
+paper-api/src/main/java/org/bukkit/map/MapPalette.java	partial	src/bukkit_api_misc/map/mod.rs src/bukkit_api_misc/map/palette.rs src/bukkit_api_misc/map/font.rs src/bukkit_api_misc/map/cursor.rs src/bukkit_api_misc/map/view.rs	Bukkit API MapView, MapPalette (248 colors), MinecraftFont, and MapCursor
+paper-api/src/main/java/org/bukkit/map/MapRenderer.java	partial	src/bukkit_api_misc/map/mod.rs src/bukkit_api_misc/map/palette.rs src/bukkit_api_misc/map/font.rs src/bukkit_api_misc/map/cursor.rs src/bukkit_api_misc/map/view.rs	Bukkit API MapView, MapPalette (248 colors), MinecraftFont, and MapCursor
+paper-api/src/main/java/org/bukkit/map/MapView.java	partial	src/bukkit_api_misc/map/mod.rs src/bukkit_api_misc/map/palette.rs src/bukkit_api_misc/map/font.rs src/bukkit_api_misc/map/cursor.rs src/bukkit_api_misc/map/view.rs	Bukkit API MapView, MapPalette (248 colors), MinecraftFont, and MapCursor
+paper-api/src/main/java/org/bukkit/map/MinecraftFont.java	partial	src/bukkit_api_misc/map/mod.rs src/bukkit_api_misc/map/palette.rs src/bukkit_api_misc/map/font.rs src/bukkit_api_misc/map/cursor.rs src/bukkit_api_misc/map/view.rs	Bukkit API MapView, MapPalette (248 colors), MinecraftFont, and MapCursor
+paper-api/src/main/java/org/bukkit/map/package-info.java	partial	src/bukkit_api_misc/map/mod.rs src/bukkit_api_misc/map/palette.rs src/bukkit_api_misc/map/font.rs src/bukkit_api_misc/map/cursor.rs src/bukkit_api_misc/map/view.rs	Bukkit API MapView, MapPalette (248 colors), MinecraftFont, and MapCursor
 paper-api/src/main/java/org/bukkit/material/Attachable.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
 paper-api/src/main/java/org/bukkit/material/Banner.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
 paper-api/src/main/java/org/bukkit/material/Bed.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
@@ -1883,35 +1883,35 @@ paper-api/src/main/java/org/bukkit/material/Wool.java	partial	src/bukkit_api_blo
 paper-api/src/main/java/org/bukkit/material/package-info.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
 paper-api/src/main/java/org/bukkit/material/types/MushroomBlockTexture.java	partial	src/bukkit_api_blocks/material/types.rs src/bukkit_api_blocks/material/values.rs	Bukkit API legacy material type interfaces and values
 paper-api/src/main/java/org/bukkit/material/types/package-info.java	partial	src/bukkit_api_blocks/material/types.rs src/bukkit_api_blocks/material/values.rs	Bukkit API legacy material type interfaces and values
-paper-api/src/main/java/org/bukkit/metadata/FixedMetadataValue.java	unmapped		
-paper-api/src/main/java/org/bukkit/metadata/LazyMetadataValue.java	unmapped		
-paper-api/src/main/java/org/bukkit/metadata/MetadataConversionException.java	unmapped		
-paper-api/src/main/java/org/bukkit/metadata/MetadataEvaluationException.java	unmapped		
-paper-api/src/main/java/org/bukkit/metadata/MetadataStore.java	unmapped		
-paper-api/src/main/java/org/bukkit/metadata/MetadataStoreBase.java	unmapped		
-paper-api/src/main/java/org/bukkit/metadata/MetadataValue.java	unmapped		
-paper-api/src/main/java/org/bukkit/metadata/MetadataValueAdapter.java	unmapped		
-paper-api/src/main/java/org/bukkit/metadata/Metadatable.java	unmapped		
-paper-api/src/main/java/org/bukkit/metadata/package-info.java	unmapped		
+paper-api/src/main/java/org/bukkit/metadata/FixedMetadataValue.java	partial	src/bukkit_api_misc/metadata/mod.rs	Bukkit API MetadataValue, MetadataStoreBase, and Metadatable contracts
+paper-api/src/main/java/org/bukkit/metadata/LazyMetadataValue.java	partial	src/bukkit_api_misc/metadata/mod.rs	Bukkit API MetadataValue, MetadataStoreBase, and Metadatable contracts
+paper-api/src/main/java/org/bukkit/metadata/MetadataConversionException.java	partial	src/bukkit_api_misc/metadata/mod.rs	Bukkit API MetadataValue, MetadataStoreBase, and Metadatable contracts
+paper-api/src/main/java/org/bukkit/metadata/MetadataEvaluationException.java	partial	src/bukkit_api_misc/metadata/mod.rs	Bukkit API MetadataValue, MetadataStoreBase, and Metadatable contracts
+paper-api/src/main/java/org/bukkit/metadata/MetadataStore.java	partial	src/bukkit_api_misc/metadata/mod.rs	Bukkit API MetadataValue, MetadataStoreBase, and Metadatable contracts
+paper-api/src/main/java/org/bukkit/metadata/MetadataStoreBase.java	partial	src/bukkit_api_misc/metadata/mod.rs	Bukkit API MetadataValue, MetadataStoreBase, and Metadatable contracts
+paper-api/src/main/java/org/bukkit/metadata/MetadataValue.java	partial	src/bukkit_api_misc/metadata/mod.rs	Bukkit API MetadataValue, MetadataStoreBase, and Metadatable contracts
+paper-api/src/main/java/org/bukkit/metadata/MetadataValueAdapter.java	partial	src/bukkit_api_misc/metadata/mod.rs	Bukkit API MetadataValue, MetadataStoreBase, and Metadatable contracts
+paper-api/src/main/java/org/bukkit/metadata/Metadatable.java	partial	src/bukkit_api_misc/metadata/mod.rs	Bukkit API MetadataValue, MetadataStoreBase, and Metadatable contracts
+paper-api/src/main/java/org/bukkit/metadata/package-info.java	partial	src/bukkit_api_misc/metadata/mod.rs	Bukkit API MetadataValue, MetadataStoreBase, and Metadatable contracts
 paper-api/src/main/java/org/bukkit/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/packs/ResourcePack.java	unmapped		
-paper-api/src/main/java/org/bukkit/packs/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/permissions/Permissible.java	unmapped		
+paper-api/src/main/java/org/bukkit/packs/ResourcePack.java	partial	src/bukkit_api_misc/packs/mod.rs	Bukkit API DataPack and ResourcePack contracts
+paper-api/src/main/java/org/bukkit/packs/package-info.java	partial	src/bukkit_api_misc/packs/mod.rs	Bukkit API DataPack and ResourcePack contracts
+paper-api/src/main/java/org/bukkit/permissions/Permissible.java	partial	src/bukkit_api_misc/permissions/mod.rs src/bukkit_api_misc/permissions/base.rs src/bukkit_api_misc/permissions/permission.rs src/bukkit_api_misc/permissions/default.rs	Bukkit API Permission, PermissionDefault, and PermissibleBase engine
 paper-api/src/main/java/org/bukkit/permissions/PermissibleBase.java	partial	parity/plugins/host/LiveGame.java;parity/plugins/host/PluginLauncher.java	Live host per-player PermissibleBase evaluation
 paper-api/src/main/java/org/bukkit/permissions/Permission.java	partial	parity/plugins/host/PluginLauncher.java	Live host plugin permission registration
 paper-api/src/main/java/org/bukkit/permissions/PermissionAttachment.java	partial	parity/plugins/host/LiveGame.java;parity/plugins/host/PluginLauncher.java	Live host plugin permission attachment lifecycle
-paper-api/src/main/java/org/bukkit/permissions/PermissionAttachmentInfo.java	unmapped		
-paper-api/src/main/java/org/bukkit/permissions/PermissionDefault.java	unmapped		
-paper-api/src/main/java/org/bukkit/permissions/PermissionRemovedExecutor.java	unmapped		
+paper-api/src/main/java/org/bukkit/permissions/PermissionAttachmentInfo.java	partial	src/bukkit_api_misc/permissions/mod.rs src/bukkit_api_misc/permissions/base.rs src/bukkit_api_misc/permissions/permission.rs src/bukkit_api_misc/permissions/default.rs	Bukkit API Permission, PermissionDefault, and PermissibleBase engine
+paper-api/src/main/java/org/bukkit/permissions/PermissionDefault.java	partial	src/bukkit_api_misc/permissions/mod.rs src/bukkit_api_misc/permissions/base.rs src/bukkit_api_misc/permissions/permission.rs src/bukkit_api_misc/permissions/default.rs	Bukkit API Permission, PermissionDefault, and PermissibleBase engine
+paper-api/src/main/java/org/bukkit/permissions/PermissionRemovedExecutor.java	partial	src/bukkit_api_misc/permissions/mod.rs src/bukkit_api_misc/permissions/base.rs src/bukkit_api_misc/permissions/permission.rs src/bukkit_api_misc/permissions/default.rs	Bukkit API Permission, PermissionDefault, and PermissibleBase engine
 paper-api/src/main/java/org/bukkit/permissions/ServerOperator.java	partial	src/play/operators.rs src/play/roster.rs src/play/game/command/admin.rs src/commands/admin.rs src/play/game/command/permissions.rs parity/plugins/host/PlayerOperators.java src/play/roster/visibility.rs parity/jvm/src/live/visibility.rs parity/jvm/src/live/operators.rs	Operator profile storage and native commands with exact login UUID and JVM operator updates; Operator JVM bindings and per-viewer visibility state bridge
-paper-api/src/main/java/org/bukkit/permissions/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/persistence/ListPersistentDataType.java	unmapped		
-paper-api/src/main/java/org/bukkit/persistence/ListPersistentDataTypeProvider.java	unmapped		
-paper-api/src/main/java/org/bukkit/persistence/PersistentDataAdapterContext.java	unmapped		
-paper-api/src/main/java/org/bukkit/persistence/PersistentDataContainer.java	unmapped		
-paper-api/src/main/java/org/bukkit/persistence/PersistentDataHolder.java	unmapped		
-paper-api/src/main/java/org/bukkit/persistence/PersistentDataType.java	unmapped		
-paper-api/src/main/java/org/bukkit/persistence/package-info.java	unmapped		
+paper-api/src/main/java/org/bukkit/permissions/package-info.java	partial	src/bukkit_api_misc/permissions/mod.rs src/bukkit_api_misc/permissions/base.rs src/bukkit_api_misc/permissions/permission.rs src/bukkit_api_misc/permissions/default.rs	Bukkit API Permission, PermissionDefault, and PermissibleBase engine
+paper-api/src/main/java/org/bukkit/persistence/ListPersistentDataType.java	partial	src/bukkit_api_misc/persistence/mod.rs	Bukkit API PersistentDataContainer and PersistentDataType codecs
+paper-api/src/main/java/org/bukkit/persistence/ListPersistentDataTypeProvider.java	partial	src/bukkit_api_misc/persistence/mod.rs	Bukkit API PersistentDataContainer and PersistentDataType codecs
+paper-api/src/main/java/org/bukkit/persistence/PersistentDataAdapterContext.java	partial	src/bukkit_api_misc/persistence/mod.rs	Bukkit API PersistentDataContainer and PersistentDataType codecs
+paper-api/src/main/java/org/bukkit/persistence/PersistentDataContainer.java	partial	src/bukkit_api_misc/persistence/mod.rs	Bukkit API PersistentDataContainer and PersistentDataType codecs
+paper-api/src/main/java/org/bukkit/persistence/PersistentDataHolder.java	partial	src/bukkit_api_misc/persistence/mod.rs	Bukkit API PersistentDataContainer and PersistentDataType codecs
+paper-api/src/main/java/org/bukkit/persistence/PersistentDataType.java	partial	src/bukkit_api_misc/persistence/mod.rs	Bukkit API PersistentDataContainer and PersistentDataType codecs
+paper-api/src/main/java/org/bukkit/persistence/package-info.java	partial	src/bukkit_api_misc/persistence/mod.rs	Bukkit API PersistentDataContainer and PersistentDataType codecs
 paper-api/src/main/java/org/bukkit/plugin/AuthorNagException.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/EventExecutor.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/IllegalPluginAccessException.java	partial	parity/plugins/host/RustScheduler.java	Disabled-plugin scheduler task rejection
@@ -1951,46 +1951,46 @@ paper-api/src/main/java/org/bukkit/plugin/messaging/ReservedChannelException.jav
 paper-api/src/main/java/org/bukkit/plugin/messaging/StandardMessenger.java	partial	parity/plugins/host/PlayerChannels.java	Plugin channel validation and relay
 paper-api/src/main/java/org/bukkit/plugin/messaging/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/potion/PotionBrewer.java	unmapped		
-paper-api/src/main/java/org/bukkit/potion/PotionData.java	unmapped		
+paper-api/src/main/java/org/bukkit/potion/PotionBrewer.java	partial	src/bukkit_api_misc/potion/mod.rs	Bukkit API PotionEffect, PotionType (46), and PotionData validation
+paper-api/src/main/java/org/bukkit/potion/PotionData.java	partial	src/bukkit_api_misc/potion/mod.rs	Bukkit API PotionEffect, PotionType (46), and PotionData validation
 paper-api/src/main/java/org/bukkit/potion/PotionEffect.java	partial	parity/plugins/host/EffectEvents.java;parity/plugins/host/ViewerEffects.java	Live host potion effect event and viewer bridge
 paper-api/src/main/java/org/bukkit/potion/PotionEffectType.java	partial	parity/plugins/host/EffectEvents.java;parity/plugins/host/BeaconEvents.java	Live host potion effect type resolution
-paper-api/src/main/java/org/bukkit/potion/PotionEffectTypeCategory.java	unmapped		
-paper-api/src/main/java/org/bukkit/potion/PotionEffectTypeWrapper.java	unmapped		
-paper-api/src/main/java/org/bukkit/potion/PotionType.java	unmapped		
-paper-api/src/main/java/org/bukkit/potion/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/profile/PlayerProfile.java	unmapped		
-paper-api/src/main/java/org/bukkit/profile/PlayerTextures.java	unmapped		
-paper-api/src/main/java/org/bukkit/profile/package-info.java	unmapped		
+paper-api/src/main/java/org/bukkit/potion/PotionEffectTypeCategory.java	partial	src/bukkit_api_misc/potion/mod.rs	Bukkit API PotionEffect, PotionType (46), and PotionData validation
+paper-api/src/main/java/org/bukkit/potion/PotionEffectTypeWrapper.java	partial	src/bukkit_api_misc/potion/mod.rs	Bukkit API PotionEffect, PotionType (46), and PotionData validation
+paper-api/src/main/java/org/bukkit/potion/PotionType.java	partial	src/bukkit_api_misc/potion/mod.rs	Bukkit API PotionEffect, PotionType (46), and PotionData validation
+paper-api/src/main/java/org/bukkit/potion/package-info.java	partial	src/bukkit_api_misc/potion/mod.rs	Bukkit API PotionEffect, PotionType (46), and PotionData validation
+paper-api/src/main/java/org/bukkit/profile/PlayerProfile.java	partial	src/bukkit_api_misc/profile/mod.rs	Bukkit API PlayerProfile and PlayerTextures contracts
+paper-api/src/main/java/org/bukkit/profile/PlayerTextures.java	partial	src/bukkit_api_misc/profile/mod.rs	Bukkit API PlayerProfile and PlayerTextures contracts
+paper-api/src/main/java/org/bukkit/profile/package-info.java	partial	src/bukkit_api_misc/profile/mod.rs	Bukkit API PlayerProfile and PlayerTextures contracts
 paper-api/src/main/java/org/bukkit/projectiles/BlockProjectileSource.java	partial	parity/plugins/host/LaunchEvents.java	Live plugin host BlockProjectileSource bridge
-paper-api/src/main/java/org/bukkit/projectiles/ProjectileSource.java	unmapped		
-paper-api/src/main/java/org/bukkit/projectiles/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/scheduler/BukkitRunnable.java	unmapped		
-paper-api/src/main/java/org/bukkit/scheduler/BukkitScheduler.java	unmapped		
-paper-api/src/main/java/org/bukkit/scheduler/BukkitTask.java	unmapped		
-paper-api/src/main/java/org/bukkit/scheduler/BukkitWorker.java	unmapped		
-paper-api/src/main/java/org/bukkit/scheduler/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/scoreboard/Criteria.java	unmapped		
-paper-api/src/main/java/org/bukkit/scoreboard/Criterias.java	unmapped		
-paper-api/src/main/java/org/bukkit/scoreboard/DisplaySlot.java	unmapped		
-paper-api/src/main/java/org/bukkit/scoreboard/NameTagVisibility.java	unmapped		
-paper-api/src/main/java/org/bukkit/scoreboard/Objective.java	unmapped		
-paper-api/src/main/java/org/bukkit/scoreboard/RenderType.java	unmapped		
-paper-api/src/main/java/org/bukkit/scoreboard/Score.java	unmapped		
-paper-api/src/main/java/org/bukkit/scoreboard/Scoreboard.java	unmapped		
-paper-api/src/main/java/org/bukkit/scoreboard/ScoreboardManager.java	unmapped		
-paper-api/src/main/java/org/bukkit/scoreboard/Team.java	unmapped		
-paper-api/src/main/java/org/bukkit/scoreboard/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/spawner/BaseSpawner.java	unmapped		
-paper-api/src/main/java/org/bukkit/spawner/Spawner.java	unmapped		
-paper-api/src/main/java/org/bukkit/spawner/TrialSpawnerConfiguration.java	unmapped		
-paper-api/src/main/java/org/bukkit/spawner/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/structure/Palette.java	unmapped		
-paper-api/src/main/java/org/bukkit/structure/Structure.java	unmapped		
-paper-api/src/main/java/org/bukkit/structure/StructureManager.java	unmapped		
-paper-api/src/main/java/org/bukkit/structure/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/tag/DamageTypeTags.java	unmapped		
-paper-api/src/main/java/org/bukkit/tag/package-info.java	unmapped		
+paper-api/src/main/java/org/bukkit/projectiles/ProjectileSource.java	partial	src/bukkit_api_misc/projectiles/mod.rs	Bukkit API ProjectileSource and BlockProjectileSource contracts
+paper-api/src/main/java/org/bukkit/projectiles/package-info.java	partial	src/bukkit_api_misc/projectiles/mod.rs	Bukkit API ProjectileSource and BlockProjectileSource contracts
+paper-api/src/main/java/org/bukkit/scheduler/BukkitRunnable.java	partial	src/bukkit_api_misc/scheduler/mod.rs	Bukkit API BukkitScheduler, BukkitTask, BukkitRunnable, and BukkitWorker contracts
+paper-api/src/main/java/org/bukkit/scheduler/BukkitScheduler.java	partial	src/bukkit_api_misc/scheduler/mod.rs	Bukkit API BukkitScheduler, BukkitTask, BukkitRunnable, and BukkitWorker contracts
+paper-api/src/main/java/org/bukkit/scheduler/BukkitTask.java	partial	src/bukkit_api_misc/scheduler/mod.rs	Bukkit API BukkitScheduler, BukkitTask, BukkitRunnable, and BukkitWorker contracts
+paper-api/src/main/java/org/bukkit/scheduler/BukkitWorker.java	partial	src/bukkit_api_misc/scheduler/mod.rs	Bukkit API BukkitScheduler, BukkitTask, BukkitRunnable, and BukkitWorker contracts
+paper-api/src/main/java/org/bukkit/scheduler/package-info.java	partial	src/bukkit_api_misc/scheduler/mod.rs	Bukkit API BukkitScheduler, BukkitTask, BukkitRunnable, and BukkitWorker contracts
+paper-api/src/main/java/org/bukkit/scoreboard/Criteria.java	partial	src/bukkit_api_systems/scoreboard/mod.rs src/bukkit_api_systems/scoreboard/criteria.rs	Bukkit API Scoreboard, Objective, Team, Score, and Criteria contracts
+paper-api/src/main/java/org/bukkit/scoreboard/Criterias.java	partial	src/bukkit_api_systems/scoreboard/mod.rs src/bukkit_api_systems/scoreboard/criteria.rs	Bukkit API Scoreboard, Objective, Team, Score, and Criteria contracts
+paper-api/src/main/java/org/bukkit/scoreboard/DisplaySlot.java	partial	src/bukkit_api_systems/scoreboard/mod.rs src/bukkit_api_systems/scoreboard/criteria.rs	Bukkit API Scoreboard, Objective, Team, Score, and Criteria contracts
+paper-api/src/main/java/org/bukkit/scoreboard/NameTagVisibility.java	partial	src/bukkit_api_systems/scoreboard/mod.rs src/bukkit_api_systems/scoreboard/criteria.rs	Bukkit API Scoreboard, Objective, Team, Score, and Criteria contracts
+paper-api/src/main/java/org/bukkit/scoreboard/Objective.java	partial	src/bukkit_api_systems/scoreboard/mod.rs src/bukkit_api_systems/scoreboard/criteria.rs	Bukkit API Scoreboard, Objective, Team, Score, and Criteria contracts
+paper-api/src/main/java/org/bukkit/scoreboard/RenderType.java	partial	src/bukkit_api_systems/scoreboard/mod.rs src/bukkit_api_systems/scoreboard/criteria.rs	Bukkit API Scoreboard, Objective, Team, Score, and Criteria contracts
+paper-api/src/main/java/org/bukkit/scoreboard/Score.java	partial	src/bukkit_api_systems/scoreboard/mod.rs src/bukkit_api_systems/scoreboard/criteria.rs	Bukkit API Scoreboard, Objective, Team, Score, and Criteria contracts
+paper-api/src/main/java/org/bukkit/scoreboard/Scoreboard.java	partial	src/bukkit_api_systems/scoreboard/mod.rs src/bukkit_api_systems/scoreboard/criteria.rs	Bukkit API Scoreboard, Objective, Team, Score, and Criteria contracts
+paper-api/src/main/java/org/bukkit/scoreboard/ScoreboardManager.java	partial	src/bukkit_api_systems/scoreboard/mod.rs src/bukkit_api_systems/scoreboard/criteria.rs	Bukkit API Scoreboard, Objective, Team, Score, and Criteria contracts
+paper-api/src/main/java/org/bukkit/scoreboard/Team.java	partial	src/bukkit_api_systems/scoreboard/mod.rs src/bukkit_api_systems/scoreboard/criteria.rs	Bukkit API Scoreboard, Objective, Team, Score, and Criteria contracts
+paper-api/src/main/java/org/bukkit/scoreboard/package-info.java	partial	src/bukkit_api_systems/scoreboard/mod.rs src/bukkit_api_systems/scoreboard/criteria.rs	Bukkit API Scoreboard, Objective, Team, Score, and Criteria contracts
+paper-api/src/main/java/org/bukkit/spawner/BaseSpawner.java	partial	src/bukkit_api_misc/spawner/mod.rs	Bukkit API BaseSpawner and TrialSpawnerConfiguration contracts
+paper-api/src/main/java/org/bukkit/spawner/Spawner.java	partial	src/bukkit_api_misc/spawner/mod.rs	Bukkit API BaseSpawner and TrialSpawnerConfiguration contracts
+paper-api/src/main/java/org/bukkit/spawner/TrialSpawnerConfiguration.java	partial	src/bukkit_api_misc/spawner/mod.rs	Bukkit API BaseSpawner and TrialSpawnerConfiguration contracts
+paper-api/src/main/java/org/bukkit/spawner/package-info.java	partial	src/bukkit_api_misc/spawner/mod.rs	Bukkit API BaseSpawner and TrialSpawnerConfiguration contracts
+paper-api/src/main/java/org/bukkit/structure/Palette.java	partial	src/bukkit_api_misc/structure/mod.rs	Bukkit API Structure, StructureManager, and Palette contracts
+paper-api/src/main/java/org/bukkit/structure/Structure.java	partial	src/bukkit_api_misc/structure/mod.rs	Bukkit API Structure, StructureManager, and Palette contracts
+paper-api/src/main/java/org/bukkit/structure/StructureManager.java	partial	src/bukkit_api_misc/structure/mod.rs	Bukkit API Structure, StructureManager, and Palette contracts
+paper-api/src/main/java/org/bukkit/structure/package-info.java	partial	src/bukkit_api_misc/structure/mod.rs	Bukkit API Structure, StructureManager, and Palette contracts
+paper-api/src/main/java/org/bukkit/tag/DamageTypeTags.java	partial	src/bukkit_api_misc/tag/mod.rs	Bukkit API Tag and DamageTypeTags contracts
+paper-api/src/main/java/org/bukkit/tag/package-info.java	partial	src/bukkit_api_misc/tag/mod.rs	Bukkit API Tag and DamageTypeTags contracts
 paper-api/src/main/java/org/bukkit/util/BiomeSearchResult.java	unmapped		
 paper-api/src/main/java/org/bukkit/util/BlockIterator.java	unmapped		
 paper-api/src/main/java/org/bukkit/util/BlockTransformer.java	unmapped		
