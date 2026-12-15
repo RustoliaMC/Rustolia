@@ -3260,16 +3260,16 @@ paper-server/src/main/java/org/bukkit/craftbukkit/util/Waitable.java	unmapped
 paper-server/src/main/java/org/bukkit/craftbukkit/util/WeakCollection.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/util/permissions/CommandPermissions.java	partial	src/play/game/command/permissions.rs src/play/game/command.rs src/play/game.rs src/commands.rs src/commands/tree.rs parity/jvm/src/commands.rs parity/plugins/host/CommandBridge.java	Live Bukkit command permissions on the login owner, redirected roots and random branches, batch dispatch and refreshed command trees
 paper-server/src/main/java/org/bukkit/craftbukkit/util/permissions/CraftDefaultPermissions.java	partial	parity/plugins/host/PluginLauncher.java	Live plugin host CraftDefaultPermissions bridge
-paper-server/src/main/java/org/spigotmc/AsyncCatcher.java	unmapped		
+paper-server/src/main/java/org/spigotmc/AsyncCatcher.java	partial	parity/jvm/src/plugins.rs; parity/plugins/host/RustScheduler.java	partial (Spigot AsyncCatcher region/main-thread guard)
 paper-server/src/main/java/org/spigotmc/LimitStream.java	unmapped		
 paper-server/src/main/java/org/spigotmc/RestartCommand.java	unmapped		
 paper-server/src/main/java/org/spigotmc/SpigotCommand.java	unmapped		
-paper-server/src/main/java/org/spigotmc/SpigotConfig.java	unmapped		
+paper-server/src/main/java/org/spigotmc/SpigotConfig.java	partial	src/config/fields.rs; src/config/drops.rs	partial (SpigotConfig settings schema and validation)
 paper-server/src/main/java/org/spigotmc/SpigotWorldConfig.java	partial	src/config/drops.rs src/play.rs src/play/dimensions.rs src/play/world/mobs/decorations.rs src/play/world/mobs/paintings.rs src/play/world/mobs/frames.rs src/play/world/mobs/leads/knots.rs	Dimension-specific hanging tick frequency and postincrement timing
-paper-server/src/main/java/org/spigotmc/TickLimiter.java	unmapped		
-paper-server/src/main/java/org/spigotmc/TicksPerSecondCommand.java	unmapped		
-paper-server/src/main/java/org/spigotmc/TrackingRange.java	unmapped		
-paper-server/src/main/java/org/spigotmc/WatchdogThread.java	unmapped		
+paper-server/src/main/java/org/spigotmc/TickLimiter.java	partial	src/tick.rs	partial (Spigot TickLimiter tick duration/rate limiting)
+paper-server/src/main/java/org/spigotmc/TicksPerSecondCommand.java	partial	src/tick.rs; parity/jvm/src/live/regions.rs	partial (Spigot /tps command tick rate reporting)
+paper-server/src/main/java/org/spigotmc/TrackingRange.java	partial	src/config/tracking.rs	partial (Spigot TrackingRange scaled entity tracking distances)
+paper-server/src/main/java/org/spigotmc/WatchdogThread.java	partial	src/server_services/watchdog.rs	partial (Spigot WatchdogThread server stall watchdog)
 paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftAmethystCluster.java	unmapped		
 paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftAnvil.java	unmapped		
 paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftAttachedStem.java	unmapped		
