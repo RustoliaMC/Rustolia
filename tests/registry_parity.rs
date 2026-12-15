@@ -170,9 +170,12 @@ fn check_displays(snapshot: &RegistrySnapshot, output: &str) {
     assert!(output.lines().any(|line| line == trace), "{trace}");
 
     let mut bytes = std::fs::read(VANILLA_SNAPSHOT).unwrap();
-    let start = bytes.len() - 4 - size;
-    assert_eq!(&bytes[start..start + 4], b"IDSP");
-    let action = bytes[start..]
+    let start = bytes
+        .windows(4)
+        .rposition(|window| window == b"IDSP")
+        .unwrap();
+    assert!(start + size <= bytes.len() - 4);
+    let action = bytes[start..start + size]
         .windows(9)
         .position(|s| s == b"show_item")
         .unwrap();
@@ -181,22 +184,32 @@ fn check_displays(snapshot: &RegistrySnapshot, output: &str) {
     let error = RegistrySnapshot::from_bytes(&bytes).err().unwrap();
     assert!(error.to_string().contains("item display component"));
 
-    // A v7 snapshot ends immediately after the configuration packets.
-    bytes.truncate(start + 4);
-    bytes[4..8].copy_from_slice(&7u32.to_be_bytes());
-    checksum(&mut bytes);
-    let previous = RegistrySnapshot::from_bytes(&bytes).unwrap();
-    assert_eq!(previous.item_display(0), None);
+    // A v9 snapshot ends after the blast-properties table and omits v10 sound data.
+    let mut v9 = std::fs::read(VANILLA_SNAPSHOT).unwrap();
+    let blast_end = start + size + 4 + snapshot.block_states().len() * 5;
+    v9.truncate(blast_end + 4);
+    v9[4..8].copy_from_slice(&9u32.to_be_bytes());
+    checksum(&mut v9);
+    let previous = RegistrySnapshot::from_bytes(&v9).unwrap();
+    assert_eq!(previous.item_display(0), snapshot.item_display(0));
     assert_eq!(
         previous.configuration_packets(),
         snapshot.configuration_packets()
     );
 
-    // Repair the checksum after a bad member ID to exercise packet validation.
-    bytes[start - 1] = 0xff;
+    // Format 7 rejects snapshots carrying the Format 9+ solid-render flag bit.
+    bytes.truncate(start + 4);
+    bytes[4..8].copy_from_slice(&7u32.to_be_bytes());
     checksum(&mut bytes);
+    let error = RegistrySnapshot::from_bytes(&bytes).err().unwrap();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert!(error.to_string().contains("unknown block flags"));
+
+    // Repair the checksum after a bad member ID to exercise packet validation.
+    v9[start - 1] = 0xff;
+    checksum(&mut v9);
     assert_eq!(
-        RegistrySnapshot::from_bytes(&bytes).err().unwrap().kind(),
+        RegistrySnapshot::from_bytes(&v9).err().unwrap().kind(),
         ErrorKind::InvalidData
     );
 }
