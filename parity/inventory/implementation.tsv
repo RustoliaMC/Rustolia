@@ -8257,7 +8257,7 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/RandomSuppor
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/SingleThreadedRandomSource.java	partial	src/random/worldgen.rs	Single-threaded LCG random stream
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/SpawnTargetPoint.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/ThreadSafeLegacyRandomSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/VerticalAnchor.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/VerticalAnchor.java	partial	src/worldgen_placement/anchor.rs	VerticalAnchor resolution and MC 26.3 JSON codec
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/WorldDimensions.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/WorldGenSettings.java	partial	src/level/metadata/saved.rs	World seed and generator saved metadata
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/WorldGenerationContext.java	partial	src/generation.rs src/generation/flat.rs src/generation/dimension.rs src/generation/locate.rs src/climate/sampler.rs src/terrain/structure/rings.rs src/terrain/structure/site.rs src/terrain/ore/flat.rs src/play/dedicated.rs src/play/world/save/spawn.rs src/play/world/save/spawn/player.rs	Dedicated flat generation and layer placement, structure context, new world climate and spawn search
@@ -8268,27 +8268,27 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/XoroshiroRan
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blending/Blender.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blending/BlendingData.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blending/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/AllOfPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/AnyOfPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/BlockPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/BlockPredicateType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/CombiningPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/HasSturdyFacePredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/HeightRangePredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/InsideWorldBoundsPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/MatchingBiomesPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/MatchingBlockTagPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/MatchingBlocksPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/MatchingFluidsPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/NotPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/ReplaceablePredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/SolidPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/StateTestingPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/TrueBlockPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/UnobstructedPredicate.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/AllOfPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/AnyOfPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/BlockPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/BlockPredicateType.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/CombiningPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/HasSturdyFacePredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/HeightRangePredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/InsideWorldBoundsPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/MatchingBiomesPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/MatchingBlockTagPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/MatchingBlocksPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/MatchingFluidsPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/NotPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/ReplaceablePredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/SolidPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/StateTestingPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/TrueBlockPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/UnobstructedPredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/VolumeMatchPredicate.java	partial	parity/terrain/OreDump.java src/terrain/ore/common.rs src/terrain/ore/common/compile.rs src/terrain/ore/compile.rs src/terrain/ore/surface.rs src/terrain/ore/template_feature.rs	Forest rock, desert well templates and seeded archaeology loot
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/WouldSurvivePredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/WouldSurvivePredicate.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/blockpredicates/package-info.java	partial	src/worldgen_placement/block_predicates.rs	Worldgen BlockPredicate dispatch, codecs, and world evaluation
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/CanyonWorldCarver.java	partial	src/terrain/surface/carve/mod.rs, src/terrain/surface/carve/tunnel.rs	Canyon carver
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/CaveWorldCarver.java	partial	src/terrain/surface/carve/mod.rs, src/terrain/surface/carve/tunnel.rs	Cave worm carver
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/carver/WorldCarver.java	partial	src/terrain/surface/carve/mod.rs	Shared world carver pipeline
@@ -8475,15 +8475,15 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/flat/FlatLev
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/flat/FlatLevelGeneratorPresets.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/flat/FlatLevelGeneratorSettings.java	partial	src/generation/flat.rs src/terrain/ore/flat.rs src/generation.rs src/play/world/save/spawn.rs	New dedicated flat worlds with configured biome, layers, structures and initial spawn
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/flat/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/BiasedToBottomHeight.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/ConstantHeight.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/HeightProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/HeightProviderType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/TrapezoidHeight.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/UniformHeight.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/VeryBiasedToBottomHeight.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/WeightedListHeight.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/BiasedToBottomHeight.java	partial	src/worldgen_placement/height_providers.rs	Worldgen HeightProvider dispatch, codecs, and seeded sampling
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/ConstantHeight.java	partial	src/worldgen_placement/height_providers.rs	Worldgen HeightProvider dispatch, codecs, and seeded sampling
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/HeightProvider.java	partial	src/worldgen_placement/height_providers.rs	Worldgen HeightProvider dispatch, codecs, and seeded sampling
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/HeightProviderType.java	partial	src/worldgen_placement/height_providers.rs	Worldgen HeightProvider dispatch, codecs, and seeded sampling
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/TrapezoidHeight.java	partial	src/worldgen_placement/height_providers.rs	Worldgen HeightProvider dispatch, codecs, and seeded sampling
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/UniformHeight.java	partial	src/worldgen_placement/height_providers.rs	Worldgen HeightProvider dispatch, codecs, and seeded sampling
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/VeryBiasedToBottomHeight.java	partial	src/worldgen_placement/height_providers.rs	Worldgen HeightProvider dispatch, codecs, and seeded sampling
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/WeightedListHeight.java	partial	src/worldgen_placement/height_providers.rs	Worldgen HeightProvider dispatch, codecs, and seeded sampling
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/heightproviders/package-info.java	partial	src/worldgen_placement/height_providers.rs	Worldgen HeightProvider dispatch, codecs, and seeded sampling
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/MaterialRuleContext.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/MaterialRules.java	partial	src/terrain/surface/rule.rs	Surface material rule AST
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/MaterialSystem.java	partial	src/terrain/surface/mod.rs	Material-rule compiler and surface sampler
@@ -8511,32 +8511,32 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rul
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/SequenceRule.java	partial	src/terrain/surface/rule.rs	Ordered sequence surface material rule
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/material/rule/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/BiomeFilter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/BlockPredicateFilter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/CaveSurface.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/CountOnEveryLayerPlacement.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/CountPlacement.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/BiomeFilter.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/BlockPredicateFilter.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/CaveSurface.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/CountOnEveryLayerPlacement.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/CountPlacement.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/EnvironmentScanPlacement.java	partial	parity/terrain/OreDump.java src/terrain/ore/vegetation/lush/mod.rs src/terrain/ore/vegetation/lush/column.rs src/terrain/ore/vegetation/lush/patch.rs src/terrain/ore/vegetation/tree/azalea.rs	Lush cave vegetation, waterlogged patches, rooted azaleas and tree placement
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/FeaturePlacer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/FixedPlacement.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/HeightRangePlacement.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/HeightmapPlacement.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/InSquarePlacement.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/NoiseBasedCountPlacement.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/NoiseThresholdCountPlacement.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/OffsetPlacement.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/PlacedFeature.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/PlacementContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/PlacementFilter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/PlacementModifier.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/PlacementModifierTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/RandomChancePlacement.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/FeaturePlacer.java	partial	src/worldgen_placement/placed_feature.rs	PlacedFeature holder codecs and FeaturePlacer execution pipeline
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/FixedPlacement.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/HeightRangePlacement.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/HeightmapPlacement.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/InSquarePlacement.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/NoiseBasedCountPlacement.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/NoiseThresholdCountPlacement.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/OffsetPlacement.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/PlacedFeature.java	partial	src/worldgen_placement/placed_feature.rs	PlacedFeature holder codecs and FeaturePlacer execution pipeline
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/PlacementContext.java	partial	src/worldgen_placement/context.rs	PlacementContext world/generator height bounds and heightmaps
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/PlacementFilter.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/PlacementModifier.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/PlacementModifierTypes.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/RandomChancePlacement.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/RandomlySelectedPlacement.java	partial	parity/terrain/OreDump.java src/terrain/ore/common.rs src/terrain/ore/common/compile.rs src/terrain/ore/compile.rs src/terrain/ore/surface.rs src/terrain/ore/template_feature.rs	Forest rock, desert well templates and seeded archaeology loot
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/RarityFilter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/RepeatingPlacement.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/RarityFilter.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/RepeatingPlacement.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/SurfaceRelativeThresholdFilter.java	partial	src/terrain/ore/caverns/threshold.rs src/terrain/ore/caverns/threshold/lichen.rs	Lichen growth, support, face spreading, occlusion and underwater magma
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/SurfaceWaterDepthFilter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/SurfaceWaterDepthFilter.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
+canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/placement/package-info.java	partial	src/worldgen_placement/placement.rs	Worldgen PlacementModifier dispatch, codecs, and position expansion
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/presets/WorldPreset.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/presets/WorldPresets.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/presets/package-info.java	unmapped		
