@@ -4,6 +4,7 @@ mod host;
 use rustolia::commands::data;
 use rustolia::holder::ChunkStatus;
 use rustolia::play::{DedicatedWorld, LocalServer, Operators, PlaySettings};
+use rustolia::plugin_host::{SidecarLaunchSpec, preflight_server_plugins};
 use rustolia::properties::ServerProperties;
 use rustolia::queue::Priority;
 use rustolia::region::ChunkPos;
@@ -16,7 +17,7 @@ use std::fmt;
 use std::io::{self, BufRead, IsTerminal};
 use std::net::TcpListener;
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -178,7 +179,29 @@ fn server_properties(root: &Path, output: ConsoleOutput) -> io::Result<ServerPro
 }
 
 /// Run the playable server, with status and login sharing one listener.
-pub fn server(root: &Path) -> Result<(), Box<dyn Error>> {
+pub fn server(root: &Path, plugins: &[PathBuf]) -> Result<(), Box<dyn Error>> {
+    if !plugins.is_empty() {
+        let plan = preflight_server_plugins(plugins).map_err(|error| error.to_string())?;
+        if let Some(spec) = SidecarLaunchSpec::build(root, &plan)? {
+            let mut command = spec.command();
+            // The adapter owns the loopback server and the console. On Unix,
+            // keep the same PID so signals reach the launcher and then Java.
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                return Err(format!("Cannot start plugin sidecar: {}", command.exec()).into());
+            }
+            #[cfg(not(unix))]
+            {
+                let status = command.status()?;
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("Plugin sidecar exited with {status}").into())
+                };
+            }
+        }
+    }
     let registry = registry()?;
     std::fs::create_dir_all(root)?;
     if !root.symlink_metadata()?.is_dir() {

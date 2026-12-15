@@ -109,6 +109,7 @@ pub mod phys;
 pub mod physics;
 pub mod play;
 pub mod player_data;
+pub mod plugin_host;
 pub mod portal;
 pub mod predicates;
 pub mod profiling;

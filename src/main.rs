@@ -7,13 +7,16 @@ use rustolia::storage::{Compression, RegionFile, flat_chunk, write_new_chunks};
 use rustolia::tick::Action;
 use rustolia::ticket::MAX_TICKET_LEVEL;
 use std::error::Error;
+use std::ffi::OsString;
 use std::net::{Ipv4Addr, TcpListener};
 use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 const USAGE: &str = "Rustolia | Canvas 26.3 port in progress
 
-  rustolia server [root]   Playable local server using server.properties (Rustolia-server)
+  rustolia server [root] [--plugins <path>...]   Local server (Rustolia-server) with optional plugin host
+  rustolia preflight-plugins <path>...           Validate local plugin JARs or directories
   rustolia play [dir] [port] [config-root]   Local flat world or copy (run/flat, 25565)
   rustolia terrain <dir> <seed> [port] [config-root]   Local overworld preview
   rustolia copy-world <source> <new-dir>    Stage a separate Java save for local play
@@ -32,11 +35,32 @@ const USAGE: &str = "Rustolia | Canvas 26.3 port in progress
 Play defaults to offline login. A config root enables server.properties online-mode.";
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match args.first().and_then(|arg| arg.to_str()) {
+        Some("server") => return server(&args[1..]),
+        Some("preflight-plugins") if args.len() >= 2 => {
+            let paths: Vec<_> = args[1..].iter().map(PathBuf::from).collect();
+            let plan = rustolia::plugin_host::preflight_server_plugins(&paths)
+                .map_err(|error| error.to_string())?;
+            println!("Validated {} plugin JARs", plan.ordered.len());
+            for plugin in plan.ordered {
+                println!(
+                    "  {} {} ({})",
+                    plugin.name,
+                    plugin.version,
+                    plugin.path.display()
+                );
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    let args = args
+        .into_iter()
+        .map(OsString::into_string)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "expected UTF-8 command arguments")?;
     match args.first().map(String::as_str) {
-        Some("server") if args.len() <= 2 => console::server(std::path::Path::new(
-            args.get(1).map_or("Rustolia-server", String::as_str),
-        )),
         Some("copy-world") if args.len() == 3 => {
             let copied = rustolia::level::copy_world(&args[1], &args[2])?;
             println!(
@@ -216,6 +240,30 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         _ => Err(USAGE.into()),
     }
+}
+
+fn server(mut args: &[OsString]) -> Result<(), Box<dyn Error>> {
+    const SERVER_USAGE: &str = "Usage: rustolia server [root] [--plugins <path>...]";
+    let mut root = Path::new("Rustolia-server");
+    if let Some((first, rest)) = args.split_first()
+        && !first.to_string_lossy().starts_with('-')
+    {
+        root = Path::new(first);
+        args = rest;
+    }
+    let mut paths = Vec::new();
+    while let Some((flag, rest)) = args.split_first() {
+        let count = rest
+            .iter()
+            .take_while(|arg| !arg.to_string_lossy().starts_with('-'))
+            .count();
+        if flag != "--plugins" || count == 0 {
+            return Err(SERVER_USAGE.into());
+        }
+        paths.extend(rest[..count].iter().map(PathBuf::from));
+        args = &rest[count..];
+    }
+    console::server(root, &paths)
 }
 
 fn demo() -> Result<(), Box<dyn Error>> {

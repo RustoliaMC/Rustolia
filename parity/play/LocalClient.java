@@ -990,13 +990,14 @@ public final class LocalClient {
         final BlockPos source = new BlockPos(45, 64, 42);
         final BlockPos first = source.east(), junction = first.east(), last = junction.east();
         final BlockPos lamp = last.east(), branch = junction.south(), bulb = branch.south();
+        final List<BlockPos> positions = List.of(source, first, junction, last, lamp, branch, bulb);
         final Map<BlockPos, BlockState> states = new HashMap<>();
         final List<BlockPos> updates = new ArrayList<>();
         final List<SoundEvent> sounds = new ArrayList<>();
         int sequence;
 
         void read(int x, int z, LevelChunkSection section) {
-            for (var pos : List.of(source, first, junction, last, lamp, branch, bulb)) {
+            for (var pos : positions) {
                 if ((pos.getX() >> 4) == x && (pos.getZ() >> 4) == z) {
                     states.put(pos, section.getBlockState(pos.getX() & 15, 0, pos.getZ() & 15));
                 }
@@ -1254,6 +1255,8 @@ public final class LocalClient {
             waitForLamp();
             control(Blocks.STONE_BUTTON, false);
             network(false, false, false);
+            // Ambient block ticks share this packet stream with the circuit.
+            updates.removeIf(pos -> !positions.contains(pos));
             check(updates.getFirst().equals(source) && updates.getLast().equals(lamp),
                 "automatic release order " + updates);
             check(time() - before >= 23, "short stone button pulse or missing lamp delay");
