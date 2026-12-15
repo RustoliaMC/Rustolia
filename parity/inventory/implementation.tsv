@@ -2427,101 +2427,101 @@ paper-server/src/main/java/io/papermc/paper/network/ChannelInitializeListenerHol
 paper-server/src/main/java/io/papermc/paper/network/ConnectionEvent.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/persistence/PaperPersistentDataContainerView.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/persistence/PaperPersistentDataKey.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/PluginInitializerManager.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/bootstrap/PluginBootstrapContextImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/bootstrap/PluginProviderContextImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/Entrypoint.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/EntrypointHandler.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/LaunchEntryPointHandler.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/BytecodeModifyingURLClassLoader.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/ClassloaderBytecodeModifier.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/PaperClassloaderBytecodeModifier.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/PaperPluginClassLoader.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/PaperSimplePluginClassLoader.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/group/DependencyBasedPluginClassLoaderGroup.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/group/GlobalPluginClassLoaderGroup.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/group/LockingClassLoaderGroup.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/group/PaperPluginClassLoaderStorage.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/group/SimpleListPluginClassLoaderGroup.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/group/SingletonPluginClassLoaderGroup.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/group/SpigotPluginClassLoaderGroup.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/group/StaticPluginClassLoaderGroup.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/dependency/BootstrapMetaDependencyTree.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/dependency/DependencyContextHolder.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/dependency/GraphDependencyContext.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/dependency/MetaDependencyTree.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/dependency/SimpleMetaDependencyTree.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/JohnsonSimpleCycles.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/LegacyPluginLoadingStrategy.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/PluginGraphCycleException.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/ProviderConfiguration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/ProviderLoadingStrategy.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/TopographicGraphSorter.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/modern/LoadOrderTree.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/modern/ModernPluginLoadingStrategy.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/LifecycleEventRunner.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/PaperLifecycleEvent.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/PaperLifecycleEventManager.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/configuration/AbstractLifecycleEventHandlerConfiguration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/configuration/MonitorLifecycleEventHandlerConfigurationImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/configuration/PrioritizedLifecycleEventHandlerConfigurationImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/registrar/PaperRegistrar.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/registrar/RegistrarEventImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/AbstractLifecycleEventType.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/LifecycleEventTypeProviderImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/MonitorableLifecycleEventType.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/OwnerAwareLifecycleEvent.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/PaperTagEventTypeProvider.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/PrioritizableLifecycleEventType.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/loader/PaperClasspathBuilder.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/loader/library/PaperLibraryStore.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/manager/DummyBukkitPluginLoader.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/manager/MultiRuntimePluginProviderStorage.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/manager/NormalPaperPermissionManager.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/manager/PaperPermissionManager.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/manager/PaperPluginInstanceManager.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/plugin/PluginInitializerManager.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/bootstrap/PluginBootstrapContextImpl.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/bootstrap/PluginProviderContextImpl.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/Entrypoint.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/EntrypointHandler.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/LaunchEntryPointHandler.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/BytecodeModifyingURLClassLoader.java	partial	src/paper_plugin_lifecycle/classloading.rs src/paper_plugin_lifecycle/host.rs	Plugin classloader group visibility and library store host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/ClassloaderBytecodeModifier.java	partial	src/paper_plugin_lifecycle/classloading.rs src/paper_plugin_lifecycle/host.rs	Plugin classloader group visibility and library store host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/PaperClassloaderBytecodeModifier.java	partial	src/paper_plugin_lifecycle/classloading.rs src/paper_plugin_lifecycle/host.rs	Plugin classloader group visibility and library store host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/PaperPluginClassLoader.java	partial	src/paper_plugin_lifecycle/classloading.rs src/paper_plugin_lifecycle/host.rs	Plugin classloader group visibility and library store host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/PaperSimplePluginClassLoader.java	partial	src/paper_plugin_lifecycle/classloading.rs src/paper_plugin_lifecycle/host.rs	Plugin classloader group visibility and library store host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/group/DependencyBasedPluginClassLoaderGroup.java	partial	src/paper_plugin_lifecycle/classloading.rs src/paper_plugin_lifecycle/host.rs	Plugin classloader group visibility and library store host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/group/GlobalPluginClassLoaderGroup.java	partial	src/paper_plugin_lifecycle/classloading.rs src/paper_plugin_lifecycle/host.rs	Plugin classloader group visibility and library store host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/group/LockingClassLoaderGroup.java	partial	src/paper_plugin_lifecycle/classloading.rs src/paper_plugin_lifecycle/host.rs	Plugin classloader group visibility and library store host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/group/PaperPluginClassLoaderStorage.java	partial	src/paper_plugin_lifecycle/classloading.rs src/paper_plugin_lifecycle/host.rs	Plugin classloader group visibility and library store host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/group/SimpleListPluginClassLoaderGroup.java	partial	src/paper_plugin_lifecycle/classloading.rs src/paper_plugin_lifecycle/host.rs	Plugin classloader group visibility and library store host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/group/SingletonPluginClassLoaderGroup.java	partial	src/paper_plugin_lifecycle/classloading.rs src/paper_plugin_lifecycle/host.rs	Plugin classloader group visibility and library store host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/group/SpigotPluginClassLoaderGroup.java	partial	src/paper_plugin_lifecycle/classloading.rs src/paper_plugin_lifecycle/host.rs	Plugin classloader group visibility and library store host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/classloader/group/StaticPluginClassLoaderGroup.java	partial	src/paper_plugin_lifecycle/classloading.rs src/paper_plugin_lifecycle/host.rs	Plugin classloader group visibility and library store host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/dependency/BootstrapMetaDependencyTree.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/dependency/DependencyContextHolder.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/dependency/GraphDependencyContext.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/dependency/MetaDependencyTree.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/dependency/SimpleMetaDependencyTree.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/JohnsonSimpleCycles.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/LegacyPluginLoadingStrategy.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/PluginGraphCycleException.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/ProviderConfiguration.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/ProviderLoadingStrategy.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/TopographicGraphSorter.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/modern/LoadOrderTree.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/modern/ModernPluginLoadingStrategy.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/LifecycleEventRunner.java	partial	src/paper_plugin_lifecycle/event.rs	Paper lifecycle event manager, handler locking, and event types
+paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/PaperLifecycleEvent.java	partial	src/paper_plugin_lifecycle/event.rs	Paper lifecycle event manager, handler locking, and event types
+paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/PaperLifecycleEventManager.java	partial	src/paper_plugin_lifecycle/event.rs	Paper lifecycle event manager, handler locking, and event types
+paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/configuration/AbstractLifecycleEventHandlerConfiguration.java	partial	src/paper_plugin_lifecycle/event.rs	Paper lifecycle event manager, handler locking, and event types
+paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/configuration/MonitorLifecycleEventHandlerConfigurationImpl.java	partial	src/paper_plugin_lifecycle/event.rs	Paper lifecycle event manager, handler locking, and event types
+paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/configuration/PrioritizedLifecycleEventHandlerConfigurationImpl.java	partial	src/paper_plugin_lifecycle/event.rs	Paper lifecycle event manager, handler locking, and event types
+paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/registrar/PaperRegistrar.java	partial	src/paper_plugin_lifecycle/event.rs	Paper lifecycle event manager, handler locking, and event types
+paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/registrar/RegistrarEventImpl.java	partial	src/paper_plugin_lifecycle/event.rs	Paper lifecycle event manager, handler locking, and event types
+paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/AbstractLifecycleEventType.java	partial	src/paper_plugin_lifecycle/event.rs	Paper lifecycle event manager, handler locking, and event types
+paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/LifecycleEventTypeProviderImpl.java	partial	src/paper_plugin_lifecycle/event.rs	Paper lifecycle event manager, handler locking, and event types
+paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/MonitorableLifecycleEventType.java	partial	src/paper_plugin_lifecycle/event.rs	Paper lifecycle event manager, handler locking, and event types
+paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/OwnerAwareLifecycleEvent.java	partial	src/paper_plugin_lifecycle/event.rs	Paper lifecycle event manager, handler locking, and event types
+paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/PaperTagEventTypeProvider.java	partial	src/paper_plugin_lifecycle/event.rs	Paper lifecycle event manager, handler locking, and event types
+paper-server/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/PrioritizableLifecycleEventType.java	partial	src/paper_plugin_lifecycle/event.rs	Paper lifecycle event manager, handler locking, and event types
+paper-server/src/main/java/io/papermc/paper/plugin/loader/PaperClasspathBuilder.java	partial	src/paper_plugin_lifecycle/classloading.rs src/paper_plugin_lifecycle/host.rs	Plugin classloader group visibility and library store host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/loader/library/PaperLibraryStore.java	partial	src/paper_plugin_lifecycle/classloading.rs src/paper_plugin_lifecycle/host.rs	Plugin classloader group visibility and library store host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/manager/DummyBukkitPluginLoader.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/manager/MultiRuntimePluginProviderStorage.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/manager/NormalPaperPermissionManager.java	partial	src/paper_plugin_lifecycle/permission.rs	PaperPermissionManager defaults, inheritance, and permissible handles
+paper-server/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/manager/PaperPermissionManager.java	partial	src/paper_plugin_lifecycle/permission.rs	PaperPermissionManager defaults, inheritance, and permissible handles
+paper-server/src/main/java/io/papermc/paper/plugin/manager/PaperPluginInstanceManager.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
 paper-server/src/main/java/io/papermc/paper/plugin/manager/PaperPluginManagerImpl.java	partial	parity/plugins/host/BlockEvents.java;parity/plugins/host/BucketEvents.java	Live plugin host PaperPluginManagerImpl bridge
-paper-server/src/main/java/io/papermc/paper/plugin/manager/RuntimePluginEntrypointHandler.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/manager/SingularRuntimePluginProviderStorage.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/manager/StupidSPMPermissionManagerWrapper.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/PluginProvider.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/ProviderStatus.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/ProviderStatusHolder.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/FlattenedResolver.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/LegacyPaperMeta.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/LoadOrderConfiguration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/PaperPluginMeta.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/serializer/ImmutableCollectionSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/serializer/ImmutableListSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/serializer/PermissionConfigurationSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/serializer/constraints/PluginConfigConstraints.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/type/DependencyConfiguration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/type/LoadConfiguration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/type/PermissionConfiguration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/type/PluginDependencyLifeCycle.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/source/DirectoryProviderSource.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/source/FileArrayProviderSource.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/source/FileProviderSource.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/source/PluginFlagProviderSource.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/source/ProviderSource.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/type/PluginFileType.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/type/PluginTypeFactory.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/type/paper/PaperBootstrapOrderConfiguration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/type/paper/PaperLoadOrderConfiguration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/type/paper/PaperPluginParent.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/type/paper/PaperPluginProviderFactory.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/provider/type/spigot/SpigotLoadOrderConfiguration.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/plugin/manager/RuntimePluginEntrypointHandler.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/manager/SingularRuntimePluginProviderStorage.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/manager/StupidSPMPermissionManagerWrapper.java	partial	src/paper_plugin_lifecycle/permission.rs	PaperPermissionManager defaults, inheritance, and permissible handles
+paper-server/src/main/java/io/papermc/paper/plugin/provider/PluginProvider.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/provider/ProviderStatus.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/provider/ProviderStatusHolder.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/FlattenedResolver.java	partial	src/paper_plugin_lifecycle/metadata.rs	paper-plugin.yml and plugin.yml metadata parser and Folia compatibility validation
+paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/LegacyPaperMeta.java	partial	src/paper_plugin_lifecycle/metadata.rs	paper-plugin.yml and plugin.yml metadata parser and Folia compatibility validation
+paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/LoadOrderConfiguration.java	partial	src/paper_plugin_lifecycle/metadata.rs	paper-plugin.yml and plugin.yml metadata parser and Folia compatibility validation
+paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/PaperPluginMeta.java	partial	src/paper_plugin_lifecycle/metadata.rs	paper-plugin.yml and plugin.yml metadata parser and Folia compatibility validation
+paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/serializer/ImmutableCollectionSerializer.java	partial	src/paper_plugin_lifecycle/metadata.rs	paper-plugin.yml and plugin.yml metadata parser and Folia compatibility validation
+paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/serializer/ImmutableListSerializer.java	partial	src/paper_plugin_lifecycle/metadata.rs	paper-plugin.yml and plugin.yml metadata parser and Folia compatibility validation
+paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/serializer/PermissionConfigurationSerializer.java	partial	src/paper_plugin_lifecycle/metadata.rs	paper-plugin.yml and plugin.yml metadata parser and Folia compatibility validation
+paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/serializer/constraints/PluginConfigConstraints.java	partial	src/paper_plugin_lifecycle/metadata.rs	paper-plugin.yml and plugin.yml metadata parser and Folia compatibility validation
+paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/type/DependencyConfiguration.java	partial	src/paper_plugin_lifecycle/metadata.rs	paper-plugin.yml and plugin.yml metadata parser and Folia compatibility validation
+paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/type/LoadConfiguration.java	partial	src/paper_plugin_lifecycle/metadata.rs	paper-plugin.yml and plugin.yml metadata parser and Folia compatibility validation
+paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/type/PermissionConfiguration.java	partial	src/paper_plugin_lifecycle/metadata.rs	paper-plugin.yml and plugin.yml metadata parser and Folia compatibility validation
+paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/type/PluginDependencyLifeCycle.java	partial	src/paper_plugin_lifecycle/metadata.rs	paper-plugin.yml and plugin.yml metadata parser and Folia compatibility validation
+paper-server/src/main/java/io/papermc/paper/plugin/provider/source/DirectoryProviderSource.java	partial	src/paper_plugin_lifecycle/source.rs	Plugin provider archive and directory discovery sources
+paper-server/src/main/java/io/papermc/paper/plugin/provider/source/FileArrayProviderSource.java	partial	src/paper_plugin_lifecycle/source.rs	Plugin provider archive and directory discovery sources
+paper-server/src/main/java/io/papermc/paper/plugin/provider/source/FileProviderSource.java	partial	src/paper_plugin_lifecycle/source.rs	Plugin provider archive and directory discovery sources
+paper-server/src/main/java/io/papermc/paper/plugin/provider/source/PluginFlagProviderSource.java	partial	src/paper_plugin_lifecycle/source.rs	Plugin provider archive and directory discovery sources
+paper-server/src/main/java/io/papermc/paper/plugin/provider/source/ProviderSource.java	partial	src/paper_plugin_lifecycle/source.rs	Plugin provider archive and directory discovery sources
+paper-server/src/main/java/io/papermc/paper/plugin/provider/type/PluginFileType.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/provider/type/PluginTypeFactory.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/provider/type/paper/PaperBootstrapOrderConfiguration.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/provider/type/paper/PaperLoadOrderConfiguration.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/provider/type/paper/PaperPluginParent.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/provider/type/paper/PaperPluginProviderFactory.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/provider/type/spigot/SpigotLoadOrderConfiguration.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
 paper-server/src/main/java/io/papermc/paper/plugin/provider/type/spigot/SpigotPluginProvider.java	partial	parity/plugins/host/PluginSet.java	Live plugin host SpigotPluginProvider bridge
-paper-server/src/main/java/io/papermc/paper/plugin/provider/type/spigot/SpigotPluginProviderFactory.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/storage/BootstrapProviderStorage.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/storage/ConfiguredProviderStorage.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/storage/ProviderStorage.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/storage/ServerPluginProviderStorage.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/storage/SimpleProviderStorage.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/storage/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/util/EntrypointUtil.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/plugin/util/NamespaceChecker.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/plugin/provider/type/spigot/SpigotPluginProviderFactory.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/storage/BootstrapProviderStorage.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/storage/ConfiguredProviderStorage.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/storage/ProviderStorage.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/storage/ServerPluginProviderStorage.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/storage/SimpleProviderStorage.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/storage/package-info.java	partial	src/paper_plugin_lifecycle/storage.rs src/paper_plugin_lifecycle/dependency.rs	Plugin provider storage, topological dependency graph, and entrypoint lifecycle
+paper-server/src/main/java/io/papermc/paper/plugin/util/EntrypointUtil.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
+paper-server/src/main/java/io/papermc/paper/plugin/util/NamespaceChecker.java	partial	src/paper_plugin_lifecycle/host.rs src/paper_plugin_lifecycle/storage.rs	Paper plugin bootstrap, provider, and handle-based host contracts
 paper-server/src/main/java/io/papermc/paper/potion/PaperPotionBrewer.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/potion/PaperPotionMix.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/profile/MutablePropertyMap.java	unmapped		

@@ -73,6 +73,7 @@ pub mod nbt_tags_server;
 pub mod network_core;
 pub mod noise;
 pub mod paper_config_runtime;
+pub mod paper_plugin_lifecycle;
 pub mod phys;
 pub mod physics;
 pub mod play;
