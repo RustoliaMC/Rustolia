@@ -8983,34 +8983,34 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/validation/ForbiddenS
 canvas-server/src/minecraft/java/net/minecraft/world/level/validation/PathAllowList.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/validation/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/AABB.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/BlockHitResult.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/EntityHitResult.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/HitResult.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/Vec2.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/Vec3.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/ArrayVoxelShape.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/BitSetDiscreteVoxelShape.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/BooleanOp.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/CollisionContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/CubePointRange.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/CubeVoxelShape.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/DiscreteCubeMerger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/DiscreteVoxelShape.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/EntityCollisionContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/IdenticalMerger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/IndexMerger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/IndirectMerger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/MinecartCollisionContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/NonOverlappingMerger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/OffsetDoubleList.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/PositionCollisionContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/Shapes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/SliceShape.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/SubShape.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/VoxelShape.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/phys/AABB.java	partial	src/phys/aabb.rs	Axis-aligned bounding box operations, clip, collide, and CollisionBox interop
+canvas-server/src/minecraft/java/net/minecraft/world/phys/BlockHitResult.java	partial	src/phys/hit.rs	Block raycast hit result and stream codec
+canvas-server/src/minecraft/java/net/minecraft/world/phys/EntityHitResult.java	partial	src/phys/hit.rs	Entity raycast hit result
+canvas-server/src/minecraft/java/net/minecraft/world/phys/HitResult.java	partial	src/phys/hit.rs	Raycast hit result trait and hit type
+canvas-server/src/minecraft/java/net/minecraft/world/phys/Vec2.java	partial	src/phys/vec.rs	2D float vector math
+canvas-server/src/minecraft/java/net/minecraft/world/phys/Vec3.java	partial	src/phys/vec.rs	3D double vector math and LpVec3 encoding
+canvas-server/src/minecraft/java/net/minecraft/world/phys/package-info.java	partial	src/phys/mod.rs	Physics geometry module exports
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/ArrayVoxelShape.java	partial	src/phys/shapes/voxel.rs	Explicit coordinate-list voxel shape
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/BitSetDiscreteVoxelShape.java	partial	src/phys/shapes/discrete.rs	Bitset discrete voxel occupancy grid and box/face sweeps
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/BooleanOp.java	partial	src/phys/shapes/boolean_op.rs	16 boolean voxel combination truth tables
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/CollisionContext.java	partial	src/phys/shapes/context.rs	Collision context enum and empty/entity constructors
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/CubePointRange.java	partial	src/phys/shapes/merger.rs	Uniformly divided cube coordinate range
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/CubeVoxelShape.java	partial	src/phys/shapes/voxel.rs	Uniform-grid cube voxel shape
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/DiscreteCubeMerger.java	partial	src/phys/shapes/merger.rs	LCM discrete cube coordinate merger
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/DiscreteVoxelShape.java	partial	src/phys/shapes/discrete.rs	Discrete voxel shape trait and face/edge queries
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/EntityCollisionContext.java	partial	src/phys/shapes/context.rs	Entity descending, held-item, and fluid collision context
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/IdenticalMerger.java	partial	src/phys/shapes/merger.rs	Zero-copy identical coordinate list merger
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/IndexMerger.java	partial	src/phys/shapes/merger.rs	Coordinate index merger trait
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/IndirectMerger.java	partial	src/phys/shapes/merger.rs	General indirect coordinate list merger
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/MinecartCollisionContext.java	partial	src/phys/shapes/context.rs	Minecart rail slope collision context
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/NonOverlappingMerger.java	partial	src/phys/shapes/merger.rs	Disjoint range coordinate merger
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/OffsetDoubleList.java	partial	src/phys/shapes/merger.rs	Shifted coordinate double list
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/PositionCollisionContext.java	partial	src/phys/shapes/context.rs	Position-based collision context
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/Shapes.java	partial	src/phys/shapes.rs	VoxelShape construction, boolean joins, occlusion, and axis collision
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/SliceShape.java	partial	src/phys/shapes/voxel.rs	Axis-sliced voxel face shape
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/SubShape.java	partial	src/phys/shapes/discrete.rs	Bounded sub-region discrete voxel view
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/VoxelShape.java	partial	src/phys/shapes/voxel.rs	Continuous voxel shape bounds, clip, collide, and movement
+canvas-server/src/minecraft/java/net/minecraft/world/phys/shapes/package-info.java	partial	src/phys/shapes.rs	Voxel shapes module exports
 canvas-server/src/minecraft/java/net/minecraft/world/scores/DisplaySlot.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/scores/Objective.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/scores/PlayerScoreEntry.java	unmapped		

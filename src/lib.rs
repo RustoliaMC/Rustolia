@@ -42,6 +42,7 @@ pub mod menu;
 mod mobs;
 pub mod nbt;
 pub mod noise;
+pub mod phys;
 pub mod physics;
 pub mod play;
 pub mod player_data;
