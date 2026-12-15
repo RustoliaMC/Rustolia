@@ -1,5 +1,4 @@
-//! Read-only 26.3 save inspection, including old metadata fallback without
-//! restoring or upgrading the original files. Export only creates fresh files.
+//! Minecraft world metadata, inspection, and offline save upgrades.
 
 mod border;
 pub use border::{BorderState, WorldBorder};
@@ -10,6 +9,8 @@ mod dimension;
 mod lock;
 mod metadata;
 pub(crate) mod saved;
+mod upgrade;
+pub use upgrade::upgrade_world_save;
 mod weather;
 pub use weather::WeatherData;
 
