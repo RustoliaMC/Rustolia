@@ -4,6 +4,8 @@ pub mod boss;
 pub(crate) mod chat;
 mod configuration;
 pub(crate) mod custom;
+mod game_bridge;
+pub(crate) use game_bridge::put_varint;
 pub mod keepalive;
 mod login;
 mod outgoing;
@@ -19,9 +21,9 @@ pub use login::{LoginSession, Profile};
 
 use crate::storage::Compression;
 use std::io::{self, Read, Write};
-pub const VERSION: u32 = 777;
+pub const VERSION: u32 = crate::protocol_game::PROTOCOL_VERSION;
 const FRAME_LIMIT: usize = (1 << 21) - 1;
-const INFLATED_LIMIT: usize = 8 * 1024 * 1024;
+const INFLATED_LIMIT: usize = crate::protocol_game::MAX_PACKET_BODY;
 
 pub(crate) fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
@@ -60,14 +62,6 @@ pub(crate) fn frame(input: &mut impl Read, limit: usize) -> io::Result<Vec<u8>> 
     let mut packet = vec![0; length];
     input.read_exact(&mut packet)?;
     Ok(packet)
-}
-
-pub(crate) fn put_varint(output: &mut Vec<u8>, mut value: usize) {
-    while value >= 128 {
-        output.push(value as u8 | 0x80);
-        value >>= 7;
-    }
-    output.push(value as u8);
 }
 
 pub(crate) fn put_string(out: &mut Vec<u8>, value: &str) {

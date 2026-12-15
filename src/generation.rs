@@ -7,6 +7,8 @@ mod flat;
 pub(crate) use flat::{PROFILE_LIMIT, is_superflat};
 pub(crate) mod locate;
 mod place;
+mod worldgen_bridge;
+pub use worldgen_bridge::VanillaGameplayData;
 
 use crate::chunk::{ChunkData, DATA_VERSION};
 use crate::climate::{BiomePreset, Climate, VANILLA_CLIMATE};
@@ -1033,6 +1035,19 @@ impl Generator {
         .map_err(io::Error::other)
     }
 
+    /// Generate a chunk and overlay one block-only structure template.
+    pub fn generate_with_block_template(
+        &self,
+        pos: ChunkPos,
+        template: &crate::nbt::Compound,
+        origin: [i32; 3],
+        palette: usize,
+    ) -> io::Result<ChunkData> {
+        let mut chunk = self.generate(pos)?;
+        chunk.place_block_template(&self.registry, template, origin, palette)?;
+        Ok(chunk)
+    }
+
     fn validate(pos: ChunkPos) -> io::Result<()> {
         if pos.x.unsigned_abs() > 1_875_002 || pos.z.unsigned_abs() > 1_875_002 {
             return Err(io::Error::new(
@@ -1073,7 +1088,7 @@ impl Generator {
     /// On a cache miss keep fill_chunk's sampling order, since the previous
     /// climate search result breaks ties between equally close biomes.
     pub(crate) fn generated_biome(&self, [x, y, z]: [i32; 3]) -> io::Result<&str> {
-        let pos = ChunkPos::new(x >> 4, z >> 4);
+        let pos = worldgen_bridge::chunk_at([x, y, z]);
         let section = ((y >> 4) - (self.sampler.settings().min_y >> 4)) as usize;
         let cell = (((y & 12) << 2) | (z & 12) | ((x & 12) >> 2)) as usize;
         let sample = |palette: &[[u32; 64]]| palette.get(section).map(|row| row[cell]);

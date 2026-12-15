@@ -14,12 +14,15 @@ pub(crate) use barter::piglin_barter;
 
 use crate::chunk::{BlockState, DATA_VERSION};
 use crate::chunk_wire::ChunkIds;
+use crate::item_behaviors_inventory::Item as InventoryItem;
+use crate::loot_tables::LootParams;
 use crate::nbt::Tag;
 use crate::player_data::Item;
 use crate::protocol::VERSION;
 use crate::random::{LegacyRandomSource, RandomSource};
 use crate::registry::{BlockState as State, RegistrySnapshot};
 use std::collections::{HashMap, HashSet};
+use std::io;
 
 pub const VANILLA_LOOT: &str = "target/registry/loot.json";
 
@@ -252,7 +255,11 @@ impl LootTables {
             "diamond_ore" | "deepslate_diamond_ore" | "emerald_ore" | "deepslate_emerald_ore" => {
                 random.next_int_inclusive(3, 7)
             }
-            "redstone_ore" | "deepslate_redstone_ore" => random.next_int_inclusive(1, 5),
+            "redstone_ore" | "deepslate_redstone_ore" => {
+                crate::blocks_extra::interactive::RedStoneOreBlock::experience(true, random, |xp| {
+                    xp
+                })
+            }
             "sculk" => 1,
             "sculk_catalyst" | "sculk_sensor" | "calibrated_sculk_sensor" | "sculk_shrieker" => 5,
             _ => 0,
@@ -608,4 +615,42 @@ impl<R: RandomSource> Context<'_, R> {
             }
         }
     }
+}
+
+/// Evaluate a registry loot table and turn the results into live inventory items.
+/// The caller owns the loot context and random stream.
+pub fn generate_items(
+    table: &str,
+    params: &LootParams<'_>,
+    registry: &RegistrySnapshot,
+    random: &mut impl RandomSource,
+) -> io::Result<Vec<Item>> {
+    params
+        .registry
+        .generate(table, params, random)?
+        .into_iter()
+        .map(|stack| {
+            let id = registry
+                .id("minecraft:item", &stack.id)
+                .ok_or_else(|| crate::protocol::invalid("loot item missing from live registry"))?;
+            if !registry.item_metadata(id).is_some_and(|meta| meta.enabled) {
+                return Err(crate::protocol::invalid("loot item is disabled"));
+            }
+            if stack.count > i32::from(InventoryItem::ABSOLUTE_MAX_STACK_SIZE) {
+                return Err(crate::protocol::invalid(
+                    "loot count exceeds inventory limit",
+                ));
+            }
+            let item = Item::parse(&stack.to_nbt(registry)?)?;
+            if !item
+                .metadata(registry)
+                .is_some_and(|meta| item.count <= meta.max_stack_size)
+            {
+                return Err(crate::protocol::invalid(
+                    "invalid loot stack for live inventory",
+                ));
+            }
+            Ok(item)
+        })
+        .collect()
 }

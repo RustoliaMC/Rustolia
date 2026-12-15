@@ -5,6 +5,7 @@ mod mending;
 pub(crate) use mending::mend_with;
 pub use mending::{Mending, mend};
 mod passives;
+use crate::enchantment_system::ItemEnchantments;
 use crate::nbt::{Compound, Tag};
 use crate::player_data::Item;
 use crate::protocol::invalid;
@@ -98,16 +99,14 @@ impl Item {
             return Err(invalid("unknown enchantment"));
         }
         let mut levels = match self.components().get(component) {
-            None => Compound::new(),
-            Some(Tag::Compound(old)) if valid_levels(old, Some(registry)) => old.clone(),
+            None => ItemEnchantments::default(),
+            Some(tag @ Tag::Compound(old)) if valid_levels(old, Some(registry)) => {
+                ItemEnchantments::from_nbt(tag)?
+            }
             _ => return Err(invalid("unsupported enchantment map")),
         };
-        if level == 0 {
-            levels.remove(&name);
-        } else {
-            levels.insert(name.as_ref(), Tag::Int(level.into()));
-        }
-        self.set_levels(component, levels);
+        levels.set(&name, level.into())?;
+        self.set_levels(component, levels.to_nbt());
         Ok(())
     }
 }

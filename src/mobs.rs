@@ -1,5 +1,6 @@
 //! Mobs managed by the local play world.
 mod hive;
+mod simulation_bridge;
 pub(crate) use hive::bee_flower;
 mod age;
 mod attributes;
@@ -77,6 +78,7 @@ mod villager;
 pub(crate) use villager::Villager;
 
 use crate::auxiliary::EntityPose;
+use crate::entity_core::EntityTypeIds;
 use crate::protocol::invalid;
 use crate::random::{LegacyRandomSource, RandomSource, RandomState};
 use std::io;
@@ -122,7 +124,7 @@ pub(crate) enum ChickenVariant {
 impl ChickenVariant {
     pub fn id(self) -> &'static str {
         match self {
-            Self::Temperate => "minecraft:temperate",
+            Self::Temperate => crate::entity_animals_variants::chicken::DEFAULT,
             Self::Cold => "minecraft:cold",
             Self::Warm => "minecraft:warm",
         }
@@ -230,89 +232,93 @@ pub(crate) enum Kind {
 
 impl Kind {
     pub fn from_id(id: &str) -> Option<Self> {
-        Some(match id.strip_prefix("minecraft:").unwrap_or(id) {
-            "cow" => Self::Cow,
-            "cod" => Self::Cod,
-            "salmon" => Self::Salmon,
-            "tropical_fish" => Self::TropicalFish,
-            "pufferfish" => Self::Pufferfish,
-            "squid" => Self::Squid,
-            "glow_squid" => Self::GlowSquid,
-            "dolphin" => Self::Dolphin,
-            "nautilus" => Self::Nautilus,
-            "zombie_nautilus" => Self::ZombieNautilus,
-            "axolotl" => Self::Axolotl,
-            "frog" => Self::Frog,
-            "turtle" => Self::Turtle,
-            "bat" => Self::Bat,
-            "piglin" => Self::Piglin,
-            "piglin_brute" => Self::PiglinBrute,
-            "hoglin" => Self::Hoglin,
-            "zoglin" => Self::Zoglin,
-            "phantom" => Self::Phantom(0),
-            "tadpole" => Self::Tadpole,
-            "pig" => Self::Pig,
-            "ravager" => Self::Ravager,
-            "warden" => Self::Warden,
-            "horse" => Self::Horse,
-            "skeleton_horse" => Self::SkeletonHorse,
-            "zombie_horse" => Self::ZombieHorse,
-            "camel" => Self::Camel,
-            "camel_husk" => Self::CamelHusk,
-            "trader_llama" => Self::TraderLlama,
-            "llama" => Self::Llama,
-            "donkey" => Self::Donkey,
-            "mule" => Self::Mule,
-            "sheep" => Self::Sheep,
-            "chicken" => Self::Chicken,
-            "rabbit" => Self::Rabbit,
-            "fox" => Self::Fox,
-            "panda" => Self::Panda,
-            "polar_bear" => Self::PolarBear,
-            "ocelot" => Self::Ocelot,
-            "armadillo" => Self::Armadillo,
-            "goat" => Self::Goat,
-            "witch" => Self::Witch,
-            "villager" => Self::Villager,
-            "wandering_trader" => Self::WanderingTrader,
-            "iron_golem" => Self::IronGolem,
-            "snow_golem" => Self::SnowGolem,
-            "copper_golem" => Self::CopperGolem,
-            "pillager" => Self::Pillager,
-            "vindicator" => Self::Vindicator,
-            "vex" => Self::Vex,
-            "evoker" => Self::Evoker,
-            "allay" => Self::Allay,
-            "guardian" => Self::Guardian,
-            "elder_guardian" => Self::ElderGuardian,
-            "blaze" => Self::Blaze,
-            "ghast" => Self::Ghast,
-            "happy_ghast" => Self::HappyGhast,
-            "breeze" => Self::Breeze,
-            "creeper" => Self::Creeper,
-            "cat" => Self::Cat,
-            "parrot" => Self::Parrot,
-            "wolf" => Self::Wolf,
-            "bee" => Self::Bee,
-            "zombie" => Self::Zombie,
-            "zombie_villager" => Self::ZombieVillager,
-            "zombified_piglin" => Self::ZombifiedPiglin,
-            "drowned" => Self::Drowned,
-            "husk" => Self::Husk,
-            "spider" => Self::Spider,
-            "cave_spider" => Self::CaveSpider,
-            "skeleton" => Self::Skeleton,
-            "stray" => Self::Stray,
-            "bogged" => Self::Bogged,
-            "parched" => Self::Parched,
-            "wither_skeleton" => Self::WitherSkeleton,
-            "enderman" => Self::Enderman,
-            "endermite" => Self::Endermite,
-            "creaking" => Self::Creaking,
-            "wither" => Self::Wither,
-            "silverfish" => Self::Silverfish,
-            "slime" => Self::Slime(1),
-            "magma_cube" => Self::MagmaCube(1),
+        Self::from_entity_type(EntityTypeIds::from_key(id)?)
+    }
+
+    fn from_entity_type(entity_type: EntityTypeIds) -> Option<Self> {
+        Some(match entity_type {
+            EntityTypeIds::COW => Self::Cow,
+            EntityTypeIds::COD => Self::Cod,
+            EntityTypeIds::SALMON => Self::Salmon,
+            EntityTypeIds::TROPICAL_FISH => Self::TropicalFish,
+            EntityTypeIds::PUFFERFISH => Self::Pufferfish,
+            EntityTypeIds::SQUID => Self::Squid,
+            EntityTypeIds::GLOW_SQUID => Self::GlowSquid,
+            EntityTypeIds::DOLPHIN => Self::Dolphin,
+            EntityTypeIds::NAUTILUS => Self::Nautilus,
+            EntityTypeIds::ZOMBIE_NAUTILUS => Self::ZombieNautilus,
+            EntityTypeIds::AXOLOTL => Self::Axolotl,
+            EntityTypeIds::FROG => Self::Frog,
+            EntityTypeIds::TURTLE => Self::Turtle,
+            EntityTypeIds::BAT => Self::Bat,
+            EntityTypeIds::PIGLIN => Self::Piglin,
+            EntityTypeIds::PIGLIN_BRUTE => Self::PiglinBrute,
+            EntityTypeIds::HOGLIN => Self::Hoglin,
+            EntityTypeIds::ZOGLIN => Self::Zoglin,
+            EntityTypeIds::PHANTOM => Self::Phantom(0),
+            EntityTypeIds::TADPOLE => Self::Tadpole,
+            EntityTypeIds::PIG => Self::Pig,
+            EntityTypeIds::RAVAGER => Self::Ravager,
+            EntityTypeIds::WARDEN => Self::Warden,
+            EntityTypeIds::HORSE => Self::Horse,
+            EntityTypeIds::SKELETON_HORSE => Self::SkeletonHorse,
+            EntityTypeIds::ZOMBIE_HORSE => Self::ZombieHorse,
+            EntityTypeIds::CAMEL => Self::Camel,
+            EntityTypeIds::CAMEL_HUSK => Self::CamelHusk,
+            EntityTypeIds::TRADER_LLAMA => Self::TraderLlama,
+            EntityTypeIds::LLAMA => Self::Llama,
+            EntityTypeIds::DONKEY => Self::Donkey,
+            EntityTypeIds::MULE => Self::Mule,
+            EntityTypeIds::SHEEP => Self::Sheep,
+            EntityTypeIds::CHICKEN => Self::Chicken,
+            EntityTypeIds::RABBIT => Self::Rabbit,
+            EntityTypeIds::FOX => Self::Fox,
+            EntityTypeIds::PANDA => Self::Panda,
+            EntityTypeIds::POLAR_BEAR => Self::PolarBear,
+            EntityTypeIds::OCELOT => Self::Ocelot,
+            EntityTypeIds::ARMADILLO => Self::Armadillo,
+            EntityTypeIds::GOAT => Self::Goat,
+            EntityTypeIds::WITCH => Self::Witch,
+            EntityTypeIds::VILLAGER => Self::Villager,
+            EntityTypeIds::WANDERING_TRADER => Self::WanderingTrader,
+            EntityTypeIds::IRON_GOLEM => Self::IronGolem,
+            EntityTypeIds::SNOW_GOLEM => Self::SnowGolem,
+            EntityTypeIds::COPPER_GOLEM => Self::CopperGolem,
+            EntityTypeIds::PILLAGER => Self::Pillager,
+            EntityTypeIds::VINDICATOR => Self::Vindicator,
+            EntityTypeIds::VEX => Self::Vex,
+            EntityTypeIds::EVOKER => Self::Evoker,
+            EntityTypeIds::ALLAY => Self::Allay,
+            EntityTypeIds::GUARDIAN => Self::Guardian,
+            EntityTypeIds::ELDER_GUARDIAN => Self::ElderGuardian,
+            EntityTypeIds::BLAZE => Self::Blaze,
+            EntityTypeIds::GHAST => Self::Ghast,
+            EntityTypeIds::HAPPY_GHAST => Self::HappyGhast,
+            EntityTypeIds::BREEZE => Self::Breeze,
+            EntityTypeIds::CREEPER => Self::Creeper,
+            EntityTypeIds::CAT => Self::Cat,
+            EntityTypeIds::PARROT => Self::Parrot,
+            EntityTypeIds::WOLF => Self::Wolf,
+            EntityTypeIds::BEE => Self::Bee,
+            EntityTypeIds::ZOMBIE => Self::Zombie,
+            EntityTypeIds::ZOMBIE_VILLAGER => Self::ZombieVillager,
+            EntityTypeIds::ZOMBIFIED_PIGLIN => Self::ZombifiedPiglin,
+            EntityTypeIds::DROWNED => Self::Drowned,
+            EntityTypeIds::HUSK => Self::Husk,
+            EntityTypeIds::SPIDER => Self::Spider,
+            EntityTypeIds::CAVE_SPIDER => Self::CaveSpider,
+            EntityTypeIds::SKELETON => Self::Skeleton,
+            EntityTypeIds::STRAY => Self::Stray,
+            EntityTypeIds::BOGGED => Self::Bogged,
+            EntityTypeIds::PARCHED => Self::Parched,
+            EntityTypeIds::WITHER_SKELETON => Self::WitherSkeleton,
+            EntityTypeIds::ENDERMAN => Self::Enderman,
+            EntityTypeIds::ENDERMITE => Self::Endermite,
+            EntityTypeIds::CREAKING => Self::Creaking,
+            EntityTypeIds::WITHER => Self::Wither,
+            EntityTypeIds::SILVERFISH => Self::Silverfish,
+            EntityTypeIds::SLIME => Self::Slime(1),
+            EntityTypeIds::MAGMA_CUBE => Self::MagmaCube(1),
             _ => return None,
         })
     }
@@ -540,7 +546,10 @@ impl Kind {
     /// EntityTypes.sized stores floats. Preserve the same rounding for collision.
     pub fn dimensions(self) -> [f64; 2] {
         let size: [f32; 2] = match self {
-            Self::Cow => [0.9, 1.4],
+            Self::Cow => {
+                let adult = crate::entity_animals_variants::cow::AbstractCow::ADULT_DIMENSIONS;
+                [adult.width, adult.height]
+            }
             Self::Cod => [0.5, 0.3],
             Self::Salmon => [0.7, 0.4],
             Self::TropicalFish => [0.5, 0.4],
@@ -672,7 +681,9 @@ impl Kind {
             | Self::WitherSkeleton
             | Self::Strider => 20.,
             Self::Spider | Self::Bogged | Self::Parched => 16.,
-            Self::CaveSpider => 12.,
+            Self::CaveSpider => {
+                crate::entity_combat_vehicles::monster::spider::CaveSpider::MAX_HEALTH as f32
+            }
             Self::Slime(size) | Self::MagmaCube(size) => f32::from(size).powi(2),
         }
     }
@@ -869,7 +880,7 @@ pub(crate) struct Phantom {
 
 impl Phantom {
     fn new(pos: [f64; 3]) -> Self {
-        let [x, y, z] = pos.map(|v| v.floor() as i32);
+        let [x, y, z] = crate::entity_ai_core::world::block_pos(pos);
         Self {
             anchor: Some([x, y + 5, z]),
             spawning_entity: None,
@@ -1312,13 +1323,7 @@ impl Mob {
         getrandom::fill(&mut uuid).map_err(io::Error::other)?;
         uuid[6] = (uuid[6] & 15) | 64;
         uuid[8] = (uuid[8] & 63) | 128;
-        Ok(Self::with_uuid(
-            id,
-            uuid,
-            kind,
-            pose,
-            persistent || kind == Kind::CopperGolem,
-        ))
+        Ok(Self::initialize(id, uuid, kind, pose, persistent))
     }
 
     pub(crate) fn likes(&self, player: [u8; 16]) -> bool {
@@ -1400,6 +1405,16 @@ impl Mob {
         }
     }
 
+    fn initialize(id: i32, uuid: [u8; 16], kind: Kind, pose: EntityPose, persistent: bool) -> Self {
+        Self::with_uuid(
+            id,
+            uuid,
+            kind,
+            pose,
+            persistent || kind == Kind::CopperGolem,
+        )
+    }
+
     fn with_uuid(id: i32, uuid: [u8; 16], kind: Kind, pose: EntityPose, persistent: bool) -> Self {
         let mut brain = Brain::seeded(uuid, pose.rotation[0]);
         if kind == Kind::Witch {
@@ -1413,7 +1428,7 @@ impl Mob {
         }
         let egg_time = if kind == Kind::Chicken {
             let mut rng = brain.rng();
-            let ticks = 6000 + rng.next_bounded(6000);
+            let ticks = simulation_bridge::chicken_egg_delay(&mut rng);
             brain.random = rng.state().seed;
             ticks
         } else {
