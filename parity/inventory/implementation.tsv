@@ -2204,37 +2204,37 @@ paper-server/src/main/java/io/papermc/paper/block/fluid/type/PaperFlowingFluidDa
 paper-server/src/main/java/io/papermc/paper/block/pot/PaperPotPatternType.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/brigadier/NullCommandSender.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/brigadier/TagParseCommandSyntaxException.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/CommandUtil.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/PaperCommand.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/PaperCommands.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/PaperMSPTCommand.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/PaperPluginsCommand.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/PaperSubcommand.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/PaperVersionCommand.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/brigadier/APICommandMeta.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/brigadier/ApiMirrorRootNode.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/brigadier/MessageComponentSerializerImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/brigadier/PaperBrigadier.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/brigadier/PaperCommandSourceStack.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/brigadier/PaperCommands.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/brigadier/PluginVanillaCommandWrapper.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/brigadier/ShadowBrigNode.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/brigadier/argument/SignedMessageResolverImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/brigadier/argument/VanillaArgumentProviderImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/brigadier/argument/WrappedArgumentCommandNode.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/brigadier/bukkit/BukkitBrigForwardingMap.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/brigadier/bukkit/BukkitCommandNode.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/brigadier/position/ColumnBlockPositionImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/brigadier/position/ColumnFinePositionImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/subcommands/DumpItemCommand.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/subcommands/DumpListenersCommand.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/subcommands/DumpPluginsCommand.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/subcommands/EntityCommand.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/subcommands/HeapDumpCommand.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/subcommands/MobcapsCommand.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/subcommands/ReloadCommand.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/subcommands/SyncLoadInfoCommand.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/command/subcommands/VersionCommand.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/command/CommandUtil.java	partial	src/paper_registry_commands/commands.rs	PaperCommands Brigadier registration, alias collisions, and dispatch
+paper-server/src/main/java/io/papermc/paper/command/PaperCommand.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
+paper-server/src/main/java/io/papermc/paper/command/PaperCommands.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
+paper-server/src/main/java/io/papermc/paper/command/PaperMSPTCommand.java	partial	src/paper_registry_commands/commands.rs	PaperCommands Brigadier registration, alias collisions, and dispatch
+paper-server/src/main/java/io/papermc/paper/command/PaperPluginsCommand.java	partial	src/paper_registry_commands/commands.rs	PaperCommands Brigadier registration, alias collisions, and dispatch
+paper-server/src/main/java/io/papermc/paper/command/PaperSubcommand.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
+paper-server/src/main/java/io/papermc/paper/command/PaperVersionCommand.java	partial	src/paper_registry_commands/commands.rs	PaperCommands Brigadier registration, alias collisions, and dispatch
+paper-server/src/main/java/io/papermc/paper/command/brigadier/APICommandMeta.java	partial	src/paper_registry_commands/commands.rs	PaperCommands Brigadier registration, alias collisions, and dispatch
+paper-server/src/main/java/io/papermc/paper/command/brigadier/ApiMirrorRootNode.java	partial	src/paper_registry_commands/commands.rs	PaperCommands Brigadier registration, alias collisions, and dispatch
+paper-server/src/main/java/io/papermc/paper/command/brigadier/MessageComponentSerializerImpl.java	partial	src/paper_registry_commands/commands.rs	PaperCommands Brigadier registration, alias collisions, and dispatch
+paper-server/src/main/java/io/papermc/paper/command/brigadier/PaperBrigadier.java	partial	src/paper_registry_commands/commands.rs	PaperCommands Brigadier registration, alias collisions, and dispatch
+paper-server/src/main/java/io/papermc/paper/command/brigadier/PaperCommandSourceStack.java	partial	src/paper_registry_commands/source.rs	PaperCommandSourceStack location/sender/executor delegation
+paper-server/src/main/java/io/papermc/paper/command/brigadier/PaperCommands.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
+paper-server/src/main/java/io/papermc/paper/command/brigadier/PluginVanillaCommandWrapper.java	partial	src/paper_registry_commands/commands.rs	PaperCommands Brigadier registration, alias collisions, and dispatch
+paper-server/src/main/java/io/papermc/paper/command/brigadier/ShadowBrigNode.java	partial	src/paper_registry_commands/commands.rs	PaperCommands Brigadier registration, alias collisions, and dispatch
+paper-server/src/main/java/io/papermc/paper/command/brigadier/argument/SignedMessageResolverImpl.java	partial	src/paper_registry_commands/arguments.rs	Paper Brigadier argument types and parsers
+paper-server/src/main/java/io/papermc/paper/command/brigadier/argument/VanillaArgumentProviderImpl.java	partial	src/paper_registry_commands/arguments.rs	Paper Brigadier argument types and parsers
+paper-server/src/main/java/io/papermc/paper/command/brigadier/argument/WrappedArgumentCommandNode.java	partial	src/paper_registry_commands/arguments.rs	Paper Brigadier argument types and parsers
+paper-server/src/main/java/io/papermc/paper/command/brigadier/bukkit/BukkitBrigForwardingMap.java	partial	src/paper_registry_commands/commands.rs	PaperCommands Brigadier registration, alias collisions, and dispatch
+paper-server/src/main/java/io/papermc/paper/command/brigadier/bukkit/BukkitCommandNode.java	partial	src/paper_registry_commands/commands.rs	PaperCommands Brigadier registration, alias collisions, and dispatch
+paper-server/src/main/java/io/papermc/paper/command/brigadier/position/ColumnBlockPositionImpl.java	partial	src/paper_registry_commands/commands.rs	PaperCommands Brigadier registration, alias collisions, and dispatch
+paper-server/src/main/java/io/papermc/paper/command/brigadier/position/ColumnFinePositionImpl.java	partial	src/paper_registry_commands/commands.rs	PaperCommands Brigadier registration, alias collisions, and dispatch
+paper-server/src/main/java/io/papermc/paper/command/subcommands/DumpItemCommand.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
+paper-server/src/main/java/io/papermc/paper/command/subcommands/DumpListenersCommand.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
+paper-server/src/main/java/io/papermc/paper/command/subcommands/DumpPluginsCommand.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
+paper-server/src/main/java/io/papermc/paper/command/subcommands/EntityCommand.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
+paper-server/src/main/java/io/papermc/paper/command/subcommands/HeapDumpCommand.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
+paper-server/src/main/java/io/papermc/paper/command/subcommands/MobcapsCommand.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
+paper-server/src/main/java/io/papermc/paper/command/subcommands/ReloadCommand.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
+paper-server/src/main/java/io/papermc/paper/command/subcommands/SyncLoadInfoCommand.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
+paper-server/src/main/java/io/papermc/paper/command/subcommands/VersionCommand.java	partial	src/paper_registry_commands/builtins.rs	Paper built-in /paper subcommands and command wrappers
 paper-server/src/main/java/io/papermc/paper/commands/DelegatingCommandSource.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/commands/FeedbackForwardingSender.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/commands/PaperCommandBlockHolder.java	unmapped		
@@ -2527,37 +2527,37 @@ paper-server/src/main/java/io/papermc/paper/potion/PaperPotionMix.java	unmapped
 paper-server/src/main/java/io/papermc/paper/profile/MutablePropertyMap.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/profile/PaperFilledProfileCache.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/raytracing/PositionedRayTraceConfigurationBuilderImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/HolderableBase.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/PaperRegistries.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/PaperRegistryAccess.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/PaperRegistryBuilder.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/PaperRegistryBuilderFactory.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/PaperRegistryListenerManager.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/PaperSimpleRegistry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/RegistryHolder.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/WritableCraftRegistry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/InlinedRegistryBuilderProviderImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperBannerPatternRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperCatTypeRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperChickenVariantRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperCowVariantRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperDamageTypeRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperDecoratedPotPatternRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperEnchantmentRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperFrogVariantRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperGameEventRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperInstrumentRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperJukeboxSongRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperPaintingVariantRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperPigVariantRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperSoundEventRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperSulfurCubeArchetypeRegistryEntry.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/registry/HolderableBase.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/PaperRegistries.java	partial	src/paper_registry_commands/catalog.rs	MC 26.3 46-entry PaperRegistries catalog
+paper-server/src/main/java/io/papermc/paper/registry/PaperRegistryAccess.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/PaperRegistryBuilder.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/PaperRegistryBuilderFactory.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/PaperRegistryListenerManager.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/PaperSimpleRegistry.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/RegistryHolder.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/WritableCraftRegistry.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/data/InlinedRegistryBuilderProviderImpl.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperBannerPatternRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperCatTypeRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperChickenVariantRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperCowVariantRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperDamageTypeRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperDecoratedPotPatternRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperEnchantmentRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperFrogVariantRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperGameEventRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperInstrumentRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperJukeboxSongRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperPaintingVariantRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperPigVariantRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperSoundEventRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperSulfurCubeArchetypeRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
 paper-server/src/main/java/io/papermc/paper/registry/data/PaperTimelineRegistryEntry.java	partial	src/clocks/timeline.rs	Timeline registry entry loader
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperTrimMaterialRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperTrimPatternRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperWolfVariantRegistryEntry.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperTrimMaterialRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperTrimPatternRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperWolfVariantRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
 paper-server/src/main/java/io/papermc/paper/registry/data/PaperWorldClockRegistryEntry.java	partial	src/clocks.rs	World clock registry entry loader
-paper-server/src/main/java/io/papermc/paper/registry/data/PaperZombieNautilusVariantRegistryEntry.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/registry/data/PaperZombieNautilusVariantRegistryEntry.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
 paper-server/src/main/java/io/papermc/paper/registry/data/dialog/ActionButtonImpl.java	partial	src/dialog/types.rs	Dialog action button implementation
 paper-server/src/main/java/io/papermc/paper/registry/data/dialog/DialogBaseImpl.java	partial	src/dialog/types.rs	Common dialog fields implementation
 paper-server/src/main/java/io/papermc/paper/registry/data/dialog/PaperDialogCodecs.java	partial	src/dialog/codec.rs	Dialog JSON and NBT codec dispatch
@@ -2578,41 +2578,41 @@ paper-server/src/main/java/io/papermc/paper/registry/data/dialog/type/DialogList
 paper-server/src/main/java/io/papermc/paper/registry/data/dialog/type/MultiActionTypeImpl.java	partial	src/dialog/types.rs	Multi-action dialog type implementation
 paper-server/src/main/java/io/papermc/paper/registry/data/dialog/type/NoticeTypeImpl.java	partial	src/dialog/types.rs	Notice dialog type implementation
 paper-server/src/main/java/io/papermc/paper/registry/data/dialog/type/ServerLinksTypeImpl.java	partial	src/dialog/types.rs	Server links dialog type implementation
-paper-server/src/main/java/io/papermc/paper/registry/data/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/util/Checks.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/util/Conversions.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/data/util/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/entry/RegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/entry/RegistryEntryBuilder.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/entry/RegistryEntryImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/entry/RegistryEntryMeta.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/entry/RegistryTypeMapper.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/entry/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/event/RegistryComposeEventImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/event/RegistryEntryAddEventImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/event/RegistryEventMap.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/event/RegistryEventTypeProviderImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/event/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/event/type/RegistryEntryAddEventTypeImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/event/type/RegistryEntryAddHandlerConfiguration.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/event/type/RegistryLifecycleEventType.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/event/type/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/holder/InlinedRegistryHolderImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/holder/PaperRegistryHolders.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/holder/ReferenceRegistryHolderImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/legacy/DelayedRegistry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/legacy/DelayedRegistryEntry.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/legacy/LegacyRegistryIdentifiers.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/legacy/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/set/NamedRegistryKeySetImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/set/PaperRegistrySets.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/set/RegistryValueSetBuilderImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/set/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/typed/PaperTypedDataAdapters.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/typed/PaperTypedDataCollector.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/typed/TypedDataCollector.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/registry/typed/package-info.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/registry/data/package-info.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/util/Checks.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/util/Conversions.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/data/util/package-info.java	partial	src/paper_registry_commands/data.rs	Paper registry builder data entries and event payloads
+paper-server/src/main/java/io/papermc/paper/registry/entry/RegistryEntry.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/entry/RegistryEntryBuilder.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/entry/RegistryEntryImpl.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/entry/RegistryEntryMeta.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/entry/RegistryTypeMapper.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/entry/package-info.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/event/RegistryComposeEventImpl.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/event/RegistryEntryAddEventImpl.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/event/RegistryEventMap.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/event/RegistryEventTypeProviderImpl.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/event/package-info.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/event/type/RegistryEntryAddEventTypeImpl.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/event/type/RegistryEntryAddHandlerConfiguration.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/event/type/RegistryLifecycleEventType.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/event/type/package-info.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/holder/InlinedRegistryHolderImpl.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/holder/PaperRegistryHolders.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/holder/ReferenceRegistryHolderImpl.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/legacy/DelayedRegistry.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/legacy/DelayedRegistryEntry.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/legacy/LegacyRegistryIdentifiers.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/legacy/package-info.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/package-info.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/set/NamedRegistryKeySetImpl.java	partial	src/paper_registry_commands/sets.rs	PaperRegistrySet and PaperTag key/holder sets
+paper-server/src/main/java/io/papermc/paper/registry/set/PaperRegistrySets.java	partial	src/paper_registry_commands/sets.rs	PaperRegistrySet and PaperTag key/holder sets
+paper-server/src/main/java/io/papermc/paper/registry/set/RegistryValueSetBuilderImpl.java	partial	src/paper_registry_commands/sets.rs	PaperRegistrySet and PaperTag key/holder sets
+paper-server/src/main/java/io/papermc/paper/registry/set/package-info.java	partial	src/paper_registry_commands/sets.rs	PaperRegistrySet and PaperTag key/holder sets
+paper-server/src/main/java/io/papermc/paper/registry/typed/PaperTypedDataAdapters.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/typed/PaperTypedDataCollector.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/typed/TypedDataCollector.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
+paper-server/src/main/java/io/papermc/paper/registry/typed/package-info.java	partial	src/paper_registry_commands/registry.rs	PaperRegistryAccess, WritableCraftRegistry, and freeze/compose lifecycle
 paper-server/src/main/java/io/papermc/paper/tag/PaperPostFlattenTagRegistrar.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/tag/PaperPreFlattenTagRegistrar.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/tag/PaperTagListenerManager.java	unmapped		

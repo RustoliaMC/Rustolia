@@ -1,0 +1,105 @@
+# Paper registry and command source map
+
+Canvas `0cb80d2c` targets Minecraft 26.3 and pins Paper `1f0289c0fb4ee09305f07053638e58b2a015975c`. The inventory contains 64 registry sources and 31 command sources under `paper-server/src/main/java/io/papermc/paper/`. Paths below are relative to that directory. Package declarations are represented by Rust module boundaries.
+
+`PaperRegistryAccess` owns entries, raw IDs, tags, and lifecycle callbacks. Loaders open the relevant registries, register bootstrap listeners, and supply native entries. For data packs, compose runs before tag binding and freeze validates the final contents. The registry catalog records API and native keys separately.
+
+`PaperCommands` owns dispatch and client-tree projection. Loaders set the build context, install the Canvas built-ins, and register plugin commands with their lifecycle owner. The command host supplies sender and world delegation, native argument parsing and resolution, and live diagnostics. The standalone tests use an in-memory host. The `/paper entity list` filter implements the documented wildcard forms and literal matching; Java regular-expression constructs beyond those forms are outside the matcher. Rich game-native data, including native diagnostics and the version-fetcher component, passes through host adapters.
+
+| Java source | Rust |
+| --- | --- |
+| `command/CommandUtil.java` | [`builtins.rs`](builtins.rs) |
+| `command/PaperCommand.java` | [`builtins.rs`](builtins.rs) |
+| `command/PaperCommands.java` | [`builtins.rs`](builtins.rs) |
+| `command/PaperMSPTCommand.java` | [`builtins.rs`](builtins.rs) |
+| `command/PaperPluginsCommand.java` | [`builtins.rs`](builtins.rs) |
+| `command/PaperSubcommand.java` | [`builtins.rs`](builtins.rs) |
+| `command/PaperVersionCommand.java` | [`builtins.rs`](builtins.rs) |
+| `command/brigadier/APICommandMeta.java` | [`commands.rs`](commands.rs) |
+| `command/brigadier/ApiMirrorRootNode.java` | [`commands.rs`](commands.rs) |
+| `command/brigadier/MessageComponentSerializerImpl.java` | [`source.rs`](source.rs) |
+| `command/brigadier/PaperBrigadier.java` | [`commands.rs`](commands.rs) |
+| `command/brigadier/PaperCommandSourceStack.java` | [`source.rs`](source.rs) |
+| `command/brigadier/PaperCommands.java` | [`commands.rs`](commands.rs) |
+| `command/brigadier/PluginVanillaCommandWrapper.java` | [`commands.rs`](commands.rs) |
+| `command/brigadier/ShadowBrigNode.java` | [`commands.rs`](commands.rs) |
+| `command/brigadier/argument/SignedMessageResolverImpl.java` | [`arguments.rs`](arguments.rs) |
+| `command/brigadier/argument/VanillaArgumentProviderImpl.java` | [`arguments.rs`](arguments.rs) |
+| `command/brigadier/argument/WrappedArgumentCommandNode.java` | [`commands.rs`](commands.rs) |
+| `command/brigadier/bukkit/BukkitBrigForwardingMap.java` | [`commands.rs`](commands.rs) |
+| `command/brigadier/bukkit/BukkitCommandNode.java` | [`commands.rs`](commands.rs) |
+| `command/brigadier/position/ColumnBlockPositionImpl.java` | [`arguments.rs`](arguments.rs) |
+| `command/brigadier/position/ColumnFinePositionImpl.java` | [`arguments.rs`](arguments.rs) |
+| `command/subcommands/DumpItemCommand.java` | [`builtins.rs`](builtins.rs) |
+| `command/subcommands/DumpListenersCommand.java` | [`builtins.rs`](builtins.rs) |
+| `command/subcommands/DumpPluginsCommand.java` | [`builtins.rs`](builtins.rs) |
+| `command/subcommands/EntityCommand.java` | [`builtins.rs`](builtins.rs) |
+| `command/subcommands/HeapDumpCommand.java` | [`builtins.rs`](builtins.rs) |
+| `command/subcommands/MobcapsCommand.java` | [`builtins.rs`](builtins.rs) |
+| `command/subcommands/ReloadCommand.java` | [`builtins.rs`](builtins.rs) |
+| `command/subcommands/SyncLoadInfoCommand.java` | [`builtins.rs`](builtins.rs) |
+| `command/subcommands/VersionCommand.java` | [`builtins.rs`](builtins.rs) |
+| `registry/HolderableBase.java` | [`sets.rs`](sets.rs) |
+| `registry/PaperRegistries.java` | [`catalog.rs`](catalog.rs) |
+| `registry/PaperRegistryAccess.java` | [`registry.rs`](registry.rs) |
+| `registry/PaperRegistryBuilder.java` | [`data.rs`](data.rs) |
+| `registry/PaperRegistryBuilderFactory.java` | [`data.rs`](data.rs) |
+| `registry/PaperRegistryListenerManager.java` | [`registry.rs`](registry.rs) |
+| `registry/PaperSimpleRegistry.java` | [`registry.rs`](registry.rs) |
+| `registry/RegistryHolder.java` | [`registry.rs`](registry.rs) |
+| `registry/WritableCraftRegistry.java` | [`registry.rs`](registry.rs) |
+| `registry/data/InlinedRegistryBuilderProviderImpl.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperBannerPatternRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperCatTypeRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperChickenVariantRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperCowVariantRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperDamageTypeRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperDecoratedPotPatternRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperEnchantmentRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperFrogVariantRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperGameEventRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperInstrumentRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperJukeboxSongRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperPaintingVariantRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperPigVariantRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperSoundEventRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperSulfurCubeArchetypeRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperTrimMaterialRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperTrimPatternRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperWolfVariantRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/PaperZombieNautilusVariantRegistryEntry.java` | [`data.rs`](data.rs) |
+| `registry/data/package-info.java` | [`data.rs`](data.rs) |
+| `registry/data/util/Checks.java` | [`data.rs`](data.rs) |
+| `registry/data/util/Conversions.java` | [`conversions.rs`](conversions.rs) |
+| `registry/data/util/package-info.java` | [`data.rs`](data.rs) |
+| `registry/entry/RegistryEntry.java` | [`catalog.rs`](catalog.rs) |
+| `registry/entry/RegistryEntryBuilder.java` | [`catalog.rs`](catalog.rs) |
+| `registry/entry/RegistryEntryImpl.java` | [`catalog.rs`](catalog.rs) |
+| `registry/entry/RegistryEntryMeta.java` | [`catalog.rs`](catalog.rs) |
+| `registry/entry/RegistryTypeMapper.java` | [`catalog.rs`](catalog.rs) |
+| `registry/entry/package-info.java` | [`catalog.rs`](catalog.rs) |
+| `registry/event/RegistryComposeEventImpl.java` | [`registry.rs`](registry.rs) |
+| `registry/event/RegistryEntryAddEventImpl.java` | [`registry.rs`](registry.rs) |
+| `registry/event/RegistryEventMap.java` | [`registry.rs`](registry.rs) |
+| `registry/event/RegistryEventTypeProviderImpl.java` | [`registry.rs`](registry.rs) |
+| `registry/event/package-info.java` | [`registry.rs`](registry.rs) |
+| `registry/event/type/RegistryEntryAddEventTypeImpl.java` | [`registry.rs`](registry.rs) |
+| `registry/event/type/RegistryEntryAddHandlerConfiguration.java` | [`registry.rs`](registry.rs) |
+| `registry/event/type/RegistryLifecycleEventType.java` | [`registry.rs`](registry.rs) |
+| `registry/event/type/package-info.java` | [`registry.rs`](registry.rs) |
+| `registry/holder/InlinedRegistryHolderImpl.java` | [`sets.rs`](sets.rs) |
+| `registry/holder/PaperRegistryHolders.java` | [`sets.rs`](sets.rs) |
+| `registry/holder/ReferenceRegistryHolderImpl.java` | [`sets.rs`](sets.rs) |
+| `registry/legacy/DelayedRegistry.java` | [`registry.rs`](registry.rs) |
+| `registry/legacy/DelayedRegistryEntry.java` | [`catalog.rs`](catalog.rs) |
+| `registry/legacy/LegacyRegistryIdentifiers.java` | [`catalog.rs`](catalog.rs) |
+| `registry/legacy/package-info.java` | [`registry.rs`](registry.rs) |
+| `registry/package-info.java` | [`registry.rs`](registry.rs) |
+| `registry/set/NamedRegistryKeySetImpl.java` | [`sets.rs`](sets.rs) |
+| `registry/set/PaperRegistrySets.java` | [`sets.rs`](sets.rs) |
+| `registry/set/RegistryValueSetBuilderImpl.java` | [`sets.rs`](sets.rs) |
+| `registry/set/package-info.java` | [`sets.rs`](sets.rs) |
+| `registry/typed/PaperTypedDataAdapters.java` | [`conversions.rs`](conversions.rs) |
+| `registry/typed/PaperTypedDataCollector.java` | [`conversions.rs`](conversions.rs) |
+| `registry/typed/TypedDataCollector.java` | [`conversions.rs`](conversions.rs) |
+| `registry/typed/package-info.java` | [`conversions.rs`](conversions.rs) |
