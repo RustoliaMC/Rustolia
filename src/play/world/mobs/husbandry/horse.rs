@@ -1,6 +1,7 @@
 //! Equipment and donkey cargo are shared entity state. Commit their exchange
 //! on the mount's owner using the same delivery claim as chest boats.
 use super::*;
+use crate::commands::data::Candidate;
 use crate::mobs::Horse;
 
 type Slots = Vec<Option<Item>>;
@@ -36,6 +37,15 @@ impl Mob {
             .into_iter()
             .chain(&self.horse.slots)
     }
+
+    pub(in crate::play) fn set_cargo_chest(&mut self, chested: bool) {
+        if self.horse.chested != chested {
+            self.horse.chested = chested;
+            self.horse
+                .slots
+                .resize(usize::from(self.horse.chest_columns(self.kind)) * 3, None);
+        }
+    }
 }
 
 enum Edit {
@@ -49,6 +59,42 @@ enum Edit {
 }
 
 impl World {
+    pub(in crate::play) fn edit_mount_items<T: Send + 'static>(
+        &self,
+        target: Candidate,
+        edit: impl FnOnce(&mut Mob) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        let (result, origin, sounds) = self.access_living(target, true, move |mob| {
+            let before = [mob.saddle.clone(), mob.horse.armor.clone()];
+            let result = edit(mob)?;
+            let mut sounds = Vec::new();
+            if mob.ticks > 0 && !mob.silent {
+                let mut rng = mob.brain.rng();
+                for (slot, (old, new)) in before
+                    .iter()
+                    .zip([&mob.saddle, &mob.horse.armor])
+                    .enumerate()
+                {
+                    if let Some(new) = new
+                        && old.as_ref().is_none_or(|old| {
+                            old.id != new.id || old.components() != new.components()
+                        })
+                    {
+                        sounds.push((mob.mount_equip_sound(slot), rng.next_long()));
+                    }
+                }
+                mob.brain.random = rng.state().seed;
+            }
+            Ok((result, mob.pose.pos, sounds))
+        })?;
+        if let Some(sim) = self.mobs.get() {
+            for (sound, seed) in sounds {
+                sim.sound_at(sound, 6, origin, 1., 1., seed);
+            }
+        }
+        Ok(result)
+    }
+
     pub(in crate::play) fn shear_horse(
         &self,
         view: &View,
@@ -156,13 +202,12 @@ impl World {
                         return claim.respond(false);
                     }
                     if item.id == "minecraft:chest"
-                        && (matches!(mob.kind, Kind::Donkey | Kind::Mule) || mob.kind.llama())
+                        && Horse::can_carry_chest(mob.kind)
                         && !old_chest
                     {
                         // AbstractChestedHorse.equipChest re-creates the container.
-                        mob.horse.chested = true;
-                        equipped
-                            .resize(2 + usize::from(mob.horse.chest_columns(mob.kind)) * 3, None);
+                        mob.set_cargo_chest(true);
+                        equipped.resize(2 + mob.horse.slots.len(), None);
                     } else if !mob.baby()
                         && let Some(slot) = (0..2).find(|&slot| {
                             equipped[slot].is_none() && Horse::equippable(mob.kind, slot, &item)

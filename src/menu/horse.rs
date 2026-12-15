@@ -4,6 +4,10 @@ use super::*;
 use crate::mobs::{Horse, Kind};
 
 impl Horse {
+    pub(crate) fn can_carry_chest(kind: Kind) -> bool {
+        kind.llama() || matches!(kind, Kind::Donkey | Kind::Mule)
+    }
+
     pub(crate) fn accepts_armor(item: &Item) -> bool {
         matches!(
             item.id.as_str(),
@@ -17,7 +21,7 @@ impl Horse {
     }
 
     pub(crate) fn chest_columns(&self, kind: Kind) -> u8 {
-        if !self.chested {
+        if !self.chested || !Self::can_carry_chest(kind) {
             0
         } else if kind.llama() {
             self.strength.clamp(1, 5)

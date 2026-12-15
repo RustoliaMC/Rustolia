@@ -244,6 +244,20 @@ pub struct StructureCandidate<'a> {
 }
 
 impl StructureCatalog {
+    fn command_entry<'a>(
+        &'a self,
+        preset: &'a Preset,
+        id: &str,
+    ) -> Option<(&'a StructureSet, &'a StructureEntry)> {
+        std::iter::once(preset)
+            .chain(&self.presets)
+            .flat_map(|preset| preset.sets.iter().chain(&preset.excluded))
+            .find_map(|set| {
+                let entry = set.entries.iter().find(|entry| entry.name == id)?;
+                Some((set, entry))
+            })
+    }
+
     /// FlatLevelSource filters the supplied holders as complete sets. Keep
     /// every weighted entry in an eligible set for the normal attempt order.
     pub(crate) fn restrict_flat(

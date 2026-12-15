@@ -11,7 +11,6 @@ use crate::commands::item::{self, Mode, Modifier, Request, Slots, Source, Target
 use crate::level::BuiltinDimension;
 use crate::play::dimensions::Worlds;
 use crate::player_data::Item;
-use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
 use std::{
     io,
@@ -22,6 +21,10 @@ use team::{Reply, failure};
 type Stack = Option<Item>;
 type Read = Arc<OnceLock<Vec<Stack>>>;
 type Jobs = Vec<(String, Task)>;
+
+fn invalid(reason: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason.into())
+}
 
 #[derive(Clone)]
 enum Holder {

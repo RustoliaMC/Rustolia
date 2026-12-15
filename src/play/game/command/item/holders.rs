@@ -232,7 +232,7 @@ impl Holder {
             Self::Block(_, pos) => world.block_data(pos, move |fields| {
                 container(fields, rows, pos, true)?.read(fields, &slots, &registry)
             })?,
-            Self::Entity(ref t) if mount::supported(t.actor.kind) => {
+            Self::Entity(ref t) if mount::uses_slots(t.actor.kind, &slots) => {
                 world.access_living(t.actor, false, move |mob| mount::read(mob, &slots))?
             }
             Self::Entity(ref t) => {
@@ -261,8 +261,8 @@ impl Holder {
                     container(fields, rows, pos, false)?.write(fields, &edit, &registry)?;
                 Ok(reply.unwrap_or_else(|| response::block(&edit, &registry, pos, n)))
             }),
-            Self::Entity(ref t) if mount::supported(t.actor.kind) => {
-                world.access_living(t.actor, true, move |mob| mount::write(mob, &edit, &registry))
+            Self::Entity(ref t) if mount::uses_slots(t.actor.kind, &edit.slots) => {
+                world.edit_mount_items(t.actor, move |mob| mount::write(mob, &edit, &registry))
             }
             Self::Entity(ref t) => {
                 let id = t.actor.kind;

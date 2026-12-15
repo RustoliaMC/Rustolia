@@ -54,28 +54,36 @@ impl StructurePlan<'_> {
             .iter()
             .copied()
             .filter(|p| p.x.abs_diff(center.x) <= 9 && p.z.abs_diff(center.z) <= 9)
-            .filter_map(|source| {
-                let pieces = layout::build(self.seed, source, self.sampler.fixed.is_some());
-                let mut low = source;
-                let mut high = source;
-                for piece in &pieces {
-                    let [x, _, z, x1, _, z1] = piece.bb;
-                    low.x = low.x.min(x >> 4);
-                    low.z = low.z.min(z >> 4);
-                    high.x = high.x.max(x1 >> 4);
-                    high.z = high.z.max(z1 >> 4);
-                }
-                let start = Start {
-                    source,
-                    pieces,
-                    bounds: [low, high],
-                    seed: self.seed,
-                    index: entry.index,
-                    step: entry.step,
-                };
-                start.intersects(center, 1).then_some(start)
-            })
+            .filter_map(|source| self.stronghold_start(source, entry))
+            .filter(|start| start.intersects(center, 1))
             .collect()
+    }
+
+    pub(super) fn stronghold_start(
+        &self,
+        source: ChunkPos,
+        entry: &StructureEntry,
+    ) -> Option<Start> {
+        let pieces = layout::build(self.seed, source, self.sampler.fixed.is_some());
+        let first = pieces.first()?;
+        let [x, _, z, x1, _, z1] = first.bb;
+        let mut low = ChunkPos::new(x >> 4, z >> 4);
+        let mut high = ChunkPos::new(x1 >> 4, z1 >> 4);
+        for piece in &pieces[1..] {
+            let [x, _, z, x1, _, z1] = piece.bb;
+            low.x = low.x.min(x >> 4);
+            low.z = low.z.min(z >> 4);
+            high.x = high.x.max(x1 >> 4);
+            high.z = high.z.max(z1 >> 4);
+        }
+        Some(Start {
+            source,
+            pieces,
+            bounds: [low, high],
+            seed: self.seed,
+            index: entry.index,
+            step: entry.step,
+        })
     }
 }
 

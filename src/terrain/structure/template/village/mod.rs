@@ -129,6 +129,7 @@ fn start_pool(id: &str) -> String {
     )
 }
 
+#[derive(Clone)]
 struct Graph {
     kind: TemplateKind,
     step: i32,
@@ -319,31 +320,31 @@ impl<'a> StructurePlan<'a> {
         if !self.matches(set, source) {
             return Ok(None);
         }
-        // The same layout serves density shaping, decorations, /locate and
-        // every neighbor in the generation halo. Compute it once per source,
-        // never under the queue mutex.
-        let key = (self.seed, self.dimension, source);
-        // An explicit /place must never seed the natural candidate cache.
-        let slot = if matches!(set.placement, Placement::Command(_)) {
-            Arc::new(OnceLock::new())
+        let command = matches!(set.placement, Placement::Command(_));
+        let graph = if command {
+            self.pool_graph(terrain, source, catalog, set)?
         } else {
-            let mut cache = catalog.cache.lock().unwrap();
-            if let Some((_, entry)) = cache.iter().find(|(at, _)| *at == key) {
-                entry.clone()
-            } else {
-                let value = Arc::new(OnceLock::new());
-                if cache.len() >= 64 {
-                    cache.pop_front();
+            // Density shaping, decoration and locate share the natural layout.
+            let key = (self.seed, self.dimension, source);
+            let slot = {
+                let mut cache = catalog.cache.lock().unwrap();
+                if let Some((_, entry)) = cache.iter().find(|(at, _)| *at == key) {
+                    entry.clone()
+                } else {
+                    let value = Arc::new(OnceLock::new());
+                    if cache.len() >= 64 {
+                        cache.pop_front();
+                    }
+                    cache.push_back((key, value.clone()));
+                    value
                 }
-                cache.push_back((key, value.clone()));
-                value
-            }
+            };
+            slot.get_or_init(|| self.pool_graph(terrain, source, catalog, set))
+                .as_ref()
+                .map_err(|err| invalid(err.to_string()))?
+                .clone()
         };
-        let graph = slot
-            .get_or_init(|| self.pool_graph(terrain, source, catalog, set))
-            .as_ref()
-            .map_err(|err| invalid(err.to_string()))?;
-        Ok(graph.as_ref().map(|g| VillageStart {
+        Ok(graph.map(|g| VillageStart {
             direct: false,
             catalog,
             source,
@@ -351,7 +352,7 @@ impl<'a> StructurePlan<'a> {
             seed: self.seed,
             step: g.step,
             index: g.index,
-            pieces: g.pieces.clone(),
+            pieces: g.pieces,
             bounds: g.bounds,
         }))
     }
@@ -408,7 +409,9 @@ impl<'a> StructurePlan<'a> {
             } else {
                 height.unwrap_or_else(|| heights.at(cx, cz))
             };
-            if !entry.accepts_biome(resolver.biome_quart([cx >> 2, cy >> 2, cz >> 2])) {
+            if !matches!(set.placement, Placement::Command(_))
+                && !entry.accepts_biome(resolver.biome_quart([cx >> 2, cy >> 2, cz >> 2]))
+            {
                 continue;
             }
             root.origin[1] = cy - anchor[1] - root.ground;
