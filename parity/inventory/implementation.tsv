@@ -2667,35 +2667,35 @@ paper-server/src/main/java/io/papermc/paper/world/saveddata/PaperWorldMetadata.j
 paper-server/src/main/java/io/papermc/paper/world/saveddata/PaperWorldPDC.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/world/worldgen/OptionallyFlatBedrockCondition.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftArt.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/CraftChunk.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/CraftChunk.java	partial	src/chunk.rs parity/plugins/host/RustWorld.java	Chunk data and host world chunk adapter
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftChunkSnapshot.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftCrashReport.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/CraftEffect.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/CraftEquipmentSlot.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/CraftEffect.java	partial	src/effects.rs	Status effect definitions and runtime bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/CraftEquipmentSlot.java	partial	src/armor.rs	Equipment slot ordinal and armor mapping
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftExplosionResult.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/CraftFluid.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/CraftFluid.java	partial	src/fluids.rs	Fluid kind and state representation
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftFluidCollisionMode.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/CraftGameEvent.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/CraftGameRule.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/CraftGameEvent.java	partial	src/play/events.rs src/play/world/circuit/vibration.rs	Game event and sculk vibration dispatch
+paper-server/src/main/java/org/bukkit/craftbukkit/CraftGameRule.java	partial	src/gamerules.rs parity/plugins/host/RuleBridge.java	Game rule lookup, updates, and host bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftHeightMap.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftInput.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftInventoryArmoredSaddledMount.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftJukeboxSong.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/CraftLootTable.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/CraftLootTable.java	partial	src/loot.rs	Loot table parsing and evaluation
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftMusicInstrument.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftOfflinePlayer.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftParticle.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftRaid.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/CraftRegionAccessor.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/CraftRegistry.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/CraftServer.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/CraftRegionAccessor.java	partial	src/region.rs parity/plugins/host/RustWorld.java	Regionized world accessor
+paper-server/src/main/java/org/bukkit/craftbukkit/CraftRegistry.java	partial	src/registry.rs	Registry snapshot and tag/state lookup
+paper-server/src/main/java/org/bukkit/craftbukkit/CraftServer.java	partial	src/server.rs parity/plugins/host/LiveHost.java	Server runtime and live JVM LiveHost bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftServerLinks.java	partial	src/play.rs src/play/configure.rs src/play/roster/channels.rs src/protocol/custom.rs src/protocol/configuration.rs src/protocol/configuration/tasks.rs src/protocol/configuration/session.rs parity/jvm/src/commands.rs parity/jvm/src/live.rs parity/jvm/src/live/connections.rs parity/plugins/host/ConfiguringPlayer.java parity/plugins/host/PlayerChannels.java parity/plugins/host/PlayerConnections.java parity/plugins/host/CommandBridge.java parity/plugins/host/PluginLauncher.java	Dedicated bug report link and per-login links, pre-join configuration callback with profile, channels and cookies
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftServerTickManager.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/CraftSound.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/CraftSound.java	partial	parity/plugins/host/PlayerSounds.java	Sound event host bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftSoundGroup.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/CraftStatistic.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/CraftStatistic.java	partial	parity/plugins/host/PlayerStatistics.java	Player statistic host bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftTreeType.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java	partial	src/play/world.rs parity/plugins/host/RustWorld.java	World runtime and live JVM RustWorld adapter
 paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorldBorder.java	partial	src/play/world/border.rs src/play/world/border/events.rs src/play/game/command/border.rs src/play/game/command.rs src/play/time/console.rs src/play/world.rs src/play.rs parity/jvm/src/live/border.rs parity/jvm/src/live.rs parity/plugins/host/LiveWorldBorder.java parity/plugins/host/RustWorld.java parity/plugins/host/MountedWorlds.java parity/plugins/host/PluginLauncher.java parity/plugins/host/CommandBridge.java src/play/roster.rs src/play/roster/presentation.rs src/play/game.rs src/play/game/level_info.rs src/play/time.rs parity/plugins/host/PlayerPresentation.java	Global and API border changes with mutable bounds, center and finish callbacks; Player border listeners and overrides, relative and frozen player clocks, rain and thunder filtering
 paper-server/src/main/java/org/bukkit/craftbukkit/Main.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/Overridden.java	unmapped		
@@ -2714,7 +2714,7 @@ paper-server/src/main/java/org/bukkit/craftbukkit/ban/CraftProfileBanEntry.java	
 paper-server/src/main/java/org/bukkit/craftbukkit/ban/CraftProfileBanList.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CapturedBlockState.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBanner.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBarrel.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBarrel.java	partial	src/play/world/barrels.rs	Barrel container block state and open tracking
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBeacon.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBeehive.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBell.java	unmapped		
@@ -2747,11 +2747,11 @@ paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftDropper.java	unmapp
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftEnchantingTable.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftEndGateway.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftEndPortal.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftEnderChest.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftFurnace.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftEnderChest.java	partial	src/play/game/containers/ender.rs parity/plugins/host/EnderInventory.java	Ender chest block and 27-slot host inventory
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftFurnace.java	partial	src/furnace.rs	Furnace block-entity kind and cooking state
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftFurnaceFurnace.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftHangingSign.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftHopper.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftHopper.java	partial	src/hopper.rs parity/plugins/host/HopperEvents.java	Hopper block-entity transfer settings and host bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftJigsaw.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftJukebox.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftLectern.java	unmapped		
@@ -2773,7 +2773,7 @@ paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftTrialSpawner.java	u
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftTrialSpawnerConfiguration.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftVault.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/block/banner/CraftPatternType.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/data/CraftBlockData.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/block/data/CraftBlockData.java	partial	src/registry.rs parity/plugins/host/RustWorld.java	Block state protocol ID and host block-data bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/block/sign/CraftSignSide.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/bootstrap/Main.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/boss/CraftBossBar.java	unmapped		
@@ -2781,8 +2781,8 @@ paper-server/src/main/java/org/bukkit/craftbukkit/boss/CraftDragonBattle.java	un
 paper-server/src/main/java/org/bukkit/craftbukkit/boss/CraftKeyedBossbar.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/command/ConsoleCommandCompleter.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/command/CraftBlockCommandSender.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/command/CraftCommandMap.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/command/CraftConsoleCommandSender.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/command/CraftCommandMap.java	partial	src/commands.rs parity/plugins/host/CommandBridge.java	Command registration and host bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/command/CraftConsoleCommandSender.java	partial	src/console.rs parity/plugins/host/CommandBridge.java	Console command sender bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/command/CraftRemoteConsoleCommandSender.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/command/ProxiedNativeCommandSender.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/command/ServerCommandSender.java	unmapped		
@@ -3035,40 +3035,40 @@ paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftComplexRecipe.j
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftContainer.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftEntityEquipment.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftFurnaceRecipe.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventory.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryAnvil.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventory.java	partial	src/menu.rs parity/plugins/host/HopperEvents.java	Container inventory slot access and host hopper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryAnvil.java	partial	src/anvil.rs parity/plugins/host/RepairEvents.java	Anvil repair/rename inventory and host bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryBeacon.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryBrewer.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryBrewer.java	partial	src/brewing.rs src/menu/brewing.rs	Brewing stand container and menu logic
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryCartography.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryChiseledBookshelf.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryCrafter.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryCrafting.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryCrafter.java	partial	src/menu/crafter.rs parity/plugins/host/CrafterEvents.java	Crafter 9-slot container and host event bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryCrafting.java	partial	src/crafting.rs src/menu.rs	Crafting grid inventory and recipe resolution
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryCustom.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryDecoratedPot.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryDoubleChest.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryEnchanting.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryFurnace.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryGrindstone.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryEnchanting.java	partial	src/enchanting.rs	Enchanting table offer and slot logic
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryFurnace.java	partial	src/furnace.rs src/menu/furnace.rs	Furnace/blast-furnace/smoker container and menu logic
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryGrindstone.java	partial	src/grindstone.rs	Grindstone repair/disenchant inventory logic
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryHorse.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryJukebox.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryLectern.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryLectern.java	partial	src/play/game/containers/lectern.rs parity/plugins/host/LecternEvents.java	Lectern book inventory and host event bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryLlama.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryLoom.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryMerchant.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryPlayer.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryLoom.java	partial	src/loom.rs	Loom banner pattern inventory logic
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryMerchant.java	partial	parity/plugins/host/TradeSelection.java	Merchant trade inventory host bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryPlayer.java	partial	src/menu.rs parity/plugins/host/PlayerInventoryView.java	Player inventory slot mapping and host view
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventorySaddledHorse.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventorySaddledMount.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryShelf.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventorySmithing.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryStonecutter.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventorySmithing.java	partial	src/smithing.rs	Smithing table upgrade and trim inventory logic
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryStonecutter.java	partial	src/stonecutter.rs	Stonecutter inventory recipe selection
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryView.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemCraftResult.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemFactory.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemFlag.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemMetas.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemStack.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemStack.java	partial	src/player_data/inventory.rs parity/plugins/host/PlayerInventoryView.java	Item stack NBT and live JVM player inventory view bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemType.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMenuType.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMenuType.java	partial	src/menu.rs parity/plugins/host/EnderInventory.java	Menu window type IDs and inventory host adapters
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMerchant.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMerchantCustom.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMerchantRecipe.java	unmapped		
@@ -3173,11 +3173,11 @@ paper-server/src/main/java/org/bukkit/craftbukkit/legacy/reroute/RerouteMethodNa
 paper-server/src/main/java/org/bukkit/craftbukkit/legacy/reroute/RerouteReturn.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/legacy/reroute/RerouteReturnType.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/legacy/reroute/RerouteStatic.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/map/CraftMapCanvas.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/map/CraftMapColorCache.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/map/CraftMapCanvas.java	partial	src/maps.rs src/maps/colors.rs	Map pixel canvas editing
+paper-server/src/main/java/org/bukkit/craftbukkit/map/CraftMapColorCache.java	partial	src/maps/colors.rs	Map color palette lookup
 paper-server/src/main/java/org/bukkit/craftbukkit/map/CraftMapCursor.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/map/CraftMapRenderer.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/map/CraftMapView.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/map/CraftMapRenderer.java	partial	src/maps/frames.rs	Map frame marker and render state
+paper-server/src/main/java/org/bukkit/craftbukkit/map/CraftMapView.java	partial	src/maps.rs	Saved map store and view management
 paper-server/src/main/java/org/bukkit/craftbukkit/map/RenderData.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/metadata/BlockMetadataStore.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/metadata/EntityMetadataStore.java	unmapped		
@@ -3214,13 +3214,13 @@ paper-server/src/main/java/org/bukkit/craftbukkit/spawner/PaperSharedSpawnerLogi
 paper-server/src/main/java/org/bukkit/craftbukkit/structure/CraftPalette.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/structure/CraftStructure.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/structure/CraftStructureManager.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/tag/CraftBlockTag.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/tag/CraftBlockTag.java	partial	src/registry.rs	Block registry tag membership lookup
 paper-server/src/main/java/org/bukkit/craftbukkit/tag/CraftDamageTag.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/tag/CraftEntityTag.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/tag/CraftFluidTag.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/tag/CraftGameEventTag.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/tag/CraftItemTag.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/tag/CraftTag.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/tag/CraftItemTag.java	partial	src/registry.rs	Item registry tag membership lookup
+paper-server/src/main/java/org/bukkit/craftbukkit/tag/CraftTag.java	partial	src/registry.rs	Registry tag membership lookup
 paper-server/src/main/java/org/bukkit/craftbukkit/util/ApiVersion.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/util/BlockStateListPopulator.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/util/CapturedBlock.java	unmapped		
@@ -3233,15 +3233,15 @@ paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftDifficulty.java	unma
 paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftDimensionUtil.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftIconCache.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftLegacy.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftLocation.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftMagicNumbers.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftLocation.java	partial	parity/plugins/host/PlayerLocations.java	World/position/yaw/pitch location bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftMagicNumbers.java	partial	src/registry.rs	Registry block/item ID lookup
 paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftNBTTagConfigSerializer.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftNamespacedKey.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftNamespacedKey.java	partial	parity/plugins/host/CrafterEvents.java parity/plugins/host/LecternEvents.java	NamespacedKey conversion in live host adapters
 paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftRayTraceResult.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftSpawnCategory.java	partial	src/config/drops.rs src/play/limits.rs src/play/world/mobs/natural.rs src/play/roster.rs src/play/world.rs parity/jvm/src/live/limits.rs parity/plugins/host/ServerLimits.java	Spawn limit and tick period defaults, server cap changes, level overrides, redstone clock gates and Bukkit access
 paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftStructureSearchResult.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftStructureTransformer.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftVector.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftVector.java	partial	src/phys/vec.rs	3D vector math backing
 paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftVoxelShape.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/util/DelegatedLevelAccessor.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/util/DummyLevelAccessor.java	unmapped		
