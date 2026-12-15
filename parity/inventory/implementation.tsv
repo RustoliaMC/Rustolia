@@ -259,8 +259,8 @@ paper-api/src/main/java/io/papermc/paper/block/MovingPiston.java	unmapped
 paper-api/src/main/java/io/papermc/paper/block/TileStateInventoryHolder.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/block/bed/BedEnterAction.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/block/bed/BedEnterActionBridge.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/bed/BedEnterProblem.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/bed/BedRuleResult.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/block/bed/BedEnterProblem.java	partial	parity/plugins/host/BedEvents.java	Bed sleep-failure problem enum mapped from Rust bed rules
+paper-api/src/main/java/io/papermc/paper/block/bed/BedRuleResult.java	partial	parity/plugins/host/BedEvents.java	Bed sleep allow/deny result bridge
 paper-api/src/main/java/io/papermc/paper/block/bed/BedRuleResultImpl.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/block/bed/package-info.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/block/fluid/FluidData.java	unmapped		
@@ -283,7 +283,7 @@ paper-api/src/main/java/io/papermc/paper/command/brigadier/CommandSourceStack.ja
 paper-api/src/main/java/io/papermc/paper/command/brigadier/Commands.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/command/brigadier/MessageComponentSerializer.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/ArgumentTypes.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/AxisSet.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/AxisSet.java	partial	src/command_args/coordinates.rs	Axis swizzle set command argument
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/CustomArgumentType.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/RegistryArgumentExtractor.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/SignedMessageResolver.java	unmapped		
@@ -301,15 +301,15 @@ paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/range/RangeP
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/range/package-info.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/AngleResolver.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/ArgumentResolver.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/BlockPositionResolver.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/ColumnBlockPositionResolver.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/BlockPositionResolver.java	partial	src/command_args/coordinates.rs	Block position command argument resolver
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/ColumnBlockPositionResolver.java	partial	src/command_args/coordinates.rs	Column position command argument resolver
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/ColumnFinePositionResolver.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/FinePositionResolver.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/FinePositionResolver.java	partial	src/command_args/coordinates.rs	Fine Vec3 position command argument resolver
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/PlayerProfileListResolver.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/RotationResolver.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/RotationResolver.java	partial	src/command_args/coordinates.rs	Rotation command argument resolver
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/selector/EntitySelectorArgumentResolver.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/selector/PlayerSelectorArgumentResolver.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/selector/EntitySelectorArgumentResolver.java	partial	src/command_args/selector.rs	Entity selector command argument resolver
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/selector/PlayerSelectorArgumentResolver.java	partial	src/command_args/selector.rs	Player selector command argument resolver
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/selector/SelectorArgumentResolver.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/selector/package-info.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/command/brigadier/package-info.java	unmapped		
@@ -326,58 +326,58 @@ paper-api/src/main/java/io/papermc/paper/connection/WritablePlayerCookieConnecti
 paper-api/src/main/java/io/papermc/paper/connection/package-info.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/datacomponent/BuildableDataComponent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentBuilder.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentHolder.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentType.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentHolder.java	partial	src/components/map.rs	Data component holder/getter abstraction
+paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentType.java	partial	src/components/types.rs	Data component type registry and codecs
 paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentTypes.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentView.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/AttackRange.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/BannerPatternLayers.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentView.java	partial	src/components/map.rs	Read-only data component view
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/AttackRange.java	partial	src/components/types.rs	Item attack_range data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/BannerPatternLayers.java	partial	src/components/types.rs	Item banner_patterns data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/BlockItemDataProperties.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/BlocksAttacks.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/BundleContents.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/ChargedProjectiles.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/Consumable.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/CustomModelData.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/DamageResistant.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/DeathProtection.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/DyedItemColor.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/Enchantable.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/Equippable.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/Fireworks.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/FoodProperties.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemAdventurePredicate.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/BlocksAttacks.java	partial	src/components/types.rs	Item blocks_attacks data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/BundleContents.java	partial	src/components/types.rs	Item bundle_contents data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/ChargedProjectiles.java	partial	src/components/types.rs	Item charged_projectiles data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/Consumable.java	partial	src/components/types.rs	Item consumable data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/CustomModelData.java	partial	src/components/types.rs	Item custom_model_data data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/DamageResistant.java	partial	src/components/types.rs	Item damage_resistant data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/DeathProtection.java	partial	src/components/types.rs	Item death_protection data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/DyedItemColor.java	partial	src/components/types.rs	Item dyed_color data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/Enchantable.java	partial	src/components/types.rs	Item enchantable data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/Equippable.java	partial	src/components/types.rs	Item equippable data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/Fireworks.java	partial	src/components/types.rs	Item fireworks data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/FoodProperties.java	partial	src/components/types.rs	Item food data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemAdventurePredicate.java	partial	src/components/types.rs	Item can_break/can_place_on adventure predicate codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemArmorTrim.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemAttributeModifiers.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemAttributeModifiers.java	partial	src/components/types.rs	Item attribute_modifiers data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemComponentTypesBridge.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemContainerContents.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemEnchantments.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemLore.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/JukeboxPlayable.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/KineticWeapon.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/LodestoneTracker.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/MapDecorations.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/MapId.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/MobVisibility.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/OminousBottleAmplifier.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/PiercingWeapon.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/PotDecorations.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/PotionContents.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/Repairable.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/ResolvableProfile.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/SeededContainerLoot.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/SignText.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/SulfurCubeContent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/SuspiciousStewEffects.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemContainerContents.java	partial	src/components/types.rs	Item container contents data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemEnchantments.java	partial	src/components/types.rs	Item enchantments/stored_enchantments data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemLore.java	partial	src/components/types.rs	Item lore data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/JukeboxPlayable.java	partial	src/components/types.rs	Item jukebox_playable data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/KineticWeapon.java	partial	src/components/types.rs	Item kinetic_weapon data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/LodestoneTracker.java	partial	src/components/types.rs	Item lodestone_tracker data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/MapDecorations.java	partial	src/components/types.rs	Item map_decorations data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/MapId.java	partial	src/components/types.rs	Item map_id data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/MobVisibility.java	partial	src/components/types.rs	Item mob_visibility data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/OminousBottleAmplifier.java	partial	src/components/types.rs	Item ominous_bottle_amplifier data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/PiercingWeapon.java	partial	src/components/types.rs	Item piercing_weapon data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/PotDecorations.java	partial	src/components/types.rs	Item pot_decorations data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/PotionContents.java	partial	src/components/types.rs	Item potion_contents data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/Repairable.java	partial	src/components/types.rs	Item repairable data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/ResolvableProfile.java	partial	src/components/types.rs	Item profile data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/SeededContainerLoot.java	partial	src/components/types.rs	Item container_loot data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/SignText.java	partial	src/components/types.rs	Item sign_text data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/SulfurCubeContent.java	partial	src/components/types.rs	Item sulfur_cube_content data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/SuspiciousStewEffects.java	partial	src/components/types.rs	Item suspicious_stew_effects data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/SwingAnimation.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/Tool.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/TooltipDisplay.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/UseCooldown.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/UseEffects.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/UseRemainder.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/VillagerFood.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/Weapon.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/WritableBookContent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/WrittenBookContent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/Tool.java	partial	src/components/types.rs	Item tool data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/TooltipDisplay.java	partial	src/components/types.rs	Item tooltip_display data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/UseCooldown.java	partial	src/components/types.rs	Item use_cooldown data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/UseEffects.java	partial	src/components/types.rs	Item use_effects data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/UseRemainder.java	partial	src/components/types.rs	Item use_remainder data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/VillagerFood.java	partial	src/components/types.rs	Item villager_food data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/Weapon.java	partial	src/components/types.rs	Item weapon data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/WritableBookContent.java	partial	src/components/types.rs	Item writable_book_content data component codec
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/WrittenBookContent.java	partial	src/components/types.rs	Item written_book_content data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/attribute/AttributeModifierDisplay.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/attribute/AttributeModifierDisplayBridge.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/attribute/package-info.java	unmapped		
@@ -599,8 +599,8 @@ paper-api/src/main/java/io/papermc/paper/plugin/loader/library/package-info.java
 paper-api/src/main/java/io/papermc/paper/plugin/loader/package-info.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/plugin/package-info.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/plugin/provider/classloader/ClassLoaderAccess.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/provider/classloader/ConfiguredPluginClassLoader.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/provider/classloader/PaperClassLoaderStorage.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/plugin/provider/classloader/ConfiguredPluginClassLoader.java	partial	parity/plugins/host/PluginSet.java	Plugin classloader handle wired in PluginSet
+paper-api/src/main/java/io/papermc/paper/plugin/provider/classloader/PaperClassLoaderStorage.java	partial	parity/plugins/host/PluginSet.java	Paper classloader storage wired in PluginSet
 paper-api/src/main/java/io/papermc/paper/plugin/provider/classloader/PaperClassLoaderStorageAccess.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/plugin/provider/classloader/PluginClassLoaderGroup.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/plugin/provider/entrypoint/DependencyContext.java	unmapped		
@@ -651,21 +651,21 @@ paper-api/src/main/java/io/papermc/paper/registry/data/client/ClientTextureAsset
 paper-api/src/main/java/io/papermc/paper/registry/data/client/ClientTextureAssetImpl.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/registry/data/client/package-info.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/ActionButton.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/DialogBase.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/DialogBase.java	partial	src/dialog/registry.rs src/dialog/types.rs	Dialog common metadata and registry anchor
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/DialogInstancesProvider.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/DialogRegistryEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/action/DialogAction.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/DialogRegistryEntry.java	partial	src/dialog/registry.rs	Dialog registry entry definitions
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/action/DialogAction.java	partial	src/dialog/action.rs	Dialog action codec
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/action/DialogActionCallback.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/action/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/body/DialogBody.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/body/ItemDialogBody.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/body/PlainMessageDialogBody.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/body/DialogBody.java	partial	src/dialog/body.rs	Dialog body codec
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/body/ItemDialogBody.java	partial	src/dialog/body.rs	Item dialog body codec
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/body/PlainMessageDialogBody.java	partial	src/dialog/body.rs	Plain message dialog body codec
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/body/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/BooleanDialogInput.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/DialogInput.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/NumberRangeDialogInput.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/SingleOptionDialogInput.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/TextDialogInput.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/BooleanDialogInput.java	partial	src/dialog/input.rs	Boolean dialog input codec
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/DialogInput.java	partial	src/dialog/input.rs	Dialog input control enum
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/NumberRangeDialogInput.java	partial	src/dialog/input.rs	Number-range slider dialog input codec
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/SingleOptionDialogInput.java	partial	src/dialog/input.rs	Single-option dialog input codec
+paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/TextDialogInput.java	partial	src/dialog/input.rs	Text dialog input codec
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/input/package-info.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/package-info.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/registry/data/dialog/type/ConfirmationType.java	unmapped		
@@ -729,11 +729,11 @@ paper-api/src/main/java/io/papermc/paper/util/JarManifests.java	unmapped
 paper-api/src/main/java/io/papermc/paper/util/Tick.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/util/TransformingRandomAccessList.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/world/MoonPhase.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/world/Timeline.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/world/Timelines.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/world/WeatheringCopperState.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/world/WorldClock.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/world/WorldClocks.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/world/Timeline.java	partial	src/clocks/timeline.rs	Timeline clock time model
+paper-api/src/main/java/io/papermc/paper/world/Timelines.java	partial	src/clocks/timeline.rs	Timeline lookup over registry
+paper-api/src/main/java/io/papermc/paper/world/WeatheringCopperState.java	partial	parity/plugins/host/MobSnapshot.java	Copper-golem weathering state exposed via host proxy
+paper-api/src/main/java/io/papermc/paper/world/WorldClock.java	partial	parity/plugins/host/WorldMetadata.java parity/plugins/host/RustWorld.java	World clock handle and time query/pause/rate bridge
+paper-api/src/main/java/io/papermc/paper/world/WorldClocks.java	partial	src/clocks.rs	World clock registry and ticking state
 paper-api/src/main/java/io/papermc/paper/world/chunk/ChunkGenerationState.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/world/chunk/package-info.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/world/damagesource/CombatEntry.java	unmapped		
