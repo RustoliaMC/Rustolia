@@ -2089,38 +2089,38 @@ paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/PoiTypeTagKeys.
 paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/PotionTypeTagKeys.java	unmapped		
 paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/StructureTagKeys.java	unmapped		
 paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/TimelineTagKeys.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/PlatformHooks.java	unmapped		
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/PlatformHooks.java	partial	src/paper_components_moonrise/moonrise/platform.rs src/paper_components_moonrise/moonrise/utilities.rs	Moonrise common platform hooks, TickThread checks, and utilities
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/EntityList.java	partial	src/entity/list.rs	partial (Moonrise EntityList O(1) index-map entity list)
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/IntList.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/IteratorSafeOrderedReferenceSet.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/ReferenceList.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/ShortList.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/SortedList.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/map/Int2IntArraySortedMap.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/map/Long2IntArraySortedMap.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/map/Long2ObjectArraySortedMap.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/map/SynchronisedLong2BooleanMap.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/map/SynchronisedLong2ObjectMap.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/AllocatingRateLimiter.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/Delayed26WayDistancePropagator3D.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/Delayed8WayDistancePropagator2D.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/LazyRunnable.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/PositionCountingAreaMap.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/SingleUserAreaMap.java	unmapped		
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/IntList.java	partial	src/paper_components_moonrise/moonrise/collections.rs	Moonrise ReferenceList, IteratorSafeOrderedReferenceSet, and synchronized maps
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/IteratorSafeOrderedReferenceSet.java	partial	src/paper_components_moonrise/moonrise/collections.rs	Moonrise ReferenceList, IteratorSafeOrderedReferenceSet, and synchronized maps
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/ReferenceList.java	partial	src/paper_components_moonrise/moonrise/collections.rs	Moonrise ReferenceList, IteratorSafeOrderedReferenceSet, and synchronized maps
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/ShortList.java	partial	src/paper_components_moonrise/moonrise/collections.rs	Moonrise ReferenceList, IteratorSafeOrderedReferenceSet, and synchronized maps
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/SortedList.java	partial	src/paper_components_moonrise/moonrise/collections.rs	Moonrise ReferenceList, IteratorSafeOrderedReferenceSet, and synchronized maps
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/map/Int2IntArraySortedMap.java	partial	src/paper_components_moonrise/moonrise/collections.rs	Moonrise ReferenceList, IteratorSafeOrderedReferenceSet, and synchronized maps
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/map/Long2IntArraySortedMap.java	partial	src/paper_components_moonrise/moonrise/collections.rs	Moonrise ReferenceList, IteratorSafeOrderedReferenceSet, and synchronized maps
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/map/Long2ObjectArraySortedMap.java	partial	src/paper_components_moonrise/moonrise/collections.rs	Moonrise ReferenceList, IteratorSafeOrderedReferenceSet, and synchronized maps
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/map/SynchronisedLong2BooleanMap.java	partial	src/paper_components_moonrise/moonrise/collections.rs	Moonrise ReferenceList, IteratorSafeOrderedReferenceSet, and synchronized maps
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/map/SynchronisedLong2ObjectMap.java	partial	src/paper_components_moonrise/moonrise/collections.rs	Moonrise ReferenceList, IteratorSafeOrderedReferenceSet, and synchronized maps
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/AllocatingRateLimiter.java	partial	src/paper_components_moonrise/moonrise/platform.rs src/paper_components_moonrise/moonrise/utilities.rs	Moonrise common platform hooks, TickThread checks, and utilities
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/Delayed26WayDistancePropagator3D.java	partial	src/paper_components_moonrise/moonrise/area.rs src/paper_components_moonrise/moonrise/distance.rs	Moonrise common area maps and distance propagation
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/Delayed8WayDistancePropagator2D.java	partial	src/paper_components_moonrise/moonrise/area.rs src/paper_components_moonrise/moonrise/distance.rs	Moonrise common area maps and distance propagation
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/LazyRunnable.java	partial	src/paper_components_moonrise/moonrise/platform.rs src/paper_components_moonrise/moonrise/utilities.rs	Moonrise common platform hooks, TickThread checks, and utilities
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/PositionCountingAreaMap.java	partial	src/paper_components_moonrise/moonrise/area.rs src/paper_components_moonrise/moonrise/distance.rs	Moonrise common area maps and distance propagation
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/SingleUserAreaMap.java	partial	src/paper_components_moonrise/moonrise/area.rs src/paper_components_moonrise/moonrise/distance.rs	Moonrise common area maps and distance propagation
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/StaggeredRateLimiter.java	partial	src/play/world/streaming/limits.rs	partial (Moonrise StaggeredRateLimiter 4-bucket rate limiter)
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/set/OptimizedSmallEnumSet.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/ChunkSystemHooks.java	unmapped		
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/set/OptimizedSmallEnumSet.java	partial	src/paper_components_moonrise/moonrise/collections.rs	Moonrise ReferenceList, IteratorSafeOrderedReferenceSet, and synchronized maps
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/ChunkSystemHooks.java	partial	src/paper_components_moonrise/moonrise/platform.rs src/paper_components_moonrise/moonrise/utilities.rs	Moonrise common platform hooks, TickThread checks, and utilities
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/CoordinateUtils.java	partial	src/region.rs; src/world_subsystems/mod.rs	partial (Moonrise CoordinateUtils chunk/block pos bit packing)
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/EntityUtil.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/FMA.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/JsonUtil.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/MixinWorkarounds.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/MoonriseCommon.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/MoonriseConstants.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/SimpleThreadUnsafeRandom.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/ThreadUnsafeRandom.java	unmapped		
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/EntityUtil.java	partial	src/paper_components_moonrise/moonrise/platform.rs src/paper_components_moonrise/moonrise/utilities.rs	Moonrise common platform hooks, TickThread checks, and utilities
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/FMA.java	partial	src/paper_components_moonrise/moonrise/platform.rs src/paper_components_moonrise/moonrise/utilities.rs	Moonrise common platform hooks, TickThread checks, and utilities
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/JsonUtil.java	partial	src/paper_components_moonrise/moonrise/platform.rs src/paper_components_moonrise/moonrise/utilities.rs	Moonrise common platform hooks, TickThread checks, and utilities
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/MixinWorkarounds.java	partial	src/paper_components_moonrise/moonrise/platform.rs src/paper_components_moonrise/moonrise/utilities.rs	Moonrise common platform hooks, TickThread checks, and utilities
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/MoonriseCommon.java	partial	src/paper_components_moonrise/moonrise/platform.rs src/paper_components_moonrise/moonrise/utilities.rs	Moonrise common platform hooks, TickThread checks, and utilities
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/MoonriseConstants.java	partial	src/paper_components_moonrise/moonrise/platform.rs src/paper_components_moonrise/moonrise/utilities.rs	Moonrise common platform hooks, TickThread checks, and utilities
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/SimpleThreadUnsafeRandom.java	partial	src/paper_components_moonrise/moonrise/platform.rs src/paper_components_moonrise/moonrise/utilities.rs	Moonrise common platform hooks, TickThread checks, and utilities
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/ThreadUnsafeRandom.java	partial	src/paper_components_moonrise/moonrise/platform.rs src/paper_components_moonrise/moonrise/utilities.rs	Moonrise common platform hooks, TickThread checks, and utilities
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/TickThread.java	partial	src/scheduler/workers/live.rs; src/entity.rs	partial (Moonrise TickThread region owner confinement)
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/WorldUtil.java	unmapped		
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/WorldUtil.java	partial	src/paper_components_moonrise/moonrise/platform.rs src/paper_components_moonrise/moonrise/utilities.rs	Moonrise common platform hooks, TickThread checks, and utilities
 paper-server/src/main/java/com/destroystokyo/paper/Metrics.java	unmapped		
 paper-server/src/main/java/com/destroystokyo/paper/PaperConfig.java	unmapped		
 paper-server/src/main/java/com/destroystokyo/paper/PaperSkinParts.java	partial	parity/plugins/host/PlayerConnections.java	Live plugin host PaperSkinParts bridge
@@ -2166,26 +2166,26 @@ paper-server/src/main/java/io/papermc/paper/PaperServerInternalAPIBridge.java	un
 paper-server/src/main/java/io/papermc/paper/ServerBuildInfoImpl.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/SparksFly.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/advancement/PaperAdvancementDisplay.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/adventure/AdventureCodecs.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/adventure/AdventureComponent.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/adventure/BossBarImplementationImpl.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/adventure/AdventureCodecs.java	partial	src/paper_components_moonrise/adventure/codecs.rs	Paper AdventureCodecs serialization codecs
+paper-server/src/main/java/io/papermc/paper/adventure/AdventureComponent.java	partial	src/paper_components_moonrise/adventure/component_values.rs src/paper_components_moonrise/adventure/presentation.rs	PaperAdventure component, style, sound, and key conversions
+paper-server/src/main/java/io/papermc/paper/adventure/BossBarImplementationImpl.java	partial	src/paper_components_moonrise/adventure/component_values.rs src/paper_components_moonrise/adventure/presentation.rs	PaperAdventure component, style, sound, and key conversions
 paper-server/src/main/java/io/papermc/paper/adventure/ChatProcessor.java	partial	parity/plugins/host/ChatEvents.java	Player chat fan-out processor in ChatEvents
-paper-server/src/main/java/io/papermc/paper/adventure/DisplayNames.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/adventure/DisplayNames.java	partial	src/paper_components_moonrise/adventure/snbt.rs	Paper DisplayNBTComponentSerializer and SNBT component conversion
 paper-server/src/main/java/io/papermc/paper/adventure/ImprovedChatDecorator.java	partial	parity/plugins/host/ChatEvents.java	Player chat decoration subset in ChatEvents
-paper-server/src/main/java/io/papermc/paper/adventure/LazyChatAudienceSet.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/adventure/LocaleAwareOps.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/adventure/LazyChatAudienceSet.java	partial	src/paper_components_moonrise/adventure/events.rs	Paper Adventure click callbacks and chat event adapters
+paper-server/src/main/java/io/papermc/paper/adventure/LocaleAwareOps.java	partial	src/paper_components_moonrise/adventure/component_values.rs src/paper_components_moonrise/adventure/presentation.rs	PaperAdventure component, style, sound, and key conversions
 paper-server/src/main/java/io/papermc/paper/adventure/PaperAdventure.java	partial	parity/plugins/host/ChatEvents.java parity/plugins/host/BedEvents.java parity/plugins/host/AdvancementEvents.java	Adventure-to-vanilla Component bridge across live JVM host
-paper-server/src/main/java/io/papermc/paper/adventure/WrapperAwareSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/adventure/providers/AdventurePropertiesDefaultOverrideProviderImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/adventure/providers/BossBarImplementationProvider.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/adventure/providers/ClickCallbackProviderImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/adventure/providers/ComponentLoggerProviderImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/adventure/providers/DataComponentValueConverterProviderImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/adventure/providers/GsonComponentSerializerProviderImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/adventure/providers/LegacyComponentSerializerProviderImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/adventure/providers/MiniMessageProviderImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/adventure/providers/NBTLegacyHoverEventSerializer.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/adventure/providers/PlainTextComponentSerializerProviderImpl.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/adventure/WrapperAwareSerializer.java	partial	src/paper_components_moonrise/adventure/legacy.rs	Paper Adventure legacy/wrapper serializers
+paper-server/src/main/java/io/papermc/paper/adventure/providers/AdventurePropertiesDefaultOverrideProviderImpl.java	partial	src/paper_components_moonrise/adventure/component_values.rs src/paper_components_moonrise/adventure/presentation.rs	PaperAdventure component, style, sound, and key conversions
+paper-server/src/main/java/io/papermc/paper/adventure/providers/BossBarImplementationProvider.java	partial	src/paper_components_moonrise/adventure/component_values.rs src/paper_components_moonrise/adventure/presentation.rs	PaperAdventure component, style, sound, and key conversions
+paper-server/src/main/java/io/papermc/paper/adventure/providers/ClickCallbackProviderImpl.java	partial	src/paper_components_moonrise/adventure/events.rs	Paper Adventure click callbacks and chat event adapters
+paper-server/src/main/java/io/papermc/paper/adventure/providers/ComponentLoggerProviderImpl.java	partial	src/paper_components_moonrise/adventure/component_values.rs src/paper_components_moonrise/adventure/presentation.rs	PaperAdventure component, style, sound, and key conversions
+paper-server/src/main/java/io/papermc/paper/adventure/providers/DataComponentValueConverterProviderImpl.java	partial	src/paper_components_moonrise/adventure/component_values.rs src/paper_components_moonrise/adventure/presentation.rs	PaperAdventure component, style, sound, and key conversions
+paper-server/src/main/java/io/papermc/paper/adventure/providers/GsonComponentSerializerProviderImpl.java	partial	src/paper_components_moonrise/adventure/component_values.rs src/paper_components_moonrise/adventure/presentation.rs	PaperAdventure component, style, sound, and key conversions
+paper-server/src/main/java/io/papermc/paper/adventure/providers/LegacyComponentSerializerProviderImpl.java	partial	src/paper_components_moonrise/adventure/legacy.rs	Paper Adventure legacy/wrapper serializers
+paper-server/src/main/java/io/papermc/paper/adventure/providers/MiniMessageProviderImpl.java	partial	src/paper_components_moonrise/adventure/component_values.rs src/paper_components_moonrise/adventure/presentation.rs	PaperAdventure component, style, sound, and key conversions
+paper-server/src/main/java/io/papermc/paper/adventure/providers/NBTLegacyHoverEventSerializer.java	partial	src/paper_components_moonrise/adventure/snbt.rs	Paper DisplayNBTComponentSerializer and SNBT component conversion
+paper-server/src/main/java/io/papermc/paper/adventure/providers/PlainTextComponentSerializerProviderImpl.java	partial	src/paper_components_moonrise/adventure/component_values.rs src/paper_components_moonrise/adventure/presentation.rs	PaperAdventure component, style, sound, and key conversions
 paper-server/src/main/java/io/papermc/paper/antixray/BitStorageReader.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/antixray/BitStorageWriter.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/antixray/ChunkPacketBlockController.java	unmapped		
@@ -2329,71 +2329,71 @@ paper-server/src/main/java/io/papermc/paper/console/BrigadierCommandHighlighter.
 paper-server/src/main/java/io/papermc/paper/console/BrigadierCompletionMatcher.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/console/BrigadierConsoleParser.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/datacomponent/PaperDataComponentType.java	partial	src/components/types.rs	Data component type registry and built-in list
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/ItemComponentTypesBridgesImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperAttackRange.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperBannerPatternLayers.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperBlockItemDataProperties.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperBlocksAttacks.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/ItemComponentTypesBridgesImpl.java	partial	src/paper_components_moonrise/components/registry.rs src/paper_components_moonrise/components/types.rs	Paper DataComponentType 122-entry registry and type descriptors
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperAttackRange.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperBannerPatternLayers.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperBlockItemDataProperties.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperBlocksAttacks.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperBundleContents.java	partial	src/components/predicates/contents.rs	Bundle contents component predicate codec
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperChargedProjectiles.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperChargedProjectiles.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperConsumable.java	partial	src/consumption.rs	Consumable component runtime and finish flow
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperCustomModelData.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperDamageResistant.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperDeathProtection.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperDyedItemColor.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperEnchantable.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperEquippable.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperCustomModelData.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperDamageResistant.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperDeathProtection.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperDyedItemColor.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperEnchantable.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperEquippable.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperFireworks.java	partial	src/components/predicates/fireworks.rs src/crafting/fireworks.rs	Fireworks component codec and predicate
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperFoodProperties.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperItemAdventurePredicate.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperFoodProperties.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperItemAdventurePredicate.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperItemArmorTrim.java	partial	src/components/predicates/properties.rs src/smithing.rs	Armor trim component codec and predicate
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperItemAttributeModifiers.java	partial	src/components/predicates/properties.rs	Attribute modifiers component predicate
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperItemContainerContents.java	partial	src/components/predicates/contents.rs	Container contents component predicate codec
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperItemEnchantments.java	partial	src/components/predicates/properties.rs	Active and stored enchantments component predicate
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperItemLore.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperItemTool.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperItemLore.java	partial	src/paper_components_moonrise/components/text.rs	Paper text/book/lore DataComponent adapters
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperItemTool.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperJukeboxPlayable.java	partial	src/components/predicates/properties.rs	Jukebox playable component predicate
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperKineticWeapon.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperLodestoneTracker.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperMapDecorations.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperMapId.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperMobVisibility.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperKineticWeapon.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperLodestoneTracker.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperMapDecorations.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperMapId.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperMobVisibility.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperOminousBottleAmplifier.java	partial	src/consumption/ominous.rs src/player_data/inventory.rs	Ominous bottle amplifier codec and consumption
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperPiercingWeapon.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperPotDecorations.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperPiercingWeapon.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperPotDecorations.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperPotionContents.java	partial	src/components/predicates/properties.rs	Potion contents component predicate
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperRepairable.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperResolvableProfile.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperSeededContainerLoot.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperSignText.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperSulfurCubeContent.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperRepairable.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperResolvableProfile.java	partial	src/paper_components_moonrise/components/profile.rs	Paper resolvable profile DataComponent adapter
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperSeededContainerLoot.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperSignText.java	partial	src/paper_components_moonrise/components/text.rs	Paper text/book/lore DataComponent adapters
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperSulfurCubeContent.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperSuspiciousStewEffects.java	partial	src/components/predicates/properties.rs	Suspicious stew / mob effects component predicate
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperSwingAnimation.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperTooltipDisplay.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperUseCooldown.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperUseEffects.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperUseRemainder.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperVillagerFood.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperWeapon.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperSwingAnimation.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperTooltipDisplay.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperUseCooldown.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperUseEffects.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperUseRemainder.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperVillagerFood.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperWeapon.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperWritableBookContent.java	partial	src/components/predicates/books.rs src/books.rs	Writable book content component codec and predicate
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/PaperWrittenBookContent.java	partial	src/components/predicates/books.rs src/books.rs	Written book content component codec and predicate
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/attribute/AttributeModifierDisplayBridgeImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/attribute/PaperAttributeModifierDisplay.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/attribute/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/blocksattacks/BlocksAttacksBridgeImpl.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/blocksattacks/PaperDamageReduction.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/blocksattacks/PaperItemDamageFunction.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/blocksattacks/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/consumable/ConsumableTypesBridgeImpl.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/attribute/AttributeModifierDisplayBridgeImpl.java	partial	src/paper_components_moonrise/components/bridges.rs	Paper DataComponentAdapters conversion bridges
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/attribute/PaperAttributeModifierDisplay.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/attribute/package-info.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/blocksattacks/BlocksAttacksBridgeImpl.java	partial	src/paper_components_moonrise/components/bridges.rs	Paper DataComponentAdapters conversion bridges
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/blocksattacks/PaperDamageReduction.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/blocksattacks/PaperItemDamageFunction.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/blocksattacks/package-info.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/consumable/ConsumableTypesBridgeImpl.java	partial	src/paper_components_moonrise/components/registry.rs src/paper_components_moonrise/components/types.rs	Paper DataComponentType 122-entry registry and type descriptors
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/consumable/PaperApplyStatusEffects.java	partial	src/consumption.rs	Consumable apply-status-effects handler
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/consumable/PaperClearAllStatusEffects.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/consumable/PaperClearAllStatusEffects.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/consumable/PaperConsumableEffect.java	partial	src/consumption.rs	Consumable effect runtime hook
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/consumable/PaperPlaySound.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/consumable/PaperRemoveStatusEffects.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/consumable/PaperPlaySound.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/consumable/PaperRemoveStatusEffects.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
 paper-server/src/main/java/io/papermc/paper/datacomponent/item/consumable/PaperTeleportRandomly.java	partial	src/consumption/chorus.rs	Consumable random chorus teleport handler
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/consumable/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/item/package-info.java	unmapped		
-paper-server/src/main/java/io/papermc/paper/datacomponent/package-info.java	unmapped		
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/consumable/package-info.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/item/package-info.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
+paper-server/src/main/java/io/papermc/paper/datacomponent/package-info.java	partial	src/paper_components_moonrise/components/items.rs src/paper_components_moonrise/components/types.rs	Paper item DataComponent adapter implementations
 paper-server/src/main/java/io/papermc/paper/datapack/DynamicBuiltinPack.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/datapack/DynamicBuiltinPacks.java	unmapped		
 paper-server/src/main/java/io/papermc/paper/datapack/PaperDatapack.java	unmapped		
