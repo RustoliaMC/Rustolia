@@ -91,7 +91,7 @@ canvas-server/src/main/java/io/canvasmc/canvas/world/block/BlockTags.java	partia
 canvas-server/src/main/java/io/canvasmc/canvas/world/block/SleepUntilTimeBlockEntityTickInvoker.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/world/block/SleepingBlockEntity.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/world/block/package-info.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/CombinedHeightmapUpdate.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/CombinedHeightmapUpdate.java	partial	src/worldgen_core/heightmap.rs; src/chunk_wire/section.rs	partial (Canvas CombinedHeightmapUpdate packed heightmap refresh)
 canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/NatureSpawnChunkMap.java	partial	src/play/world/mobs/natural.rs	Natural spawn chunk radius clamping to view distance
 canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/package-info.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/world/item/SwordItem.java	partial	src/play/game/eating.rs src/play/game/shield.rs src/menu/wire/components.rs src/menu/wire.rs	Block with registered swords when configured, immediate guard and transient half-damage component on the selected stack
@@ -2090,7 +2090,7 @@ paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/PotionTypeTagKe
 paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/StructureTagKeys.java	unmapped		
 paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/TimelineTagKeys.java	unmapped		
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/PlatformHooks.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/EntityList.java	unmapped		
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/EntityList.java	partial	src/entity/list.rs	partial (Moonrise EntityList O(1) index-map entity list)
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/IntList.java	unmapped		
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/IteratorSafeOrderedReferenceSet.java	unmapped		
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/ReferenceList.java	unmapped		
@@ -2107,10 +2107,10 @@ paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/Delayed8WayDistan
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/LazyRunnable.java	unmapped		
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/PositionCountingAreaMap.java	unmapped		
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/SingleUserAreaMap.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/StaggeredRateLimiter.java	unmapped		
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/StaggeredRateLimiter.java	partial	src/play/world/streaming/limits.rs	partial (Moonrise StaggeredRateLimiter 4-bucket rate limiter)
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/set/OptimizedSmallEnumSet.java	unmapped		
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/ChunkSystemHooks.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/CoordinateUtils.java	unmapped		
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/CoordinateUtils.java	partial	src/region.rs; src/world_subsystems/mod.rs	partial (Moonrise CoordinateUtils chunk/block pos bit packing)
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/EntityUtil.java	unmapped		
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/FMA.java	unmapped		
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/JsonUtil.java	unmapped		
@@ -2119,7 +2119,7 @@ paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/MoonriseCommon.ja
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/MoonriseConstants.java	unmapped		
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/SimpleThreadUnsafeRandom.java	unmapped		
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/ThreadUnsafeRandom.java	unmapped		
-paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/TickThread.java	unmapped		
+paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/TickThread.java	partial	src/scheduler/workers/live.rs; src/entity.rs	partial (Moonrise TickThread region owner confinement)
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/WorldUtil.java	unmapped		
 paper-server/src/main/java/com/destroystokyo/paper/Metrics.java	unmapped		
 paper-server/src/main/java/com/destroystokyo/paper/PaperConfig.java	unmapped		
@@ -3829,15 +3829,15 @@ canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/block_counting/
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/block_counting/BlockCountingChunkSection.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/block_counting/BlockCountingEntry.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/blockstate_propertyaccess/PropertyAccess.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/blockstate_propertyaccess/PropertyAccessStateHolder.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/blockstate_propertyaccess/PropertyAccessStateHolder.java	partial	src/block_state/state_holder.rs	partial (Moonrise PropertyAccessStateHolder fast property access)
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/blockstate_propertyaccess/util/ZeroCollidingReferenceStateTable.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_gen/buffer_alloc/ChunkGenMaterialRuleContext.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_gen/buffer_alloc/ThreadLocalDensityBufferArena.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_gen/buffer_alloc/ThreadLocalFixedDensityBufferCache.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_gen/climate_rtree/ChunkGenRTree.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_gen/climate_rtree/RTreeLeafDistance.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_gen/noise/ChunkGenPerlinNoise.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_gen/noise/NoiseGradients.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_gen/buffer_alloc/ThreadLocalDensityBufferArena.java	partial	src/worldgen_density/buffer.rs	partial (Moonrise ThreadLocalDensityBufferArena pooled buffers)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_gen/buffer_alloc/ThreadLocalFixedDensityBufferCache.java	partial	src/worldgen_density/buffer.rs	partial (Moonrise ThreadLocalFixedDensityBufferCache buffer reuse)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_gen/climate_rtree/ChunkGenRTree.java	partial	src/climate/index.rs	partial (Moonrise ChunkGenRTree 7D climate R-tree)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_gen/climate_rtree/RTreeLeafDistance.java	partial	src/climate/index.rs	partial (Moonrise RTreeLeafDistance leaf pruning metric)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_gen/noise/ChunkGenPerlinNoise.java	partial	src/noise/perlin.rs	partial (Moonrise ChunkGenPerlinNoise gradient sampling)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_gen/noise/NoiseGradients.java	partial	src/noise.rs	partial (Moonrise NoiseGradients 16-entry gradient table)
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/ChunkSystemConverters.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/MoonriseChunkLoadCounter.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/entity/ChunkSystemEntity.java	unmapped		
@@ -3854,24 +3854,24 @@ canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/le
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/chunk/ChunkSystemChunkStatus.java	partial	src/holder.rs	Chunk generation status progression
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/chunk/ChunkSystemDistanceManager.java	partial	src/play/world/distances.rs	Chunk system distance and ticking level manager
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/chunk/ChunkSystemLevelChunk.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/ChunkEntitySlices.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/ChunkEntitySlices.java	partial	src/play/world/ground/slices.rs	partial (Moonrise ChunkEntitySlices section entity slices)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java	partial	src/play/world/mobs/family.rs	partial (Moonrise EntityLookup region/chunk/slice traversal)
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/client/ClientEntityLookup.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/dfl/DefaultEntityLookup.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/server/ServerEntityLookup.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/poi/ChunkSystemPoiManager.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/poi/ChunkSystemPoiSection.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/poi/PoiChunk.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/poi/ChunkSystemPoiSection.java	partial	src/auxiliary/poi.rs	partial (Moonrise ChunkSystemPoiSection 16x16x4 slotting)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/poi/PoiChunk.java	partial	src/auxiliary/poi.rs	partial (Moonrise PoiChunk NBT round-trip and tickets)
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/level/storage/ChunkSystemSectionStorage.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/player/ChunkSystemServerPlayer.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java	partial	src/play/world.rs src/play/world/liquid.rs src/play/world/liquid/post.rs src/play/world/streaming.rs src/play/world/simulation.rs src/play/world/distances.rs src/play/game/streaming.rs src/play/roster/distances.rs src/play/game.rs src/play/game/level_info.rs src/play/world/save.rs src/config/drops.rs	Promote fluid work on block ticking or selected sends, manage load-only ring and spectator scheduling independently of simulation distance; Load view halo and spectator movement using available subscriptions with a bounded camera offset and actual actor ownership; Independent load, generate and send limits with stamped tile leases
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/queue/ChunkUnloadQueue.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/queue/ChunkUnloadQueue.java	partial	src/holder/unload.rs	partial (Moonrise ChunkUnloadQueue section-FIFO unload queue)
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java	partial	src/holder.rs src/scheduler/chunks.rs src/play/world.rs src/play/world/simulation.rs src/play/world/streaming.rs src/play/world/watchers.rs src/play/world/save.rs src/play/world/save/activation.rs src/play/world/save/dimension.rs src/play/game/streaming.rs src/scheduler/workers/live.rs	Chunk lifecycle and scheduling; Shared full holder leases across stream and simulation tiles, generation budgets, ownership and ticket ceiling checks
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkTaskScheduler.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/MoonriseChunkHolderMap.java	partial	src/holder.rs	Chunk holder map storage and advancement
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/NewChunkHolder.java	partial	src/holder.rs src/scheduler/chunks.rs	Chunk lifecycle and scheduling
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/PriorityHolder.java	partial	src/holder.rs	Chunk holder priority tracking
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ThreadedTicketLevelPropagator.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ThreadedTicketLevelPropagator.java	partial	src/ticket.rs	partial (Moonrise ThreadedTicketLevelPropagator batched ticket propagation)
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/ChunkFullTask.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/ChunkLightTask.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/ChunkLoadTask.java	unmapped		
@@ -3880,14 +3880,14 @@ canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/sc
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/GenericDataLoadTask.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/server/ChunkSystemMinecraftServer.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/status/ChunkSystemChunkStep.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/storage/ChunkSystemChunkBuffer.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/storage/ChunkSystemRegionFile.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/storage/ChunkSystemChunkBuffer.java	partial	src/storage/compression.rs	partial (Moonrise ChunkSystemChunkBuffer compression stream)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/storage/ChunkSystemRegionFile.java	partial	src/storage.rs; src/storage/chunks.rs	partial (Moonrise ChunkSystemRegionFile sector table and stream limits)
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/storage/ChunkSystemSimpleRegionStorage.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/storage/RegionFileRecovery.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/storage/RegionFileRecovery.java	partial	src/storage.rs	partial (Moonrise RegionFileRecovery corrupt-header recovery)
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/ticket/ChunkSystemTicket.java	partial	src/ticket.rs	Chunk loading ticket entry
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/ticket/ChunkSystemTicketStorage.java	partial	src/ticket.rs, src/scheduler/chunks.rs	Chunk ticket storage and expiry
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/ticket/ChunkSystemTicketType.java	partial	src/ticket.rs	Chunk ticket type definitions
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/ticks/ChunkSystemLevelChunkTicks.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/ticks/ChunkSystemLevelChunkTicks.java	partial	src/play/world/level_ticks.rs	partial (Moonrise ChunkSystemLevelChunkTicks deadline-first queue)
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/util/ChunkSystemSortedArraySet.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/util/ParallelSearchRadiusIteration.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/util/stream/ExternalChunkStreamMarker.java	unmapped		
@@ -3896,15 +3896,15 @@ canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/wo
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/world/ChunkSystemServerChunkCache.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_tick_iteration/ChunkTickConstants.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_tick_iteration/ChunkTickDistanceManager.java	partial	src/play/world/distances.rs	Chunk tick and simulation distance tracking
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_tick_iteration/ChunkTickServerLevel.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/CollisionUtil.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_tick_iteration/ChunkTickServerLevel.java	partial	src/play/world/farming/index.rs	partial (Moonrise ChunkTickServerLevel ticking-block section index)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/CollisionUtil.java	partial	src/physics.rs; src/phys/aabb.rs	partial (Moonrise CollisionUtil axis order, epsilon, step-up)
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/ExplosionBlockCache.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/block/CollisionBlockState.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CachedShapeData.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CachedToAABBs.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CollisionDiscreteVoxelShape.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CollisionVoxelShape.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/MergedORCache.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CachedShapeData.java	partial	src/phys/shapes/voxel.rs	partial (Moonrise CachedShapeData per-direction face cache)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CachedToAABBs.java	partial	src/phys/shapes/voxel.rs	partial (Moonrise CachedToAABBs memoized AABB list)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CollisionDiscreteVoxelShape.java	partial	src/phys/shapes/discrete.rs	partial (Moonrise CollisionDiscreteVoxelShape bitset occupancy)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CollisionVoxelShape.java	partial	src/phys/shapes/voxel.rs	partial (Moonrise CollisionVoxelShape face shapes and occlusion)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/MergedORCache.java	partial	src/phys/shapes/voxel.rs	partial (Moonrise MergedORCache single-entry union cache)
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/util/CollisionDirection.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/util/FluidOcclusionCacheKey.java	partial	src/fluids/engine.rs, src/fluids/read.rs	Fluid state/occlusion helpers
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/entity_tracker/EntityTrackerEntity.java	unmapped		
@@ -3961,7 +3961,7 @@ canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/CanvasRegion
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ScheduledHandleTickState.java	partial	src/scheduler/metrics.rs src/scheduler/workers/live/regions.rs src/play/game/level_info.rs parity/jvm/src/live/regions.rs src/commands/canvas.rs src/commands/tree.rs src/play/game/command/canvas.rs src/scheduler/workers/executor.rs src/tick.rs src/play/diagnostics.rs	Live regional timing samples, rate controls and client state refresh; Canvas tick rate, pause, play, step and sprint dispatch to server, global and region handles
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/SchedulerRegistry.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ServerRegionTickManager.java	partial	src/scheduler/metrics.rs src/scheduler/workers/live/regions.rs src/play/game/level_info.rs parity/jvm/src/live/regions.rs	Live regional timing samples, rate controls and client state refresh
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/AbstractCommandExecution.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/AbstractCommandExecution.java	partial	src/command_exec/execution.rs	partial (Canvas AbstractCommandExecution budgeted frame execution)
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/ExecutionCallbacks.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/functionals/CSEBiConsumer.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/functionals/CSEFunction.java	unmapped		
@@ -3977,8 +3977,8 @@ canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/Reg
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/RegionThreadDumper.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/package-info.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/AffinitySchedulerThreadPool.java	partial	src/scheduler/workers/executor.rs	Region worker thread pool executor
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/FastHeapPriorityQueue.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/SchedulableTickFastQueue.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/FastHeapPriorityQueue.java	partial	src/play/world/level_ticks.rs	partial (Canvas FastHeapPriorityQueue Java PriorityQueue tie-break)
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/SchedulableTickFastQueue.java	partial	src/play/world/level_ticks.rs	partial (Canvas SchedulableTickFastQueue section deadline queue)
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/callback/AffinitySchedulerCallbacks.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/callback/NoOpCallbacks.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/callback/SchedulerCallbacks.java	unmapped		
@@ -3991,7 +3991,7 @@ canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ticket/packa
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/WorldShutdownThread.java	partial	src/scheduler/workers/live/regions.rs	Region shutdown lifecycle handling
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/entities/EnderPearls.java	partial	src/play/dimensions/pearls.rs src/play/world/mobs/pearl_save.rs src/play/world/mobs/pearl_log.rs src/play/world/mobs/store/shot_store.rs src/play/autosave.rs src/play/world/pearl_tickets.rs	Global owner lists, serialized suspended pearls by UUID and dimension, native motion restoration, ticket and log handling, selective autosave
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/entities/EntityMoveOutOfRegionException.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/entities/EntityRegionTransferState.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/entities/EntityRegionTransferState.java	partial	src/scheduler/entities.rs; src/scheduler/workers/live/handoff.rs	partial (Canvas EntityRegionTransferState cross-region handoff)
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/entities/package-info.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/package-info.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/scores/ObjectiveData.java	partial	src/play/time/scoreboard.rs	Persisted scoreboard objective data
@@ -5605,31 +5605,31 @@ canvas-server/src/minecraft/java/net/minecraft/tags/TimelineTags.java	unmapped
 canvas-server/src/minecraft/java/net/minecraft/tags/VillagerTradeTags.java	partial	src/trading/modifier.rs	partial (villager trade tag constants)
 canvas-server/src/minecraft/java/net/minecraft/tags/WorldPresetTags.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/tags/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/ARGB.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/ARGB.java	partial	src/environment_attributes/lerp.rs; src/maps/colors.rs	partial (ARGB color component unpacking and shading)
 canvas-server/src/minecraft/java/net/minecraft/util/AbortableIterationConsumer.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/AbstractListBuilder.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/ArrayListDeque.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/BinaryAnimator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/BitStorage.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/BitStorage.java	partial	src/chunk/palette.rs	partial (BitStorage packed bit array read/write)
 canvas-server/src/minecraft/java/net/minecraft/util/BlockUtil.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/BoundedFloatFunction.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/Brightness.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/ByIdMap.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/ClassInstanceMultiMap.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/ClassTreeIdRegistry.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/ColorRGBA.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/ColorRGBA.java	partial	src/environment_attributes/lerp.rs	partial (ColorRGBA per-component color interpolation)
 canvas-server/src/minecraft/java/net/minecraft/util/CommonColors.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/CommonLinks.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/CompilableString.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/Continuation.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/CrudeIncrementalIntIdentityHashBiMap.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/Crypt.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/Crypt.java	partial	src/protocol/online.rs; src/protocol/online/stream.rs	partial (Crypt RSA-1024 PKCS1 and AES-128-CFB8 stream)
 canvas-server/src/minecraft/java/net/minecraft/util/CryptException.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/CsvOutput.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/CubicSpline.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/CubicSpline.java	partial	src/worldgen_density/spline.rs	partial (CubicSpline Hermite interpolation and compiled sampler)
 canvas-server/src/minecraft/java/net/minecraft/util/DelegateDataOutput.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/DependencySorter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/DirectoryLock.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/DirectoryLock.java	partial	src/level/lock.rs	partial (DirectoryLock descriptor-held session lock)
 canvas-server/src/minecraft/java/net/minecraft/util/DummyFileAttributes.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/Ease.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/EasingType.java	unmapped		
@@ -5640,33 +5640,33 @@ canvas-server/src/minecraft/java/net/minecraft/util/FastBufferedInputStream.java
 canvas-server/src/minecraft/java/net/minecraft/util/FileSystemUtil.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/FileUtil.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/FileZipper.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/FormattedCharSequence.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/FormattedCharSink.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/FormattedCharSequence.java	partial	src/chat/formatted.rs	partial (FormattedCharSequence ControlFlow character visitor)
+canvas-server/src/minecraft/java/net/minecraft/util/FormattedCharSink.java	partial	src/chat/formatted.rs	partial (FormattedCharSink styled character sink)
 canvas-server/src/minecraft/java/net/minecraft/util/FutureChain.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/Graph.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/GsonHelper.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/GsonHelper.java	partial	src/properties/values.rs	partial (GsonHelper strict JSON parsing and escaping)
 canvas-server/src/minecraft/java/net/minecraft/util/HashOps.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/HttpUtil.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/IdentifierPattern.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/InclusiveRange.java	partial	src/packs/metadata/pack.rs	Inclusive min/max range container
-canvas-server/src/minecraft/java/net/minecraft/util/Interval.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/Interval.java	partial	src/worldgen_density/interval.rs	partial (Interval arithmetic with NaN/infinity sentinels)
 canvas-server/src/minecraft/java/net/minecraft/util/Keyframe.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/KeyframeTrack.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/KeyframeTrackSampler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/LenientJsonParser.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/KeyframeTrack.java	partial	src/environment_attributes/system.rs	partial (KeyframeTrack timeline track baking)
+canvas-server/src/minecraft/java/net/minecraft/util/KeyframeTrackSampler.java	partial	src/environment_attributes/sampler.rs	partial (KeyframeTrackSampler world-clock sampling)
+canvas-server/src/minecraft/java/net/minecraft/util/LenientJsonParser.java	partial	src/util_runtime/eventlog/lenient.rs	partial (LenientJsonParser multi-value JSON stream)
 canvas-server/src/minecraft/java/net/minecraft/util/LightCoordsUtil.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/LinearCongruentialGenerator.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/ListAndDeque.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/MemoryReserve.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/ModCheck.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/Mth.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/Mth.java	partial	src/physics.rs; src/worldgen_density/ops.rs; src/phys/vec.rs	partial (Mth sine table, clamping, interpolation, and math helpers)
 canvas-server/src/minecraft/java/net/minecraft/util/NativeModuleLister.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/NullOps.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/ParticleUtils.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/PlaceholderLookupProvider.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/PngInfo.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/Prediction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/ProblemReporter.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/ProblemReporter.java	partial	src/loot_tables/validation.rs	partial (ProblemReporter path-accumulating validation collector)
 canvas-server/src/minecraft/java/net/minecraft/util/ProgressListener.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/RandomSource.java	partial	src/random.rs	Random streams, bounded draws and seeds
 canvas-server/src/minecraft/java/net/minecraft/util/RegistryContextSwapper.java	unmapped		
@@ -5674,8 +5674,8 @@ canvas-server/src/minecraft/java/net/minecraft/util/SegmentedAnglePrecision.java
 canvas-server/src/minecraft/java/net/minecraft/util/SequencedPriorityIterator.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/SignatureUpdater.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/SignatureValidator.java	partial	src/protocol/chat.rs src/protocol/online.rs src/protocol/online/authority.rs src/play/game/chat.rs src/play/game/tracking.rs src/play/roster.rs	Authenticate player certificate against service keys, handle rotation and expiry, publish session data to existing and new viewers
-canvas-server/src/minecraft/java/net/minecraft/util/Signer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/SimpleBitStorage.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/Signer.java	partial	src/protocol/online/authority.rs	partial (Signer RSA/SHA-1 profile-key verification)
+canvas-server/src/minecraft/java/net/minecraft/util/SimpleBitStorage.java	partial	src/chunk/palette.rs	partial (SimpleBitStorage non-straddling packed bit storage)
 canvas-server/src/minecraft/java/net/minecraft/util/SingleKeyCache.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/SmoothDouble.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/SortedArraySet.java	unmapped		
@@ -5683,11 +5683,11 @@ canvas-server/src/minecraft/java/net/minecraft/util/SpawnUtil.java	partial	src/c
 canvas-server/src/minecraft/java/net/minecraft/util/SpecialDates.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/StaticCache2D.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/StrictJsonParser.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/StringDecomposer.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/StringDecomposer.java	partial	src/chat/formatted.rs	partial (StringDecomposer legacy format run decomposition)
 canvas-server/src/minecraft/java/net/minecraft/util/StringRepresentable.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/StringUtil.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/TaskChainer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/ThreadingDetector.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/ThreadingDetector.java	partial	src/entity.rs	partial (ThreadingDetector per-entity thread re-entrancy guard)
 canvas-server/src/minecraft/java/net/minecraft/util/TickThrottler.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/TimeSource.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/TimeUtil.java	unmapped		
@@ -5696,10 +5696,10 @@ canvas-server/src/minecraft/java/net/minecraft/util/TriState.java	partial	src/en
 canvas-server/src/minecraft/java/net/minecraft/util/Unit.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/Util.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/VisibleForDebug.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/ZeroBitStorage.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/context/ContextKey.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/context/ContextKeySet.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/context/ContextMap.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/ZeroBitStorage.java	partial	src/chunk/palette.rs	partial (ZeroBitStorage zero-bit constant storage)
+canvas-server/src/minecraft/java/net/minecraft/util/context/ContextKey.java	partial	src/loot_tables/params.rs	partial (ContextKey typed parameter key)
+canvas-server/src/minecraft/java/net/minecraft/util/context/ContextKeySet.java	partial	src/loot_tables/params.rs	partial (ContextKeySet required/optional parameter set)
+canvas-server/src/minecraft/java/net/minecraft/util/context/ContextMap.java	partial	src/loot_tables/params.rs; src/loot_providers/context.rs	partial (ContextMap typed context parameter lookup)
 canvas-server/src/minecraft/java/net/minecraft/util/context/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/DataFixTypes.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/DataFixers.java	unmapped		
@@ -6304,7 +6304,7 @@ canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/storage/pa
 canvas-server/src/minecraft/java/net/minecraft/util/profiling/package-info.java	partial	src/profiling/mod.rs	Profiling module exports and nullability contract
 canvas-server/src/minecraft/java/net/minecraft/util/random/Weighted.java	partial	src/value_providers/int.rs	Weighted value entry wrapper
 canvas-server/src/minecraft/java/net/minecraft/util/random/WeightedList.java	partial	src/value_providers/int.rs	Total-weight random selection list
-canvas-server/src/minecraft/java/net/minecraft/util/random/WeightedRandom.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/random/WeightedRandom.java	partial	src/value_providers/int.rs	partial (WeightedRandom total-weight random selection)
 canvas-server/src/minecraft/java/net/minecraft/util/random/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/thread/AbstractConsecutiveExecutor.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/thread/BlockableEventLoop.java	unmapped		
@@ -6334,11 +6334,11 @@ canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/UniformInt.ja
 canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/VeryBiasedToBottomInt.java	partial	src/value_providers/int.rs	Very-biased-to-bottom integer value provider and JSON codec
 canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/WeightedListInt.java	partial	src/value_providers/int.rs	Weighted list integer value provider and JSON codec
 canvas-server/src/minecraft/java/net/minecraft/util/valueproviders/package-info.java	partial	src/value_providers/mod.rs	Value providers module exports
-canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/FileToUpgrade.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/RegionStorageUpgrader.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/UpgradeProgress.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/FileToUpgrade.java	partial	src/filefix/operations.rs	partial (FileToUpgrade upgrade path matching)
+canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/RegionStorageUpgrader.java	partial	src/filefix/runner.rs; src/filefix/operations.rs	partial (RegionStorageUpgrader region file upgrade)
+canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/UpgradeProgress.java	partial	src/filefix/runner.rs	partial (UpgradeProgress journal and cancellation state)
 canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/UpgradeStatusTranslator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/WorldUpgrader.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/WorldUpgrader.java	partial	src/filefix/runner.rs	partial (WorldUpgrader world file layout upgrade)
 canvas-server/src/minecraft/java/net/minecraft/util/worldupdate/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/BossEvent.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/Clearable.java	unmapped		
