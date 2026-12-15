@@ -4650,7 +4650,7 @@ canvas-server/src/minecraft/java/net/minecraft/locale/Language.java	partial	src/
 canvas-server/src/minecraft/java/net/minecraft/locale/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/nbt/ByteArrayTag.java	partial	src/nbt.rs	NBT byte-array tag payload
 canvas-server/src/minecraft/java/net/minecraft/nbt/ByteTag.java	partial	src/nbt.rs	NBT byte scalar tag payload
-canvas-server/src/minecraft/java/net/minecraft/nbt/CollectionTag.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/nbt/CollectionTag.java	partial	src/nbt.rs	partial (list/array NBT collection tag variants)
 canvas-server/src/minecraft/java/net/minecraft/nbt/CompoundTag.java	partial	src/nbt.rs	Binary NBT reading and writing
 canvas-server/src/minecraft/java/net/minecraft/nbt/DoubleTag.java	partial	src/nbt.rs	NBT double scalar tag payload
 canvas-server/src/minecraft/java/net/minecraft/nbt/EndTag.java	partial	src/nbt.rs	NBT end marker tag
@@ -4661,22 +4661,22 @@ canvas-server/src/minecraft/java/net/minecraft/nbt/ListTag.java	partial	src/nbt.
 canvas-server/src/minecraft/java/net/minecraft/nbt/LongArrayTag.java	partial	src/nbt.rs	NBT long-array tag payload
 canvas-server/src/minecraft/java/net/minecraft/nbt/LongTag.java	partial	src/nbt.rs	NBT long scalar tag payload
 canvas-server/src/minecraft/java/net/minecraft/nbt/NbtAccounter.java	partial	src/nbt/read.rs	NBT depth and byte quota accounter
-canvas-server/src/minecraft/java/net/minecraft/nbt/NbtAccounterException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/nbt/NbtException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/nbt/NbtFormatException.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/nbt/NbtAccounterException.java	partial	src/nbt/read.rs	partial (NBT byte/depth/tag quota enforcement)
+canvas-server/src/minecraft/java/net/minecraft/nbt/NbtException.java	partial	src/nbt.rs	partial (NBT error hierarchy)
+canvas-server/src/minecraft/java/net/minecraft/nbt/NbtFormatException.java	partial	src/nbt.rs	partial (NBT format error variants)
 canvas-server/src/minecraft/java/net/minecraft/nbt/NbtIo.java	partial	src/nbt.rs	Binary NBT reading and writing
 canvas-server/src/minecraft/java/net/minecraft/nbt/NbtOps.java	partial	src/nbt/snbt.rs	Structured NBT value decoding
 canvas-server/src/minecraft/java/net/minecraft/nbt/NbtUtils.java	partial	src/nbt/snbt/pretty.rs	SNBT pretty-printing and comparison helpers
-canvas-server/src/minecraft/java/net/minecraft/nbt/NumericTag.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/nbt/PrimitiveTag.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/nbt/NumericTag.java	partial	src/nbt.rs	partial (numeric NBT tag variants)
+canvas-server/src/minecraft/java/net/minecraft/nbt/PrimitiveTag.java	partial	src/nbt.rs	partial (primitive NBT tag variants)
 canvas-server/src/minecraft/java/net/minecraft/nbt/ReportedNbtException.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/nbt/ShortTag.java	partial	src/nbt.rs	NBT short scalar tag payload
-canvas-server/src/minecraft/java/net/minecraft/nbt/SnbtGrammar.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/nbt/SnbtOperations.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/nbt/SnbtGrammar.java	partial	src/nbt/snbt.rs; src/nbt/snbt/number.rs	partial (SNBT grammar and numeric parser)
+canvas-server/src/minecraft/java/net/minecraft/nbt/SnbtOperations.java	partial	src/nbt/snbt/pretty.rs	partial (SNBT formatting operations)
 canvas-server/src/minecraft/java/net/minecraft/nbt/SnbtPrinterTagVisitor.java	partial	src/nbt/snbt/pretty.rs src/nbt/string.rs	SNBT pretty printer and string quoting
 canvas-server/src/minecraft/java/net/minecraft/nbt/StreamTagVisitor.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/nbt/StringTag.java	partial	src/nbt.rs	NBT string tag payload
-canvas-server/src/minecraft/java/net/minecraft/nbt/StringTagVisitor.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/nbt/StringTagVisitor.java	partial	src/nbt/snbt/pretty.rs	partial (SNBT string serialization visitor)
 canvas-server/src/minecraft/java/net/minecraft/nbt/Tag.java	partial	src/nbt.rs	Binary NBT reading and writing
 canvas-server/src/minecraft/java/net/minecraft/nbt/TagParser.java	partial	src/nbt/snbt.rs	SNBT compound and value parser
 canvas-server/src/minecraft/java/net/minecraft/nbt/TagType.java	partial	src/nbt.rs src/nbt/read.rs	NBT tag type ID and payload dispatch
@@ -4688,7 +4688,7 @@ canvas-server/src/minecraft/java/net/minecraft/nbt/visitors/CollectFields.java	u
 canvas-server/src/minecraft/java/net/minecraft/nbt/visitors/CollectToTag.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/nbt/visitors/FieldSelector.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/nbt/visitors/FieldTree.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/nbt/visitors/SkipAll.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/nbt/visitors/SkipAll.java	partial	src/nbt/read.rs	partial (skip-all streaming frame path)
 canvas-server/src/minecraft/java/net/minecraft/nbt/visitors/SkipFields.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/nbt/visitors/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/BandwidthDebugMonitor.java	unmapped		
@@ -5116,17 +5116,17 @@ canvas-server/src/minecraft/java/net/minecraft/references/BlockItemId.java	unmap
 canvas-server/src/minecraft/java/net/minecraft/references/BlockItemIds.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/references/ItemIds.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/references/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/resources/DelegatingOps.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/resources/DelegatingOps.java	partial	src/core_math/registries.rs	partial (delegating/filtered registry lookup)
 canvas-server/src/minecraft/java/net/minecraft/resources/DependantName.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/resources/FileToIdConverter.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/resources/FileToIdConverter.java	partial	src/packs/resources/manager.rs; src/core_math/registries/keys.rs	partial (resource path to ID conversion)
 canvas-server/src/minecraft/java/net/minecraft/resources/Identifier.java	partial	src/packs/types.rs src/packs/resources/mod.rs	Namespaced identifier validation and ordering
-canvas-server/src/minecraft/java/net/minecraft/resources/NetworkRegistryLoadTask.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/resources/NetworkRegistryLoadTask.java	partial	src/registry/packet.rs	partial (network synced registry load)
 canvas-server/src/minecraft/java/net/minecraft/resources/RegistryDataLoader.java	partial	src/registry/read.rs src/registry/packet.rs	Registry data loader and packet serialization
-canvas-server/src/minecraft/java/net/minecraft/resources/RegistryLoadTask.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/resources/RegistryOps.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/resources/RegistryValidator.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/resources/RegistryLoadTask.java	partial	src/packs/resources/reload.rs	partial (preparable resource/registry load task)
+canvas-server/src/minecraft/java/net/minecraft/resources/RegistryOps.java	partial	src/core_math/registries/codec.rs	partial (registry-context element codec)
+canvas-server/src/minecraft/java/net/minecraft/resources/RegistryValidator.java	partial	src/core_math/registries.rs	partial (registry tag/holder validation)
 canvas-server/src/minecraft/java/net/minecraft/resources/ResourceKey.java	partial	src/command_args/resources.rs	Namespaced registry resource key
-canvas-server/src/minecraft/java/net/minecraft/resources/ResourceManagerRegistryLoadTask.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/resources/ResourceManagerRegistryLoadTask.java	partial	src/packs/resources/manager.rs	partial (resource-manager backed registry load)
 canvas-server/src/minecraft/java/net/minecraft/resources/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/Bootstrap.java	partial	src/server_services/core.rs	Server Bootstrap, ChainedJsonException, Services, TickTask, and ConsoleInput
 canvas-server/src/minecraft/java/net/minecraft/server/ChainedJsonException.java	partial	src/server_services/core.rs	Server Bootstrap, ChainedJsonException, Services, TickTask, and ConsoleInput
@@ -5154,7 +5154,7 @@ canvas-server/src/minecraft/java/net/minecraft/server/SuppressedExceptionCollect
 canvas-server/src/minecraft/java/net/minecraft/server/TickTask.java	partial	src/server_services/core.rs	Server Bootstrap, ChainedJsonException, Services, TickTask, and ConsoleInput
 canvas-server/src/minecraft/java/net/minecraft/server/WorldLoader.java	partial	src/server_services/world.rs	RegistryLayer, ReloadableServerResources, WorldLoader, and WorldStem
 canvas-server/src/minecraft/java/net/minecraft/server/WorldStem.java	partial	src/server_services/world.rs	RegistryLayer, ReloadableServerResources, WorldLoader, and WorldStem
-canvas-server/src/minecraft/java/net/minecraft/server/advancements/AdvancementVisibilityEvaluator.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/advancements/AdvancementVisibilityEvaluator.java	partial	src/advancements.rs	partial (advancement visibility evaluation)
 canvas-server/src/minecraft/java/net/minecraft/server/advancements/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/bossevents/CustomBossEvent.java	partial	src/play/time/boss.rs src/protocol/boss.rs	Custom boss bar state and packet tracking
 canvas-server/src/minecraft/java/net/minecraft/server/bossevents/CustomBossEvents.java	partial	src/play/time/boss.rs src/protocol/boss.rs	Server custom boss bar collection
@@ -5172,7 +5172,7 @@ canvas-server/src/minecraft/java/net/minecraft/server/commands/BossBarCommands.j
 canvas-server/src/minecraft/java/net/minecraft/server/commands/ChaseCommand.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/commands/ClearInventoryCommands.java	partial	src/commands/clear.rs src/nbt/snbt.rs src/commands/give.rs src/commands/give/components.rs src/commands/suggest.rs src/play/game/command/give.rs src/play/game/command/give/display.rs src/play/game/command/clear.rs	Inventory clear command; Component assignments, supported key suggestions, stack splitting, hover components and exact-item clears
 canvas-server/src/minecraft/java/net/minecraft/server/commands/CloneCommands.java	partial	src/commands/fill/clone.rs src/play/game/command/fill.rs src/play/world/fill/clone.rs	Region-routed block copying with source and destination dimensions and clone modes
-canvas-server/src/minecraft/java/net/minecraft/server/commands/CommandResponseTracker.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/commands/CommandResponseTracker.java	partial	src/command_exec/core.rs	partial (command result callback tracking)
 canvas-server/src/minecraft/java/net/minecraft/server/commands/ComputeCommand.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/commands/DamageCommand.java	partial	src/commands.rs src/commands/harm.rs src/commands/summon.rs src/commands/tree.rs src/commands/suggest.rs src/console.rs src/play/time/console.rs src/play/game/command.rs src/play/game/command/targets.rs src/play/game/command/mailbox.rs src/play/game/command/mailbox/harm.rs src/play/world/mobs/harm.rs src/armor/tags.rs src/mobs/damage.rs src/play/game/life.rs src/play/game/life/death.rs src/play/game/life/combat_tracker.rs src/play/game/controls.rs parity/jvm/src/commands/life.rs	Kill and damage commands with owner routing, mixed native and player feedback, typed sources, position and direct and causing actor attribution
 canvas-server/src/minecraft/java/net/minecraft/server/commands/DataPackCommand.java	partial	src/play/game/command/datapack.rs src/commands.rs	Enabled pack list only
@@ -5193,12 +5193,12 @@ canvas-server/src/minecraft/java/net/minecraft/server/commands/FetchProfileComma
 canvas-server/src/minecraft/java/net/minecraft/server/commands/FillBiomeCommand.java	partial	src/commands/fillbiome.rs src/commands/execute.rs src/commands/tree.rs src/play/world/fill/biome.rs	Owner quart cell edits with filtered replacement, dirty saves and watcher updates
 canvas-server/src/minecraft/java/net/minecraft/server/commands/FillCommand.java	partial	src/commands/fill.rs	Block fills
 canvas-server/src/minecraft/java/net/minecraft/server/commands/ForceLoadCommand.java	partial	src/commands/forceload.rs	Forced chunks
-canvas-server/src/minecraft/java/net/minecraft/server/commands/FunctionCommand.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/commands/FunctionCommand.java	partial	src/command_exec/functions.rs	partial (mcfunction parsing and macro execution)
 canvas-server/src/minecraft/java/net/minecraft/server/commands/GameModeCommand.java	partial	src/commands.rs src/commands/tree.rs src/commands/suggest.rs src/play/world.rs src/play/world/mobs.rs src/play/world/mobs/thrown/pot.rs src/play/dimensions.rs src/play/game.rs src/play/game/profiles.rs src/play/game/controls.rs src/play/game/command.rs src/play/game/command/mailbox.rs src/play/game/command/mailbox/mode.rs src/play/time/console.rs parity/jvm/src/commands.rs parity/plugins/host/CommandBridge.java	Mode commands with selector dispatch, change callbacks, default mode and enforcement
 canvas-server/src/minecraft/java/net/minecraft/server/commands/GameRuleCommand.java	partial	src/commands.rs src/play/game/command.rs src/play/game/rules.rs src/play/time/console.rs src/gamerules.rs	Rule lookup and accepted rule updates in game and console
 canvas-server/src/minecraft/java/net/minecraft/server/commands/GiveCommand.java	partial	src/commands/give.rs src/nbt/snbt.rs src/commands/give/components.rs src/commands/clear.rs src/commands/suggest.rs src/play/game/command/give.rs src/play/game/command/give/display.rs src/play/game/command/clear.rs	Item grants; Component assignments, supported key suggestions, stack splitting, hover components and exact-item clears
 canvas-server/src/minecraft/java/net/minecraft/server/commands/HelpCommand.java	partial	src/commands.rs src/play/game/command.rs src/play/world.rs	Permission-filtered usages, active world seed display and simple block placement
-canvas-server/src/minecraft/java/net/minecraft/server/commands/InCommandFunction.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/commands/InCommandFunction.java	partial	src/command_exec/functions.rs	partial (in-command function callback)
 canvas-server/src/minecraft/java/net/minecraft/server/commands/JfrCommand.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/commands/KickCommand.java	partial	src/console.rs src/play/roster/console.rs src/play/game/command.rs src/commands/admin.rs src/commands.rs src/commands/suggest.rs src/commands/tree.rs src/play/game/command/admin.rs src/play/game/command/mailbox.rs src/play/time/console.rs	Connected player listing, console kick and per-connection disconnect delivery; Player moderation, captured online selector identities, signed reasons and per-login transfer packet delivery
 canvas-server/src/minecraft/java/net/minecraft/server/commands/KillCommand.java	partial	src/commands.rs src/commands/harm.rs src/commands/summon.rs src/commands/tree.rs src/commands/suggest.rs src/console.rs src/play/time/console.rs src/play/game/command.rs src/play/game/command/targets.rs src/play/game/command/mailbox.rs src/play/game/command/mailbox/harm.rs src/play/world/mobs/harm.rs src/armor/tags.rs src/mobs/damage.rs src/play/game/life.rs src/play/game/life/death.rs src/play/game/life/combat_tracker.rs src/play/game/controls.rs parity/jvm/src/commands/life.rs	Kill and damage commands with owner routing, mixed native and player feedback, typed sources, position and direct and causing actor attribution
@@ -5221,14 +5221,14 @@ canvas-server/src/minecraft/java/net/minecraft/server/commands/RaidCommand.java	
 canvas-server/src/minecraft/java/net/minecraft/server/commands/RandomCommand.java	partial	src/commands.rs src/commands/random.rs src/commands/tree.rs src/commands/suggest.rs src/play/game/command.rs src/play/game/command/random.rs src/play/world/treasure/sequence.rs src/play/world/treasure.rs src/play/dimensions.rs src/play/roster.rs src/play/time/console.rs src/console.rs src/random/xoroshiro.rs	Random ranges, rolls, saved named and loot sequences shared across dimensions, resets with per-key or default seed settings
 canvas-server/src/minecraft/java/net/minecraft/server/commands/RecipeCommand.java	partial	src/play/game/command/recipe.rs src/play/game/recipe_book.rs src/play/game/command/mailbox.rs	Give take and recipe book changes on target connection
 canvas-server/src/minecraft/java/net/minecraft/server/commands/ReloadCommand.java	partial	src/play/world/reload.rs src/play/dimensions.rs	Canvas configuration and admission reload paths
-canvas-server/src/minecraft/java/net/minecraft/server/commands/ReturnCommand.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/commands/ReturnCommand.java	partial	src/command_exec/tasks.rs	partial (return command control-flow task)
 canvas-server/src/minecraft/java/net/minecraft/server/commands/RideCommand.java	partial	src/commands/view.rs src/play/game/command/mailbox/view/ride.rs src/play/game/riding/command.rs src/play/world/mobs/command_ride.rs src/play/world/mobs/husbandry/ride.rs src/mobs/riding/command.rs	Same-owner mount and dismount commands, passenger validation and seat attachment
 canvas-server/src/minecraft/java/net/minecraft/server/commands/RotateCommand.java	partial	src/commands/view.rs src/play/game/command/mailbox/view.rs src/play/game/camera.rs src/play/roster/camera.rs src/play/world/mobs/view.rs src/play/game/attack/swing.rs src/play/game.rs src/play/time/console.rs	Command selection, facing and relative rotation, living swing cooldown, spectator camera and UUID teleport for players and tracked actors
 canvas-server/src/minecraft/java/net/minecraft/server/commands/SaveAllCommand.java	partial	src/console.rs src/play.rs src/play/dimensions.rs src/play/autosave.rs	Host save-all and stop entry points with per-level flush
 canvas-server/src/minecraft/java/net/minecraft/server/commands/SaveOffCommand.java	partial	src/commands.rs src/commands/tree.rs src/play/game/command/server.rs src/play/game/command.rs src/play/time/console.rs src/play/limits.rs src/play/game.rs src/play/autosave.rs	Dedicated command tree and permissions, persistent live idle timeout, save toggle on unforced level saves, pinned version details with UTC build time
 canvas-server/src/minecraft/java/net/minecraft/server/commands/SaveOnCommand.java	partial	src/commands.rs src/commands/tree.rs src/play/game/command/server.rs src/play/game/command.rs src/play/time/console.rs src/play/limits.rs src/play/game.rs src/play/autosave.rs	Dedicated command tree and permissions, persistent live idle timeout, save toggle on unforced level saves, pinned version details with UTC build time
 canvas-server/src/minecraft/java/net/minecraft/server/commands/SayCommand.java	partial	src/commands.rs src/commands/tree.rs src/play/game/command.rs src/play/game/command/message.rs src/play/game/chat.rs src/protocol/chat.rs src/play/time/console.rs	Signed message and action arguments, private, team, announcement and emote commands, original text verification and selector decoration
-canvas-server/src/minecraft/java/net/minecraft/server/commands/ScheduleCommand.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/commands/ScheduleCommand.java	partial	src/scheduler.rs; src/command_exec/tasks.rs	partial (scheduled function execution)
 canvas-server/src/minecraft/java/net/minecraft/server/commands/ScoreboardCommand.java	partial	src/commands/scoreboard.rs	Objectives and scores
 canvas-server/src/minecraft/java/net/minecraft/server/commands/SeedCommand.java	partial	src/commands.rs src/play/game/command.rs src/play/world.rs	Permission-filtered usages, active world seed display and simple block placement
 canvas-server/src/minecraft/java/net/minecraft/server/commands/ServerPackCommand.java	unmapped		
@@ -5428,11 +5428,11 @@ canvas-server/src/minecraft/java/net/minecraft/server/level/progress/LoggingLeve
 canvas-server/src/minecraft/java/net/minecraft/server/level/progress/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/network/CommonListenerCookie.java	partial	src/status.rs src/status/service.rs src/play.rs src/play/roster/connection.rs src/protocol/login.rs	Protocol selection, status query and echo, transfer acceptance policy, handoff of cleaned virtual host and socket metadata
 canvas-server/src/minecraft/java/net/minecraft/server/network/ConfigurationTask.java	partial	src/protocol/configuration/session.rs src/protocol/configuration/tasks.rs	Ordered configuration phase task queue and barriers
-canvas-server/src/minecraft/java/net/minecraft/server/network/EventLoopGroupHolder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/network/Filterable.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/network/FilteredText.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/network/LegacyProtocolUtils.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/network/LegacyQueryHandler.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/network/EventLoopGroupHolder.java	partial	src/status/service.rs	partial (network worker event loop handling)
+canvas-server/src/minecraft/java/net/minecraft/server/network/Filterable.java	partial	src/chat/signed.rs	partial (filtered chat text mask)
+canvas-server/src/minecraft/java/net/minecraft/server/network/FilteredText.java	partial	src/chat/signed.rs	partial (filtered chat message representation)
+canvas-server/src/minecraft/java/net/minecraft/server/network/LegacyProtocolUtils.java	partial	src/status.rs	partial (legacy status protocol framing)
+canvas-server/src/minecraft/java/net/minecraft/server/network/LegacyQueryHandler.java	partial	src/status.rs; src/status/service.rs	partial (legacy status query handling)
 canvas-server/src/minecraft/java/net/minecraft/server/network/LegacyTextFilter.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/network/MemoryServerHandshakePacketListenerImpl.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/network/PlayerChunkSender.java	partial	src/chunk_wire.rs src/play/roster/effects.rs	Chunk column and light update wire encoding and delivery
@@ -5576,14 +5576,14 @@ canvas-server/src/minecraft/java/net/minecraft/stats/StatType.java	unmapped
 canvas-server/src/minecraft/java/net/minecraft/stats/Stats.java	partial	src/registry/statistics.rs	Vanilla statistics registry
 canvas-server/src/minecraft/java/net/minecraft/stats/StatsCounter.java	partial	src/play/game/statistics.rs	Player statistics counter map
 canvas-server/src/minecraft/java/net/minecraft/stats/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/tags/BannerPatternTags.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/tags/BannerPatternTags.java	partial	src/loom.rs	partial (banner pattern tag checks)
 canvas-server/src/minecraft/java/net/minecraft/tags/BiomeTags.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/tags/BlockItemTagId.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/tags/BlockItemTags.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/tags/BlockTags.java	partial	src/components/predicates.rs src/registry.rs	Block tag holder-set lookup
-canvas-server/src/minecraft/java/net/minecraft/tags/DamageTypeTags.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/tags/DialogTags.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/tags/EnchantmentTags.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/tags/DamageTypeTags.java	partial	src/registry/packet.rs	partial (damage type tag lookup)
+canvas-server/src/minecraft/java/net/minecraft/tags/DialogTags.java	partial	src/dialog/registry.rs	partial (dialog tag constants and registry wiring)
+canvas-server/src/minecraft/java/net/minecraft/tags/EnchantmentTags.java	partial	src/enchanting/loot.rs	partial (enchantment tag selection)
 canvas-server/src/minecraft/java/net/minecraft/tags/EntityTypeTags.java	partial	src/components/predicates.rs src/registry.rs	Entity type tag holder-set lookup
 canvas-server/src/minecraft/java/net/minecraft/tags/FeatureTags.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/tags/FlatLevelGeneratorPresetTags.java	unmapped		
@@ -5591,18 +5591,18 @@ canvas-server/src/minecraft/java/net/minecraft/tags/FluidTags.java	partial	src/c
 canvas-server/src/minecraft/java/net/minecraft/tags/GameEventTags.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/tags/InstrumentTags.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/tags/ItemTags.java	partial	src/components/predicates.rs src/registry.rs	Item tag holder-set lookup
-canvas-server/src/minecraft/java/net/minecraft/tags/PaintingVariantTags.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/tags/PaintingVariantTags.java	partial	src/registry/packet.rs	partial (painting variant tag/dimension lookup)
 canvas-server/src/minecraft/java/net/minecraft/tags/PoiTypeTags.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/tags/PotionTags.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/tags/StructureTags.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/tags/TagBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/tags/TagEntry.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/tags/TagFile.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/tags/TagEntry.java	partial	src/registry/packet.rs	partial (tag entry ID resolution)
+canvas-server/src/minecraft/java/net/minecraft/tags/TagFile.java	partial	src/registry/packet.rs	partial (parsed tag file entries)
 canvas-server/src/minecraft/java/net/minecraft/tags/TagKey.java	partial	src/registry/packet.rs	Registry tag key
 canvas-server/src/minecraft/java/net/minecraft/tags/TagLoader.java	partial	src/registry/packet.rs	Registry tag loading and ID resolution
 canvas-server/src/minecraft/java/net/minecraft/tags/TagNetworkSerialization.java	partial	src/registry/packet.rs	Network tag packet serialization
 canvas-server/src/minecraft/java/net/minecraft/tags/TimelineTags.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/tags/VillagerTradeTags.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/tags/VillagerTradeTags.java	partial	src/trading/modifier.rs	partial (villager trade tag constants)
 canvas-server/src/minecraft/java/net/minecraft/tags/WorldPresetTags.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/tags/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/ARGB.java	unmapped		
