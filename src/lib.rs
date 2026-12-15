@@ -51,6 +51,7 @@ pub mod play;
 pub mod player_data;
 pub mod portal;
 pub mod predicates;
+pub mod triggers;
 pub mod properties;
 pub mod protocol;
 pub mod queue;

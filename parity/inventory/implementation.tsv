@@ -4112,55 +4112,55 @@ canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/Te
 canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/VehiclePredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate VehiclePredicate
 canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/package-info.java	partial	src/predicates/entity.rs	Entity sub-predicates exports
 canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/package-info.java	partial	src/predicates/mod.rs	Advancement predicates module exports
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/AnyBlockInteractionTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/BeeNestDestroyedTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/BredAnimalsTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/BrewedPotionTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/ChangeDimensionTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/ChanneledLightningTrigger.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/AnyBlockInteractionTrigger.java	partial	src/triggers/world.rs	AnyBlockInteractionTrigger block/tool loot-condition matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/BeeNestDestroyedTrigger.java	partial	src/triggers/world.rs	BeeNestDestroyedTrigger block, state, tool, and bee-count matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/BredAnimalsTrigger.java	partial	src/triggers/entities.rs	BredAnimalsTrigger symmetric parent/partner and optional child matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/BrewedPotionTrigger.java	partial	src/triggers/items.rs	BrewedPotionTrigger potion_contents predicate matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/ChangeDimensionTrigger.java	partial	src/triggers/world.rs	ChangeDimensionTrigger from/to dimension matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/ChanneledLightningTrigger.java	partial	src/triggers/entities.rs	ChanneledLightningTrigger victims loot-condition matcher
 canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/ConstructBeaconTrigger.java	partial	src/chunk/beacon.rs src/play/world/circuit/beacon.rs src/play/roster/criteria.rs src/play/roster/effects/beacon.rs	Beam and base scans, activation, effect scheduling and construction criteria
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/ConsumeItemTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/CriteriaTriggers.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/Criterion.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/CriterionTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/CuredZombieVillagerTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/DefaultBlockInteractionTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/DistanceTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/EffectsChangedTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/EnchantedItemTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/EnterBlockTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/EntityHurtPlayerTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/FallAfterExplosionTrigger.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/ConsumeItemTrigger.java	partial	src/triggers/items.rs	ConsumeItemTrigger consumed item matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/CriteriaTriggers.java	partial	src/triggers/registry.rs	CriteriaTriggers registry of all 58 Canvas 26.3 trigger IDs and dispatch
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/Criterion.java	partial	src/triggers/registry.rs	Criterion JSON codec pairing trigger ID and decoded conditions
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/CriterionTrigger.java	partial	src/triggers/registry.rs	CriterionTrigger trait and condition contract
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/CuredZombieVillagerTrigger.java	partial	src/triggers/entities.rs	CuredZombieVillagerTrigger zombie/villager matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/DefaultBlockInteractionTrigger.java	partial	src/triggers/world.rs	DefaultBlockInteractionTrigger block location loot-condition matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/DistanceTrigger.java	partial	src/triggers/world.rs	DistanceTrigger start_position and distance matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/EffectsChangedTrigger.java	partial	src/triggers/entities.rs	EffectsChangedTrigger mob effects and optional source matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/EnchantedItemTrigger.java	partial	src/triggers/items.rs	EnchantedItemTrigger item and level-cost matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/EnterBlockTrigger.java	partial	src/triggers/world.rs	EnterBlockTrigger block holder-set and state property matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/EntityHurtPlayerTrigger.java	partial	src/triggers/combat.rs	EntityHurtPlayerTrigger codec and damage matching
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/FallAfterExplosionTrigger.java	partial	src/triggers/world.rs	FallAfterExplosionTrigger start, distance, and explosion cause matcher
 canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/FilledBucketTrigger.java	partial	src/advancements.rs src/play/game/husbandry.rs	Fish pickup advancement dispatch for the resulting item
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/FishingRodHookedTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/ImpossibleTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/InventoryChangeTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/ItemDurabilityTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/ItemUsedOnLocationTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/KilledByArrowTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/KilledTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/LevitationTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/LightningStrikeTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/LootTableTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/PickedUpItemTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/PlayerHurtEntityTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/PlayerInteractTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/PlayerTrigger.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/FishingRodHookedTrigger.java	partial	src/triggers/entities.rs	FishingRodHookedTrigger rod, entity, and loot/item matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/ImpossibleTrigger.java	partial	src/triggers/registry.rs	ImpossibleTrigger condition codec
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/InventoryChangeTrigger.java	partial	src/triggers/items.rs	InventoryChangeTrigger slot counts and 0/1/N item predicate matching
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/ItemDurabilityTrigger.java	partial	src/triggers/items.rs	ItemDurabilityTrigger item, remaining durability, and delta matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/ItemUsedOnLocationTrigger.java	partial	src/triggers/world.rs	ItemUsedOnLocationTrigger block/tool loot-condition matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/KilledByArrowTrigger.java	partial	src/triggers/combat.rs	KilledByArrowTrigger greedy victim and unique entity type matching
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/KilledTrigger.java	partial	src/triggers/combat.rs	KilledTrigger entity and killing_blow damage source matching
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/LevitationTrigger.java	partial	src/triggers/world.rs	LevitationTrigger distance and duration matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/LightningStrikeTrigger.java	partial	src/triggers/entities.rs	LightningStrikeTrigger lightning and bystander matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/LootTableTrigger.java	partial	src/triggers/items.rs	LootTableTrigger loot table holder-set matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/PickedUpItemTrigger.java	partial	src/triggers/entities.rs	PickedUpItemTrigger item and entity matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/PlayerHurtEntityTrigger.java	partial	src/triggers/combat.rs	PlayerHurtEntityTrigger victim and damage matching
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/PlayerInteractTrigger.java	partial	src/triggers/entities.rs	PlayerInteractTrigger item and entity matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/PlayerTrigger.java	partial	src/triggers/simple.rs	PlayerTrigger player-condition trigger
 canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/RecipeCraftedTrigger.java	partial	src/advancements.rs parity/registry/AdvancementDump.java src/play/roster/criteria.rs src/play/world/circuit/crafter.rs	Crafter recipe trigger, ingredient predicates and nearby player dispatch
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/RecipeUnlockedTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/ShotCrossbowTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/SimpleCriterionTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/SlideDownBlockTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/SpearMobsTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/StartRidingTrigger.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/RecipeUnlockedTrigger.java	partial	src/triggers/items.rs	RecipeUnlockedTrigger recipe holder-set matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/ShotCrossbowTrigger.java	partial	src/triggers/items.rs	ShotCrossbowTrigger crossbow item matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/SimpleCriterionTrigger.java	partial	src/triggers/simple.rs	SimpleCriterionTrigger per-player listener registry and snapshot dispatch
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/SlideDownBlockTrigger.java	partial	src/triggers/world.rs	SlideDownBlockTrigger block and state matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/SpearMobsTrigger.java	partial	src/triggers/combat.rs	SpearMobsTrigger positive count threshold codec and matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/StartRidingTrigger.java	partial	src/triggers/simple.rs	StartRidingTrigger player-condition trigger
 canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/SummonedEntityTrigger.java	partial	src/play/events.rs src/play/world.rs src/play/world/farming.rs src/play/world/farming/dispense.rs src/play/world/farming/dispense/equipment.rs src/play/world/farming/golem.rs src/play/world/farming/golem/wither.rs src/play/world/mobs/construct.rs src/play/world/mobs/portal_piglin.rs src/play/world/mobs/thrown/pot.rs src/play/world/dragon/ritual.rs src/play/roster/criteria.rs src/advancements.rs parity/registry/AdvancementDump.java	Wither pattern and dispenser checks, BuildWither cancellation before consumption, spawn effects and nearby summon criteria for golems, Wither and dragon ritual
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/TameAnimalTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/TargetBlockTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/TradeTrigger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/UsedEnderEyeTrigger.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/TameAnimalTrigger.java	partial	src/triggers/entities.rs	TameAnimalTrigger entity matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/TargetBlockTrigger.java	partial	src/triggers/world.rs	TargetBlockTrigger signal strength and projectile matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/TradeTrigger.java	partial	src/triggers/entities.rs	TradeTrigger villager and traded item matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/UsedEnderEyeTrigger.java	partial	src/triggers/world.rs	UsedEnderEyeTrigger squared horizontal distance matcher
 canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/UsedTotemTrigger.java	partial	src/play/game/life/protection.rs src/play/game/life.rs src/play/game/controls.rs src/consumption/custom.rs src/effects.rs src/commands/give/components.rs src/player_data/inventory.rs src/menu/wire/components.rs src/menu/wire/components/consumable.rs parity/registry/AdvancementDump.java src/advancements.rs	Player death protection, held totem consumption and effects, resurrection hook and trigger binding, export refresh pending
 canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/UsingItemTrigger.java	partial	parity/registry/AdvancementDump.java src/advancements.rs src/play/game/advancements/events.rs src/play/game/eating.rs src/play/world/mobs/spyglass.rs	Held spyglass predicates check published terrain and visible native targets, registry refresh pending
-canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/package-info.java	partial	src/triggers/mod.rs	Package nullability contract and advancement trigger module exports
 canvas-server/src/minecraft/java/net/minecraft/commands/ArgumentVisitor.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/commands/BrigadierExceptions.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/commands/CacheableFunction.java	unmapped		
