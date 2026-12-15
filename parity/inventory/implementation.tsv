@@ -4174,79 +4174,79 @@ canvas-server/src/minecraft/java/net/minecraft/commands/ExecutionCommandSource.j
 canvas-server/src/minecraft/java/net/minecraft/commands/FunctionInstantiationException.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/commands/ParserUtils.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/commands/SharedSuggestionProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/AngleArgument.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/AngleArgument.java	partial	src/command_args/basic.rs src/command_args/wire.rs	Angle command argument parser and wire type
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ArgumentSignatures.java	partial	src/commands.rs src/commands/tree.rs src/play/game/command.rs src/play/game/command/message.rs src/play/game/chat.rs src/protocol/chat.rs src/play/time/console.rs	Signed message and action arguments, private, team, announcement and emote commands, original text verification and selector decoration
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ComponentArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/CompoundTagArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/DimensionArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/EntityAnchorArgument.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ComponentArgument.java	partial	src/command_args/basic.rs src/command_args/wire.rs	Chat component command argument parser
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/CompoundTagArgument.java	partial	src/command_args/basic.rs src/command_args/wire.rs	SNBT compound tag command argument parser
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/DimensionArgument.java	partial	src/command_args/resources.rs src/command_args/wire.rs	Dimension identifier command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/EntityAnchorArgument.java	partial	src/command_args/basic.rs src/command_args/wire.rs	Feet/eyes entity anchor command argument
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/EntityArgument.java	partial	src/commands/tags.rs src/console/data/selector.rs src/console/data/path.rs src/commands/tree.rs src/commands/suggest.rs src/play/game/command/targets.rs src/play/game/command/tags.rs src/play/roster.rs src/play/world/mobs/summon/data.rs src/play/time/console.rs src/commands/selection.rs src/play/game/command.rs src/play/game/command/message.rs src/play/game/command/permissions.rs	Owner-routed entity tag add remove and list, removal suggestions, selector hit boxes, rotations, teams, scoreboard ranges, modes, levels, tags and partial NBT filters; Distinguish selector arguments from unqualified names, implicit command sources, and user text when checking Bukkit permissions
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/GameModeArgument.java	partial	src/commands.rs src/commands/tree.rs src/commands/suggest.rs src/play/world.rs src/play/world/mobs.rs src/play/world/mobs/thrown/pot.rs src/play/dimensions.rs src/play/game.rs src/play/game/profiles.rs src/play/game/controls.rs src/play/game/command.rs src/play/game/command/mailbox.rs src/play/game/command/mailbox/mode.rs src/play/time/console.rs parity/jvm/src/commands.rs parity/plugins/host/CommandBridge.java	Mode commands with selector dispatch, change callbacks, default mode and enforcement
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/GameProfileArgument.java	partial	src/commands/admin.rs src/commands.rs src/commands/suggest.rs src/commands/tree.rs src/play/game/command/admin.rs src/play/game/command.rs src/play/game/command/mailbox.rs src/play/roster/console.rs src/play/time/console.rs src/console.rs src/commands/selection.rs src/play/game/command/message.rs src/play/game/command/permissions.rs	Player moderation, captured online selector identities, signed reasons and per-login transfer packet delivery; Distinguish selector arguments from unqualified names, implicit command sources, and user text when checking Bukkit permissions
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/HeightmapTypeArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/HexColorArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/IdentifierArgument.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/HeightmapTypeArgument.java	partial	src/command_args/basic.rs src/command_args/wire.rs	Heightmap type command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/HexColorArgument.java	partial	src/command_args/basic.rs src/command_args/wire.rs	Hex RGB color command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/IdentifierArgument.java	partial	src/command_args/resources.rs src/command_args/wire.rs	Resource location command argument
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/MessageArgument.java	partial	src/commands.rs src/commands/tree.rs src/play/game/command.rs src/play/game/command/message.rs src/play/game/chat.rs src/protocol/chat.rs src/play/time/console.rs	Signed message and action arguments, private, team, announcement and emote commands, original text verification and selector decoration
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/NbtPathArgument.java	partial	src/console/data.rs src/console/data/path.rs src/console/data/selector.rs src/play/game/command/data.rs src/play/world/block_data.rs src/play/world/mobs/summon/data.rs src/play/world/ground/data.rs	Remote source binding, path predicates and string slices, player queries and mutable supported entities and loaded block entities
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/NbtTagArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ObjectiveArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ObjectiveCriteriaArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/OperationArgument.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/NbtTagArgument.java	partial	src/command_args/basic.rs src/command_args/wire.rs	SNBT tag command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ObjectiveArgument.java	partial	src/command_args/scoreboard.rs src/command_args/wire.rs	Scoreboard objective command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ObjectiveCriteriaArgument.java	partial	src/command_args/scoreboard.rs src/command_args/wire.rs	Scoreboard criteria command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/OperationArgument.java	partial	src/command_args/scoreboard.rs src/command_args/wire.rs	Scoreboard arithmetic/swap operation argument
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ParticleArgument.java	partial	src/commands.rs src/commands/particle.rs src/commands/suggest.rs src/commands/tree.rs src/play/game/command/particles.rs src/play/roster/effects.rs src/play/game/command.rs src/play/time/console.rs src/console.rs	Particle commands with selector targets, local vectors and region, dimension and range filtering
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/RangeArgument.java	partial	src/commands.rs src/commands/random.rs src/commands/tree.rs src/commands/suggest.rs src/play/game/command.rs src/play/game/command/random.rs src/play/world/treasure/sequence.rs src/play/world/treasure.rs src/play/dimensions.rs src/play/roster.rs src/play/time/console.rs src/console.rs src/random/xoroshiro.rs	Random ranges, rolls, saved named and loot sequences shared across dimensions, resets with per-key or default seed settings
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ResourceArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ResourceKeyArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ResourceOrIdArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ResourceOrTagArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ResourceOrTagKeyArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ResourceSelectorArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ScoreHolderArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ScoreboardSlotArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/SignedArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/SlotArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/SlotSourceArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/SlotsArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/StringRepresentableArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/StyleArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/SwingAnimationArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/TeamArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/TeamColorArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/TemplateMirrorArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/TemplateRotationArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/TimeArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/UuidArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/WaypointArgument.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ResourceArgument.java	partial	src/command_args/resources.rs src/command_args/wire.rs	Registry resource command argument and wire info
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ResourceKeyArgument.java	partial	src/command_args/resources.rs src/command_args/wire.rs	Registry resource key command argument and wire info
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ResourceOrIdArgument.java	partial	src/command_args/resources.rs src/command_args/wire.rs	Resource or inline value command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ResourceOrTagArgument.java	partial	src/command_args/resources.rs src/command_args/wire.rs	Resource or tag command argument and wire info
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ResourceOrTagKeyArgument.java	partial	src/command_args/resources.rs src/command_args/wire.rs	Resource or tag key command argument and wire info
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ResourceSelectorArgument.java	partial	src/command_args/resources.rs src/command_args/wire.rs	Wildcard resource selector command argument and wire info
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ScoreHolderArgument.java	partial	src/command_args/scoreboard.rs src/command_args/wire.rs	Score holder single/multi command argument and wire info
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/ScoreboardSlotArgument.java	partial	src/command_args/scoreboard.rs src/command_args/wire.rs	Scoreboard display slot command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/SignedArgument.java	partial	src/command_args/mod.rs	SignedArgument trait marker
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/SlotArgument.java	partial	src/command_args/slots.rs src/command_args/wire.rs	Single item slot command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/SlotSourceArgument.java	partial	src/command_args/slots.rs src/command_args/wire.rs	Slot source command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/SlotsArgument.java	partial	src/command_args/slots.rs src/command_args/wire.rs	Slot range command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/StringRepresentableArgument.java	partial	src/command_args/basic.rs	String-representable enum command argument helper
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/StyleArgument.java	partial	src/command_args/basic.rs src/command_args/wire.rs	Chat style command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/SwingAnimationArgument.java	partial	src/command_args/basic.rs src/command_args/wire.rs	Swing animation command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/TeamArgument.java	partial	src/command_args/scoreboard.rs src/command_args/wire.rs	Team name command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/TeamColorArgument.java	partial	src/command_args/scoreboard.rs src/command_args/wire.rs	Team formatting color command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/TemplateMirrorArgument.java	partial	src/command_args/basic.rs src/command_args/wire.rs	Structure template mirror argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/TemplateRotationArgument.java	partial	src/command_args/basic.rs src/command_args/wire.rs	Structure template rotation argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/TimeArgument.java	partial	src/command_args/basic.rs src/command_args/wire.rs	Duration d/s/t command argument and wire info
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/UuidArgument.java	partial	src/command_args/basic.rs src/command_args/wire.rs	UUID command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/WaypointArgument.java	partial	src/command_args/selector.rs	Waypoint entity command argument
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/blocks/BlockInput.java	partial	src/play/world.rs	Preserve storage, shelves, pots and signs when waterlogging native blocks. Suppress drops and machine XP on command replacement
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/blocks/BlockPredicateArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/blocks/BlockStateArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/blocks/BlockStateParser.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/blocks/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/BlockPosArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/ColumnPosArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/Coordinates.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/LocalCoordinates.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/RotationArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/SwizzleArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/Vec2Argument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/Vec3Argument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/WorldCoordinate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/WorldCoordinates.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/item/ComponentPredicateParser.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/item/FunctionArgument.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/blocks/BlockPredicateArgument.java	partial	src/command_args/blocks.rs src/command_args/wire.rs	Block state/tag/NBT predicate command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/blocks/BlockStateArgument.java	partial	src/command_args/blocks.rs src/command_args/wire.rs	Block state command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/blocks/BlockStateParser.java	partial	src/command_args/blocks.rs	Block state and tag Brigadier syntax parser
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/blocks/package-info.java	partial	src/command_args/blocks.rs	Block command arguments module exports
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/BlockPosArgument.java	partial	src/command_args/coordinates.rs src/command_args/wire.rs	Block position command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/ColumnPosArgument.java	partial	src/command_args/coordinates.rs src/command_args/wire.rs	2D column position command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/Coordinates.java	partial	src/command_args/coordinates.rs	Resolved world/local coordinate representation
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/LocalCoordinates.java	partial	src/command_args/coordinates.rs	Caret-relative local coordinate parser
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/RotationArgument.java	partial	src/command_args/coordinates.rs src/command_args/wire.rs	Yaw/pitch rotation command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/SwizzleArgument.java	partial	src/command_args/coordinates.rs src/command_args/wire.rs	XYZ axis swizzle command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/Vec2Argument.java	partial	src/command_args/coordinates.rs src/command_args/wire.rs	2D float vector command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/Vec3Argument.java	partial	src/command_args/coordinates.rs src/command_args/wire.rs	3D double vector command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/WorldCoordinate.java	partial	src/command_args/coordinates.rs	Absolute or tilde-relative scalar coordinate
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/WorldCoordinates.java	partial	src/command_args/coordinates.rs	Absolute/tilde 3D world coordinates
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/coordinates/package-info.java	partial	src/command_args/coordinates.rs	Coordinate command arguments exports
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/item/ComponentPredicateParser.java	partial	src/command_args/item.rs	Brigadier item component predicate syntax parser
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/item/FunctionArgument.java	partial	src/command_args/item.rs src/command_args/wire.rs	Function or function tag command argument
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/item/ItemArgument.java	partial	src/nbt/snbt.rs src/commands/give.rs src/commands/give/components.rs src/commands/clear.rs src/commands/suggest.rs src/play/game/command/give.rs src/play/game/command/give/display.rs src/play/game/command/clear.rs	Component assignments, supported key suggestions, stack splitting, hover components and exact-item clears
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/item/ItemInput.java	partial	src/nbt/snbt.rs src/commands/give.rs src/commands/give/components.rs src/commands/clear.rs src/commands/suggest.rs src/play/game/command/give.rs src/play/game/command/give/display.rs src/play/game/command/clear.rs	Component assignments, supported key suggestions, stack splitting, hover components and exact-item clears
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/item/ItemParser.java	partial	src/nbt/snbt.rs src/commands/give.rs src/commands/give/components.rs src/commands/clear.rs src/commands/suggest.rs src/play/game/command/give.rs src/play/game/command/give/display.rs src/play/game/command/clear.rs src/consumption/custom/removal.rs src/consumption/custom.rs src/player_data/inventory.rs src/menu/wire.rs src/menu/wire/components.rs src/play/game/throw.rs src/play/game/eating/boat.rs src/play/game/eating/cooldowns.rs src/play/game/interaction.rs src/play/world/farming.rs parity/jvm/src/live/interactions.rs parity/plugins/host/InteractEvents.java	Component assignments, supported key suggestions, stack splitting, hover components and exact-item clears; Use component removals, same-item active use refresh, stacked placement debit and full stack callbacks
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/item/ItemPredicateArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/item/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/item/ItemPredicateArgument.java	partial	src/command_args/item.rs src/command_args/wire.rs	Item predicate command argument
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/item/package-info.java	partial	src/command_args/item.rs	Item command arguments exports
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/package-info.java	partial	src/command_args/mod.rs	Command arguments module exports
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/selector/EntitySelector.java	partial	src/console/data/selector.rs src/play/game/command/targets.rs src/play/world/mobs/harm.rs src/play/world/mobs/summon/data.rs src/play/world/ground/data.rs src/commands/selection.rs src/play/game/command.rs src/play/game/command/message.rs src/play/game/command/permissions.rs	Mounted-level selection, identity snapshots and multi-target limit and ordering; Command argument selector permission guards
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/selector/EntitySelectorParser.java	partial	src/console/data/selector.rs src/console/data.rs src/play/world/mobs/summon/data.rs src/play/world/ground/data.rs src/play/game/command/targets.rs src/play/world/mobs/harm.rs src/commands/tags.rs src/console/data/path.rs src/commands/tree.rs src/commands/suggest.rs src/play/game/command/tags.rs src/play/roster.rs src/play/time/console.rs	Typed player and native entity candidates, single and multiple limits, origin, range and ordering; Mounted-level selection, identity snapshots and multi-target limit and ordering; Owner-routed entity tag add remove and list, removal suggestions, selector hit boxes, rotations, teams, scoreboard ranges, modes, levels, tags and partial NBT filters
 canvas-server/src/minecraft/java/net/minecraft/commands/arguments/selector/options/EntitySelectorOptions.java	partial	src/console/data/selector.rs src/console/data.rs src/play/world/mobs/summon/data.rs src/play/world/ground/data.rs src/play/game/command/targets.rs src/play/world/mobs/harm.rs src/commands/tags.rs src/console/data/path.rs src/commands/tree.rs src/commands/suggest.rs src/play/game/command/tags.rs src/play/roster.rs src/play/time/console.rs	Typed player and native entity candidates, single and multiple limits, origin, range and ordering; Mounted-level selection, identity snapshots and multi-target limit and ordering; Owner-routed entity tag add remove and list, removal suggestions, selector hit boxes, rotations, teams, scoreboard ranges, modes, levels, tags and partial NBT filters
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/selector/options/InvertableSetOptionState.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/selector/options/SetOnceOptionState.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/selector/options/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/commands/arguments/selector/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/selector/options/InvertableSetOptionState.java	partial	src/command_args/selector.rs	Invertable set selector option tracker
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/selector/options/SetOnceOptionState.java	partial	src/command_args/selector.rs	Single-assignment selector option tracker
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/selector/options/package-info.java	partial	src/command_args/selector.rs	Selector option state exports
+canvas-server/src/minecraft/java/net/minecraft/commands/arguments/selector/package-info.java	partial	src/command_args/selector.rs	Selector command arguments exports
 canvas-server/src/minecraft/java/net/minecraft/commands/execution/ChainModifiers.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/commands/execution/CommandQueueEntry.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/commands/execution/CustomCommandExecutor.java	unmapped		
