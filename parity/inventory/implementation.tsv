@@ -2794,115 +2794,115 @@ paper-server/src/main/java/org/bukkit/craftbukkit/damage/CraftDamageSource.java	
 paper-server/src/main/java/org/bukkit/craftbukkit/damage/CraftDamageSourceBuilder.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/damage/CraftDamageType.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/enchantments/CraftEnchantment.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/AbstractProjectile.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/AbstractProjectile.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for AbstractProjectile
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractArrow.java	partial	parity/plugins/host/ArrowEvents.java;parity/plugins/host/DeathEvents.java	Live plugin host CraftAbstractArrow entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractCow.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractCubeMob.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractHorse.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractNautilus.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractSkeleton.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractVillager.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractWindCharge.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAgeable.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAllay.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAmbient.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAnimals.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAreaEffectCloud.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftArmadillo.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractCow.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftAbstractCow
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractCubeMob.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftAbstractCubeMob
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractHorse.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftAbstractHorse
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractNautilus.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftAbstractNautilus
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractSkeleton.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftAbstractSkeleton
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractVillager.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftAbstractVillager
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractWindCharge.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftAbstractWindCharge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAgeable.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftAgeable
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAllay.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftAllay
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAmbient.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftAmbient
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAnimals.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftAnimals
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAreaEffectCloud.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftAreaEffectCloud
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftArmadillo.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftArmadillo
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftArmorStand.java	partial	parity/plugins/host/SplashEvents.java;parity/plugins/host/StandEvents.java	Live plugin host CraftArmorStand entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftArrow.java	partial	parity/plugins/host/ArrowEvents.java	Live plugin host CraftArrow entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAxolotl.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBat.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAxolotl.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftAxolotl
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBat.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftBat
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBee.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftBee entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBlaze.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftBlaze entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBlockAttachedEntity.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBlockDisplay.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBlockAttachedEntity.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftBlockAttachedEntity
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBlockDisplay.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftBlockDisplay
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBoat.java	partial	parity/plugins/host/BoatEvents.java	Live plugin host CraftBoat entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBogged.java	partial	parity/plugins/host/ArrowEvents.java	Live plugin host CraftBogged entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBreeze.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftBreeze entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBreezeWindCharge.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftBreezeWindCharge entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCamel.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCamelHusk.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCat.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCaveSpider.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftChestBoat.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftChestedHorse.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftChicken.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCod.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftComplexPart.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCopperGolem.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCow.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCreaking.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCreature.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCamel.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftCamel
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCamelHusk.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftCamelHusk
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCat.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftCat
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCaveSpider.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftCaveSpider
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftChestBoat.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftChestBoat
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftChestedHorse.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftChestedHorse
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftChicken.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftChicken
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCod.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftCod
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftComplexPart.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftComplexPart
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCopperGolem.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftCopperGolem
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCow.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftCow
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCreaking.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftCreaking
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCreature.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftCreature
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCreeper.java	partial	parity/plugins/host/CreeperEvents.java	Live plugin host CraftCreeper entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCushion.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftDisplay.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftDolphin.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftDonkey.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftDragonFireball.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCushion.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftCushion
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftDisplay.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftDisplay
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftDolphin.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftDolphin
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftDonkey.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftDonkey
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftDragonFireball.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftDragonFireball
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftDrowned.java	partial	parity/plugins/host/ArrowEvents.java	Live plugin host CraftDrowned entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEgg.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEgg.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftEgg
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftElderGuardian.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftElderGuardian entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderCrystal.java	partial	parity/plugins/host/CrystalEvents.java;parity/plugins/host/DeathEvents.java	Live plugin host CraftEnderCrystal entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderDragon.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderDragonPart.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderDragon.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftEnderDragon
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderDragonPart.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftEnderDragonPart
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderPearl.java	partial	parity/plugins/host/LifeEvents.java	Live plugin host CraftEnderPearl entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderSignal.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderman.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEndermite.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnemy.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderSignal.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftEnderSignal
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderman.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftEnderman
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEndermite.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftEndermite
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnemy.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftEnemy
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java	partial	parity/plugins/host/CommandDamage.java;parity/plugins/host/HopperEvents.java	Live plugin host CraftEntity entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntityFactory.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntitySnapshot.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntityFactory.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftEntityFactory
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntitySnapshot.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftEntitySnapshot
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntityType.java	partial	parity/plugins/host/CommandDamage.java;parity/plugins/host/HopperEvents.java	Live plugin host CraftEntityType entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntityTypes.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntityTypes.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftEntityTypes
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEvoker.java	partial	parity/plugins/host/BeeEvents.java;parity/plugins/host/FangEvents.java	Live plugin host CraftEvoker entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEvokerFangs.java	partial	parity/plugins/host/FangEvents.java	Live plugin host CraftEvokerFangs entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftExperienceOrb.java	partial	parity/plugins/host/ExperienceEvents.java	Live plugin host CraftExperienceOrb entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFallingBlock.java	partial	parity/plugins/host/FallingEvents.java;parity/plugins/host/LifeEvents.java	Live plugin host CraftFallingBlock entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFireball.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftFireball entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFirework.java	partial	parity/plugins/host/RocketEvents.java	Live plugin host CraftFirework entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFish.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFishHook.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFox.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFrog.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFish.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftFish
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFishHook.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftFishHook
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFox.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftFox
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFrog.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftFrog
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGhast.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftGhast entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGiant.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGiant.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftGiant
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGlowItemFrame.java	partial	parity/plugins/host/FrameEvents.java	Live plugin host CraftGlowItemFrame entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGlowSquid.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGlowSquid.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftGlowSquid
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGoat.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftGoat entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGolem.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGolem.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftGolem
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGuardian.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftGuardian entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHanging.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHappyGhast.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHoglin.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHorse.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHumanEntity.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHusk.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftIllager.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftIllusioner.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftInteraction.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftIronGolem.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHanging.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftHanging
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHappyGhast.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftHappyGhast
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHoglin.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftHoglin
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHorse.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftHorse
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHumanEntity.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftHumanEntity
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHusk.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftHusk
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftIllager.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftIllager
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftIllusioner.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftIllusioner
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftInteraction.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftInteraction
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftIronGolem.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftIronGolem
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftItem.java	partial	parity/plugins/host/FrameEvents.java;parity/plugins/host/GroundItemView.java	Live plugin host CraftItem entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftItemDisplay.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftItemDisplay.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftItemDisplay
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftItemFrame.java	partial	parity/plugins/host/FrameEvents.java	Live plugin host CraftItemFrame entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLargeFireball.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftLargeFireball entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLeash.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLeash.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftLeash
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLightningStrike.java	partial	parity/plugins/host/DeathEvents.java;parity/plugins/host/LightningEvents.java	Live plugin host CraftLightningStrike entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java	partial	parity/plugins/host/ArrowEvents.java;parity/plugins/host/FireballEvents.java	Live plugin host CraftLivingEntity entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLlama.java	partial	parity/plugins/host/BeeEvents.java;parity/plugins/host/FangEvents.java	Live plugin host CraftLlama entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLlamaSpit.java	partial	parity/plugins/host/FangEvents.java	Live plugin host CraftLlamaSpit entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMagmaCube.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMannequin.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMarker.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMagmaCube.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftMagmaCube
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMannequin.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftMannequin
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMarker.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftMarker
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecart.java	partial	parity/plugins/host/TntEvents.java	Live plugin host CraftMinecart entity wrapper bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartChest.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartCommand.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartContainer.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartFurnace.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartHopper.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartMobSpawner.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartRideable.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartChest.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftMinecartChest
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartCommand.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftMinecartCommand
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartContainer.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftMinecartContainer
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartFurnace.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftMinecartFurnace
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartHopper.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftMinecartHopper
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartMobSpawner.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftMinecartMobSpawner
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartRideable.java	partial	src/craftbukkit_entity_am/views.rs src/craftbukkit_entity_am/contracts.rs src/craftbukkit_entity_am/registry.rs	Handle-backed CraftBukkit entity view for CraftMinecartRideable
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartTNT.java	partial	parity/plugins/host/TntEvents.java	Live plugin host CraftMinecartTNT entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMob.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftMob entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMonster.java	partial	parity/plugins/host/ArrowEvents.java	Live plugin host CraftMonster entity wrapper bridge
