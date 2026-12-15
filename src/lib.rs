@@ -58,6 +58,7 @@ pub mod dialog;
 pub mod profiling;
 pub mod filefix;
 pub mod loot_providers;
+pub mod gametest;
 pub mod properties;
 pub mod protocol;
 pub mod queue;

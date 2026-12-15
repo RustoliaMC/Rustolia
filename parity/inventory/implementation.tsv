@@ -4583,52 +4583,52 @@ canvas-server/src/minecraft/java/net/minecraft/data/worldgen/placement/Vegetatio
 canvas-server/src/minecraft/java/net/minecraft/data/worldgen/placement/VillagePlacements.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/data/worldgen/placement/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/gametest/Main.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/BlockBasedTestInstance.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/BuiltinTestFunctions.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/ExhaustedAttemptsException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/FailedTestTracker.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/FunctionGameTestInstance.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestAssertException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestAssertPosException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestBatch.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestBatchFactory.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestBatchListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestDimensions.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestEntityBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestEnvironments.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestEvent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestHelper.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestInstance.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestInstances.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestMainUtil.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestMobBuilder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestRunner.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestSequence.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestServer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestTicker.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestTimeoutException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GeneratedTest.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GlobalTestReporter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/JUnitLikeTestReporter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/LogTestReporter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/MultipleTestTracker.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/ReportGameListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/RetryOptions.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/StructureGridSpawner.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/StructureUtils.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestCommand.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestData.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestEnvironmentDefinition.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestFinder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestFunctionLoader.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestInstanceFinder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestPosFinder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestReporter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/UnknownGameTestException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/gametest/framework/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/BlockBasedTestInstance.java	partial	src/gametest/instance.rs	BlockBasedTestInstance test-block instance runner
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/BuiltinTestFunctions.java	partial	src/gametest/instance.rs	BuiltinTestFunctions built-in test function registry
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/ExhaustedAttemptsException.java	partial	src/gametest/errors.rs	ExhaustedAttemptsException retry exhaustion error
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/FailedTestTracker.java	partial	src/gametest/runner.rs	FailedTestTracker failed test history
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/FunctionGameTestInstance.java	partial	src/gametest/instance.rs	FunctionGameTestInstance registered function instance
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestAssertException.java	partial	src/gametest/errors.rs	GameTestAssertException assertion failure with tick
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestAssertPosException.java	partial	src/gametest/errors.rs	GameTestAssertPosException block-position assertion failure
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestBatch.java	partial	src/gametest/runner.rs	GameTestBatch grouped environment test batch
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestBatchFactory.java	partial	src/gametest/runner.rs	GameTestBatchFactory batch partitioning and rotation
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestBatchListener.java	partial	src/gametest/runner.rs	GameTestBatchListener batch start/finish hooks
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestDimensions.java	partial	src/gametest/environment.rs	GameTestDimensions test dimension definitions
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestEntityBuilder.java	partial	src/gametest/helper.rs	GameTestEntityBuilder fluent entity spawn builder
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestEnvironments.java	partial	src/gametest/environment.rs	GameTestEnvironments default registry definitions
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestEvent.java	partial	src/gametest/sequence.rs	GameTestEvent scheduled tick/delay event
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestException.java	partial	src/gametest/errors.rs	GameTestException base test failure error
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestHelper.java	partial	src/gametest/helper.rs	GameTestHelper block/entity/container assertion API
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestInfo.java	partial	src/gametest/runner.rs	GameTestInfo per-test execution state and timers
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestInstance.java	partial	src/gametest/instance.rs	GameTestInstance trait and registry codec
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestInstances.java	partial	src/gametest/instance.rs	GameTestInstances built-in test instances
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestListener.java	partial	src/gametest/runner.rs	GameTestListener test lifecycle callbacks
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestMainUtil.java	partial	src/gametest/server.rs	GameTestMainUtil CLI test runner entrypoint
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestMobBuilder.java	partial	src/gametest/helper.rs	GameTestMobBuilder fluent mob spawn builder
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestRunner.java	partial	src/gametest/runner.rs	GameTestRunner batch orchestrator and retries
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestSequence.java	partial	src/gametest/sequence.rs	GameTestSequence ordered tick assertion queue
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestServer.java	partial	src/gametest/server.rs	GameTestServer headless batch test server driver
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestTicker.java	partial	src/gametest/runner.rs	GameTestTicker active test tick loop
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GameTestTimeoutException.java	partial	src/gametest/errors.rs	GameTestTimeoutException max-ticks timeout error
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GeneratedTest.java	partial	src/gametest/instance.rs	GeneratedTest programmatic test registration
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/GlobalTestReporter.java	partial	src/gametest/reporter.rs	GlobalTestReporter replaceable active reporter
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/JUnitLikeTestReporter.java	partial	src/gametest/reporter.rs	JUnitLikeTestReporter JDK-DOM-compatible JUnit XML reporter
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/LogTestReporter.java	partial	src/gametest/reporter.rs	LogTestReporter stderr test result logger
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/MultipleTestTracker.java	partial	src/gametest/runner.rs	MultipleTestTracker required/optional completion summary
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/ReportGameListener.java	partial	src/gametest/reporter.rs	ReportGameListener retry, chat, and reporter listener
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/RetryOptions.java	partial	src/gametest/data.rs	RetryOptions retry and halt-on-failure configuration
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/StructureGridSpawner.java	partial	src/gametest/structure.rs	StructureGridSpawner grid placement and clear-between-batches
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/StructureUtils.java	partial	src/gametest/structure.rs	StructureUtils test structure bounding box and lookup
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestCommand.java	partial	src/gametest/command.rs	TestCommand /test subcommand parser and runtime dispatcher
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestData.java	partial	src/gametest/data.rs	TestData MC 26.3 JSON/NBT codec and rotation helpers
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestEnvironmentDefinition.java	partial	src/gametest/environment.rs	TestEnvironmentDefinition setup/teardown variants
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestFinder.java	partial	src/gametest/finder.rs	TestFinder test instance and position discovery
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestFunctionLoader.java	partial	src/gametest/instance.rs	TestFunctionLoader function registry loader
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestInstanceFinder.java	partial	src/gametest/finder.rs	TestInstanceFinder instance lookup trait
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestPosFinder.java	partial	src/gametest/finder.rs	TestPosFinder nearby test-block position lookup trait
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/TestReporter.java	partial	src/gametest/reporter.rs	TestReporter trait for test results
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/UnknownGameTestException.java	partial	src/gametest/errors.rs	UnknownGameTestException unexpected error wrapper
+canvas-server/src/minecraft/java/net/minecraft/gametest/framework/package-info.java	partial	src/gametest/mod.rs	GameTest framework module exports and nullability contract
 canvas-server/src/minecraft/java/net/minecraft/gametest/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/gizmos/ArrowGizmo.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/gizmos/CircleGizmo.java	unmapped		
