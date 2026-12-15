@@ -6112,37 +6112,37 @@ canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V705.java	un
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V808.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V99.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugBeeInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugBrainDump.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugBreezeInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugEntityBlockIntersection.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugGameEventInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugGameEventListenerInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugGoalInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugHiveInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugPathInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugPoiInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugStructureInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugSubscription.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugSubscriptions.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugValueAccess.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugValueSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/LevelDebugSynchronizers.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/ServerDebugSubscribers.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/TrackingDebugSynchronizer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debug/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debugchart/AbstractSampleLogger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debugchart/LocalSampleLogger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debugchart/RemoteDebugSampleType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debugchart/RemoteSampleLogger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debugchart/SampleLogger.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debugchart/SampleStorage.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debugchart/TpsDebugDimensions.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/debugchart/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/eventlog/EventLogDirectory.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/eventlog/JsonEventLog.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/eventlog/JsonEventLogReader.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/eventlog/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugBeeInfo.java	partial	src/util_runtime/debug/infos.rs	Debug*Info snapshots and wire codecs
+canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugBrainDump.java	partial	src/util_runtime/debug/infos.rs	Debug*Info snapshots and wire codecs
+canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugBreezeInfo.java	partial	src/util_runtime/debug/infos.rs	Debug*Info snapshots and wire codecs
+canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugEntityBlockIntersection.java	partial	src/util_runtime/debug/infos.rs	Debug*Info snapshots and wire codecs
+canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugGameEventInfo.java	partial	src/util_runtime/debug/infos.rs	Debug*Info snapshots and wire codecs
+canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugGameEventListenerInfo.java	partial	src/util_runtime/debug/infos.rs	Debug*Info snapshots and wire codecs
+canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugGoalInfo.java	partial	src/util_runtime/debug/infos.rs	Debug*Info snapshots and wire codecs
+canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugHiveInfo.java	partial	src/util_runtime/debug/infos.rs	Debug*Info snapshots and wire codecs
+canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugPathInfo.java	partial	src/util_runtime/debug/infos.rs	Debug*Info snapshots and wire codecs
+canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugPoiInfo.java	partial	src/util_runtime/debug/infos.rs	Debug*Info snapshots and wire codecs
+canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugStructureInfo.java	partial	src/util_runtime/debug/infos.rs	Debug*Info snapshots and wire codecs
+canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugSubscription.java	partial	src/util_runtime/debug/subscriptions.rs	MC 26.3 DebugSubscriptions registry and ServerDebugSubscribers tracking
+canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugSubscriptions.java	partial	src/util_runtime/debug/subscriptions.rs	MC 26.3 DebugSubscriptions registry and ServerDebugSubscribers tracking
+canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugValueAccess.java	partial	src/util_runtime/debug/sync.rs	LevelDebugSynchronizers and TrackingDebugSynchronizer delta tracking
+canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugValueSource.java	partial	src/util_runtime/debug/sync.rs	LevelDebugSynchronizers and TrackingDebugSynchronizer delta tracking
+canvas-server/src/minecraft/java/net/minecraft/util/debug/LevelDebugSynchronizers.java	partial	src/util_runtime/debug/sync.rs	LevelDebugSynchronizers and TrackingDebugSynchronizer delta tracking
+canvas-server/src/minecraft/java/net/minecraft/util/debug/ServerDebugSubscribers.java	partial	src/util_runtime/debug/subscriptions.rs	MC 26.3 DebugSubscriptions registry and ServerDebugSubscribers tracking
+canvas-server/src/minecraft/java/net/minecraft/util/debug/TrackingDebugSynchronizer.java	partial	src/util_runtime/debug/sync.rs	LevelDebugSynchronizers and TrackingDebugSynchronizer delta tracking
+canvas-server/src/minecraft/java/net/minecraft/util/debug/package-info.java	partial	src/util_runtime/debug/mod.rs	Debug subscriptions and synchronizer module root
+canvas-server/src/minecraft/java/net/minecraft/util/debugchart/AbstractSampleLogger.java	partial	src/util_runtime/debugchart.rs	LocalSampleLogger (240 ring), RemoteSampleLogger, and TpsDebugDimensions
+canvas-server/src/minecraft/java/net/minecraft/util/debugchart/LocalSampleLogger.java	partial	src/util_runtime/debugchart.rs	LocalSampleLogger (240 ring), RemoteSampleLogger, and TpsDebugDimensions
+canvas-server/src/minecraft/java/net/minecraft/util/debugchart/RemoteDebugSampleType.java	partial	src/util_runtime/debugchart.rs	LocalSampleLogger (240 ring), RemoteSampleLogger, and TpsDebugDimensions
+canvas-server/src/minecraft/java/net/minecraft/util/debugchart/RemoteSampleLogger.java	partial	src/util_runtime/debugchart.rs	LocalSampleLogger (240 ring), RemoteSampleLogger, and TpsDebugDimensions
+canvas-server/src/minecraft/java/net/minecraft/util/debugchart/SampleLogger.java	partial	src/util_runtime/debugchart.rs	LocalSampleLogger (240 ring), RemoteSampleLogger, and TpsDebugDimensions
+canvas-server/src/minecraft/java/net/minecraft/util/debugchart/SampleStorage.java	partial	src/util_runtime/debugchart.rs	LocalSampleLogger (240 ring), RemoteSampleLogger, and TpsDebugDimensions
+canvas-server/src/minecraft/java/net/minecraft/util/debugchart/TpsDebugDimensions.java	partial	src/util_runtime/debugchart.rs	LocalSampleLogger (240 ring), RemoteSampleLogger, and TpsDebugDimensions
+canvas-server/src/minecraft/java/net/minecraft/util/debugchart/package-info.java	partial	src/util_runtime/debugchart.rs	LocalSampleLogger (240 ring), RemoteSampleLogger, and TpsDebugDimensions
+canvas-server/src/minecraft/java/net/minecraft/util/eventlog/EventLogDirectory.java	partial	src/util_runtime/eventlog.rs	EventLogDirectory atomic gzip rotation and Gson-compatible JsonEventLog
+canvas-server/src/minecraft/java/net/minecraft/util/eventlog/JsonEventLog.java	partial	src/util_runtime/eventlog.rs	EventLogDirectory atomic gzip rotation and Gson-compatible JsonEventLog
+canvas-server/src/minecraft/java/net/minecraft/util/eventlog/JsonEventLogReader.java	partial	src/util_runtime/eventlog.rs	EventLogDirectory atomic gzip rotation and Gson-compatible JsonEventLog
+canvas-server/src/minecraft/java/net/minecraft/util/eventlog/package-info.java	partial	src/util_runtime/eventlog.rs	EventLogDirectory atomic gzip rotation and Gson-compatible JsonEventLog
 canvas-server/src/minecraft/java/net/minecraft/util/filefix/AbortedFileFixException.java	partial	src/filefix/errors.rs	AbortedFileFixException error variant
 canvas-server/src/minecraft/java/net/minecraft/util/filefix/AtomicMoveNotSupportedFileFixException.java	partial	src/filefix/errors.rs	AtomicMoveNotSupportedFileFixException error variant
 canvas-server/src/minecraft/java/net/minecraft/util/filefix/CanceledFileFixException.java	partial	src/filefix/errors.rs	CanceledFileFixException error variant
@@ -6200,38 +6200,38 @@ canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/ex
 canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSSymlinkException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSSymlinkException error variant
 canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/package-info.java	partial	src/filefix/errors.rs	Copy-on-write VFS package-info error variant
 canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/package-info.java	partial	src/filefix/vfs.rs	Copy-on-write VFS package-info implementation
-canvas-server/src/minecraft/java/net/minecraft/util/monitoring/jmx/MinecraftServerStatistics.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/monitoring/jmx/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/monitoring/jmx/MinecraftServerStatistics.java	partial	src/util_runtime/monitoring.rs	MinecraftServerStatistics JMX tick time metrics adapter
+canvas-server/src/minecraft/java/net/minecraft/util/monitoring/jmx/package-info.java	partial	src/util_runtime/monitoring.rs	MinecraftServerStatistics JMX tick time metrics adapter
 canvas-server/src/minecraft/java/net/minecraft/util/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Atom.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/CachedParseState.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Control.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/DelayedException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Dictionary.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/ErrorCollector.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/ErrorEntry.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/NamedRule.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/ParseState.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Rule.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Scope.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/SuggestionSupplier.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Term.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/CommandArgumentParser.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/Grammar.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/GreedyPatternParseRule.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/GreedyPredicateParseRule.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/IdentifierParseRule.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/NumberRunParseRule.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/ParserBasedArgument.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/ResourceLookupRule.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/ResourceSuggestion.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/StringReaderParserState.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/StringReaderTerms.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/TagParseRule.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/UnquotedStringParseRule.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/package-info.java	partial	src/util_runtime/mod.rs	Runtime utility parsing/debug/monitoring module root
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Atom.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/CachedParseState.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Control.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/DelayedException.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Dictionary.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/ErrorCollector.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/ErrorEntry.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/NamedRule.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/ParseState.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Rule.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Scope.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/SuggestionSupplier.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Term.java	partial	src/util_runtime/packrat/term.rs	Packrat Term combinators, Dictionary builders, and Scope depth terms
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/CommandArgumentParser.java	partial	src/util_runtime/packrat/commands.rs	Packrat command Grammar, StringReader rules, and suggestion parsers
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/Grammar.java	partial	src/util_runtime/packrat/commands.rs	Packrat command Grammar, StringReader rules, and suggestion parsers
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/GreedyPatternParseRule.java	partial	src/util_runtime/packrat/commands.rs	Packrat command Grammar, StringReader rules, and suggestion parsers
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/GreedyPredicateParseRule.java	partial	src/util_runtime/packrat/commands.rs	Packrat command Grammar, StringReader rules, and suggestion parsers
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/IdentifierParseRule.java	partial	src/util_runtime/packrat/commands.rs	Packrat command Grammar, StringReader rules, and suggestion parsers
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/NumberRunParseRule.java	partial	src/util_runtime/packrat/commands.rs	Packrat command Grammar, StringReader rules, and suggestion parsers
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/ParserBasedArgument.java	partial	src/util_runtime/packrat/commands.rs	Packrat command Grammar, StringReader rules, and suggestion parsers
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/ResourceLookupRule.java	partial	src/util_runtime/packrat/commands.rs	Packrat command Grammar, StringReader rules, and suggestion parsers
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/ResourceSuggestion.java	partial	src/util_runtime/packrat/commands.rs	Packrat command Grammar, StringReader rules, and suggestion parsers
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/StringReaderParserState.java	partial	src/util_runtime/packrat/commands.rs	Packrat command Grammar, StringReader rules, and suggestion parsers
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/StringReaderTerms.java	partial	src/util_runtime/packrat/commands.rs	Packrat command Grammar, StringReader rules, and suggestion parsers
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/TagParseRule.java	partial	src/util_runtime/packrat/commands.rs	Packrat command Grammar, StringReader rules, and suggestion parsers
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/UnquotedStringParseRule.java	partial	src/util_runtime/packrat/commands.rs	Packrat command Grammar, StringReader rules, and suggestion parsers
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/package-info.java	partial	src/util_runtime/packrat/commands.rs	Packrat command Grammar, StringReader rules, and suggestion parsers
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/package-info.java	partial	src/util_runtime/packrat/mod.rs	Packrat parser module root
 canvas-server/src/minecraft/java/net/minecraft/util/profiling/ActiveProfiler.java	partial	src/profiling/profiler.rs	ActiveProfiler profiler/zone/filler implementation
 canvas-server/src/minecraft/java/net/minecraft/util/profiling/ContinuousProfiler.java	partial	src/profiling/profiler.rs	ContinuousProfiler profiler/zone/filler implementation
 canvas-server/src/minecraft/java/net/minecraft/util/profiling/EmptyProfileResults.java	partial	src/profiling/results.rs	EmptyProfileResults profiler tree and formatted report
