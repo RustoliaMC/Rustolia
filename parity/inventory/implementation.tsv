@@ -26,7 +26,7 @@ canvas-server/src/main/java/io/canvasmc/canvas/GlobalConfiguration.java	partial	
 canvas-server/src/main/java/io/canvasmc/canvas/WorldConfig.java	partial	src/config.rs src/config/fields.rs src/config/validate.rs src/play/dimensions.rs src/play/world/reload.rs src/play/game/command/canvas.rs src/play/world/mobs.rs src/play/world/ground.rs src/play/world/farming.rs src/play/world/circuit.rs src/play/game.rs	Load global, base world and sparse dimension settings, stage validated reload for mounted worlds, update runtime combat, visual, clock, projectile, redstone, item, growth and AI options
 canvas-server/src/main/java/io/canvasmc/canvas/configuration/ConfigurationProvider.java	partial	src/config.rs src/config/fields.rs src/config/validate.rs	Typed defaults and parsed configuration validation before applying patches
 canvas-server/src/main/java/io/canvasmc/canvas/configuration/FieldOrderPropertyUtils.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/configuration/NodeDiff.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/configuration/NodeDiff.java	partial	src/config.rs	Canvas config section repair and node diff patching
 canvas-server/src/main/java/io/canvasmc/canvas/configuration/Part.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/configuration/Resolver.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/configuration/Style.java	unmapped		
@@ -53,7 +53,7 @@ canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaWorldInfoProv
 canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/package-info.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/subcommands/MobCapsSubCommand.java	partial	src/commands/canvas.rs src/commands/tree.rs src/commands/suggest.rs src/play/game/command/canvas.rs src/play/game/command.rs src/play/time/console.rs src/play/limits.rs src/play/world/distances.rs	Shared and direct command registration, per-child permissions, completions, live admission, category caps and saved distance overrides
 canvas-server/src/main/java/io/canvasmc/canvas/subcommands/RegionBarSubCommand.java	partial	src/commands/regionbar.rs src/scheduler/metrics.rs	Region metrics and bar controls
-canvas-server/src/main/java/io/canvasmc/canvas/subcommands/RegionDataCommand.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/subcommands/RegionDataCommand.java	partial	src/play/diagnostics.rs	Canvas region data diagnostic subcommand
 canvas-server/src/main/java/io/canvasmc/canvas/subcommands/RegionTickSubCommand.java	partial	src/commands/canvas.rs src/commands/tree.rs src/play/game/command/canvas.rs src/scheduler/workers/executor.rs src/tick.rs src/play/diagnostics.rs	Canvas tick rate, pause, play, step and sprint dispatch to server, global and region handles
 canvas-server/src/main/java/io/canvasmc/canvas/subcommands/ReloadSubCommand.java	partial	src/config.rs src/config/fields.rs src/config/validate.rs src/play/dimensions.rs src/play/world/reload.rs src/play/game/command/canvas.rs src/play/world/mobs.rs src/play/world/ground.rs src/play/world/farming.rs src/play/world/circuit.rs src/play/game.rs	Load global, base world and sparse dimension settings, stage validated reload for mounted worlds, update runtime combat, visual, clock, projectile, redstone, item, growth and AI options
 canvas-server/src/main/java/io/canvasmc/canvas/subcommands/SetMaxPlayersSubCommand.java	partial	src/commands/canvas.rs src/commands/tree.rs src/commands/suggest.rs src/play/game/command/canvas.rs src/play/game/command.rs src/play/time/console.rs src/play/limits.rs src/play/world/distances.rs	Shared and direct command registration, per-child permissions, completions, live admission, category caps and saved distance overrides
@@ -63,8 +63,8 @@ canvas-server/src/main/java/io/canvasmc/canvas/util/CanonicalReference.java	unma
 canvas-server/src/main/java/io/canvasmc/canvas/util/Codecs.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/util/CollectingList.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/util/CpuInfoReport.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/FasterRandomSource.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/util/FlowableFluidUtils.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/util/FasterRandomSource.java	partial	src/play/world/farming/index.rs	Xoroshiro-seeded fast random parity
+canvas-server/src/main/java/io/canvasmc/canvas/util/FlowableFluidUtils.java	partial	src/fluids/engine/post.rs	Fluid post-processing prefilter checks
 canvas-server/src/main/java/io/canvasmc/canvas/util/LockedReference.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/util/ServerLocation.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/util/SilentLogger.java	unmapped		
@@ -87,12 +87,12 @@ canvas-server/src/main/java/io/canvasmc/canvas/world/PerWorldDistanceConfig.java
 canvas-server/src/main/java/io/canvasmc/canvas/world/RegionResourceBar.java	partial	src/commands/regionbar.rs src/scheduler/metrics.rs	Region metrics and bar controls
 canvas-server/src/main/java/io/canvasmc/canvas/world/RegionizedRamBar.java	partial	src/commands/regionbar.rs src/scheduler/metrics.rs	Region metrics and bar controls
 canvas-server/src/main/java/io/canvasmc/canvas/world/RegionizedTpsBar.java	partial	src/commands/regionbar.rs src/scheduler/metrics.rs	Region metrics and bar controls
-canvas-server/src/main/java/io/canvasmc/canvas/world/block/BlockTags.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/world/block/BlockTags.java	partial	src/play/world/farming/soil.rs	Canvas farmland/block tag membership rules
 canvas-server/src/main/java/io/canvasmc/canvas/world/block/SleepUntilTimeBlockEntityTickInvoker.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/world/block/SleepingBlockEntity.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/world/block/package-info.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/CombinedHeightmapUpdate.java	unmapped		
-canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/NatureSpawnChunkMap.java	unmapped		
+canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/NatureSpawnChunkMap.java	partial	src/play/world/mobs/natural.rs	Natural spawn chunk radius clamping to view distance
 canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/package-info.java	unmapped		
 canvas-server/src/main/java/io/canvasmc/canvas/world/item/SwordItem.java	partial	src/play/game/eating.rs src/play/game/shield.rs src/menu/wire/components.rs src/menu/wire.rs	Block with registered swords when configured, immediate guard and transient half-damage component on the selected stack
 canvas-server/src/main/java/io/canvasmc/canvas/world/package-info.java	unmapped		
@@ -2795,7 +2795,7 @@ paper-server/src/main/java/org/bukkit/craftbukkit/damage/CraftDamageSourceBuilde
 paper-server/src/main/java/org/bukkit/craftbukkit/damage/CraftDamageType.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/enchantments/CraftEnchantment.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/AbstractProjectile.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractArrow.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractArrow.java	partial	parity/plugins/host/ArrowEvents.java;parity/plugins/host/DeathEvents.java	Live plugin host CraftAbstractArrow entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractCow.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractCubeMob.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAbstractHorse.java	unmapped		
@@ -2809,18 +2809,18 @@ paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAmbient.java	unmap
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAnimals.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAreaEffectCloud.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftArmadillo.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftArmorStand.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftArrow.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftArmorStand.java	partial	parity/plugins/host/SplashEvents.java;parity/plugins/host/StandEvents.java	Live plugin host CraftArmorStand entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftArrow.java	partial	parity/plugins/host/ArrowEvents.java	Live plugin host CraftArrow entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftAxolotl.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBat.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBee.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBlaze.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBee.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftBee entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBlaze.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftBlaze entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBlockAttachedEntity.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBlockDisplay.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBoat.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBogged.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBreeze.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBreezeWindCharge.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBoat.java	partial	parity/plugins/host/BoatEvents.java	Live plugin host CraftBoat entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBogged.java	partial	parity/plugins/host/ArrowEvents.java	Live plugin host CraftBogged entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBreeze.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftBreeze entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftBreezeWindCharge.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftBreezeWindCharge entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCamel.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCamelHusk.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCat.java	unmapped		
@@ -2834,45 +2834,45 @@ paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCopperGolem.java	u
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCow.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCreaking.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCreature.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCreeper.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCreeper.java	partial	parity/plugins/host/CreeperEvents.java	Live plugin host CraftCreeper entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftCushion.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftDisplay.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftDolphin.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftDonkey.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftDragonFireball.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftDrowned.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftDrowned.java	partial	parity/plugins/host/ArrowEvents.java	Live plugin host CraftDrowned entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEgg.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftElderGuardian.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderCrystal.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftElderGuardian.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftElderGuardian entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderCrystal.java	partial	parity/plugins/host/CrystalEvents.java;parity/plugins/host/DeathEvents.java	Live plugin host CraftEnderCrystal entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderDragon.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderDragonPart.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderPearl.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderPearl.java	partial	parity/plugins/host/LifeEvents.java	Live plugin host CraftEnderPearl entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderSignal.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnderman.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEndermite.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEnemy.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java	partial	parity/plugins/host/CommandDamage.java;parity/plugins/host/HopperEvents.java	Live plugin host CraftEntity entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntityFactory.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntitySnapshot.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntityType.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntityType.java	partial	parity/plugins/host/CommandDamage.java;parity/plugins/host/HopperEvents.java	Live plugin host CraftEntityType entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntityTypes.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEvoker.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEvokerFangs.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftExperienceOrb.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFallingBlock.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFireball.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFirework.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEvoker.java	partial	parity/plugins/host/BeeEvents.java;parity/plugins/host/FangEvents.java	Live plugin host CraftEvoker entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEvokerFangs.java	partial	parity/plugins/host/FangEvents.java	Live plugin host CraftEvokerFangs entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftExperienceOrb.java	partial	parity/plugins/host/ExperienceEvents.java	Live plugin host CraftExperienceOrb entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFallingBlock.java	partial	parity/plugins/host/FallingEvents.java;parity/plugins/host/LifeEvents.java	Live plugin host CraftFallingBlock entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFireball.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftFireball entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFirework.java	partial	parity/plugins/host/RocketEvents.java	Live plugin host CraftFirework entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFish.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFishHook.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFox.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftFrog.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGhast.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGhast.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftGhast entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGiant.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGlowItemFrame.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGlowItemFrame.java	partial	parity/plugins/host/FrameEvents.java	Live plugin host CraftGlowItemFrame entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGlowSquid.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGoat.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGoat.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftGoat entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGolem.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGuardian.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftGuardian.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftGuardian entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHanging.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHappyGhast.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHoglin.java	unmapped		
@@ -2883,19 +2883,19 @@ paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftIllager.java	unmap
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftIllusioner.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftInteraction.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftIronGolem.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftItem.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftItem.java	partial	parity/plugins/host/FrameEvents.java;parity/plugins/host/GroundItemView.java	Live plugin host CraftItem entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftItemDisplay.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftItemFrame.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLargeFireball.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftItemFrame.java	partial	parity/plugins/host/FrameEvents.java	Live plugin host CraftItemFrame entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLargeFireball.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftLargeFireball entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLeash.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLightningStrike.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLlama.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLlamaSpit.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLightningStrike.java	partial	parity/plugins/host/DeathEvents.java;parity/plugins/host/LightningEvents.java	Live plugin host CraftLightningStrike entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java	partial	parity/plugins/host/ArrowEvents.java;parity/plugins/host/FireballEvents.java	Live plugin host CraftLivingEntity entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLlama.java	partial	parity/plugins/host/BeeEvents.java;parity/plugins/host/FangEvents.java	Live plugin host CraftLlama entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLlamaSpit.java	partial	parity/plugins/host/FangEvents.java	Live plugin host CraftLlamaSpit entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMagmaCube.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMannequin.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMarker.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecart.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecart.java	partial	parity/plugins/host/TntEvents.java	Live plugin host CraftMinecart entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartChest.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartCommand.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartContainer.java	unmapped		
@@ -2903,29 +2903,29 @@ paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartFurnace.ja
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartHopper.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartMobSpawner.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartRideable.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartTNT.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMob.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMonster.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartTNT.java	partial	parity/plugins/host/TntEvents.java	Live plugin host CraftMinecartTNT entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMob.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftMob entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMonster.java	partial	parity/plugins/host/ArrowEvents.java	Live plugin host CraftMonster entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMule.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftMushroomCow.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftNautilus.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftNautilus.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftNautilus entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftOcelot.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftOminousItemSpawner.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPainting.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPanda.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftParched.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftParched.java	partial	parity/plugins/host/ArrowEvents.java	Live plugin host CraftParched entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftParrot.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPhantom.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPig.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPig.java	partial	parity/plugins/host/ArrowEvents.java	Live plugin host CraftPig entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPigZombie.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPiglin.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPiglin.java	partial	parity/plugins/host/ArrowEvents.java	Live plugin host CraftPiglin entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPiglinAbstract.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPiglinBrute.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPillager.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPillager.java	partial	parity/plugins/host/ArrowEvents.java	Live plugin host CraftPillager entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java	partial	parity/jvm/src/live/teleports.rs parity/jvm/src/commands/movement.rs src/play/game/controls.rs parity/plugins/host/PlayerTeleports.java parity/plugins/host/PlayerLocations.java src/play/roster.rs src/play/roster/presentation.rs src/play/game.rs src/play/game/level_info.rs src/play/time.rs src/play/world/border.rs parity/jvm/src/live/border.rs parity/plugins/host/PlayerPresentation.java parity/plugins/host/CommandBridge.java parity/plugins/host/PluginLauncher.java src/play/operators.rs src/play/roster/visibility.rs parity/jvm/src/live/visibility.rs parity/jvm/src/live/operators.rs parity/plugins/host/PlayerOperators.java src/play/roster/player_list.rs src/play/game/tracking.rs parity/jvm/src/components.rs parity/plugins/host/PlayerVisibility.java parity/plugins/host/PlayerListDisplay.java parity/plugins/host/ComponentWriter.java src/play/roster/connection.rs parity/jvm/src/live/connections.rs parity/plugins/host/PlayerConnections.java src/play/roster/viewer.rs src/play/game/mobs.rs src/play.rs parity/jvm/src/live/viewer.rs parity/plugins/host/ViewerChanges.java parity/plugins/host/PlayerFeedback.java parity/plugins/host/MobSnapshot.java src/play/roster/xp.rs src/play/game/command/experience.rs parity/jvm/src/live/inventory.rs parity/plugins/host/PlayerInventoryView.java parity/plugins/host/ExperienceEvents.java	Asynchronous teleport API requests, cause forwarding and owner completion; Player border listeners and overrides, relative and frozen player clocks, rain and thunder filtering; Operator JVM bindings and per-viewer visibility state bridge; Plugin hide and show precedence, list or unlist, visible latency subsets and custom header, footer, name and order; Connection metadata, options and transfer requests on live players; Per-viewer resident mob visibility, block and equipment changes, sign updates, block entity snapshots and damage animations; Owner experience edits and one selected mending stack with synthetic orb
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPolarBear.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftProjectile.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPufferFish.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPufferFish.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftPufferFish entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftRabbit.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftRaider.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftRavager.java	unmapped		
@@ -2934,22 +2934,22 @@ paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSheep.java	unmappe
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftShulker.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftShulkerBullet.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSilverfish.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSizedFireball.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSkeleton.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSizedFireball.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftSizedFireball entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSkeleton.java	partial	parity/plugins/host/ArrowEvents.java	Live plugin host CraftSkeleton entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSkeletonHorse.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSlime.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSmallFireball.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSmallFireball.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftSmallFireball entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSniffer.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSnowball.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSnowman.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSpectralArrow.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSpectralArrow.java	partial	parity/plugins/host/ArrowEvents.java	Live plugin host CraftSpectralArrow entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSpellcaster.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSpider.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSquid.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftStray.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftStray.java	partial	parity/plugins/host/ArrowEvents.java	Live plugin host CraftStray entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftStrider.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftSulfurCube.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftTNTPrimed.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftTNTPrimed.java	partial	parity/plugins/host/TntEvents.java	Live plugin host CraftTNTPrimed entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftTadpole.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftTameableAnimal.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftTextDisplay.java	unmapped		
@@ -2958,28 +2958,28 @@ paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftThrownExpBottle.ja
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftThrownLingeringPotion.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftThrownPotion.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftThrownSplashPotion.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftTraderLlama.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftTrident.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftTropicalFish.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftTraderLlama.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftTraderLlama entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftTrident.java	partial	parity/plugins/host/ArrowEvents.java	Live plugin host CraftTrident entity wrapper bridge
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftTropicalFish.java	partial	parity/plugins/host/FishEvents.java	Live plugin host CraftTropicalFish entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftTurtle.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftVehicle.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftVex.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftVillager.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftVillager.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftVillager entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftVillagerZombie.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftVindicator.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftWanderingTrader.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftWarden.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftWarden.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftWarden entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftWaterMob.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftWindCharge.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftWindCharge.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftWindCharge entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftWitch.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftWither.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftWither.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftWither entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftWitherSkeleton.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftWitherSkull.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftWitherSkull.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host CraftWitherSkull entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftWolf.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftZoglin.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftZombie.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftZombie.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftZombie entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftZombieHorse.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftZombieNautilus.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftZombieNautilus.java	partial	parity/plugins/host/BeeEvents.java	Live plugin host CraftZombieNautilus entity wrapper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/boat/CraftAcaciaBoat.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/boat/CraftAcaciaChestBoat.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/entity/boat/CraftBambooChestRaft.java	unmapped		
