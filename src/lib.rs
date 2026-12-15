@@ -24,6 +24,7 @@ pub mod components;
 pub mod config;
 pub mod consumption;
 pub mod core_math;
+pub mod craftbukkit_block_data;
 pub mod crafting;
 pub mod data;
 pub mod data_core;

@@ -3270,199 +3270,199 @@ paper-server/src/main/java/org/spigotmc/TickLimiter.java	partial	src/tick.rs	par
 paper-server/src/main/java/org/spigotmc/TicksPerSecondCommand.java	partial	src/tick.rs; parity/jvm/src/live/regions.rs	partial (Spigot /tps command tick rate reporting)
 paper-server/src/main/java/org/spigotmc/TrackingRange.java	partial	src/config/tracking.rs	partial (Spigot TrackingRange scaled entity tracking distances)
 paper-server/src/main/java/org/spigotmc/WatchdogThread.java	partial	src/server_services/watchdog.rs	partial (Spigot WatchdogThread server stall watchdog)
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftAmethystCluster.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftAnvil.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftAttachedStem.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBambooStalk.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBanner.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBarrel.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBarrier.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBaseCoralFan.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBaseCoralPlant.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBaseCoralWallFan.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBed.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBeehive.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBeetroot.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBell.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBigDripleaf.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBigDripleafStem.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBlastFurnace.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBrewingStand.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBrushable.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBubbleColumn.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftButton.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCactus.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCake.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCalibratedSculkSensor.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCampfire.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCandle.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCandleCake.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCarrot.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCarvedPumpkin.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCaveVines.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCaveVinesPlant.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCeilingHangingSign.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftChain.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftChest.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftChiseledBookShelf.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftChorusFlower.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftChorusPlant.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCocoa.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCommandBlock.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftComparator.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftComposter.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftConduit.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCopperBulb.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCopperChest.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCopperGolemStatue.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCoralFan.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCoralPlant.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCoralWallFan.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCrafter.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCreakingHeart.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCrop.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDaylightDetector.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDecoratedPot.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDetectorRail.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDispenser.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDoor.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDoublePlant.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDriedGhast.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDropper.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftEndPortalFrame.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftEndRod.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftEnderChest.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFarmland.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFence.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFenceGate.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFire.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFlowerBed.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFrostedIce.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFurnace.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftGlazedTerracotta.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftGlowLichen.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftGrass.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftGrindstone.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHangingMoss.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHangingRoots.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHay.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHeavyCore.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHopper.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHugeMushroom.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftInfestedRotatedPillar.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftIronBars.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftJigsaw.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftJukebox.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftKelp.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLadder.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLantern.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLayeredCauldron.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLeafLitter.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLeaves.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLectern.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLever.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLight.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLightningRod.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLiquid.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLoom.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMangroveLeaves.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMangrovePropagule.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMangroveRoots.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMossyCarpet.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMovingPiston.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMultiface.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMycelium.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftNetherPortal.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftNetherWart.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftNoteBlock.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftObserver.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPiglinWallSkull.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPistonBase.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPistonHead.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPitcherCrop.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPlayerHead.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPlayerWallHead.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPointedDripstone.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPotato.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPotentSulfur.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPoweredRail.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPressurePlate.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRail.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRedStoneOre.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRedstoneLamp.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRedstoneTorch.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRedstoneWallTorch.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRedstoneWire.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRepeater.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRespawnAnchor.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRotatedPillar.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSapling.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftScaffolding.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSculkCatalyst.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSculkSensor.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSculkShrieker.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSculkVein.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSeaPickle.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftShelf.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftShelfMushroom.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftShulkerBox.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSkull.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSlab.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSmallDripleaf.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSmoker.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSnifferEgg.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSnowLayer.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSnowy.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStainedGlassPane.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStair.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStandingSign.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStem.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStonecutter.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStrawBed.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStructureBlock.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSugarCane.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSulfurSpike.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSweetBerryBush.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTallFlower.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTallSeagrass.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTarget.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTestBlock.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTintedParticleLeaves.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTnt.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTorchflowerCrop.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTrapDoor.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTrappedChest.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTrialSpawner.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTripWire.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTripWireHook.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTurtleEgg.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTwistingVines.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftUntintedParticleLeaves.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftVault.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftVine.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWall.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWallBanner.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWallHangingSign.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWallSign.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWallSkull.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWallTorch.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWaterloggedTransparent.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperBars.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperBulb.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperChain.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperChest.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperDoor.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperGolemStatue.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperGrate.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperSlab.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperStair.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperTrapDoor.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringLantern.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringLightningRod.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeepingVines.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeightedPressurePlate.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWitherSkull.java	unmapped		
-paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWitherWallSkull.java	unmapped		
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftAmethystCluster.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftAmethystCluster
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftAnvil.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftAnvil
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftAttachedStem.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftAttachedStem
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBambooStalk.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBambooStalk
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBanner.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBanner
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBarrel.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBarrel
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBarrier.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBarrier
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBaseCoralFan.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBaseCoralFan
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBaseCoralPlant.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBaseCoralPlant
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBaseCoralWallFan.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBaseCoralWallFan
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBed.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBed
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBeehive.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBeehive
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBeetroot.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBeetroot
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBell.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBell
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBigDripleaf.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBigDripleaf
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBigDripleafStem.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBigDripleafStem
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBlastFurnace.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBlastFurnace
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBrewingStand.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBrewingStand
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBrushable.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBrushable
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBubbleColumn.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftBubbleColumn
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftButton.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftButton
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCactus.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCactus
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCake.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCake
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCalibratedSculkSensor.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCalibratedSculkSensor
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCampfire.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCampfire
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCandle.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCandle
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCandleCake.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCandleCake
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCarrot.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCarrot
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCarvedPumpkin.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCarvedPumpkin
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCaveVines.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCaveVines
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCaveVinesPlant.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCaveVinesPlant
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCeilingHangingSign.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCeilingHangingSign
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftChain.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftChain
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftChest.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftChest
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftChiseledBookShelf.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftChiseledBookShelf
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftChorusFlower.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftChorusFlower
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftChorusPlant.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftChorusPlant
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCocoa.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCocoa
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCommandBlock.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCommandBlock
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftComparator.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftComparator
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftComposter.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftComposter
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftConduit.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftConduit
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCopperBulb.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCopperBulb
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCopperChest.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCopperChest
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCopperGolemStatue.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCopperGolemStatue
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCoralFan.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCoralFan
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCoralPlant.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCoralPlant
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCoralWallFan.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCoralWallFan
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCrafter.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCrafter
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCreakingHeart.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCreakingHeart
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCrop.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftCrop
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDaylightDetector.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftDaylightDetector
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDecoratedPot.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftDecoratedPot
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDetectorRail.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftDetectorRail
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDispenser.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftDispenser
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDoor.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftDoor
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDoublePlant.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftDoublePlant
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDriedGhast.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftDriedGhast
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDropper.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftDropper
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftEndPortalFrame.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftEndPortalFrame
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftEndRod.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftEndRod
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftEnderChest.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftEnderChest
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFarmland.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftFarmland
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFence.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftFence
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFenceGate.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftFenceGate
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFire.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftFire
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFlowerBed.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftFlowerBed
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFrostedIce.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftFrostedIce
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFurnace.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftFurnace
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftGlazedTerracotta.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftGlazedTerracotta
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftGlowLichen.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftGlowLichen
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftGrass.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftGrass
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftGrindstone.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftGrindstone
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHangingMoss.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftHangingMoss
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHangingRoots.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftHangingRoots
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHay.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftHay
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHeavyCore.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftHeavyCore
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHopper.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftHopper
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHugeMushroom.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftHugeMushroom
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftInfestedRotatedPillar.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftInfestedRotatedPillar
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftIronBars.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftIronBars
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftJigsaw.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftJigsaw
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftJukebox.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftJukebox
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftKelp.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftKelp
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLadder.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftLadder
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLantern.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftLantern
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLayeredCauldron.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftLayeredCauldron
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLeafLitter.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftLeafLitter
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLeaves.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftLeaves
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLectern.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftLectern
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLever.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftLever
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLight.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftLight
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLightningRod.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftLightningRod
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLiquid.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftLiquid
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLoom.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftLoom
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMangroveLeaves.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftMangroveLeaves
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMangrovePropagule.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftMangrovePropagule
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMangroveRoots.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftMangroveRoots
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMossyCarpet.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftMossyCarpet
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMovingPiston.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftMovingPiston
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMultiface.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftMultiface
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMycelium.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftMycelium
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftNetherPortal.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftNetherPortal
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftNetherWart.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftNetherWart
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftNoteBlock.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftNoteBlock
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftObserver.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftObserver
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPiglinWallSkull.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftPiglinWallSkull
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPistonBase.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftPistonBase
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPistonHead.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftPistonHead
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPitcherCrop.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftPitcherCrop
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPlayerHead.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftPlayerHead
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPlayerWallHead.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftPlayerWallHead
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPointedDripstone.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftPointedDripstone
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPotato.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftPotato
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPotentSulfur.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftPotentSulfur
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPoweredRail.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftPoweredRail
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPressurePlate.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftPressurePlate
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRail.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftRail
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRedStoneOre.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftRedStoneOre
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRedstoneLamp.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftRedstoneLamp
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRedstoneTorch.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftRedstoneTorch
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRedstoneWallTorch.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftRedstoneWallTorch
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRedstoneWire.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftRedstoneWire
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRepeater.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftRepeater
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRespawnAnchor.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftRespawnAnchor
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRotatedPillar.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftRotatedPillar
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSapling.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftSapling
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftScaffolding.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftScaffolding
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSculkCatalyst.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftSculkCatalyst
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSculkSensor.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftSculkSensor
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSculkShrieker.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftSculkShrieker
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSculkVein.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftSculkVein
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSeaPickle.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftSeaPickle
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftShelf.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftShelf
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftShelfMushroom.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftShelfMushroom
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftShulkerBox.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftShulkerBox
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSkull.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftSkull
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSlab.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftSlab
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSmallDripleaf.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftSmallDripleaf
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSmoker.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftSmoker
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSnifferEgg.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftSnifferEgg
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSnowLayer.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftSnowLayer
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSnowy.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftSnowy
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStainedGlassPane.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftStainedGlassPane
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStair.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftStair
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStandingSign.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftStandingSign
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStem.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftStem
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStonecutter.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftStonecutter
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStrawBed.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftStrawBed
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStructureBlock.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftStructureBlock
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSugarCane.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftSugarCane
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSulfurSpike.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftSulfurSpike
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSweetBerryBush.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftSweetBerryBush
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTallFlower.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftTallFlower
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTallSeagrass.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftTallSeagrass
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTarget.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftTarget
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTestBlock.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftTestBlock
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTintedParticleLeaves.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftTintedParticleLeaves
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTnt.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftTnt
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTorchflowerCrop.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftTorchflowerCrop
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTrapDoor.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftTrapDoor
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTrappedChest.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftTrappedChest
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTrialSpawner.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftTrialSpawner
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTripWire.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftTripWire
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTripWireHook.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftTripWireHook
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTurtleEgg.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftTurtleEgg
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTwistingVines.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftTwistingVines
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftUntintedParticleLeaves.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftUntintedParticleLeaves
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftVault.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftVault
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftVine.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftVine
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWall.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWall
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWallBanner.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWallBanner
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWallHangingSign.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWallHangingSign
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWallSign.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWallSign
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWallSkull.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWallSkull
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWallTorch.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWallTorch
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWaterloggedTransparent.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWaterloggedTransparent
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperBars.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWeatheringCopperBars
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperBulb.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWeatheringCopperBulb
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperChain.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWeatheringCopperChain
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperChest.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWeatheringCopperChest
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperDoor.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWeatheringCopperDoor
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperGolemStatue.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWeatheringCopperGolemStatue
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperGrate.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWeatheringCopperGrate
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperSlab.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWeatheringCopperSlab
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperStair.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWeatheringCopperStair
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperTrapDoor.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWeatheringCopperTrapDoor
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringLantern.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWeatheringLantern
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringLightningRod.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWeatheringLightningRod
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeepingVines.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWeepingVines
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeightedPressurePlate.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWeightedPressurePlate
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWitherSkull.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWitherSkull
+paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWitherWallSkull.java	partial	src/craftbukkit_block_data/catalog.rs src/craftbukkit_block_data/interfaces.rs src/craftbukkit_block_data/projection.rs	Generated CraftBlockData projection for CraftWitherWallSkull
 canvas-server/src/minecraft/java/alternate/current/wire/LevelHelper.java	partial	src/world_subsystems/alternate_current.rs	Alternate Current wire discovery, UpdateOrder, and power propagation
 canvas-server/src/minecraft/java/alternate/current/wire/Node.java	partial	src/world_subsystems/alternate_current.rs	Alternate Current wire discovery, UpdateOrder, and power propagation
 canvas-server/src/minecraft/java/alternate/current/wire/PriorityQueue.java	partial	src/world_subsystems/alternate_current.rs	Alternate Current wire discovery, UpdateOrder, and power propagation
