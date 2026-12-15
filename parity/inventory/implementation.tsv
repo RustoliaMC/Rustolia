@@ -4059,59 +4059,59 @@ canvas-server/src/minecraft/java/net/minecraft/advancements/CriterionTriggerInst
 canvas-server/src/minecraft/java/net/minecraft/advancements/DisplayInfo.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/advancements/TreeNodePosition.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/advancements/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/BlockPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/CollectionContentsPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/CollectionCountsPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/CollectionPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/DamagePredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/DamageSourcePredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/DataComponentMatchers.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/DistancePredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/EnchantmentPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/FluidPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/FoodPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/GameTypePredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/InputPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/ItemPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/LightPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/LocationPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/MinMaxBounds.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/MobEffectsPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/NbtPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/SingleComponentItemPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/SlotsPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/StatePropertiesPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/TagPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/CubeMobPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/DistanceToPlayerPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityEffectsPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityEquipmentPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityExactDataComponentsPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityFlagsPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityLocationPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityNbtPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityPartialComponentsPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntitySlotsPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntitySubPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntitySubPredicates.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityTagPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityTypePredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/FishingHookPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/LightningBoltPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/MovementAffectedByPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/MovementPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/PassengerPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/PeriodicEntityTickPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/PlayerPredicate.java	partial	parity/registry/AdvancementDump.java src/advancements.rs src/play/game/advancements/events.rs src/play/game/eating.rs src/play/world/mobs/spyglass.rs src/mobs/ghast.rs src/mobs/damage.rs src/mobs/loot.rs src/play/world/mobs/blaze.rs src/play/world/mobs/thrown.rs src/play/world/mobs/wind.rs src/play/game/life/fireball.rs src/play/roster/criteria.rs src/thrown.rs src/thrown/saved.rs src/play/game/tracking/thrown.rs	Held spyglass predicates check published terrain and visible native targets, registry refresh pending; Ghast flight, charging and explosive projectiles with mob griefing, reflection damage and tears disc drops
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/RaiderPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/SheepPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/SteppingOnPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/TargetedEntityPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/TeamPredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/VehiclePredicate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/BlockPredicate.java	partial	src/predicates/world.rs	Block state, tag, and NBT predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/CollectionContentsPredicate.java	partial	src/predicates/collection.rs	Collection element containment predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/CollectionCountsPredicate.java	partial	src/predicates/collection.rs	Collection element count predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/CollectionPredicate.java	partial	src/predicates/collection.rs	Composite collection contents, counts, and size predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/DamagePredicate.java	partial	src/predicates/damage.rs	Damage amount, source, and blocked predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/DamageSourcePredicate.java	partial	src/predicates/damage.rs	Damage tags, direct/source entity, and directness predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/DataComponentMatchers.java	partial	src/predicates/item.rs src/components/predicates.rs	Exact and partial data component matchers
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/DistancePredicate.java	partial	src/predicates/values.rs	Axis, horizontal, and absolute distance bounds predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/EnchantmentPredicate.java	partial	src/predicates/values.rs	Enchantment set and level bounds predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/FluidPredicate.java	partial	src/predicates/world.rs	Fluid holder set and state properties predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/FoodPredicate.java	partial	src/predicates/values.rs	Player food level and saturation predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/GameTypePredicate.java	partial	src/predicates/values.rs	Player game mode predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/InputPredicate.java	partial	src/predicates/values.rs	Player movement and jump/sneak/sprint input predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/ItemPredicate.java	partial	src/predicates/item.rs src/components/predicates.rs	Item holder set, count, and component matcher predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/LightPredicate.java	partial	src/predicates/world.rs	Composite block/sky light level bounds predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/LocationPredicate.java	partial	src/predicates/world.rs	Position, biome, structure, dimension, light, block, fluid, and campfire predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/MinMaxBounds.java	partial	src/predicates/bounds.rs	Inclusive int, double, and float-degree min/max bounds and range parser
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/MobEffectsPredicate.java	partial	src/predicates/values.rs	Active mob effect amplifier, duration, ambient, and visibility predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/NbtPredicate.java	partial	src/predicates/values.rs	Partial NBT compound matching predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/SingleComponentItemPredicate.java	partial	src/predicates/item.rs	Single-component item predicate trait
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/SlotsPredicate.java	partial	src/predicates/item.rs	Slot range to item predicate matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/StatePropertiesPredicate.java	partial	src/predicates/world.rs	Block/fluid state exact and ranged property matcher
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/TagPredicate.java	partial	src/predicates/values.rs	Expected/excluded tag membership predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/CubeMobPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate CubeMobPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/DistanceToPlayerPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate DistanceToPlayerPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityEffectsPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate EntityEffectsPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityEquipmentPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate EntityEquipmentPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityExactDataComponentsPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate EntityExactDataComponentsPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityFlagsPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate EntityFlagsPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityLocationPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate EntityLocationPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityNbtPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate EntityNbtPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityPartialComponentsPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate EntityPartialComponentsPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityPredicate.java	partial	src/predicates/entity.rs	Composite entity predicate dispatch
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntitySlotsPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate EntitySlotsPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntitySubPredicate.java	partial	src/predicates/entity.rs	Entity sub-predicate trait and dispatch
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntitySubPredicates.java	partial	src/predicates/entity.rs	All 25 built-in Canvas entity sub-predicate registry keys
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityTagPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate EntityTagPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/EntityTypePredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate EntityTypePredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/FishingHookPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate FishingHookPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/LightningBoltPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate LightningBoltPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/MovementAffectedByPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate MovementAffectedByPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/MovementPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate MovementPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/PassengerPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate PassengerPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/PeriodicEntityTickPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate PeriodicEntityTickPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/PlayerPredicate.java	partial	parity/registry/AdvancementDump.java src/advancements.rs src/play/game/advancements/events.rs src/play/game/eating.rs src/play/world/mobs/spyglass.rs src/mobs/ghast.rs src/mobs/damage.rs src/mobs/loot.rs src/play/world/mobs/blaze.rs src/play/world/mobs/thrown.rs src/play/world/mobs/wind.rs src/play/game/life/fireball.rs src/play/roster/criteria.rs src/thrown.rs src/thrown/saved.rs src/play/game/tracking/thrown.rs src/predicates/entity/player.rs	Held spyglass predicates check published terrain and visible native targets, registry refresh pending; Ghast flight, charging and explosive projectiles with mob griefing, reflection damage and tears disc drops; Player level, game mode, stats, recipes, advancements, and looking-at predicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/RaiderPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate RaiderPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/SheepPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate SheepPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/SteppingOnPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate SteppingOnPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/TargetedEntityPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate TargetedEntityPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/TeamPredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate TeamPredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/VehiclePredicate.java	partial	src/predicates/entity/parts.rs	Entity sub-predicate VehiclePredicate
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/entity/package-info.java	partial	src/predicates/entity.rs	Entity sub-predicates exports
+canvas-server/src/minecraft/java/net/minecraft/advancements/predicates/package-info.java	partial	src/predicates/mod.rs	Advancement predicates module exports
 canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/AnyBlockInteractionTrigger.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/BeeNestDestroyedTrigger.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/advancements/triggers/BredAnimalsTrigger.java	unmapped		
