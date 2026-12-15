@@ -5,17 +5,25 @@
 mod blocks;
 mod entities;
 
+use crate::api_bridge::{
+    blocks as api_blocks, commands as api_commands, entities as api_entities, events::Events,
+    lifecycle,
+};
 use crate::live::LiveAccess;
 use rustolia::entity::EntityHandle;
+use rustolia::paper_plugin_lifecycle::metadata::DependencyPhase;
 use rustolia::queue::{Priority, QueueKind};
 use rustolia::region::ChunkPos;
 use rustolia::scheduler::{Scheduler, TickWorld};
 use rustolia::task::{CancelledState, ExecutionState, TaskHandle};
 use rustolia::tick::TickRate;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::panic::{UnwindSafe, catch_unwind};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{
+    Arc, Condvar, Mutex, OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::Duration;
 
 pub(super) type Visit = extern "C" fn(i64, i64);
@@ -35,6 +43,8 @@ enum Owner {
 }
 
 struct Session {
+    generation: u64,
+    events: OnceLock<Arc<Events>>,
     live: Arc<TickWorld>,
     storage: Storage,
     visit: Visit,
@@ -82,6 +92,15 @@ impl Phases {
 
 // One active JVM session per process. The registration never outlives run().
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn generation() -> Option<u64> {
+    NEXT_GENERATION
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            current.checked_add(1)
+        })
+        .ok()
+}
 
 pub(super) struct Registration;
 
@@ -91,6 +110,8 @@ pub(super) fn register_live(access: LiveAccess, visit: Visit) -> Option<Registra
         return None;
     }
     *slot = Some(Session {
+        generation: generation()?,
+        events: OnceLock::new(),
         live: access.world.scheduler(),
         storage: Storage::Live(Arc::new(access)),
         visit,
@@ -105,6 +126,79 @@ pub(super) fn live_access() -> Option<Arc<LiveAccess>> {
         Storage::Live(access) => Some(access.clone()),
         Storage::Fixture(_) => None,
     }
+}
+
+impl Session {
+    fn scheduler(&self, dimension: i32) -> Option<Arc<TickWorld>> {
+        match &self.storage {
+            Storage::Live(access) => Some(access.dimension(dimension)?.scheduler()),
+            Storage::Fixture(_) if dimension == 0 => Some(self.live.clone()),
+            Storage::Fixture(_) => None,
+        }
+    }
+}
+
+pub(super) fn scheduler(dimension: i32) -> Option<Arc<TickWorld>> {
+    SESSION.lock().ok()?.as_ref()?.scheduler(dimension)
+}
+
+pub(super) fn bridge_events() -> Option<Arc<Events>> {
+    let slot = SESSION.lock().ok()?;
+    let session = slot.as_ref()?;
+    Some(
+        session
+            .events
+            .get_or_init(|| Arc::new(Events::for_session(session.generation)))
+            .clone(),
+    )
+}
+
+pub(super) fn bridge_session_is_active(generation: u64) -> bool {
+    SESSION.lock().ok().is_some_and(|slot| {
+        slot.as_ref()
+            .is_some_and(|session| session.generation == generation)
+    })
+}
+
+pub(super) fn bridge_access(generation: u64) -> Option<Arc<LiveAccess>> {
+    let slot = SESSION.lock().ok()?;
+    let session = slot.as_ref()?;
+    match &session.storage {
+        Storage::Live(access) if session.generation == generation => Some(access.clone()),
+        _ => None,
+    }
+}
+
+pub(super) fn bridge_player(uuid: [u8; 16]) -> Option<api_entities::PlayerHandle> {
+    let (generation, access) = {
+        let slot = SESSION.lock().ok()?;
+        let session = slot.as_ref()?;
+        let Storage::Live(access) = &session.storage else {
+            return None;
+        };
+        (session.generation, access.clone())
+    };
+    let entity = access.players.get(uuid)?;
+    let id = i32::try_from(entity.id()).ok()?;
+    let mut slot = SESSION.lock().ok()?;
+    let session = slot.as_mut()?;
+    if session.generation != generation {
+        return None;
+    }
+    session.entities.entry(id).or_insert(entity);
+    Some(api_entities::PlayerHandle {
+        id,
+        session: session.generation,
+    })
+}
+
+pub(super) fn bridge_entity(handle: api_entities::PlayerHandle) -> Option<EntityHandle> {
+    let slot = SESSION.lock().ok()?;
+    let session = slot.as_ref()?;
+    if session.generation != handle.session {
+        return None;
+    }
+    session.entities.get(&handle.id).cloned()
 }
 
 impl Drop for Registration {
@@ -179,6 +273,8 @@ pub extern "C" fn rustolia_plugin_run(visit: Option<Visit>) -> i32 {
             .ok()?;
         let live = runtime.handle();
         *slot = Some(Session {
+            generation: generation()?,
+            events: OnceLock::new(),
             live: live.clone(),
             storage: Storage::Fixture(blocks.clone()),
             visit,
@@ -298,11 +394,7 @@ pub extern "C" fn rustolia_plugin_schedule_world(
         }
         // A location always stays on its submitted world, even if the
         // player who scheduled it has since changed dimensions.
-        let live = match &session.storage {
-            Storage::Live(access) => access.dimension(dimension)?.scheduler(),
-            Storage::Fixture(_) if dimension == 0 => session.live.clone(),
-            Storage::Fixture(_) => return None,
-        };
+        let live = session.scheduler(dimension)?;
         let visit = session.visit;
         if delay == 0 && period == 0 {
             // RegionScheduler.execute uses the intermediate tick queue and
@@ -396,4 +488,164 @@ pub extern "C" fn rustolia_plugin_collect(id: i64) -> i32 {
         handles.remove(&id);
         Some(terminal)
     })
+}
+
+const MAX_DESCRIPTOR_BYTES: i32 = 256 * 1024;
+const MAX_PLUGINS: i32 = 4096;
+
+fn bridge_text(length: i32, limit: i32, read: impl FnMut(i32) -> i32) -> Option<String> {
+    if !(0..=limit).contains(&length) {
+        return None;
+    }
+    let bytes = (0..length)
+        .map(read)
+        .map(u8::try_from)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// Preflight descriptors before the launcher constructs plugin instances.
+/// The reader receives plugin index, descriptor (0 Paper, 1 Bukkit), and
+/// byte offset (-1 requests length, with -1 for an absent descriptor).
+/// The visitor receives the original indices in dependency order only after
+/// the entire batch passes validation. Phase 0 is bootstrap and 1 is server.
+/// Returns 0 on success, 1 for invalid input/metadata, 2 for dependency failure.
+/// SAFETY: callbacks are synchronous and this library owns this symbol.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_preflight(
+    count: i32,
+    phase: i32,
+    read: Option<extern "C" fn(i32, i32, i32) -> i32>,
+    visit: Option<extern "C" fn(i32)>,
+) -> i32 {
+    ffi(|| {
+        let (read, visit) = (read?, visit?);
+        let phase = match phase {
+            0 => DependencyPhase::Bootstrap,
+            1 => DependencyPhase::Server,
+            _ => return Some(1),
+        };
+        if !(0..=MAX_PLUGINS).contains(&count) {
+            return Some(1);
+        }
+        let mut candidates = Vec::new();
+        let mut names = HashSet::new();
+        let mut bytes_left = MAX_DESCRIPTOR_BYTES * 16;
+        for index in 0..count {
+            let mut descriptor = |kind| {
+                let length = read(index, kind, -1);
+                if length == -1 {
+                    return Some(None);
+                }
+                let text = bridge_text(length, bytes_left.min(MAX_DESCRIPTOR_BYTES), |offset| {
+                    read(index, kind, offset)
+                })?;
+                bytes_left -= length;
+                Some(Some(text))
+            };
+            let Some(paper) = descriptor(0) else {
+                return Some(1);
+            };
+            let bukkit = if paper.is_some() {
+                None
+            } else if let Some(bukkit) = descriptor(1) {
+                bukkit
+            } else {
+                return Some(1);
+            };
+            let Ok(manifest) = lifecycle::Manifest::read(paper.as_deref(), bukkit.as_deref())
+            else {
+                return Some(1);
+            };
+            let meta = manifest.metadata();
+            if !std::iter::once(meta.name())
+                .chain(meta.provides.iter().map(String::as_str))
+                .all(|name| names.insert(name.to_ascii_lowercase()))
+            {
+                return Some(2);
+            }
+            candidates.push(manifest);
+        }
+        let Ok(plan) = lifecycle::load_plan(&candidates, &[], phase) else {
+            return Some(2);
+        };
+        if !plan.rejected.is_empty() {
+            return Some(2);
+        }
+        let indices: HashMap<_, _> = candidates
+            .iter()
+            .enumerate()
+            .map(|(index, manifest)| (manifest.metadata().name(), index as i32))
+            .collect();
+        for manifest in plan.ordered {
+            visit(indices[manifest.name()]);
+        }
+        Some(0)
+    })
+}
+
+/// Look up a runtime state ID using a synchronous UTF-8 byte reader.
+/// SAFETY: this library owns this symbol and never retains the reader.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_block_state(
+    length: i32,
+    read: Option<extern "C" fn(i32) -> i32>,
+) -> i32 {
+    ffi(|| {
+        let read = read?;
+        let text = bridge_text(length, 4096, |offset| read(offset))?;
+        i32::try_from(api_blocks::resolve_live_state(&text)?).ok()
+    })
+}
+
+/// Read the projected state ID on the current region, including event previews.
+/// SAFETY: this library owns this symbol and uses primitive parameters.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_block_at(dimension: i32, x: i32, y: i32, z: i32) -> i32 {
+    ffi(|| {
+        let block = rustolia::paper_destroystokyo_blocks::block::CraftBlock::at(
+            u64::try_from(dimension).ok()?,
+            [x, y, z],
+        );
+        i32::try_from(api_blocks::live_block(block)?.id).ok()
+    })
+}
+
+/// Resolve a Paper registry key and entry key to the live native ID.
+/// SAFETY: this library owns this symbol and never retains the reader.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_registry_id(
+    registry_len: i32,
+    entry_len: i32,
+    read: Option<extern "C" fn(i32, i32) -> i32>,
+) -> i32 {
+    ffi(|| {
+        let read = read?;
+        let registry = bridge_text(registry_len, 1024, |offset| read(0, offset))?;
+        let entry = bridge_text(entry_len, 1024, |offset| read(1, offset))?;
+        i32::try_from(api_commands::live_registry_id(&registry, &entry)?).ok()
+    })
+}
+
+/// Resolve a registered login's health on its active owner. NaN means the
+/// login, owner, or staged details are unavailable.
+/// SAFETY: this library owns this symbol and returns a double by value.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_health(id: i32) -> f64 {
+    catch_unwind(|| {
+        let handle = {
+            let slot = SESSION.lock().ok()?;
+            let session = slot.as_ref()?;
+            session.entities.get(&id)?;
+            api_entities::PlayerHandle {
+                id,
+                session: session.generation,
+            }
+        };
+        api_entities::player(handle)?.craft_health().ok()
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(f64::NAN)
 }

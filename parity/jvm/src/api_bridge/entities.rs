@@ -1,0 +1,358 @@
+//! Login handles resolve against the active roster. Adapters expose request-local
+//! values captured on the owning region, and never alias a player or its inventory.
+
+use std::any::Any;
+
+use rustolia::{
+    bukkit_api_entity as bukkit, bukkit_api_inventory as inventory,
+    craftbukkit_entity_am::{self as am, EntityHost as _},
+    craftbukkit_entity_nz as nz, craftbukkit_inventory as craft_inventory,
+    play::{PlayerControlState, PlayerDetails},
+    player_data::Item,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PlayerHandle {
+    pub(crate) id: i32,
+    pub(crate) session: u64,
+}
+
+pub fn player_handle(uuid: [u8; 16]) -> Option<PlayerHandle> {
+    crate::plugins::bridge_player(uuid)
+}
+
+pub fn player(handle: PlayerHandle) -> Option<PlayerProjection> {
+    let live = crate::plugins::bridge_access(handle.session)?;
+    if !live.players.owns_entity(handle.id) {
+        return None;
+    }
+    let state = live.players.state(handle.id)?;
+    let details = live.players.details(handle.id)?;
+    let dimension = crate::live::dimensions::code(state.dimension);
+    let world = live.dimension(i32::from(dimension))?.scheduler();
+    let owner = world.local_data_owner()?;
+    Some(PlayerProjection {
+        handle,
+        dimension: u64::from(dimension),
+        owner,
+        state,
+        details,
+    })
+}
+
+pub struct PlayerProjection {
+    pub(super) handle: PlayerHandle,
+    pub(super) dimension: u64,
+    pub(super) owner: u64,
+    pub(super) state: PlayerControlState,
+    pub(super) details: PlayerDetails,
+}
+
+impl PlayerProjection {
+    pub fn location(&self) -> PlayerControlState {
+        self.state
+    }
+
+    pub fn inventory_slot(&self, slot: usize) -> Option<Option<ItemProjection>> {
+        project_slot(self.details.inventory.as_slice(), slot)
+    }
+
+    pub fn main_hand(&self) -> Option<Option<ItemProjection>> {
+        self.inventory_slot(self.details.selected)
+    }
+
+    pub fn craft_health(&self) -> am::EntityResult<f64> {
+        let handle = am::EntityHandle(self.handle.id as u64);
+        let mut access = Request(self);
+        am::CraftLivingEntity::attach(&mut access, handle)?.get_health(&mut access)
+    }
+
+    pub fn paper_health(&self) -> Result<nz::Value, nz::Error> {
+        let handle = nz::EntityHandle(self.handle.id as u64);
+        let mut access = Request(self);
+        nz::EntityView::bind(&mut access, handle, nz::EntityClass::CraftPlayer)?.invoke(
+            &mut access,
+            "getHealth",
+            &[],
+            &[],
+        )
+    }
+
+    pub fn bukkit_id(&self) -> bukkit::Result<i32> {
+        use bukkit::Entity;
+        let handle = bukkit::EntityHandle::new(self.handle.id as u64, self.handle.session);
+        let mut access = Request(self);
+        bukkit::ObjectRef::<dyn Entity>::checked(&access, handle)?
+            .bind(&mut access)?
+            .get_entity_id()
+    }
+}
+
+/// The native snapshot preserves the complete component patch and its NBT types.
+pub struct ItemProjection {
+    pub craft: craft_inventory::CraftItemStack,
+    pub bukkit: inventory::ItemStack,
+    pub snapshot: Item,
+}
+
+pub(super) fn project_item(item: &Item) -> Option<ItemProjection> {
+    let amount = i32::from(item.count);
+    let mut bukkit =
+        inventory::ItemStack::new(inventory::Material::new(&item.id).ok()?, amount).ok()?;
+    let mut patch = craft_inventory::ComponentPatch::new();
+    for (key, tag) in item.components().iter() {
+        let key = String::from_utf16(key.as_utf16()).ok()?;
+        if let Some(removed) = key.strip_prefix('!') {
+            patch.insert(removed.to_owned(), craft_inventory::ComponentChange::Remove);
+        } else {
+            if let (Ok(key), Ok(snbt)) =
+                (inventory::Key::new(&key), rustolia::nbt::snbt::pretty(tag))
+            {
+                bukkit.set_component_snbt(key, Some(snbt));
+            }
+            if let Some(value) = craft_component(tag) {
+                patch.insert(key, craft_inventory::ComponentChange::Set(value));
+            }
+        }
+    }
+    Some(ItemProjection {
+        craft: craft_inventory::CraftItemStack::from_patch(
+            craft_inventory::Material::new(&item.id).ok()?,
+            amount,
+            patch,
+        ),
+        bukkit,
+        snapshot: item.clone(),
+    })
+}
+
+fn craft_component(tag: &rustolia::nbt::Tag) -> Option<craft_inventory::ComponentValue> {
+    use craft_inventory::ComponentValue as Value;
+    use rustolia::nbt::Tag;
+    Some(match tag {
+        Tag::End => return None,
+        Tag::Byte(value) => Value::Int(i64::from(*value)),
+        Tag::Short(value) => Value::Int(i64::from(*value)),
+        Tag::Int(value) => Value::Int(i64::from(*value)),
+        Tag::Long(value) => Value::Int(*value),
+        Tag::Float(bits) => Value::float(f64::from(f32::from_bits(*bits))),
+        Tag::Double(bits) => Value::Float(*bits),
+        Tag::ByteArray(values) => Value::Bytes(values.clone()),
+        Tag::String(value) => Value::Text(String::from_utf16(value.as_utf16()).ok()?),
+        Tag::List(values) => {
+            Value::List(values.iter().map(craft_component).collect::<Option<_>>()?)
+        }
+        Tag::Compound(value) => Value::Map(
+            value
+                .iter()
+                .map(|(key, tag)| {
+                    Some((
+                        String::from_utf16(key.as_utf16()).ok()?,
+                        craft_component(tag)?,
+                    ))
+                })
+                .collect::<Option<_>>()?,
+        ),
+        Tag::IntArray(values) => Value::List(
+            values
+                .iter()
+                .map(|&value| Value::Int(i64::from(value)))
+                .collect(),
+        ),
+        Tag::LongArray(values) => Value::List(values.iter().copied().map(Value::Int).collect()),
+    })
+}
+
+struct Request<'a>(&'a PlayerProjection);
+
+impl Request<'_> {
+    fn slot(&self) -> u64 {
+        self.0.handle.id as u64
+    }
+
+    fn health(&self) -> f64 {
+        f64::from(self.0.details.vitals.health)
+    }
+
+    fn token(&self) -> nz::RegionToken {
+        nz::RegionToken::current(self.0.owner, self.0.handle.session)
+    }
+}
+
+impl am::EntityHost for Request<'_> {
+    fn with_entity<R>(
+        &mut self,
+        handle: am::EntityHandle,
+        access: impl FnOnce(&mut dyn am::EntityAccess) -> am::EntityResult<R>,
+    ) -> am::EntityResult<R> {
+        if handle.0 != self.slot() {
+            return Err(am::EntityError::InvalidHandle(handle));
+        }
+        access(self)
+    }
+}
+
+impl am::EntityAccess for Request<'_> {
+    fn identity(&self) -> am::EntityIdentity {
+        am::EntityIdentity {
+            entity_type: am::EntityType::Player,
+            view: am::ViewKind::CraftPlayer,
+            world: am::WorldId(self.0.dimension),
+            generation: false,
+        }
+    }
+
+    fn invoke(
+        &mut self,
+        operation: am::Operation,
+        args: &[am::Value],
+    ) -> am::EntityResult<am::Value> {
+        match (operation.method, args) {
+            ("get_health", []) => Ok(am::Value::Double(self.health())),
+            ("get_max_health", []) => Ok(am::Value::Double(f64::from(
+                rustolia::player_data::Vitals::default().health,
+            ))),
+            ("is_on_ground", []) => Ok(am::Value::Bool(self.0.state.grounded)),
+            _ => Err(am::EntityError::Unsupported(operation.method)),
+        }
+    }
+
+    fn related(&mut self, handle: am::EntityHandle) -> am::EntityResult<am::EntityIdentity> {
+        self.with_entity(handle, |entity| Ok(entity.identity()))
+    }
+
+    fn with_related(
+        &mut self,
+        handle: am::EntityHandle,
+        action: &mut dyn FnMut(&mut dyn am::EntityAccess) -> am::EntityResult<am::Value>,
+    ) -> am::EntityResult<am::Value> {
+        self.with_entity(handle, action)
+    }
+}
+
+impl nz::EntityHost for Request<'_> {
+    fn transaction<R>(
+        &mut self,
+        run: impl FnOnce(&mut dyn nz::EntityAccess) -> Result<R, nz::Error>,
+    ) -> Result<R, nz::Error> {
+        run(self)
+    }
+}
+
+impl nz::EntityAccess for Request<'_> {
+    fn identity(&self, handle: nz::EntityHandle) -> Option<nz::EntityIdentity> {
+        (handle.0 == self.slot()).then(|| nz::EntityIdentity {
+            class: Some(nz::EntityClass::CraftPlayer),
+            owner: self.token(),
+        })
+    }
+
+    fn owns_region(&self, owner: nz::RegionToken) -> bool {
+        owner == self.token()
+    }
+
+    fn read(
+        &mut self,
+        entity: nz::EntityHandle,
+        field: &'static str,
+    ) -> Result<nz::Value, nz::Error> {
+        if entity.0 != self.slot() {
+            return Err(nz::Error::InvalidHandle(entity));
+        }
+        match field {
+            "health" => Ok(nz::Value::Double(self.health())),
+            _ => Err(nz::Error::Unsupported(field)),
+        }
+    }
+
+    fn write(
+        &mut self,
+        _: nz::EntityHandle,
+        field: &'static str,
+        _: nz::Value,
+    ) -> Result<(), nz::Error> {
+        Err(nz::Error::Unsupported(field))
+    }
+
+    fn call(
+        &mut self,
+        _: nz::EntityHandle,
+        _: nz::NativeCall,
+        _: &[nz::Value],
+    ) -> Result<nz::Value, nz::Error> {
+        Err(nz::Error::UnknownMethod)
+    }
+
+    fn registry_contains(&self, _: &'static str, _: &nz::NamespacedKey) -> bool {
+        false
+    }
+}
+
+impl bukkit::EntityBackend for Request<'_> {
+    fn kind(&self, handle: bukkit::EntityHandle) -> bukkit::Result<bukkit::ObjectKind> {
+        if handle.slot != self.slot() || handle.generation != self.0.handle.session {
+            return Err(bukkit::EntityError::Missing(handle));
+        }
+        Ok(bukkit::ObjectKind::Entity(bukkit::EntityType::Player))
+    }
+
+    fn invoke(
+        &mut self,
+        receiver: Option<bukkit::EntityHandle>,
+        operation: bukkit::Operation,
+        arguments: &[&dyn Any],
+    ) -> bukkit::Result<Box<dyn Any>> {
+        let handle = receiver.ok_or(bukkit::EntityError::UnsupportedOperation(operation))?;
+        self.kind(handle)?;
+        match (operation.owner, operation.name, arguments) {
+            ("org.bukkit.entity.Entity", "getEntityId", []) => Ok(Box::new(self.0.handle.id)),
+            _ => Err(bukkit::EntityError::UnsupportedOperation(operation)),
+        }
+    }
+}
+
+/// A detached visible Ender Chest revision for this login. Commits go through
+/// the same owner-checked store and stack validation as the network menu.
+pub struct EnderInventory {
+    player: PlayerHandle,
+    snapshot: rustolia::play::EnderSnapshot,
+}
+
+impl EnderInventory {
+    pub fn capture(player: PlayerHandle) -> Option<Self> {
+        let live = crate::plugins::bridge_access(player.session)?;
+        if !live.players.owns_entity(player.id) {
+            return None;
+        }
+        let snapshot = live.players.ender_chest(player.id)?;
+        Some(Self { player, snapshot })
+    }
+
+    pub fn slots(&self) -> &[Option<Item>] {
+        &self.snapshot.slots
+    }
+
+    pub fn project_slot(&self, slot: usize) -> Option<Option<ItemProjection>> {
+        project_slot(&self.snapshot.slots, slot)
+    }
+
+    pub fn position(&self) -> Option<[i32; 3]> {
+        self.snapshot.position
+    }
+
+    pub fn commit(self, slots: &[Option<Item>]) -> bool {
+        crate::plugins::bridge_access(self.player.session).is_some_and(|live| {
+            live.players.owns_entity(self.player.id)
+                && live
+                    .players
+                    .update_ender_chest(self.player.id, self.snapshot.revision, slots)
+        })
+    }
+}
+
+fn project_slot(slots: &[Option<Item>], slot: usize) -> Option<Option<ItemProjection>> {
+    match slots.get(slot)? {
+        Some(item) => Some(Some(project_item(item)?)),
+        None => Some(None),
+    }
+}

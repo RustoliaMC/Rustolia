@@ -1,0 +1,15 @@
+//! Native JVM API bridge. World-facing projections resolve through the active
+//! session on each call. Detached API values never carry a mutable world reference.
+
+#![forbid(unsafe_code)]
+
+pub mod blocks;
+pub mod commands;
+pub mod entities;
+pub mod events;
+pub mod lifecycle;
+pub mod scheduling;
+pub mod services;
+
+#[cfg(test)]
+mod tests;

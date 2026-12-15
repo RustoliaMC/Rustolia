@@ -2,6 +2,7 @@
 //! callbacks. Rust owns tick state. Java retains its plugin objects and
 //! keeps the callback stubs live through worker shutdown.
 
+pub mod api_bridge;
 mod commands;
 mod components;
 mod live;

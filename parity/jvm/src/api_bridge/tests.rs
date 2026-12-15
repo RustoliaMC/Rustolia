@@ -1,0 +1,705 @@
+use super::{blocks, commands, entities, events, lifecycle, scheduling, services};
+
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    num::NonZeroUsize,
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
+
+use rustolia::{
+    bukkit_api_events as bukkit,
+    bukkit_api_misc::{
+        map::{MapPalette, Rgba},
+        permissions::{PermissibleBase, Permission, PermissionRegistry},
+    },
+    bukkit_api_systems::{
+        command::{BufferedCommandSender, Command, CommandCall, CommandMap},
+        scoreboard::Criteria,
+    },
+    craftbukkit_misc::map::CraftMapCanvas,
+    paper_api_events as paper,
+    paper_api_plugin_cmd::command::{CommandSyntaxError, Commands},
+    paper_api_registry::RegistryKey,
+    paper_api_surfaces::{
+        persistence::{PersistentDataContainerView, Tag},
+        threadedregions::scheduler::{Plugin, ScheduleError},
+    },
+    paper_destroystokyo_blocks::block::{CraftBlock, Direction},
+    paper_plugin_lifecycle::{dependency::Rejection, metadata::DependencyPhase},
+    paper_registry_commands::commands::{BuildContext, CommandHandle},
+    play::{PlayerControlState, PlayerDetails, PlayerLocation},
+    player_data::Item,
+    region::ChunkPos,
+    registry::RegistrySnapshot,
+    scheduler::Scheduler,
+    tick::TickRate,
+};
+
+const PROVIDER: &str = "name: Base\nmain: test.Base\nversion: 1\nfolia-supported: true\n";
+const CONSUMER: &str =
+    "name: Addon\nmain: test.Addon\nversion: 1\ncanvas-supported: true\ndepend: [Base]\n";
+
+thread_local! {
+    static DESCRIPTORS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    static VISITS: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+}
+
+extern "C" fn read_descriptor(plugin: i32, kind: i32, offset: i32) -> i32 {
+    DESCRIPTORS.with_borrow(|descriptors| {
+        if kind == 0 {
+            return -1;
+        }
+        let yaml = descriptors[plugin as usize];
+        if offset == -1 {
+            yaml.len() as i32
+        } else {
+            i32::from(yaml.as_bytes()[offset as usize])
+        }
+    })
+}
+
+extern "C" fn visit_plugin(index: i32) {
+    VISITS.with_borrow_mut(|visits| visits.push(index));
+}
+
+#[test]
+fn preflight_validates_manifest_before_visiting_in_dependency_order() {
+    use crate::plugins::rustolia_plugin_api_preflight;
+
+    let run = |descriptors: Vec<&'static str>| {
+        let count = descriptors.len() as i32;
+        DESCRIPTORS.set(descriptors);
+        VISITS.with_borrow_mut(Vec::clear);
+        let status =
+            rustolia_plugin_api_preflight(count, 1, Some(read_descriptor), Some(visit_plugin));
+        (status, VISITS.take())
+    };
+    assert_eq!(run(vec![CONSUMER, PROVIDER]), (0, vec![1, 0]));
+    assert_eq!(run(vec![CONSUMER]), (2, vec![]));
+    assert_eq!(run(vec![PROVIDER, PROVIDER]), (2, vec![]));
+    assert_eq!(
+        run(vec!["name: Bad\nmain: test.Bad\nversion: 1\n"]),
+        (1, vec![])
+    );
+    let canvas_paper = "name: PaperOnly\nmain: test.Paper\nversion: 1\napi-version: '26.3'\ncanvas-supported: true\n";
+    assert!(lifecycle::Manifest::read(Some(canvas_paper), Some("invalid: [")).is_ok());
+    assert!(lifecycle::Manifest::read(Some("broken: ["), Some(PROVIDER)).is_err());
+    let descriptor = lifecycle::Manifest::read(None, Some(CONSUMER)).unwrap();
+    assert_eq!(descriptor.bukkit_description().unwrap().depend, ["Base"]);
+    assert!(matches!(
+        lifecycle::load_plan(&[descriptor], &[], DependencyPhase::Server)
+            .unwrap()
+            .rejected
+            .as_slice(),
+        [Rejection::Missing { .. }]
+    ));
+}
+
+#[test]
+fn both_event_families_dispatch_in_priority_order_and_release_listener_locks() {
+    use bukkit::{Cancellable, EventHandler, EventPayload, EventPriority, RegisteredListener};
+    use events::Origin;
+
+    let bus = Arc::new(events::Events::default());
+    let paper_order = Arc::new(Mutex::new(Vec::new()));
+    let bukkit_order = Arc::new(Mutex::new(Vec::new()));
+
+    for priority in EventPriority::ALL.into_iter().rev() {
+        let options = EventHandler {
+            priority,
+            ignore_cancelled: priority == EventPriority::Low,
+        };
+        let order = Arc::clone(&paper_order);
+        let bus_ref = Arc::downgrade(&bus);
+        bus.register_paper::<paper::server::AsyncTabCompleteEvent>(options, move |context, _| {
+            order.lock().unwrap().push(priority);
+            if priority == EventPriority::Lowest {
+                context.set_cancelled(true).unwrap();
+                bus_ref
+                    .upgrade()
+                    .unwrap()
+                    .register_paper::<paper::server::AsyncTabCompleteEvent>(
+                        EventHandler::default(),
+                        |_, _| panic!("new registration ran in this dispatch"),
+                    )
+                    .unwrap();
+            }
+        })
+        .unwrap();
+        let order = Arc::clone(&bukkit_order);
+        bus.bukkit
+            .register(
+                bukkit::server::BroadcastMessageEvent::KIND,
+                RegisteredListener::typed(
+                    bukkit::Listener(bukkit::Handle(priority.slot() as u64)),
+                    bukkit::Handle(1),
+                    options,
+                    move |event: &mut bukkit::server::BroadcastMessageEvent| {
+                        order.lock().unwrap().push(priority);
+                        if priority == EventPriority::Lowest {
+                            event.set_cancelled(true);
+                        }
+                        Ok(())
+                    },
+                ),
+            )
+            .unwrap();
+    }
+    let event = paper::Event::new(
+        paper::server::AsyncTabCompleteEvent::new(
+            paper::Handle::new(1),
+            "/say".into(),
+            true,
+            None,
+            Vec::new(),
+        ),
+        paper::DispatchThread::Other,
+    )
+    .unwrap();
+    let report = bus.dispatch_paper(Origin::OffTick, &event).unwrap();
+    assert_eq!(
+        (report.invoked, report.skipped_cancelled, report.panicked),
+        (5, 1, 0)
+    );
+    assert!(!report.allowed);
+
+    let mut event =
+        bukkit::server::BroadcastMessageEvent::with_async(true, "Hello".into(), Default::default());
+    let closed = events::Events::for_session(u64::MAX);
+    assert!(matches!(
+        closed.dispatch_bukkit(Origin::OffTick, &mut event, |_| true),
+        Err(events::DispatchError::ClosedSession)
+    ));
+    let report = bus
+        .dispatch_bukkit(Origin::OffTick, &mut event, |_| true)
+        .unwrap();
+    assert_eq!(
+        (report.invoked, report.skipped, report.failures.len()),
+        (5, 1, 0)
+    );
+    assert!(report.cancelled);
+    let expected = EventPriority::ALL
+        .into_iter()
+        .filter(|&priority| priority != EventPriority::Low)
+        .collect::<Vec<_>>();
+    assert_eq!(*paper_order.lock().unwrap(), expected);
+    assert_eq!(*bukkit_order.lock().unwrap(), expected);
+    assert!(matches!(
+        bus.dispatch_bukkit(Origin::Global, &mut event, |_| true),
+        Err(events::DispatchError::WrongOwner)
+    ));
+}
+
+#[test]
+fn runtime_state_resolution_and_typed_registry_lookup() {
+    let registry = registry_fixture();
+    let id = blocks::resolve_state(&registry, "oak_log[axis=x]").unwrap();
+    assert_eq!(id, 1);
+    assert_eq!(blocks::resolve_state(&registry, "oak_log"), Some(2));
+    for invalid in [
+        "oak_log[axis=q]",
+        "oak_log[extra=x]",
+        "oak_log[axis=x,axis=y]",
+        "air[",
+        "missing",
+    ] {
+        assert_eq!(blocks::resolve_state(&registry, invalid), None, "{invalid}");
+    }
+    let projected = blocks::describe_state(id, registry.block_state(id).unwrap()).unwrap();
+    assert_eq!(projected.data.properties["axis"], "x");
+    assert_eq!(projected.paper.properties, projected.data.properties);
+    assert_eq!(
+        projected.craft.unwrap().get_as_string(false),
+        "minecraft:oak_log[axis=x]"
+    );
+    assert_eq!(
+        projected.bukkit.unwrap().as_string(false),
+        "minecraft:oak_log[axis=x]"
+    );
+    let at = CraftBlock::at(0, [-1, 64, 0]);
+    assert_eq!(
+        at.relative(Direction::West, 1).unwrap().position,
+        [-2, 64, 0]
+    );
+    let block = RegistryKey::<()>::new("block".parse().unwrap());
+    let item = RegistryKey::<()>::new("item".parse().unwrap());
+    let key = block.parse_key("oak_log").unwrap();
+    assert_eq!(
+        commands::runtime_registry_id(&registry, &block, &key),
+        Some(1)
+    );
+    assert_eq!(commands::runtime_registry_id(&registry, &item, &key), None);
+    assert_eq!(registry.block_states().len(), 35_321);
+    for (id, state) in registry.block_states().iter().enumerate().skip(4) {
+        let spec = format!("{}[variant={}]", state.name, state.properties[0].1);
+        assert_eq!(blocks::resolve_state(&registry, &spec), Some(id as u32));
+    }
+}
+
+#[test]
+fn player_snapshot_projects_through_all_three_entity_contracts_and_inventory() {
+    let handle = entities::PlayerHandle { id: 15, session: 6 };
+    let mut item = Item::new("minecraft:iron_pickaxe", 1).unwrap();
+    item.set_damage(7).unwrap();
+    let snapshot = entities::PlayerProjection {
+        handle,
+        dimension: 0,
+        owner: 3,
+        state: PlayerControlState {
+            dimension: rustolia::level::BuiltinDimension::Overworld,
+            location: PlayerLocation {
+                pos: [4., 70., 5.],
+                rotation: [0., 0.],
+            },
+            grounded: true,
+            eye_height: 1.62,
+            mode: rustolia::properties::GameMode::Survival,
+            flying: false,
+            input: 0,
+            flags: 0,
+            stance: 0,
+            air: 300,
+            frozen: 0,
+        },
+        details: PlayerDetails {
+            vitals: rustolia::player_data::Vitals {
+                health: 17.5,
+                ..Default::default()
+            },
+            inventory: Arc::new(std::array::from_fn(|slot| {
+                (slot == 5).then(|| item.clone())
+            })),
+            experience: Default::default(),
+            selected: 5,
+            xp_delay: 0,
+            sleep_ticks: 0,
+        },
+    };
+    assert_eq!(snapshot.craft_health().unwrap(), 17.5);
+    assert_eq!(
+        snapshot.paper_health().unwrap(),
+        rustolia::craftbukkit_entity_nz::Value::Double(17.5)
+    );
+    assert_eq!(snapshot.bukkit_id().unwrap(), 15);
+    let stack = snapshot.main_hand().unwrap().unwrap();
+    assert_eq!(stack.bukkit.material().key().as_str(), item.id);
+    assert_eq!(stack.craft.amount(), 1);
+    assert_eq!(stack.snapshot.damage(), 7);
+    assert_eq!(
+        stack.craft.component("minecraft:damage"),
+        Some(&rustolia::craftbukkit_inventory::ComponentValue::Int(7))
+    );
+    assert_eq!(stack.bukkit.components()["minecraft:damage"], "7");
+    assert!(snapshot.inventory_slot(0).unwrap().is_none());
+    assert!(snapshot.inventory_slot(41).is_none());
+    assert!(entities::player(handle).is_none());
+    assert!(entities::EnderInventory::capture(handle).is_none());
+}
+
+#[test]
+fn native_region_scheduler_checks_plugin_and_runs_on_the_real_owner() {
+    let chunk = ChunkPos::new(-2, 9);
+    let world = Scheduler::new(4, TickRate::new(200.0).unwrap());
+    let runtime = world
+        .start(
+            NonZeroUsize::new(2).unwrap(),
+            NonZeroUsize::new(16).unwrap(),
+            |_, _, _| {},
+            |_, _| {},
+        )
+        .unwrap();
+    let live = runtime.handle();
+    live.load(chunk).unwrap();
+    assert!(!live.owns(chunk));
+    let plugin = Plugin::new("Schedule");
+    assert!(matches!(
+        scheduling::schedule_on(&live, chunk, &plugin, 0, None, |_, _| {}),
+        Err(ScheduleError::InvalidDelay)
+    ));
+    plugin.set_enabled(false);
+    assert!(matches!(
+        scheduling::schedule_on(&live, chunk, &plugin, 1, None, |_, _| {}),
+        Err(ScheduleError::PluginDisabled)
+    ));
+    plugin.set_enabled(true);
+    let (send, recv) = mpsc::channel();
+    let owner = live.clone();
+    scheduling::schedule_on(&live, chunk, &plugin, 1, None, move |_, tick| {
+        send.send((owner.owns(chunk), owner.owns(ChunkPos::new(96, 96)), tick))
+            .unwrap();
+        owner.request_stop();
+    })
+    .unwrap();
+    assert!(matches!(
+        recv.recv_timeout(Duration::from_secs(5)).unwrap(),
+        (true, false, 1..)
+    ));
+    runtime.join().unwrap();
+    assert!(scheduling::legacy_scheduler_guard().is_err());
+    assert_eq!(scheduling::chunk_at(-16.01, 144.0), Some(chunk));
+}
+
+#[test]
+fn commands_and_services_use_their_host_adapters() {
+    let mut bridge = commands::CommandBridge::new(BuildContext(1));
+    let mut command = Command::new("custom", |_: &Command, call: &mut CommandCall<'_>| {
+        call.sender.send_message(&call.args.join(" "));
+        Ok(true)
+    });
+    command.set_aliases(vec!["alias".into()]);
+    assert!(
+        bridge
+            .register_bukkit("test", command, CommandHandle(42))
+            .unwrap()
+    );
+    assert_eq!(
+        bridge.paper.view("test:alias").unwrap().bukkit,
+        Some(CommandHandle(42))
+    );
+    let mut sender = BufferedCommandSender::default();
+    assert!(
+        bridge
+            .bukkit
+            .dispatch(&mut sender, &mut (), "alias one two")
+            .unwrap()
+    );
+    assert!(sender.buffer().contains("one two"));
+    bridge
+        .brigadier
+        .insert_vanilla(Commands::literal("typed").executes(|_| Ok::<_, CommandSyntaxError>(3)))
+        .unwrap();
+    assert!(bridge.brigadier.labels().any(|label| label == "typed"));
+
+    struct Permissions(BTreeMap<String, Permission>);
+    impl PermissionRegistry for Permissions {
+        fn get_permission(&self, name: &str) -> Option<&Permission> {
+            self.0.get(name)
+        }
+        fn default_permissions(&self, _: bool) -> Vec<&Permission> {
+            Vec::new()
+        }
+    }
+    let registry = Permissions(BTreeMap::new());
+    let mut principal = PermissibleBase::new(false);
+    principal.add_attachment("Test", "test.use", true);
+    principal.recalculate_permissions(&registry);
+    assert!(services::permission(&principal, &registry, "test.use"));
+    assert!(!services::permission(&principal, &registry, "test.admin"));
+
+    let profile = services::profile(Some(42), Some("Test".into())).unwrap();
+    assert_eq!(profile.craft.unique_id(), Some(42));
+    assert_eq!(profile.paper.id(), Some(42_u128.to_be_bytes()));
+    assert_eq!(profile.bukkit.name(), Some("Test"));
+    assert_eq!(
+        services::scoreboard_criteria(&Criteria::create("health")).internal_name(),
+        "health"
+    );
+
+    let mut data = services::PersistentData::default();
+    let key = "test:points".parse().unwrap();
+    data.set(&key, 42i32);
+    let mut restored = services::PersistentData::default();
+    restored.restore(&data.serialize().unwrap()).unwrap();
+    assert_eq!(restored.get::<i32>(&key).unwrap(), Some(42));
+    let snapshot = restored.paper_snapshot().unwrap();
+    let key = rustolia::paper_api_surfaces::Key::parse("test:points").unwrap();
+    assert_eq!(
+        PersistentDataContainerView::new(&snapshot).tag(&key),
+        Some(&Tag::Int(42))
+    );
+
+    let mut canvas = CraftMapCanvas::default();
+    let red = Rgba::rgb(255, 0, 0);
+    assert!(services::render_map_pixel(&mut canvas, 1, 2, red));
+    assert_eq!(canvas.pixel(1, 2), MapPalette::match_color(&red) as u8);
+    assert!(!services::render_map_pixel(&mut canvas, -1, 2, red));
+}
+
+fn registry_fixture() -> RegistrySnapshot {
+    // Version 7 is the smallest accepted fixture. The native decoder still
+    // validates the table, state, metadata, and configuration sections.
+    fn text(bytes: &mut Vec<u8>, value: &str) {
+        bytes.extend((value.len() as u16).to_be_bytes());
+        bytes.extend(value.as_bytes());
+    }
+    fn packet_text(bytes: &mut Vec<u8>, value: &str) {
+        bytes.push(value.len() as u8);
+        bytes.extend(value.as_bytes());
+    }
+    fn packet(bytes: &mut Vec<u8>, id: u32, payload: &[u8]) {
+        bytes.extend(id.to_be_bytes());
+        bytes.extend((payload.len() as u32).to_be_bytes());
+        bytes.extend(payload);
+    }
+
+    let mut bytes = b"RREG".to_vec();
+    for value in [7, 777, rustolia::chunk::DATA_VERSION as u32, 36] {
+        bytes.extend(value.to_be_bytes());
+    }
+    let tables: [(&str, &[&str]); 6] = [
+        (
+            "minecraft:block",
+            &["minecraft:air", "minecraft:oak_log", "test:bulk"],
+        ),
+        ("minecraft:fluid", &["minecraft:empty"]),
+        ("minecraft:item", &["minecraft:air"]),
+        ("minecraft:dimension", &["minecraft:overworld"]),
+        ("minecraft:dimension_type", &["minecraft:overworld"]),
+        ("minecraft:worldgen/biome", &["minecraft:plains"]),
+    ];
+    let empty_registries = (0..30)
+        .map(|index| format!("test:registry_{index}"))
+        .collect::<Vec<_>>();
+    for (name, entries) in tables
+        .into_iter()
+        .chain(empty_registries.iter().map(|key| (key.as_str(), &[][..])))
+    {
+        text(&mut bytes, name);
+        bytes.extend((entries.len() as u32).to_be_bytes());
+        for entry in entries {
+            text(&mut bytes, entry);
+        }
+    }
+    bytes.extend(35_321u32.to_be_bytes());
+    text(&mut bytes, "minecraft:air");
+    bytes.extend([1, 0]);
+    for (axis, is_default) in [("x", 0), ("y", 1), ("z", 0)] {
+        text(&mut bytes, "minecraft:oak_log");
+        bytes.extend([is_default, 1]);
+        text(&mut bytes, "axis");
+        text(&mut bytes, axis);
+    }
+    for variant in 0..35_317 {
+        text(&mut bytes, "test:bulk");
+        bytes.extend([u8::from(variant == 0), 1]);
+        text(&mut bytes, "variant");
+        text(&mut bytes, &variant.to_string());
+    }
+    bytes.extend(1u32.to_be_bytes());
+    text(&mut bytes, "minecraft:empty");
+    bytes.extend([1, 0]);
+
+    for value in [1u32, 0, 1] {
+        // One empty shape and one light face.
+        bytes.extend(value.to_be_bytes());
+    }
+    bytes.push(0);
+    bytes.extend(35_321u32.to_be_bytes());
+    for id in 0..35_321 {
+        bytes.extend(u32::from(id == 0).to_be_bytes());
+        bytes.extend([0; 41]); // Fluid, light, shape, supports and physical factors.
+    }
+    bytes.extend(1u32.to_be_bytes());
+    bytes.extend(u32::MAX.to_be_bytes()); // Air has no placement state.
+    bytes.extend([64, 0, 0, 0, 0, 1, 255]);
+    bytes.extend(u32::MAX.to_be_bytes());
+    bytes.extend([0, 0]); // No crafting remainder or mining behavior.
+
+    bytes.extend(35u32.to_be_bytes());
+    let mut packs = vec![1];
+    packet_text(&mut packs, "minecraft:vanilla");
+    packet(&mut bytes, 13, &packs);
+    packet(&mut bytes, 15, &[0]);
+    for (table, entry) in [tables[4], tables[5]] {
+        let mut payload = Vec::new();
+        packet_text(&mut payload, table);
+        payload.push(1);
+        packet_text(&mut payload, entry[0]);
+        payload.extend([1, 10, 0]); // Empty network NBT compound.
+        packet(&mut bytes, 7, &payload);
+    }
+    for table in empty_registries {
+        let mut payload = Vec::new();
+        packet_text(&mut payload, &table);
+        payload.push(0);
+        packet(&mut bytes, 7, &payload);
+    }
+    let mut tags = vec![2];
+    for table in ["minecraft:block", "minecraft:item"] {
+        packet_text(&mut tags, table);
+        tags.push(0);
+    }
+    packet(&mut bytes, 14, &tags);
+    let checksum = bytes.iter().fold(u32::MAX, |crc, &byte| {
+        (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+            (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1))
+        })
+    });
+    bytes.extend((!checksum).to_be_bytes());
+    RegistrySnapshot::from_bytes(&bytes).unwrap()
+}
+
+#[test]
+fn conversation_routes_input_through_bukkit_prompt_state() {
+    use rustolia::bukkit_api_systems::conversations::{
+        Conversable, ConversationContext, ConversationFactory, PromptTransition, StringPrompt,
+    };
+
+    struct Participant(Arc<Mutex<Vec<String>>>);
+    impl Conversable for Participant {
+        fn send_raw_message(&mut self, message: &str) {
+            self.0.lock().unwrap().push(message.to_owned());
+        }
+    }
+
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let prompt = StringPrompt {
+        message: "Name?".into(),
+        accept: |context: &mut ConversationContext, input: Option<&str>| {
+            context.set_session_data("name", input.unwrap().to_owned());
+            PromptTransition::End
+        },
+    };
+    let mut conversation = ConversationFactory::new("Test")
+        .with_first_prompt(Some(std::rc::Rc::new(prompt)))
+        .build(Box::new(Participant(messages.clone())));
+    assert!(conversation.begin(Duration::ZERO));
+    services::conversation_input(&mut conversation, "Alex", Duration::from_secs(1));
+    assert_eq!(
+        conversation
+            .context()
+            .get_session_data::<String>("name")
+            .map(String::as_str),
+        Some("Alex")
+    );
+    assert!(
+        messages
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|message| message.contains("Name?"))
+    );
+}
+
+#[test]
+fn lifecycle_dispatches_load_enable_and_reverse_shutdown_on_the_launcher_thread() {
+    use rustolia::paper_plugin_lifecycle::{
+        dependency::LoadingStrategy,
+        host::{
+            BootstrapHandle, EntryContext, LibraryStore, LoaderHandle, PluginHandle, PluginHost,
+            ProviderContext,
+        },
+        metadata::EnablePhase,
+        storage::Entrypoint,
+    };
+
+    #[derive(Default)]
+    struct Launcher(Vec<(String, &'static str)>);
+
+    impl PluginHost for Launcher {
+        type Error = &'static str;
+
+        fn prepare_loader(
+            &mut self,
+            context: &ProviderContext<'_>,
+            _: &mut LibraryStore,
+        ) -> Result<LoaderHandle, Self::Error> {
+            Ok(LoaderHandle(context.id.0 + 1))
+        }
+
+        fn create_bootstrap(
+            &mut self,
+            _: LoaderHandle,
+            _: &EntryContext<'_>,
+        ) -> Result<BootstrapHandle, Self::Error> {
+            Err("unexpected bootstrapper")
+        }
+
+        fn bootstrap(
+            &mut self,
+            _: BootstrapHandle,
+            _: &EntryContext<'_>,
+        ) -> Result<(), Self::Error> {
+            Err("unexpected bootstrap")
+        }
+
+        fn create_plugin(
+            &mut self,
+            loader: LoaderHandle,
+            _: Option<BootstrapHandle>,
+            context: &EntryContext<'_>,
+        ) -> Result<PluginHandle, Self::Error> {
+            self.0
+                .push((context.provider.meta.name().into(), "construct"));
+            Ok(PluginHandle(loader.0))
+        }
+
+        fn on_load(
+            &mut self,
+            _: PluginHandle,
+            context: &EntryContext<'_>,
+        ) -> Result<(), Self::Error> {
+            self.0.push((context.provider.meta.name().into(), "load"));
+            Ok(())
+        }
+
+        fn set_enabled(
+            &mut self,
+            _: PluginHandle,
+            enabled: bool,
+            context: &EntryContext<'_>,
+        ) -> Result<(), Self::Error> {
+            self.0.push((
+                context.provider.meta.name().into(),
+                if enabled { "enable" } else { "disable" },
+            ));
+            Ok(())
+        }
+
+        fn close_loader(&mut self, _: LoaderHandle) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    let mut host = Launcher::default();
+    let mut lifecycle = lifecycle::Lifecycle::new("plugins", LoadingStrategy::Legacy);
+    for yaml in [CONSUMER, PROVIDER] {
+        let manifest = lifecycle::Manifest::read(None, Some(yaml)).unwrap();
+        lifecycle
+            .register(
+                format!("{}.jar", manifest.metadata().name()).into(),
+                manifest,
+            )
+            .unwrap();
+    }
+    assert!(
+        lifecycle
+            .enter(Entrypoint::Bootstrapper, &mut host)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    assert!(
+        lifecycle
+            .enter(Entrypoint::Plugin, &mut host)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    assert!(
+        lifecycle
+            .enable(EnablePhase::PostWorld, &mut host)
+            .is_empty()
+    );
+    assert!(lifecycle.shutdown(&mut host, true).is_empty());
+    let actual = host
+        .0
+        .iter()
+        .map(|(name, operation)| (name.as_str(), *operation))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        [
+            ("Base", "construct"),
+            ("Addon", "construct"),
+            ("Base", "load"),
+            ("Addon", "load"),
+            ("Base", "enable"),
+            ("Addon", "enable"),
+            ("Addon", "disable"),
+            ("Base", "disable"),
+        ]
+    );
+}
