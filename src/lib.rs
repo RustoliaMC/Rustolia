@@ -8,6 +8,7 @@ pub mod auxiliary;
 pub mod books;
 pub use play::boss;
 pub mod brewing;
+pub mod chat;
 pub mod chunk;
 pub mod chunk_wire;
 pub mod climate;

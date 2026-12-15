@@ -4732,69 +4732,69 @@ canvas-server/src/minecraft/java/net/minecraft/network/VarInt.java	unmapped
 canvas-server/src/minecraft/java/net/minecraft/network/VarLong.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/Varint21FrameDecoder.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/Varint21LengthFieldPrepender.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/ChatDecorator.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/chat/ChatDecorator.java	partial	src/chat/signed.rs	Async chat message decorator trait
 canvas-server/src/minecraft/java/net/minecraft/network/chat/ChatType.java	partial	src/protocol/chat.rs src/play/game/chat.rs src/play/game/command/message.rs src/play/game.rs	Registry and direct bound chat, pass-through filter, per-recipient delivery and Canvas no-report system decoration
 canvas-server/src/minecraft/java/net/minecraft/network/chat/ChatTypeDecoration.java	partial	src/protocol/chat.rs src/play/game/chat.rs src/play/game/command/message.rs src/play/game.rs	Registry and direct bound chat, pass-through filter, per-recipient delivery and Canvas no-report system decoration
-canvas-server/src/minecraft/java/net/minecraft/network/chat/ClickEvent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/CommonComponents.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/Component.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/ComponentContents.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/ComponentSerialization.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/ComponentUtils.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/chat/ClickEvent.java	partial	src/chat/events.rs	Protocol 777 click actions and event payloads
+canvas-server/src/minecraft/java/net/minecraft/network/chat/CommonComponents.java	partial	src/chat/common.rs	Common UI and separator text components
+canvas-server/src/minecraft/java/net/minecraft/network/chat/Component.java	partial	src/chat/component.rs	Text component tree, builders, and visitors
+canvas-server/src/minecraft/java/net/minecraft/network/chat/ComponentContents.java	partial	src/chat/contents.rs	Text component contents variants
+canvas-server/src/minecraft/java/net/minecraft/network/chat/ComponentSerialization.java	partial	src/chat/serialization.rs src/chat/serialization/value.rs	JSON and network NBT component codecs
+canvas-server/src/minecraft/java/net/minecraft/network/chat/ComponentUtils.java	partial	src/chat/common.rs	Component style merging, resolution, and list formatting
 canvas-server/src/minecraft/java/net/minecraft/network/chat/FilterMask.java	partial	src/protocol/chat.rs src/play/game/chat.rs src/play/game/command/message.rs src/play/game.rs	Registry and direct bound chat, pass-through filter, per-recipient delivery and Canvas no-report system decoration
-canvas-server/src/minecraft/java/net/minecraft/network/chat/FontDescription.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/FormattedText.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/HoverEvent.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/chat/FontDescription.java	partial	src/chat/style.rs	Resource, atlas sprite, and player sprite font descriptions
+canvas-server/src/minecraft/java/net/minecraft/network/chat/FormattedText.java	partial	src/chat/formatted.rs	Formatted text visitor and composite spans
+canvas-server/src/minecraft/java/net/minecraft/network/chat/HoverEvent.java	partial	src/chat/events.rs	Hover text, item, and entity tooltip payloads
 canvas-server/src/minecraft/java/net/minecraft/network/chat/LastSeenMessages.java	partial	src/protocol/chat/last_seen.rs src/protocol/chat.rs src/play/game/chat.rs	Connection-local rolling acknowledgements, checksum, signature cache, duplicate suppression, index and pending overflow
-canvas-server/src/minecraft/java/net/minecraft/network/chat/LastSeenMessagesTracker.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/chat/LastSeenMessagesTracker.java	partial	src/chat/signed.rs	20-slot last-seen message ring buffer and acknowledgement encoding
 canvas-server/src/minecraft/java/net/minecraft/network/chat/LastSeenMessagesValidator.java	partial	src/protocol/chat/last_seen.rs src/protocol/chat.rs src/play/game/chat.rs	Connection-local rolling acknowledgements, checksum, signature cache, duplicate suppression, index and pending overflow
 canvas-server/src/minecraft/java/net/minecraft/network/chat/LastSeenTrackedEntry.java	partial	src/protocol/chat/last_seen.rs src/protocol/chat.rs src/play/game/chat.rs	Connection-local rolling acknowledgements, checksum, signature cache, duplicate suppression, index and pending overflow
-canvas-server/src/minecraft/java/net/minecraft/network/chat/LocalChatSession.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/chat/LocalChatSession.java	partial	src/chat/signed.rs	Local signed chat session and message signer
 canvas-server/src/minecraft/java/net/minecraft/network/chat/MessageSignature.java	partial	src/protocol/chat.rs src/play/game/chat.rs src/play/game.rs src/play/roster.rs	Message payload validation, ordered link and timestamp checks, broken chains, signed and unsigned chat dispatch and viewer-specific decorations
 canvas-server/src/minecraft/java/net/minecraft/network/chat/MessageSignatureCache.java	partial	src/protocol/chat/last_seen.rs src/protocol/chat.rs src/play/game/chat.rs	Connection-local rolling acknowledgements, checksum, signature cache, duplicate suppression, index and pending overflow
-canvas-server/src/minecraft/java/net/minecraft/network/chat/MutableComponent.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/chat/MutableComponent.java	partial	src/chat/component.rs	Mutable text component builder alias
 canvas-server/src/minecraft/java/net/minecraft/network/chat/OutgoingChatMessage.java	partial	src/protocol/chat.rs src/play/game/chat.rs src/play/game/command/message.rs src/play/game.rs	Registry and direct bound chat, pass-through filter, per-recipient delivery and Canvas no-report system decoration
 canvas-server/src/minecraft/java/net/minecraft/network/chat/PlayerChatMessage.java	partial	src/protocol/chat.rs src/play/game/chat.rs src/play/game.rs src/play/roster.rs	Message payload validation, ordered link and timestamp checks, broken chains, signed and unsigned chat dispatch and viewer-specific decorations
 canvas-server/src/minecraft/java/net/minecraft/network/chat/RemoteChatSession.java	partial	src/protocol/chat.rs src/protocol/online.rs src/protocol/online/authority.rs src/play/game/chat.rs src/play/game/tracking.rs src/play/roster.rs	Authenticate player certificate against service keys, handle rotation and expiry, publish session data to existing and new viewers
-canvas-server/src/minecraft/java/net/minecraft/network/chat/ResolutionContext.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/chat/ResolutionContext.java	partial	src/chat/resolution.rs	Component resolution context and depth/width limits
 canvas-server/src/minecraft/java/net/minecraft/network/chat/SignableCommand.java	partial	src/commands.rs src/commands/tree.rs src/play/game/command.rs src/play/game/command/message.rs src/play/game/chat.rs src/protocol/chat.rs src/play/time/console.rs	Signed message and action arguments, private, team, announcement and emote commands, original text verification and selector decoration
 canvas-server/src/minecraft/java/net/minecraft/network/chat/SignedMessageBody.java	partial	src/protocol/chat.rs src/play/game/chat.rs src/play/game.rs src/play/roster.rs	Message payload validation, ordered link and timestamp checks, broken chains, signed and unsigned chat dispatch and viewer-specific decorations
 canvas-server/src/minecraft/java/net/minecraft/network/chat/SignedMessageChain.java	partial	src/protocol/chat.rs src/play/game/chat.rs src/play/game.rs src/play/roster.rs	Message payload validation, ordered link and timestamp checks, broken chains, signed and unsigned chat dispatch and viewer-specific decorations
 canvas-server/src/minecraft/java/net/minecraft/network/chat/SignedMessageLink.java	partial	src/protocol/chat.rs src/play/game/chat.rs src/play/game.rs src/play/roster.rs	Message payload validation, ordered link and timestamp checks, broken chains, signed and unsigned chat dispatch and viewer-specific decorations
-canvas-server/src/minecraft/java/net/minecraft/network/chat/SignedMessageValidator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/Style.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/SubStringSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/TextColor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/ThrowingComponent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/KeybindContents.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/KeybindResolver.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/NbtContents.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/ObjectContents.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/PlainTextContents.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/ScoreContents.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/SelectorContents.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/TranslatableContents.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/TranslatableFormatException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/data/BlockDataSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/data/DataSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/data/DataSources.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/data/EntityDataSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/data/StorageDataSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/data/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/objects/AtlasSprite.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/objects/ObjectInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/objects/ObjectInfos.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/objects/PlayerSprite.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/objects/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/numbers/BlankFormat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/numbers/FixedFormat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/numbers/NumberFormat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/numbers/NumberFormatType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/numbers/NumberFormatTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/numbers/StyledFormat.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/numbers/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/chat/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/chat/SignedMessageValidator.java	partial	src/chat/signed.rs	OpenSSL-backed signed message chain validator
+canvas-server/src/minecraft/java/net/minecraft/network/chat/Style.java	partial	src/chat/style.rs src/chat/serialization.rs	Text style inheritance, legacy codes, and codecs
+canvas-server/src/minecraft/java/net/minecraft/network/chat/SubStringSource.java	partial	src/chat/formatted.rs	Styled substring slicing and plain-text projection
+canvas-server/src/minecraft/java/net/minecraft/network/chat/TextColor.java	partial	src/chat/style.rs	Named and RGB hex text colors
+canvas-server/src/minecraft/java/net/minecraft/network/chat/ThrowingComponent.java	partial	src/chat/component.rs	Component-bearing error wrapper
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/KeybindContents.java	partial	src/chat/contents.rs	Keybind text component contents
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/KeybindResolver.java	partial	src/chat/contents.rs	Keybind lookup resolver
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/NbtContents.java	partial	src/chat/contents.rs src/chat/resolution.rs src/chat/resolution/path.rs src/chat/resolution/tag_text.rs	NBT path query and styled tag rendering component contents
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/ObjectContents.java	partial	src/chat/contents.rs	Sprite object text component contents
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/PlainTextContents.java	partial	src/chat/contents.rs	Literal plain text component contents
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/ScoreContents.java	partial	src/chat/contents.rs	Scoreboard value text component contents
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/SelectorContents.java	partial	src/chat/contents.rs	Entity selector text component contents
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/TranslatableContents.java	partial	src/chat/contents.rs	Translatable format string and arguments contents
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/TranslatableFormatException.java	partial	src/chat/contents.rs	Translatable placeholder formatting error
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/data/BlockDataSource.java	partial	src/chat/contents.rs	Block entity NBT data source
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/data/DataSource.java	partial	src/chat/contents.rs	NBT contents data source enum
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/data/DataSources.java	partial	src/chat/serialization.rs	NBT data source codec dispatch
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/data/EntityDataSource.java	partial	src/chat/contents.rs	Entity selector NBT data source
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/data/StorageDataSource.java	partial	src/chat/contents.rs	Command storage NBT data source
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/data/package-info.java	partial	src/chat/contents.rs	Chat NBT data source exports
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/objects/AtlasSprite.java	partial	src/chat/contents.rs	Atlas sprite object descriptor
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/objects/ObjectInfo.java	partial	src/chat/contents.rs	Chat object info enum
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/objects/ObjectInfos.java	partial	src/chat/serialization.rs	Chat object info codec dispatch
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/objects/PlayerSprite.java	partial	src/chat/contents.rs	Player head sprite object descriptor
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/objects/package-info.java	partial	src/chat/contents.rs	Chat object info exports
+canvas-server/src/minecraft/java/net/minecraft/network/chat/contents/package-info.java	partial	src/chat/contents.rs	Chat contents exports
+canvas-server/src/minecraft/java/net/minecraft/network/chat/numbers/BlankFormat.java	partial	src/chat/numbers.rs	Blank scoreboard number format
+canvas-server/src/minecraft/java/net/minecraft/network/chat/numbers/FixedFormat.java	partial	src/chat/numbers.rs	Fixed component scoreboard number format
+canvas-server/src/minecraft/java/net/minecraft/network/chat/numbers/NumberFormat.java	partial	src/chat/numbers.rs	Scoreboard number format enum
+canvas-server/src/minecraft/java/net/minecraft/network/chat/numbers/NumberFormatType.java	partial	src/chat/numbers.rs	Scoreboard number format type metadata
+canvas-server/src/minecraft/java/net/minecraft/network/chat/numbers/NumberFormatTypes.java	partial	src/chat/numbers.rs	Scoreboard number format codec dispatch
+canvas-server/src/minecraft/java/net/minecraft/network/chat/numbers/StyledFormat.java	partial	src/chat/numbers.rs	Styled scoreboard number format
+canvas-server/src/minecraft/java/net/minecraft/network/chat/numbers/package-info.java	partial	src/chat/numbers.rs	Chat number format exports
+canvas-server/src/minecraft/java/net/minecraft/network/chat/package-info.java	partial	src/chat/mod.rs	Network chat module exports
 canvas-server/src/minecraft/java/net/minecraft/network/codec/ByteBufCodecs.java	partial	src/registry.rs src/registry/read.rs src/registry/packet.rs src/player_data/inventory.rs src/player_data/inventory/resistance.rs src/menu/wire/components.rs src/menu/wire/components/resistance.rs src/commands/give/components.rs src/drops/hazard.rs src/player_data/inventory/profile.rs src/menu/wire/components/profile.rs src/chunk/music.rs src/chunk/command.rs src/chunk_wire/entities.rs src/loot.rs src/play/world/mobs/pick/blocks.rs	Damage resistance components with resource tag or direct damage type sets for item entities; Signed skull profile data via item components, commands, block placement and drops without remote resolution
 canvas-server/src/minecraft/java/net/minecraft/network/codec/IdDispatchCodec.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/codec/StreamCodec.java	unmapped		
