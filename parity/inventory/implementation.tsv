@@ -4692,26 +4692,26 @@ canvas-server/src/minecraft/java/net/minecraft/nbt/visitors/SkipAll.java	unmappe
 canvas-server/src/minecraft/java/net/minecraft/nbt/visitors/SkipFields.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/nbt/visitors/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/BandwidthDebugMonitor.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/CipherBase.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/CipherDecoder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/CipherEncoder.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/CipherBase.java	partial	src/protocol/online/stream.rs	AES-128-CFB8 stream cipher base
+canvas-server/src/minecraft/java/net/minecraft/network/CipherDecoder.java	partial	src/protocol/online/stream.rs	AES-128-CFB8 incoming stream cipher
+canvas-server/src/minecraft/java/net/minecraft/network/CipherEncoder.java	partial	src/protocol/online/stream.rs	AES-128-CFB8 outgoing stream cipher
 canvas-server/src/minecraft/java/net/minecraft/network/ClientboundPacketListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/CompressionDecoder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/CompressionEncoder.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/CompressionDecoder.java	partial	src/protocol.rs	Zlib packet frame decompression
+canvas-server/src/minecraft/java/net/minecraft/network/CompressionEncoder.java	partial	src/protocol/outgoing.rs	Zlib packet frame compression
 canvas-server/src/minecraft/java/net/minecraft/network/Connection.java	partial	src/protocol.rs	TCP connection packet framing and I/O
-canvas-server/src/minecraft/java/net/minecraft/network/ConnectionProtocol.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/ConnectionProtocol.java	partial	src/play/transport.rs	Protocol state transition and transport framing
 canvas-server/src/minecraft/java/net/minecraft/network/DisconnectionDetails.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/FriendlyByteBuf.java	partial	src/protocol.rs	Protocol byte buffer string/varint/position primitives
 canvas-server/src/minecraft/java/net/minecraft/network/HandlerNames.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/HashedPatchMap.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/HashedStack.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/HiddenByteBuf.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/LocalFrameDecoder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/LocalFrameEncoder.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/LocalFrameDecoder.java	partial	src/protocol.rs	VarInt-prefixed packet frame decoding
+canvas-server/src/minecraft/java/net/minecraft/network/LocalFrameEncoder.java	partial	src/protocol.rs	VarInt-prefixed packet frame encoding
 canvas-server/src/minecraft/java/net/minecraft/network/LpVec3.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/MonitoredLocalFrameDecoder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/PacketBundlePacker.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/PacketBundleUnpacker.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/PacketBundlePacker.java	partial	src/protocol/outgoing.rs	Play packet bundle batching
+canvas-server/src/minecraft/java/net/minecraft/network/PacketBundleUnpacker.java	partial	src/protocol/outgoing.rs	Play packet bundle boundary handling
 canvas-server/src/minecraft/java/net/minecraft/network/PacketDecoder.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/PacketEncoder.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/PacketListener.java	unmapped		
@@ -4729,7 +4729,7 @@ canvas-server/src/minecraft/java/net/minecraft/network/TickablePacketListener.ja
 canvas-server/src/minecraft/java/net/minecraft/network/UnconfiguredPipelineHandler.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/Utf8String.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/VarInt.java	partial	src/protocol.rs	Minecraft protocol VarInt wire codec
-canvas-server/src/minecraft/java/net/minecraft/network/VarLong.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/VarLong.java	partial	src/protocol.rs	Variable-length integer wire coding
 canvas-server/src/minecraft/java/net/minecraft/network/Varint21FrameDecoder.java	partial	src/protocol.rs	Length-prefixed VarInt21 packet frame decoder
 canvas-server/src/minecraft/java/net/minecraft/network/Varint21LengthFieldPrepender.java	partial	src/protocol.rs	Length-prefixed VarInt21 packet frame encoder
 canvas-server/src/minecraft/java/net/minecraft/network/chat/ChatDecorator.java	partial	src/chat/signed.rs	Async chat message decorator trait
@@ -4803,11 +4803,11 @@ canvas-server/src/minecraft/java/net/minecraft/network/codec/StreamEncoder.java	
 canvas-server/src/minecraft/java/net/minecraft/network/codec/StreamMemberEncoder.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/codec/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/BundleDelimiterPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/BundlePacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/BundleDelimiterPacket.java	partial	src/protocol/outgoing.rs	Play bundle delimiter framing
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/BundlePacket.java	partial	src/protocol/outgoing.rs	Play bundled packet batching
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/BundlerInfo.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/CodecModifier.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/Packet.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/Packet.java	partial	src/protocol.rs	Core network Packet framing and payload container
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/PacketFlow.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/PacketType.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/PacketUtils.java	unmapped		
@@ -4850,9 +4850,9 @@ canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/Cl
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ClientboundResetChatPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ClientboundSelectKnownPacks.java	partial	src/protocol/configuration.rs	Configuration known packs offer packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ClientboundUpdateEnabledFeaturesPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ConfigurationPacketTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ConfigurationProtocols.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ServerConfigurationPacketListener.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ConfigurationPacketTypes.java	partial	src/protocol/configuration.rs	Configuration protocol packet IDs
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ConfigurationProtocols.java	partial	src/protocol/configuration.rs	Configuration protocol state machine
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ServerConfigurationPacketListener.java	partial	src/protocol/configuration.rs	Server configuration packet listener
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ServerboundAcceptCodeOfConductPacket.java	partial	src/protocol/configuration/session.rs	Code of conduct acceptance barrier
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ServerboundFinishConfigurationPacket.java	partial	src/protocol/configuration/session.rs	Serverbound finish configuration ack barrier
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ServerboundSelectKnownPacks.java	partial	src/protocol/configuration.rs src/protocol/configuration/session.rs	Configuration known packs client answer barrier
@@ -5064,17 +5064,17 @@ canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/package-inf
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/handshake/ClientIntent.java	partial	src/status.rs src/status/service.rs src/play.rs src/play/roster/connection.rs src/protocol/login.rs	Protocol selection, status query and echo, transfer acceptance policy, handoff of cleaned virtual host and socket metadata
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/handshake/ClientIntentionPacket.java	partial	src/status.rs src/status/service.rs src/play.rs src/play/roster/connection.rs src/protocol/login.rs	Protocol selection, status query and echo, transfer acceptance policy, handoff of cleaned virtual host and socket metadata
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/handshake/HandshakePacketTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/handshake/HandshakeProtocols.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/handshake/HandshakeProtocols.java	partial	src/status.rs	Handshake intention protocol dispatch
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/handshake/ServerHandshakePacketListener.java	partial	src/status.rs	Handshake intents 1/2/3, virtual host, and protocol gating
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/handshake/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientLoginPacketListener.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientLoginPacketListener.java	partial	src/protocol/login.rs	Login protocol client packet listener
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientboundCustomQueryPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientboundHelloPacket.java	partial	src/protocol/online.rs	Online encryption hello challenge packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientboundLoginCompressionPacket.java	partial	src/protocol/login.rs	Login compression threshold advertisement and framing switch
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientboundLoginDisconnectPacket.java	partial	src/protocol/login.rs src/protocol/online.rs	Login-stage disconnect packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientboundLoginFinishedPacket.java	partial	src/protocol/login.rs src/protocol/online.rs	Login success payload with UUID, properties, and ack wait
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/LoginPacketTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/LoginProtocols.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/LoginProtocols.java	partial	src/protocol/login.rs	Login protocol state machine
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ServerLoginPacketListener.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ServerboundCustomQueryAnswerPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ServerboundHelloPacket.java	partial	src/protocol/login.rs	Login hello decode, name and UUID validation
@@ -5096,10 +5096,10 @@ canvas-server/src/minecraft/java/net/minecraft/network/protocol/ping/package-inf
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/ClientStatusPacketListener.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/ClientboundStatusResponsePacket.java	partial	src/status.rs	Status JSON response packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/ServerStatus.java	partial	src/status.rs	Status response and ping
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/ServerStatusPacketListener.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/ServerStatusPacketListener.java	partial	src/status.rs	Server status request handler
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/ServerboundStatusRequestPacket.java	partial	src/status.rs	Status request packet intake
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/StatusPacketTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/StatusProtocols.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/StatusPacketTypes.java	partial	src/status.rs	Status protocol packet IDs
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/StatusProtocols.java	partial	src/status.rs	Status protocol state machine
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/syncher/EntityDataAccessor.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/syncher/EntityDataSerializer.java	unmapped		
