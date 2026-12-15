@@ -81,6 +81,7 @@ pub mod noise;
 pub mod paper_api_events;
 pub mod paper_api_plugin_cmd;
 pub mod paper_api_registry;
+pub mod paper_api_surfaces;
 pub mod paper_components_moonrise;
 pub mod paper_config_runtime;
 pub mod paper_destroystokyo_blocks;

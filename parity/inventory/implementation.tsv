@@ -242,40 +242,40 @@ paper-api/src/main/java/com/destroystokyo/paper/util/VersionFetcher.java	unmappe
 paper-api/src/main/java/com/destroystokyo/paper/util/package-info.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/utils/PaperPluginLogger.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/utils/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/InternalAPIBridge.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/ServerBuildInfo.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/advancement/AdvancementDisplay.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/advancement/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/annotation/DoNotUse.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/annotation/GeneratedClass.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/annotation/MinecraftVersionDependent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/annotation/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/ban/BanListType.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/ban/BanListTypeImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/ban/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/BlockPredicate.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/LockableTileState.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/MovingPiston.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/TileStateInventoryHolder.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/bed/BedEnterAction.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/bed/BedEnterActionBridge.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/InternalAPIBridge.java	partial	src/paper_api_surfaces/mod.rs src/paper_api_surfaces/build_info.rs	Paper API root contracts and types
+paper-api/src/main/java/io/papermc/paper/ServerBuildInfo.java	partial	src/paper_api_surfaces/build_info.rs	Paper API ServerBuildInfo contract
+paper-api/src/main/java/io/papermc/paper/advancement/AdvancementDisplay.java	partial	src/paper_api_surfaces/advancement.rs	Paper API advancement display contracts
+paper-api/src/main/java/io/papermc/paper/advancement/package-info.java	partial	src/paper_api_surfaces/advancement.rs	Paper API advancement display contracts
+paper-api/src/main/java/io/papermc/paper/annotation/DoNotUse.java	partial	src/paper_api_surfaces/annotation.rs	Paper API annotations
+paper-api/src/main/java/io/papermc/paper/annotation/GeneratedClass.java	partial	src/paper_api_surfaces/annotation.rs	Paper API annotations
+paper-api/src/main/java/io/papermc/paper/annotation/MinecraftVersionDependent.java	partial	src/paper_api_surfaces/annotation.rs	Paper API annotations
+paper-api/src/main/java/io/papermc/paper/annotation/package-info.java	partial	src/paper_api_surfaces/annotation.rs	Paper API annotations
+paper-api/src/main/java/io/papermc/paper/ban/BanListType.java	partial	src/paper_api_surfaces/ban.rs	Paper API ban list type contracts
+paper-api/src/main/java/io/papermc/paper/ban/BanListTypeImpl.java	partial	src/paper_api_surfaces/ban.rs	Paper API ban list type contracts
+paper-api/src/main/java/io/papermc/paper/ban/package-info.java	partial	src/paper_api_surfaces/ban.rs	Paper API ban list type contracts
+paper-api/src/main/java/io/papermc/paper/block/BlockPredicate.java	partial	src/paper_api_surfaces/block.rs	Paper API block lock, fluid state, and tile inventory contracts
+paper-api/src/main/java/io/papermc/paper/block/LockableTileState.java	partial	src/paper_api_surfaces/block.rs	Paper API block lock, fluid state, and tile inventory contracts
+paper-api/src/main/java/io/papermc/paper/block/MovingPiston.java	partial	src/paper_api_surfaces/block.rs	Paper API block lock, fluid state, and tile inventory contracts
+paper-api/src/main/java/io/papermc/paper/block/TileStateInventoryHolder.java	partial	src/paper_api_surfaces/block.rs	Paper API block lock, fluid state, and tile inventory contracts
+paper-api/src/main/java/io/papermc/paper/block/bed/BedEnterAction.java	partial	src/paper_api_surfaces/block.rs	Paper API block lock, fluid state, and tile inventory contracts
+paper-api/src/main/java/io/papermc/paper/block/bed/BedEnterActionBridge.java	partial	src/paper_api_surfaces/block.rs	Paper API block lock, fluid state, and tile inventory contracts
 paper-api/src/main/java/io/papermc/paper/block/bed/BedEnterProblem.java	partial	parity/plugins/host/BedEvents.java	Bed sleep-failure problem enum mapped from Rust bed rules
 paper-api/src/main/java/io/papermc/paper/block/bed/BedRuleResult.java	partial	parity/plugins/host/BedEvents.java	Bed sleep allow/deny result bridge
-paper-api/src/main/java/io/papermc/paper/block/bed/BedRuleResultImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/bed/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/fluid/FluidData.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/fluid/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/fluid/type/FallingFluidData.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/fluid/type/FlowingFluidData.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/fluid/type/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/pot/PotPatternType.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/pot/PotPatternTypes.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/block/pot/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/brigadier/PaperBrigadier.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/brigadier/package-info.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/block/bed/BedRuleResultImpl.java	partial	src/paper_api_surfaces/block.rs	Paper API block lock, fluid state, and tile inventory contracts
+paper-api/src/main/java/io/papermc/paper/block/bed/package-info.java	partial	src/paper_api_surfaces/block.rs	Paper API block lock, fluid state, and tile inventory contracts
+paper-api/src/main/java/io/papermc/paper/block/fluid/FluidData.java	partial	src/paper_api_surfaces/block.rs	Paper API block lock, fluid state, and tile inventory contracts
+paper-api/src/main/java/io/papermc/paper/block/fluid/package-info.java	partial	src/paper_api_surfaces/block.rs	Paper API block lock, fluid state, and tile inventory contracts
+paper-api/src/main/java/io/papermc/paper/block/fluid/type/FallingFluidData.java	partial	src/paper_api_surfaces/block.rs	Paper API block lock, fluid state, and tile inventory contracts
+paper-api/src/main/java/io/papermc/paper/block/fluid/type/FlowingFluidData.java	partial	src/paper_api_surfaces/block.rs	Paper API block lock, fluid state, and tile inventory contracts
+paper-api/src/main/java/io/papermc/paper/block/fluid/type/package-info.java	partial	src/paper_api_surfaces/block.rs	Paper API block lock, fluid state, and tile inventory contracts
+paper-api/src/main/java/io/papermc/paper/block/pot/PotPatternType.java	partial	src/paper_api_surfaces/block.rs	Paper API block lock, fluid state, and tile inventory contracts
+paper-api/src/main/java/io/papermc/paper/block/pot/PotPatternTypes.java	partial	src/paper_api_surfaces/block.rs	Paper API block lock, fluid state, and tile inventory contracts
+paper-api/src/main/java/io/papermc/paper/block/pot/package-info.java	partial	src/paper_api_surfaces/block.rs	Paper API block lock, fluid state, and tile inventory contracts
+paper-api/src/main/java/io/papermc/paper/brigadier/PaperBrigadier.java	partial	src/paper_api_surfaces/brigadier.rs	Paper API Brigadier compatibility contracts
+paper-api/src/main/java/io/papermc/paper/brigadier/package-info.java	partial	src/paper_api_surfaces/brigadier.rs	Paper API Brigadier compatibility contracts
 paper-api/src/main/java/io/papermc/paper/chat/ChatRenderer.java	partial	parity/plugins/host/ChatEvents.java	Live plugin host ChatRenderer bridge
-paper-api/src/main/java/io/papermc/paper/chat/ViewerUnawareImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/chat/package-info.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/chat/ViewerUnawareImpl.java	partial	src/paper_api_surfaces/chat.rs	Paper API chat renderer and signed message contracts
+paper-api/src/main/java/io/papermc/paper/chat/package-info.java	partial	src/paper_api_surfaces/chat.rs	Paper API chat renderer and signed message contracts
 paper-api/src/main/java/io/papermc/paper/command/CommandBlockHolder.java	partial	src/paper_api_plugin_cmd/command/mod.rs src/paper_api_plugin_cmd/command/dispatcher.rs	Paper API Brigadier Commands, BasicCommand, and CommandSourceStack contracts
 paper-api/src/main/java/io/papermc/paper/command/brigadier/BasicCommand.java	partial	src/paper_api_plugin_cmd/command/mod.rs src/paper_api_plugin_cmd/command/dispatcher.rs	Paper API Brigadier Commands, BasicCommand, and CommandSourceStack contracts
 paper-api/src/main/java/io/papermc/paper/command/brigadier/CommandRegistrationFlag.java	partial	src/paper_api_plugin_cmd/command/mod.rs src/paper_api_plugin_cmd/command/dispatcher.rs	Paper API Brigadier Commands, BasicCommand, and CommandSourceStack contracts
@@ -314,16 +314,16 @@ paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/se
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/selector/package-info.java	partial	src/paper_api_plugin_cmd/command/resolvers.rs	Paper API Brigadier argument resolver contracts
 paper-api/src/main/java/io/papermc/paper/command/brigadier/package-info.java	partial	src/paper_api_plugin_cmd/command/mod.rs src/paper_api_plugin_cmd/command/dispatcher.rs	Paper API Brigadier Commands, BasicCommand, and CommandSourceStack contracts
 paper-api/src/main/java/io/papermc/paper/command/package-info.java	partial	src/paper_api_plugin_cmd/command/mod.rs src/paper_api_plugin_cmd/command/dispatcher.rs	Paper API Brigadier Commands, BasicCommand, and CommandSourceStack contracts
-paper-api/src/main/java/io/papermc/paper/configuration/ServerConfiguration.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/configuration/package-info.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/configuration/ServerConfiguration.java	partial	src/paper_api_surfaces/configuration.rs	Paper API configuration contracts
+paper-api/src/main/java/io/papermc/paper/configuration/package-info.java	partial	src/paper_api_surfaces/configuration.rs	Paper API configuration contracts
 paper-api/src/main/java/io/papermc/paper/connection/PlayerCommonConnection.java	partial	src/play.rs src/play/configure.rs src/play/roster/channels.rs src/protocol/custom.rs src/protocol/configuration.rs src/protocol/configuration/tasks.rs src/protocol/configuration/session.rs parity/jvm/src/commands.rs parity/jvm/src/live.rs parity/jvm/src/live/connections.rs parity/plugins/host/ConfiguringPlayer.java parity/plugins/host/PlayerChannels.java parity/plugins/host/PlayerConnections.java parity/plugins/host/CommandBridge.java parity/plugins/host/PluginLauncher.java	Dedicated bug report link and per-login links, pre-join configuration callback with profile, channels and cookies
 paper-api/src/main/java/io/papermc/paper/connection/PlayerConfigurationConnection.java	partial	parity/plugins/host/ConfiguringPlayer.java	Live JVM plugin host proxy/adapter implementation for PlayerConfigurationConnection
-paper-api/src/main/java/io/papermc/paper/connection/PlayerConnection.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/connection/PlayerConnection.java	partial	src/paper_api_surfaces/connection.rs	Paper API login, configuration, and cookie connection contracts
 paper-api/src/main/java/io/papermc/paper/connection/PlayerGameConnection.java	partial	parity/plugins/host/PlayerChannels.java	Live JVM plugin host proxy/adapter implementation for PlayerGameConnection
-paper-api/src/main/java/io/papermc/paper/connection/PlayerLoginConnection.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/connection/ReadablePlayerCookieConnection.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/connection/WritablePlayerCookieConnection.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/connection/package-info.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/connection/PlayerLoginConnection.java	partial	src/paper_api_surfaces/connection.rs	Paper API login, configuration, and cookie connection contracts
+paper-api/src/main/java/io/papermc/paper/connection/ReadablePlayerCookieConnection.java	partial	src/paper_api_surfaces/connection.rs	Paper API login, configuration, and cookie connection contracts
+paper-api/src/main/java/io/papermc/paper/connection/WritablePlayerCookieConnection.java	partial	src/paper_api_surfaces/connection.rs	Paper API login, configuration, and cookie connection contracts
+paper-api/src/main/java/io/papermc/paper/connection/package-info.java	partial	src/paper_api_surfaces/connection.rs	Paper API login, configuration, and cookie connection contracts
 paper-api/src/main/java/io/papermc/paper/datacomponent/BuildableDataComponent.java	partial	src/paper_api_plugin_cmd/datacomponent/mod.rs src/paper_api_plugin_cmd/datacomponent/types.rs	Paper API DataComponentType and MC 26.3 DataComponentTypes catalog
 paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentBuilder.java	partial	src/paper_api_plugin_cmd/datacomponent/mod.rs src/paper_api_plugin_cmd/datacomponent/types.rs	Paper API DataComponentType and MC 26.3 DataComponentTypes catalog
 paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentHolder.java	partial	src/components/map.rs	Data component holder/getter abstraction
@@ -390,33 +390,33 @@ paper-api/src/main/java/io/papermc/paper/datacomponent/item/consumable/ConsumeEf
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/consumable/ItemUseAnimation.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/consumable/package-info.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/package-info.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
-paper-api/src/main/java/io/papermc/paper/datapack/Datapack.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datapack/DatapackManager.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datapack/DatapackRegistrar.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datapack/DatapackSource.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datapack/DatapackSourceImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datapack/DiscoveredDatapack.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/dialog/Dialog.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/dialog/DialogResponseView.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/dialog/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/enchantments/EnchantmentRarity.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/enchantments/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/entity/Bucketable.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/entity/CollarColorable.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/entity/EntitySerializationFlag.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/entity/Frictional.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/entity/Leashable.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/entity/LookAnchor.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/entity/PlayerGiveResult.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/entity/PlayerPostEffects.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/entity/RemovalReason.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/entity/SchoolableFish.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/entity/Shearable.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/datapack/Datapack.java	partial	src/paper_api_surfaces/datapack.rs	Paper API datapack and manager contracts
+paper-api/src/main/java/io/papermc/paper/datapack/DatapackManager.java	partial	src/paper_api_surfaces/datapack.rs	Paper API datapack and manager contracts
+paper-api/src/main/java/io/papermc/paper/datapack/DatapackRegistrar.java	partial	src/paper_api_surfaces/datapack.rs	Paper API datapack and manager contracts
+paper-api/src/main/java/io/papermc/paper/datapack/DatapackSource.java	partial	src/paper_api_surfaces/datapack.rs	Paper API datapack and manager contracts
+paper-api/src/main/java/io/papermc/paper/datapack/DatapackSourceImpl.java	partial	src/paper_api_surfaces/datapack.rs	Paper API datapack and manager contracts
+paper-api/src/main/java/io/papermc/paper/datapack/DiscoveredDatapack.java	partial	src/paper_api_surfaces/datapack.rs	Paper API datapack and manager contracts
+paper-api/src/main/java/io/papermc/paper/dialog/Dialog.java	partial	src/paper_api_surfaces/dialog/mod.rs src/paper_api_surfaces/dialog/action.rs src/paper_api_surfaces/dialog/input.rs src/paper_api_surfaces/dialog/variable_chars.rs	Paper API MC 26.3 dialog contracts
+paper-api/src/main/java/io/papermc/paper/dialog/DialogResponseView.java	partial	src/paper_api_surfaces/dialog/mod.rs src/paper_api_surfaces/dialog/action.rs src/paper_api_surfaces/dialog/input.rs src/paper_api_surfaces/dialog/variable_chars.rs	Paper API MC 26.3 dialog contracts
+paper-api/src/main/java/io/papermc/paper/dialog/package-info.java	partial	src/paper_api_surfaces/dialog/mod.rs src/paper_api_surfaces/dialog/action.rs src/paper_api_surfaces/dialog/input.rs src/paper_api_surfaces/dialog/variable_chars.rs	Paper API MC 26.3 dialog contracts
+paper-api/src/main/java/io/papermc/paper/enchantments/EnchantmentRarity.java	partial	src/paper_api_surfaces/enchantments.rs	Paper API enchantment offer contracts
+paper-api/src/main/java/io/papermc/paper/enchantments/package-info.java	partial	src/paper_api_surfaces/enchantments.rs	Paper API enchantment offer contracts
+paper-api/src/main/java/io/papermc/paper/entity/Bucketable.java	partial	src/paper_api_surfaces/entity.rs	Paper API entity interfaces, look anchor, and teleport flags
+paper-api/src/main/java/io/papermc/paper/entity/CollarColorable.java	partial	src/paper_api_surfaces/entity.rs	Paper API entity interfaces, look anchor, and teleport flags
+paper-api/src/main/java/io/papermc/paper/entity/EntitySerializationFlag.java	partial	src/paper_api_surfaces/entity.rs	Paper API entity interfaces, look anchor, and teleport flags
+paper-api/src/main/java/io/papermc/paper/entity/Frictional.java	partial	src/paper_api_surfaces/entity.rs	Paper API entity interfaces, look anchor, and teleport flags
+paper-api/src/main/java/io/papermc/paper/entity/Leashable.java	partial	src/paper_api_surfaces/entity.rs	Paper API entity interfaces, look anchor, and teleport flags
+paper-api/src/main/java/io/papermc/paper/entity/LookAnchor.java	partial	src/paper_api_surfaces/entity.rs	Paper API entity interfaces, look anchor, and teleport flags
+paper-api/src/main/java/io/papermc/paper/entity/PlayerGiveResult.java	partial	src/paper_api_surfaces/entity.rs	Paper API entity interfaces, look anchor, and teleport flags
+paper-api/src/main/java/io/papermc/paper/entity/PlayerPostEffects.java	partial	src/paper_api_surfaces/entity.rs	Paper API entity interfaces, look anchor, and teleport flags
+paper-api/src/main/java/io/papermc/paper/entity/RemovalReason.java	partial	src/paper_api_surfaces/entity.rs	Paper API entity interfaces, look anchor, and teleport flags
+paper-api/src/main/java/io/papermc/paper/entity/SchoolableFish.java	partial	src/paper_api_surfaces/entity.rs	Paper API entity interfaces, look anchor, and teleport flags
+paper-api/src/main/java/io/papermc/paper/entity/Shearable.java	partial	src/paper_api_surfaces/entity.rs	Paper API entity interfaces, look anchor, and teleport flags
 paper-api/src/main/java/io/papermc/paper/entity/TeleportFlag.java	partial	parity/plugins/host/PlayerTeleports.java	Live plugin host TeleportFlag bridge
-paper-api/src/main/java/io/papermc/paper/entity/poi/PoiSearchResult.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/entity/poi/PoiType.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/entity/poi/PoiTypes.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/entity/poi/package-info.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/entity/poi/PoiSearchResult.java	partial	src/paper_api_surfaces/entity.rs	Paper API entity interfaces, look anchor, and teleport flags
+paper-api/src/main/java/io/papermc/paper/entity/poi/PoiType.java	partial	src/paper_api_surfaces/entity.rs	Paper API entity interfaces, look anchor, and teleport flags
+paper-api/src/main/java/io/papermc/paper/entity/poi/PoiTypes.java	partial	src/paper_api_surfaces/entity.rs	Paper API entity interfaces, look anchor, and teleport flags
+paper-api/src/main/java/io/papermc/paper/entity/poi/package-info.java	partial	src/paper_api_surfaces/entity.rs	Paper API entity interfaces, look anchor, and teleport flags
 paper-api/src/main/java/io/papermc/paper/event/block/BeaconActivatedEvent.java	partial	parity/jvm/src/live/beacons.rs parity/plugins/host/BeaconEvents.java src/play/world/circuit/beacon.rs	Activation, player effect edits and payment callbacks
 paper-api/src/main/java/io/papermc/paper/event/block/BeaconDeactivatedEvent.java	partial	parity/jvm/src/live/beacons.rs parity/plugins/host/BeaconEvents.java src/play/world/circuit/beacon.rs	Activation, player effect edits and payment callbacks
 paper-api/src/main/java/io/papermc/paper/event/block/BellRevealRaiderEvent.java	partial	src/paper_api_events/block.rs src/paper_api_events/descriptors.rs	Paper/DestroyStokyo API block event payloads and descriptors
@@ -537,30 +537,30 @@ paper-api/src/main/java/io/papermc/paper/event/world/border/WorldBorderBoundsCha
 paper-api/src/main/java/io/papermc/paper/event/world/border/WorldBorderCenterChangeEvent.java	partial	src/play/world/border.rs src/play/world/border/events.rs src/play/game/command/border.rs src/play/game/command.rs src/play/time/console.rs src/play/world.rs src/play.rs parity/jvm/src/live/border.rs parity/jvm/src/live.rs parity/plugins/host/LiveWorldBorder.java parity/plugins/host/RustWorld.java parity/plugins/host/MountedWorlds.java parity/plugins/host/PluginLauncher.java parity/plugins/host/CommandBridge.java	Global and API border changes with mutable bounds, center and finish callbacks
 paper-api/src/main/java/io/papermc/paper/event/world/border/WorldBorderEvent.java	partial	src/play/world/border.rs src/play/world/border/events.rs src/play/game/command/border.rs src/play/game/command.rs src/play/time/console.rs src/play/world.rs src/play.rs parity/jvm/src/live/border.rs parity/jvm/src/live.rs parity/plugins/host/LiveWorldBorder.java parity/plugins/host/RustWorld.java parity/plugins/host/MountedWorlds.java parity/plugins/host/PluginLauncher.java parity/plugins/host/CommandBridge.java	Global and API border changes with mutable bounds, center and finish callbacks
 paper-api/src/main/java/io/papermc/paper/event/world/package-info.java	partial	src/paper_api_events/world.rs src/paper_api_events/descriptors.rs	Paper API world event payloads and descriptors
-paper-api/src/main/java/io/papermc/paper/inventory/ItemRarity.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/inventory/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/inventory/tooltip/TooltipContext.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/inventory/tooltip/TooltipContextImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/inventory/tooltip/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/item/MapPostProcessing.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/item/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/math/Angle.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/math/AngleImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/math/BlockPosition.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/math/BlockPositionImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/math/FinePosition.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/math/FinePositionImpl.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/inventory/ItemRarity.java	partial	src/paper_api_surfaces/inventory.rs	Paper API inventory contracts
+paper-api/src/main/java/io/papermc/paper/inventory/package-info.java	partial	src/paper_api_surfaces/inventory.rs	Paper API inventory contracts
+paper-api/src/main/java/io/papermc/paper/inventory/tooltip/TooltipContext.java	partial	src/paper_api_surfaces/inventory.rs	Paper API inventory contracts
+paper-api/src/main/java/io/papermc/paper/inventory/tooltip/TooltipContextImpl.java	partial	src/paper_api_surfaces/inventory.rs	Paper API inventory contracts
+paper-api/src/main/java/io/papermc/paper/inventory/tooltip/package-info.java	partial	src/paper_api_surfaces/inventory.rs	Paper API inventory contracts
+paper-api/src/main/java/io/papermc/paper/item/MapPostProcessing.java	partial	src/paper_api_surfaces/item.rs	Paper API item contracts
+paper-api/src/main/java/io/papermc/paper/item/package-info.java	partial	src/paper_api_surfaces/item.rs	Paper API item contracts
+paper-api/src/main/java/io/papermc/paper/math/Angle.java	partial	src/paper_api_surfaces/math.rs	Paper API Position, BlockPosition, FinePosition, and Rotation
+paper-api/src/main/java/io/papermc/paper/math/AngleImpl.java	partial	src/paper_api_surfaces/math.rs	Paper API Position, BlockPosition, FinePosition, and Rotation
+paper-api/src/main/java/io/papermc/paper/math/BlockPosition.java	partial	src/paper_api_surfaces/math.rs	Paper API Position, BlockPosition, FinePosition, and Rotation
+paper-api/src/main/java/io/papermc/paper/math/BlockPositionImpl.java	partial	src/paper_api_surfaces/math.rs	Paper API Position, BlockPosition, FinePosition, and Rotation
+paper-api/src/main/java/io/papermc/paper/math/FinePosition.java	partial	src/paper_api_surfaces/math.rs	Paper API Position, BlockPosition, FinePosition, and Rotation
+paper-api/src/main/java/io/papermc/paper/math/FinePositionImpl.java	partial	src/paper_api_surfaces/math.rs	Paper API Position, BlockPosition, FinePosition, and Rotation
 paper-api/src/main/java/io/papermc/paper/math/Position.java	partial	parity/plugins/host/CanvasRegions.java;parity/plugins/host/PlayerSounds.java	Live plugin host Position bridge
-paper-api/src/main/java/io/papermc/paper/math/Rotation.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/math/RotationImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/math/Rotations.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/math/RotationsImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/math/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/persistence/PersistentDataContainerView.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/persistence/PersistentDataKey.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/persistence/PersistentDataViewHolder.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/persistence/package-info.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/math/Rotation.java	partial	src/paper_api_surfaces/math.rs	Paper API Position, BlockPosition, FinePosition, and Rotation
+paper-api/src/main/java/io/papermc/paper/math/RotationImpl.java	partial	src/paper_api_surfaces/math.rs	Paper API Position, BlockPosition, FinePosition, and Rotation
+paper-api/src/main/java/io/papermc/paper/math/Rotations.java	partial	src/paper_api_surfaces/math.rs	Paper API Position, BlockPosition, FinePosition, and Rotation
+paper-api/src/main/java/io/papermc/paper/math/RotationsImpl.java	partial	src/paper_api_surfaces/math.rs	Paper API Position, BlockPosition, FinePosition, and Rotation
+paper-api/src/main/java/io/papermc/paper/math/package-info.java	partial	src/paper_api_surfaces/math.rs	Paper API Position, BlockPosition, FinePosition, and Rotation
+paper-api/src/main/java/io/papermc/paper/package-info.java	partial	src/paper_api_surfaces/mod.rs src/paper_api_surfaces/build_info.rs	Paper API root contracts and types
+paper-api/src/main/java/io/papermc/paper/persistence/PersistentDataContainerView.java	partial	src/paper_api_surfaces/persistence.rs	Paper API PersistentDataContainerView contracts
+paper-api/src/main/java/io/papermc/paper/persistence/PersistentDataKey.java	partial	src/paper_api_surfaces/persistence.rs	Paper API PersistentDataContainerView contracts
+paper-api/src/main/java/io/papermc/paper/persistence/PersistentDataViewHolder.java	partial	src/paper_api_surfaces/persistence.rs	Paper API PersistentDataContainerView contracts
+paper-api/src/main/java/io/papermc/paper/persistence/package-info.java	partial	src/paper_api_surfaces/persistence.rs	Paper API PersistentDataContainerView contracts
 paper-api/src/main/java/io/papermc/paper/plugin/PermissionManager.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
 paper-api/src/main/java/io/papermc/paper/plugin/bootstrap/BootstrapContext.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
 paper-api/src/main/java/io/papermc/paper/plugin/bootstrap/PluginBootstrap.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
@@ -607,14 +607,14 @@ paper-api/src/main/java/io/papermc/paper/plugin/provider/entrypoint/DependencyCo
 paper-api/src/main/java/io/papermc/paper/plugin/provider/entrypoint/package-info.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
 paper-api/src/main/java/io/papermc/paper/plugin/provider/util/ProviderUtil.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
 paper-api/src/main/java/io/papermc/paper/plugin/provider/util/package-info.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
-paper-api/src/main/java/io/papermc/paper/potion/PotionMix.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/potion/PredicateRecipeChoice.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/potion/SuspiciousEffectEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/potion/SuspiciousEffectEntryImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/raytracing/BlockCollisionMode.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/raytracing/PositionedRayTraceConfigurationBuilder.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/raytracing/RayTraceTarget.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/raytracing/package-info.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/potion/PotionMix.java	partial	src/paper_api_surfaces/potion.rs	Paper API PotionMix and brewing contracts
+paper-api/src/main/java/io/papermc/paper/potion/PredicateRecipeChoice.java	partial	src/paper_api_surfaces/potion.rs	Paper API PotionMix and brewing contracts
+paper-api/src/main/java/io/papermc/paper/potion/SuspiciousEffectEntry.java	partial	src/paper_api_surfaces/potion.rs	Paper API PotionMix and brewing contracts
+paper-api/src/main/java/io/papermc/paper/potion/SuspiciousEffectEntryImpl.java	partial	src/paper_api_surfaces/potion.rs	Paper API PotionMix and brewing contracts
+paper-api/src/main/java/io/papermc/paper/raytracing/BlockCollisionMode.java	partial	src/paper_api_surfaces/raytracing.rs	Paper API raytracing target contracts
+paper-api/src/main/java/io/papermc/paper/raytracing/PositionedRayTraceConfigurationBuilder.java	partial	src/paper_api_surfaces/raytracing.rs	Paper API raytracing target contracts
+paper-api/src/main/java/io/papermc/paper/raytracing/RayTraceTarget.java	partial	src/paper_api_surfaces/raytracing.rs	Paper API raytracing target contracts
+paper-api/src/main/java/io/papermc/paper/raytracing/package-info.java	partial	src/paper_api_surfaces/raytracing.rs	Paper API raytracing target contracts
 paper-api/src/main/java/io/papermc/paper/registry/Reference.java	partial	src/paper_api_registry/mod.rs src/paper_api_registry/access.rs src/paper_api_registry/identity.rs src/paper_api_registry/registry_keys.rs	Paper API core RegistryKey, TypedKey, RegistryAccess, and Reference contracts
 paper-api/src/main/java/io/papermc/paper/registry/ReferenceImpl.java	partial	src/paper_api_registry/mod.rs src/paper_api_registry/access.rs src/paper_api_registry/identity.rs src/paper_api_registry/registry_keys.rs	Paper API core RegistryKey, TypedKey, RegistryAccess, and Reference contracts
 paper-api/src/main/java/io/papermc/paper/registry/RegistryAccess.java	partial	src/paper_api_registry/mod.rs src/paper_api_registry/access.rs src/paper_api_registry/identity.rs src/paper_api_registry/registry_keys.rs	Paper API core RegistryKey, TypedKey, RegistryAccess, and Reference contracts
@@ -701,50 +701,50 @@ paper-api/src/main/java/io/papermc/paper/registry/tag/Tag.java	partial	src/paper
 paper-api/src/main/java/io/papermc/paper/registry/tag/TagKey.java	partial	src/paper_api_registry/tag.rs	Paper API Tag and TagKey registry contracts
 paper-api/src/main/java/io/papermc/paper/registry/tag/TagKeyImpl.java	partial	src/paper_api_registry/tag.rs	Paper API Tag and TagKey registry contracts
 paper-api/src/main/java/io/papermc/paper/registry/tag/package-info.java	partial	src/paper_api_registry/tag.rs	Paper API Tag and TagKey registry contracts
-paper-api/src/main/java/io/papermc/paper/scoreboard/numbers/BlankFormatImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/scoreboard/numbers/FixedFormat.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/scoreboard/numbers/FixedFormatImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/scoreboard/numbers/NumberFormat.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/scoreboard/numbers/StyledFormat.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/scoreboard/numbers/StyledFormatImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/tag/BaseTag.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/tag/EntitySetTag.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/tag/EntityTags.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/tag/PostFlattenTagRegistrar.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/tag/PreFlattenTagRegistrar.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/tag/TagEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/tag/TagEntryImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/text/Filtered.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/text/PaperComponents.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/text/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/threadedregions/RegionizedServerInitEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/threadedregions/package-info.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/scoreboard/numbers/BlankFormatImpl.java	partial	src/paper_api_surfaces/scoreboard.rs	Paper API scoreboard number format contracts
+paper-api/src/main/java/io/papermc/paper/scoreboard/numbers/FixedFormat.java	partial	src/paper_api_surfaces/scoreboard.rs	Paper API scoreboard number format contracts
+paper-api/src/main/java/io/papermc/paper/scoreboard/numbers/FixedFormatImpl.java	partial	src/paper_api_surfaces/scoreboard.rs	Paper API scoreboard number format contracts
+paper-api/src/main/java/io/papermc/paper/scoreboard/numbers/NumberFormat.java	partial	src/paper_api_surfaces/scoreboard.rs	Paper API scoreboard number format contracts
+paper-api/src/main/java/io/papermc/paper/scoreboard/numbers/StyledFormat.java	partial	src/paper_api_surfaces/scoreboard.rs	Paper API scoreboard number format contracts
+paper-api/src/main/java/io/papermc/paper/scoreboard/numbers/StyledFormatImpl.java	partial	src/paper_api_surfaces/scoreboard.rs	Paper API scoreboard number format contracts
+paper-api/src/main/java/io/papermc/paper/tag/BaseTag.java	partial	src/paper_api_surfaces/tag.rs	Paper API tag contracts
+paper-api/src/main/java/io/papermc/paper/tag/EntitySetTag.java	partial	src/paper_api_surfaces/tag.rs	Paper API tag contracts
+paper-api/src/main/java/io/papermc/paper/tag/EntityTags.java	partial	src/paper_api_surfaces/tag.rs	Paper API tag contracts
+paper-api/src/main/java/io/papermc/paper/tag/PostFlattenTagRegistrar.java	partial	src/paper_api_surfaces/tag.rs	Paper API tag contracts
+paper-api/src/main/java/io/papermc/paper/tag/PreFlattenTagRegistrar.java	partial	src/paper_api_surfaces/tag.rs	Paper API tag contracts
+paper-api/src/main/java/io/papermc/paper/tag/TagEntry.java	partial	src/paper_api_surfaces/tag.rs	Paper API tag contracts
+paper-api/src/main/java/io/papermc/paper/tag/TagEntryImpl.java	partial	src/paper_api_surfaces/tag.rs	Paper API tag contracts
+paper-api/src/main/java/io/papermc/paper/text/Filtered.java	partial	src/paper_api_surfaces/text.rs	Paper API text component contracts
+paper-api/src/main/java/io/papermc/paper/text/PaperComponents.java	partial	src/paper_api_surfaces/text.rs	Paper API text component contracts
+paper-api/src/main/java/io/papermc/paper/text/package-info.java	partial	src/paper_api_surfaces/text.rs	Paper API text component contracts
+paper-api/src/main/java/io/papermc/paper/threadedregions/RegionizedServerInitEvent.java	partial	src/paper_api_surfaces/threadedregions.rs src/paper_api_surfaces/scheduler/mod.rs src/paper_api_surfaces/scheduler/tick.rs src/paper_api_surfaces/scheduler/asynchronous.rs src/paper_api_surfaces/scheduler/task.rs	Paper/Folia API regionized scheduler and task contracts
+paper-api/src/main/java/io/papermc/paper/threadedregions/package-info.java	partial	src/paper_api_surfaces/threadedregions.rs src/paper_api_surfaces/scheduler/mod.rs src/paper_api_surfaces/scheduler/tick.rs src/paper_api_surfaces/scheduler/asynchronous.rs src/paper_api_surfaces/scheduler/task.rs	Paper/Folia API regionized scheduler and task contracts
 paper-api/src/main/java/io/papermc/paper/threadedregions/scheduler/AsyncScheduler.java	partial	parity/plugins/host/PluginAsyncScheduler.java parity/plugins/host/PluginLauncher.java	Plugin asynchronous tasks, fixed rate, delay, cancellation and shutdown
 paper-api/src/main/java/io/papermc/paper/threadedregions/scheduler/EntityScheduler.java	partial	parity/plugins/host/RustScheduler.java	Live JVM plugin host proxy/adapter implementation for EntityScheduler
-paper-api/src/main/java/io/papermc/paper/threadedregions/scheduler/GlobalRegionScheduler.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/threadedregions/scheduler/GlobalRegionScheduler.java	partial	src/paper_api_surfaces/threadedregions.rs src/paper_api_surfaces/scheduler/mod.rs src/paper_api_surfaces/scheduler/tick.rs src/paper_api_surfaces/scheduler/asynchronous.rs src/paper_api_surfaces/scheduler/task.rs	Paper/Folia API regionized scheduler and task contracts
 paper-api/src/main/java/io/papermc/paper/threadedregions/scheduler/RegionScheduler.java	partial	parity/plugins/host/RustScheduler.java	Live JVM plugin host proxy/adapter implementation for RegionScheduler
 paper-api/src/main/java/io/papermc/paper/threadedregions/scheduler/ScheduledTask.java	partial	parity/plugins/host/PluginAsyncScheduler.java parity/plugins/host/PluginLauncher.java	Plugin asynchronous tasks, fixed rate, delay, cancellation and shutdown
-paper-api/src/main/java/io/papermc/paper/util/BoundChecker.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/util/JarManifests.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/util/Tick.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/util/TransformingRandomAccessList.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/world/MoonPhase.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/util/BoundChecker.java	partial	src/paper_api_surfaces/util.rs	Paper API utility contracts
+paper-api/src/main/java/io/papermc/paper/util/JarManifests.java	partial	src/paper_api_surfaces/util.rs	Paper API utility contracts
+paper-api/src/main/java/io/papermc/paper/util/Tick.java	partial	src/paper_api_surfaces/util.rs	Paper API utility contracts
+paper-api/src/main/java/io/papermc/paper/util/TransformingRandomAccessList.java	partial	src/paper_api_surfaces/util.rs	Paper API utility contracts
+paper-api/src/main/java/io/papermc/paper/world/MoonPhase.java	partial	src/paper_api_surfaces/world.rs	Paper API world, MoonPhase, and chunk contracts
 paper-api/src/main/java/io/papermc/paper/world/Timeline.java	partial	src/clocks/timeline.rs	Timeline clock time model
 paper-api/src/main/java/io/papermc/paper/world/Timelines.java	partial	src/clocks/timeline.rs	Timeline lookup over registry
 paper-api/src/main/java/io/papermc/paper/world/WeatheringCopperState.java	partial	parity/plugins/host/MobSnapshot.java	Copper-golem weathering state exposed via host proxy
 paper-api/src/main/java/io/papermc/paper/world/WorldClock.java	partial	parity/plugins/host/WorldMetadata.java parity/plugins/host/RustWorld.java	World clock handle and time query/pause/rate bridge
 paper-api/src/main/java/io/papermc/paper/world/WorldClocks.java	partial	src/clocks.rs	World clock registry and ticking state
-paper-api/src/main/java/io/papermc/paper/world/chunk/ChunkGenerationState.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/world/chunk/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/world/damagesource/CombatEntry.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/world/damagesource/CombatTracker.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/world/damagesource/FallLocationType.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/world/damagesource/FallLocationTypeImpl.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/world/flag/FeatureDependant.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/world/flag/FeatureFlagProvider.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/world/flag/FeatureFlagSetHolder.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/world/flag/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/world/package-info.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/world/chunk/ChunkGenerationState.java	partial	src/paper_api_surfaces/world.rs	Paper API world, MoonPhase, and chunk contracts
+paper-api/src/main/java/io/papermc/paper/world/chunk/package-info.java	partial	src/paper_api_surfaces/world.rs	Paper API world, MoonPhase, and chunk contracts
+paper-api/src/main/java/io/papermc/paper/world/damagesource/CombatEntry.java	partial	src/paper_api_surfaces/world.rs	Paper API world, MoonPhase, and chunk contracts
+paper-api/src/main/java/io/papermc/paper/world/damagesource/CombatTracker.java	partial	src/paper_api_surfaces/world.rs	Paper API world, MoonPhase, and chunk contracts
+paper-api/src/main/java/io/papermc/paper/world/damagesource/FallLocationType.java	partial	src/paper_api_surfaces/world.rs	Paper API world, MoonPhase, and chunk contracts
+paper-api/src/main/java/io/papermc/paper/world/damagesource/FallLocationTypeImpl.java	partial	src/paper_api_surfaces/world.rs	Paper API world, MoonPhase, and chunk contracts
+paper-api/src/main/java/io/papermc/paper/world/flag/FeatureDependant.java	partial	src/paper_api_surfaces/world.rs	Paper API world, MoonPhase, and chunk contracts
+paper-api/src/main/java/io/papermc/paper/world/flag/FeatureFlagProvider.java	partial	src/paper_api_surfaces/world.rs	Paper API world, MoonPhase, and chunk contracts
+paper-api/src/main/java/io/papermc/paper/world/flag/FeatureFlagSetHolder.java	partial	src/paper_api_surfaces/world.rs	Paper API world, MoonPhase, and chunk contracts
+paper-api/src/main/java/io/papermc/paper/world/flag/package-info.java	partial	src/paper_api_surfaces/world.rs	Paper API world, MoonPhase, and chunk contracts
+paper-api/src/main/java/io/papermc/paper/world/package-info.java	partial	src/paper_api_surfaces/world.rs	Paper API world, MoonPhase, and chunk contracts
 paper-api/src/main/java/org/bukkit/Art.java	partial	parity/plugins/host/DecorationEvents.java	Painting art variant bridge
 paper-api/src/main/java/org/bukkit/Axis.java	partial	src/phys/mod.rs	Coordinate X/Y/Z axis enum
 paper-api/src/main/java/org/bukkit/BanEntry.java	unmapped		
