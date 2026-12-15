@@ -1,0 +1,5 @@
+stat.craftItem	minecraft:crafted
+stat.useItem	minecraft:used
+stat.breakItem	minecraft:broken
+stat.pickup	minecraft:picked_up
+stat.drop	minecraft:dropped

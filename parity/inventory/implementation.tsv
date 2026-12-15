@@ -3474,54 +3474,54 @@ canvas-server/src/minecraft/java/alternate/current/wire/WireHandler.java	partial
 canvas-server/src/minecraft/java/alternate/current/wire/WireNode.java	partial	src/world_subsystems/alternate_current.rs	Alternate Current wire discovery, UpdateOrder, and power propagation
 canvas-server/src/minecraft/java/ca/spottedleaf/concurrentutil/executor/thread/BalancedPrioritisedThreadPool.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/concurrentutil/scheduler/SchedulableTick.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/MCDataConverter.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/MCVersionRegistry.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/MCVersions.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/command/DCBenchmarkCommand.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/advancements/ConverterAbstractAdvancementsRename.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/advancements/ConverterCriteriaRename.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/attributes/ConverterAbstractAttributesRename.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/attributes/ConverterAbstractOldAttributesRename.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/attributes/ConverterAbstractPostV4307AttributesRename.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/attributes/ConverterEntityAttributesBaseValueUpdater.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/blockname/ConverterAbstractBlockRename.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/chunk/ConverterAddBlendingData.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/chunk/ConverterFlattenChunk.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/chunk/ConverterRenameStatus.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/entity/ConverterAbstractEntityRename.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/entity/ConverterEntityToVariant.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/entity/ConverterEntityVariantRename.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/entity/ConverterFlattenEntity.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/helpers/AddFlagIfAbsent.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/helpers/ConverterAbstractStringValueTypeRename.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/helpers/HelperBlockFlatteningV1450.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/helpers/HelperItemNameV102.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/helpers/HelperSpawnEggNameV105.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/helpers/HelperTooltipDisplay.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/itemname/ConverterAbstractItemRename.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/itemstack/ConverterEnchantmentsRename.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/itemstack/ConverterFlattenItemStack.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/itemstack/ConverterFlattenSpawnEgg.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/itemstack/ConverterItemStackToDataComponents.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/leveldat/ConverterRemoveFeatureFlag.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/options/ConverterAbstractOptionsRename.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/particle/ConverterParticleToNBT.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/poi/ConverterAbstractPOIRename.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/poi/ConverterPoiDelete.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/recipe/ConverterAbstractRecipeRename.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/stats/ConverterAbstractStatsRename.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/stats/ConverterFlattenStats.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/tileentity/ConverterAbstractTileEntityRemove.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/tileentity/ConverterAbstractTileEntityRename.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/DynamicDataType.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/IDDataType.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/MCDataType.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/MCTypeRegistry.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/MCValueType.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/hooks/DataHookEnforceNamespacedID.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/hooks/DataHookValueTypeEnforceNamespaced.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/util/ComponentUtils.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/util/Version.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/MCDataConverter.java	partial	src/dataconverter_core/engine.rs src/dataconverter_core/adapter.rs	MCDataConverter entrypoint and FileFixDataFixer adapter
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/MCVersionRegistry.java	partial	src/dataconverter_core/versions.rs	MCVersions and MCVersionRegistry version catalog
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/MCVersions.java	partial	src/dataconverter_core/versions.rs	MCVersions and MCVersionRegistry version catalog
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/command/DCBenchmarkCommand.java	partial	src/dataconverter_core/benchmark.rs	DCBenchmarkCommand timing summary and reset
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/advancements/ConverterAbstractAdvancementsRename.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/advancements/ConverterCriteriaRename.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/attributes/ConverterAbstractAttributesRename.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/attributes/ConverterAbstractOldAttributesRename.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/attributes/ConverterAbstractPostV4307AttributesRename.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/attributes/ConverterEntityAttributesBaseValueUpdater.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/blockname/ConverterAbstractBlockRename.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/chunk/ConverterAddBlendingData.java	partial	src/dataconverter_core/converters/chunk.rs	Chunk and POI section DataConverter helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/chunk/ConverterFlattenChunk.java	partial	src/dataconverter_core/converters/chunk.rs	Chunk and POI section DataConverter helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/chunk/ConverterRenameStatus.java	partial	src/dataconverter_core/converters/chunk.rs	Chunk and POI section DataConverter helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/entity/ConverterAbstractEntityRename.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/entity/ConverterEntityToVariant.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/entity/ConverterEntityVariantRename.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/entity/ConverterFlattenEntity.java	partial	src/dataconverter_core/converters/legacy.rs	Legacy block-state, item-id, entity, and flattening lookup helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/helpers/AddFlagIfAbsent.java	partial	src/dataconverter_core/converters/legacy.rs	Legacy block-state, item-id, entity, and flattening lookup helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/helpers/ConverterAbstractStringValueTypeRename.java	partial	src/dataconverter_core/converters/legacy.rs	Legacy block-state, item-id, entity, and flattening lookup helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/helpers/HelperBlockFlatteningV1450.java	partial	src/dataconverter_core/converters/legacy.rs	Legacy block-state, item-id, entity, and flattening lookup helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/helpers/HelperItemNameV102.java	partial	src/dataconverter_core/converters/legacy.rs	Legacy block-state, item-id, entity, and flattening lookup helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/helpers/HelperSpawnEggNameV105.java	partial	src/dataconverter_core/converters/legacy.rs	Legacy block-state, item-id, entity, and flattening lookup helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/helpers/HelperTooltipDisplay.java	partial	src/dataconverter_core/converters/legacy.rs	Legacy block-state, item-id, entity, and flattening lookup helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/itemname/ConverterAbstractItemRename.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/itemstack/ConverterEnchantmentsRename.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/itemstack/ConverterFlattenItemStack.java	partial	src/dataconverter_core/converters/legacy.rs	Legacy block-state, item-id, entity, and flattening lookup helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/itemstack/ConverterFlattenSpawnEgg.java	partial	src/dataconverter_core/converters/legacy.rs	Legacy block-state, item-id, entity, and flattening lookup helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/itemstack/ConverterItemStackToDataComponents.java	partial	src/dataconverter_core/converters/components.rs src/dataconverter_core/component.rs	ItemStack, text-component, and component migration converters
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/leveldat/ConverterRemoveFeatureFlag.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/options/ConverterAbstractOptionsRename.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/particle/ConverterParticleToNBT.java	partial	src/dataconverter_core/converters/particle.rs	Particle string/component DataConverter helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/poi/ConverterAbstractPOIRename.java	partial	src/dataconverter_core/converters/chunk.rs	Chunk and POI section DataConverter helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/poi/ConverterPoiDelete.java	partial	src/dataconverter_core/converters/chunk.rs	Chunk and POI section DataConverter helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/recipe/ConverterAbstractRecipeRename.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/stats/ConverterAbstractStatsRename.java	partial	src/dataconverter_core/converters/stats.rs	Legacy statistics DataConverter helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/stats/ConverterFlattenStats.java	partial	src/dataconverter_core/converters/stats.rs	Legacy statistics DataConverter helpers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/tileentity/ConverterAbstractTileEntityRemove.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/converters/tileentity/ConverterAbstractTileEntityRename.java	partial	src/dataconverter_core/converters/mod.rs	Reusable DataConverter converters (rename, attributes, entity, leveldat, options, recipe, tileentity)
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/DynamicDataType.java	partial	src/dataconverter_core/registry.rs	Minecraft 43-type DataConverter registry and data type definitions
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/IDDataType.java	partial	src/dataconverter_core/registry.rs	Minecraft 43-type DataConverter registry and data type definitions
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/MCDataType.java	partial	src/dataconverter_core/registry.rs	Minecraft 43-type DataConverter registry and data type definitions
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/MCTypeRegistry.java	partial	src/dataconverter_core/registry.rs	Minecraft 43-type DataConverter registry and data type definitions
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/MCValueType.java	partial	src/dataconverter_core/registry.rs	Minecraft 43-type DataConverter registry and data type definitions
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/hooks/DataHookEnforceNamespacedID.java	partial	src/dataconverter_core/hooks.rs	Namespaced ID normalization data hooks
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/hooks/DataHookValueTypeEnforceNamespaced.java	partial	src/dataconverter_core/hooks.rs	Namespaced ID normalization data hooks
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/util/ComponentUtils.java	partial	src/dataconverter_core/engine.rs	DataConverter namespace and conversion utilities
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/util/Version.java	partial	src/dataconverter_core/engine.rs	DataConverter namespace and conversion utilities
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V100.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V101.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V102.java	unmapped		
@@ -3803,24 +3803,24 @@ canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V816.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V820.java	unmapped		
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V99.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/block_name/DataWalkerBlockNames.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/game_event/GameEventListenerWalker.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/generic/DataWalkerListPaths.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/generic/DataWalkerTypePaths.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/generic/WalkerUtils.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/item_name/DataWalkerItemNames.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/itemstack/DataWalkerItemLists.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/itemstack/DataWalkerItems.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/tile_entity/DataWalkerTileEntities.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/types/Types.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/types/json/JsonListType.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/types/json/JsonMapType.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/types/json/JsonTypeUtil.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/types/nbt/NBTListType.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/types/nbt/NBTMapType.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/types/nbt/NBTTypeUtil.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/util/ConvertUtil.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/util/NamespaceUtil.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/block_name/DataWalkerBlockNames.java	partial	src/dataconverter_core/walkers.rs	DataConverter NBT/JSON recursive walkers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/game_event/GameEventListenerWalker.java	partial	src/dataconverter_core/walkers.rs	DataConverter NBT/JSON recursive walkers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/generic/DataWalkerListPaths.java	partial	src/dataconverter_core/walkers.rs	DataConverter NBT/JSON recursive walkers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/generic/DataWalkerTypePaths.java	partial	src/dataconverter_core/walkers.rs	DataConverter NBT/JSON recursive walkers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/generic/WalkerUtils.java	partial	src/dataconverter_core/walkers.rs	DataConverter NBT/JSON recursive walkers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/item_name/DataWalkerItemNames.java	partial	src/dataconverter_core/walkers.rs	DataConverter NBT/JSON recursive walkers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/itemstack/DataWalkerItemLists.java	partial	src/dataconverter_core/walkers.rs	DataConverter NBT/JSON recursive walkers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/itemstack/DataWalkerItems.java	partial	src/dataconverter_core/walkers.rs	DataConverter NBT/JSON recursive walkers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/tile_entity/DataWalkerTileEntities.java	partial	src/dataconverter_core/walkers.rs	DataConverter NBT/JSON recursive walkers
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/types/Types.java	partial	src/dataconverter_core/types.rs	DataConverter NBT and JSON map/list type accessors
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/types/json/JsonListType.java	partial	src/dataconverter_core/types.rs	DataConverter NBT and JSON map/list type accessors
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/types/json/JsonMapType.java	partial	src/dataconverter_core/types.rs	DataConverter NBT and JSON map/list type accessors
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/types/json/JsonTypeUtil.java	partial	src/dataconverter_core/types.rs	DataConverter NBT and JSON map/list type accessors
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/types/nbt/NBTListType.java	partial	src/dataconverter_core/types.rs	DataConverter NBT and JSON map/list type accessors
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/types/nbt/NBTMapType.java	partial	src/dataconverter_core/types.rs	DataConverter NBT and JSON map/list type accessors
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/types/nbt/NBTTypeUtil.java	partial	src/dataconverter_core/types.rs	DataConverter NBT and JSON map/list type accessors
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/util/ConvertUtil.java	partial	src/dataconverter_core/engine.rs	DataConverter namespace and conversion utilities
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/util/NamespaceUtil.java	partial	src/dataconverter_core/engine.rs	DataConverter namespace and conversion utilities
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java	partial	src/moonrise_paper/nearby.rs	Moonrise nearby-player tracking, search radius iteration, and spawn-request movement
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/paper/PaperHooks.java	partial	src/moonrise_paper/runtime.rs	Moonrise server runtime patches, common helpers, and Paper integration contracts
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/paper/util/BaseChunkSystemHooks.java	partial	src/play/world.rs src/play/world/liquid.rs src/play/world/liquid/post.rs src/play/world/streaming.rs src/play/world/simulation.rs src/play/world/distances.rs src/play/game/streaming.rs src/play/roster/distances.rs	Promote fluid work on block ticking or selected sends, manage load-only ring and spectator scheduling independently of simulation distance
