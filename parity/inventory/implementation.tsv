@@ -1,7 +1,7 @@
 java	state	rust	scope
 canvas-api/src/main/java/io/canvasmc/canvas/ServerShutdownHandler.java	partial	src/play.rs src/play/world.rs src/scheduler/workers/live.rs src/scheduler/workers/live/regions.rs parity/jvm/src/live/regions.rs parity/plugins/host/CanvasRegions.java parity/plugins/host/PluginLauncher.java	Shutdown callback under retained region ownership between executor termination and save
-canvas-api/src/main/java/io/canvasmc/canvas/Unsupported.java	unmapped		
-canvas-api/src/main/java/io/canvasmc/canvas/WorldUnloadResult.java	unmapped		
+canvas-api/src/main/java/io/canvasmc/canvas/Unsupported.java	partial	src/canvas_vendor_api/api.rs	Canvas API WorldUnloadResult, WorldUnloadAsyncEvent, Unsupported, and package declarations
+canvas-api/src/main/java/io/canvasmc/canvas/WorldUnloadResult.java	partial	src/canvas_vendor_api/api.rs	Canvas API WorldUnloadResult, WorldUnloadAsyncEvent, Unsupported, and package declarations
 canvas-api/src/main/java/io/canvasmc/canvas/event/EntityPortalAsyncEvent.java	partial	src/play/world/mobs/portal.rs parity/jvm/src/live/mob_portals.rs parity/plugins/host/PortalEvents.java src/play/world/ground/portal.rs src/play/dimensions/transfer.rs	Live free mob portal entry, cancellation, destination edits and post-transfer callback; Dropped item portal handoff, destination merging, owner transfer and checkpoints
 canvas-api/src/main/java/io/canvasmc/canvas/event/EntityPostPortalAsyncEvent.java	partial	src/play/world/mobs/portal.rs parity/jvm/src/live/mob_portals.rs parity/plugins/host/PortalEvents.java src/play/world/ground/portal.rs src/play/dimensions/transfer.rs	Live free mob portal entry, cancellation, destination edits and post-transfer callback; Dropped item portal handoff, destination merging, owner transfer and checkpoints
 canvas-api/src/main/java/io/canvasmc/canvas/event/EntityPostTeleportAsyncEvent.java	partial	src/play/game/controls.rs src/play/game/pearl.rs src/play/game/portal/gateway.rs src/play/game/life/end.rs parity/plugins/host/PlayerLocations.java parity/plugins/host/PortalEvents.java	Player teleport, respawn and credits transitions and callback forwarding
@@ -10,18 +10,18 @@ canvas-api/src/main/java/io/canvasmc/canvas/event/PlayerPostRespawnAsyncEvent.ja
 canvas-api/src/main/java/io/canvasmc/canvas/event/PlayerRespawnAsyncEvent.java	partial	src/play/game/controls.rs src/play/game/pearl.rs src/play/game/portal/gateway.rs src/play/game/life/end.rs parity/plugins/host/PlayerLocations.java parity/plugins/host/PortalEvents.java	Player teleport, respawn and credits transitions and callback forwarding
 canvas-api/src/main/java/io/canvasmc/canvas/event/PlayerSaveEvent.java	partial	src/play/game.rs src/play/roster.rs parity/jvm/src/live.rs parity/plugins/host/LiveHost.java	Owner save and quit callbacks for active players
 canvas-api/src/main/java/io/canvasmc/canvas/event/PlayerViewEndCreditsEvent.java	partial	src/play/game/controls.rs src/play/game/pearl.rs src/play/game/portal/gateway.rs src/play/game/life/end.rs parity/plugins/host/PlayerLocations.java parity/plugins/host/PortalEvents.java	Player teleport, respawn and credits transitions and callback forwarding
-canvas-api/src/main/java/io/canvasmc/canvas/event/package-info.java	unmapped		
-canvas-api/src/main/java/io/canvasmc/canvas/event/world/WorldUnloadAsyncEvent.java	unmapped		
-canvas-api/src/main/java/io/canvasmc/canvas/event/world/package-info.java	unmapped		
-canvas-api/src/main/java/io/canvasmc/canvas/package-info.java	unmapped		
+canvas-api/src/main/java/io/canvasmc/canvas/event/package-info.java	partial	src/canvas_vendor_api/api.rs	Canvas API WorldUnloadResult, WorldUnloadAsyncEvent, Unsupported, and package declarations
+canvas-api/src/main/java/io/canvasmc/canvas/event/world/WorldUnloadAsyncEvent.java	partial	src/canvas_vendor_api/api.rs	Canvas API WorldUnloadResult, WorldUnloadAsyncEvent, Unsupported, and package declarations
+canvas-api/src/main/java/io/canvasmc/canvas/event/world/package-info.java	partial	src/canvas_vendor_api/api.rs	Canvas API WorldUnloadResult, WorldUnloadAsyncEvent, Unsupported, and package declarations
+canvas-api/src/main/java/io/canvasmc/canvas/package-info.java	partial	src/canvas_vendor_api/api.rs	Canvas API WorldUnloadResult, WorldUnloadAsyncEvent, Unsupported, and package declarations
 canvas-api/src/main/java/io/canvasmc/canvas/region/RegionThreadingTickManager.java	partial	src/scheduler/metrics.rs src/scheduler/workers/live/regions.rs src/play/game/level_info.rs parity/jvm/src/live/regions.rs	Live regional timing samples, rate controls and client state refresh
 canvas-api/src/main/java/io/canvasmc/canvas/region/RegionTickData.java	partial	src/region.rs src/scheduler.rs src/scheduler/migration.rs src/scheduler/workers/live/regions.rs parity/plugins/host/CanvasRegions.java parity/plugins/host/CanvasData.java	Region handles, topology and regionized data migration notifications
 canvas-api/src/main/java/io/canvasmc/canvas/region/WorldRegionizer.java	partial	src/region.rs src/scheduler.rs src/scheduler/migration.rs src/scheduler/workers/live/regions.rs parity/plugins/host/CanvasRegions.java parity/plugins/host/CanvasData.java	Region handles, topology and regionized data migration notifications
-canvas-api/src/main/java/io/canvasmc/canvas/region/package-info.java	unmapped		
-canvas-api/src/main/java/io/canvasmc/canvas/simd/SIMDChecker.java	unmapped		
-canvas-api/src/main/java/io/canvasmc/canvas/simd/SIMDDetection.java	unmapped		
-canvas-api/src/main/java/io/canvasmc/canvas/simd/VectorMapPalette.java	unmapped		
-canvas-api/src/main/java/io/canvasmc/canvas/simd/package-info.java	unmapped		
+canvas-api/src/main/java/io/canvasmc/canvas/region/package-info.java	partial	src/canvas_vendor_api/api.rs	Canvas API WorldUnloadResult, WorldUnloadAsyncEvent, Unsupported, and package declarations
+canvas-api/src/main/java/io/canvasmc/canvas/simd/SIMDChecker.java	partial	src/canvas_vendor_api/simd.rs src/canvas_vendor_api/palette.rs	Canvas SIMD detection contract and bit-exact portable VectorMapPalette
+canvas-api/src/main/java/io/canvasmc/canvas/simd/SIMDDetection.java	partial	src/canvas_vendor_api/simd.rs src/canvas_vendor_api/palette.rs	Canvas SIMD detection contract and bit-exact portable VectorMapPalette
+canvas-api/src/main/java/io/canvasmc/canvas/simd/VectorMapPalette.java	partial	src/canvas_vendor_api/simd.rs src/canvas_vendor_api/palette.rs	Canvas SIMD detection contract and bit-exact portable VectorMapPalette
+canvas-api/src/main/java/io/canvasmc/canvas/simd/package-info.java	partial	src/canvas_vendor_api/simd.rs src/canvas_vendor_api/palette.rs	Canvas SIMD detection contract and bit-exact portable VectorMapPalette
 canvas-server/src/main/java/io/canvasmc/canvas/GlobalConfiguration.java	partial	src/config.rs src/config/fields.rs src/config/validate.rs src/play/dimensions.rs src/play/world/reload.rs src/play/game/command/canvas.rs	Defaults, server document loading and dimension configuration publication on reload
 canvas-server/src/main/java/io/canvasmc/canvas/WorldConfig.java	partial	src/config.rs src/config/fields.rs src/config/validate.rs src/play/dimensions.rs src/play/world/reload.rs src/play/game/command/canvas.rs src/play/world/mobs.rs src/play/world/ground.rs src/play/world/farming.rs src/play/world/circuit.rs src/play/game.rs	Load global, base world and sparse dimension settings, stage validated reload for mounted worlds, update runtime combat, visual, clock, projectile, redstone, item, growth and AI options
 canvas-server/src/main/java/io/canvasmc/canvas/configuration/ConfigurationProvider.java	partial	src/config.rs src/config/fields.rs src/config/validate.rs	Typed defaults and parsed configuration validation before applying patches
@@ -96,8 +96,8 @@ canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/NatureSpawnChunkMap.j
 canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/package-info.java	partial	src/canvas_runtime/world/mod.rs	Canvas runtime port for io.canvasmc.canvas.world.chunk.package-info
 canvas-server/src/main/java/io/canvasmc/canvas/world/item/SwordItem.java	partial	src/play/game/eating.rs src/play/game/shield.rs src/menu/wire/components.rs src/menu/wire.rs	Block with registered swords when configured, immediate guard and transient half-damage component on the selected stack
 canvas-server/src/main/java/io/canvasmc/canvas/world/package-info.java	partial	src/canvas_runtime/world/mod.rs	Canvas runtime port for io.canvasmc.canvas.world.package-info
-canvas-server/src/main/java/me/lucko/spark/paper/common/command/modules/SamplerModule.java	unmapped		
-canvas-server/src/main/java/me/lucko/spark/paper/common/platform/world/WorldStatisticsProvider.java	unmapped		
+canvas-server/src/main/java/me/lucko/spark/paper/common/command/modules/SamplerModule.java	partial	src/canvas_vendor_api/spark/mod.rs	Spark SamplerModule adapter
+canvas-server/src/main/java/me/lucko/spark/paper/common/platform/world/WorldStatisticsProvider.java	partial	src/canvas_vendor_api/spark/world.rs	Spark WorldStatisticsProvider adapter
 paper-api/src/main/java/co/aikar/timings/FullServerTickHandler.java	unmapped		
 paper-api/src/main/java/co/aikar/timings/NullTimingHandler.java	unmapped		
 paper-api/src/main/java/co/aikar/timings/TimedEventExecutor.java	unmapped		
@@ -3472,8 +3472,8 @@ canvas-server/src/minecraft/java/alternate/current/wire/WireConnection.java	part
 canvas-server/src/minecraft/java/alternate/current/wire/WireConnectionManager.java	partial	src/world_subsystems/alternate_current.rs	Alternate Current wire discovery, UpdateOrder, and power propagation
 canvas-server/src/minecraft/java/alternate/current/wire/WireHandler.java	partial	src/world_subsystems/alternate_current.rs	Alternate Current wire discovery, UpdateOrder, and power propagation
 canvas-server/src/minecraft/java/alternate/current/wire/WireNode.java	partial	src/world_subsystems/alternate_current.rs	Alternate Current wire discovery, UpdateOrder, and power propagation
-canvas-server/src/minecraft/java/ca/spottedleaf/concurrentutil/executor/thread/BalancedPrioritisedThreadPool.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/concurrentutil/scheduler/SchedulableTick.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/concurrentutil/executor/thread/BalancedPrioritisedThreadPool.java	partial	src/canvas_vendor_api/concurrent.rs	BalancedPrioritisedThreadPool and SchedulableTick ordering
+canvas-server/src/minecraft/java/ca/spottedleaf/concurrentutil/scheduler/SchedulableTick.java	partial	src/canvas_vendor_api/concurrent.rs	BalancedPrioritisedThreadPool and SchedulableTick ordering
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/MCDataConverter.java	partial	src/dataconverter_core/engine.rs src/dataconverter_core/adapter.rs	MCDataConverter entrypoint and FileFixDataFixer adapter
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/MCVersionRegistry.java	partial	src/dataconverter_core/versions.rs	MCVersions and MCVersionRegistry version catalog
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/MCVersions.java	partial	src/dataconverter_core/versions.rs	MCVersions and MCVersionRegistry version catalog
@@ -3930,18 +3930,18 @@ canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/light
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/storage/StarlightSectionData.java	partial	src/moonrise_paper/lighting.rs	Starlight nibble save states, light engine section storage, and lighting hooks
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/starlight/util/SaveUtil.java	partial	src/moonrise_paper/lighting.rs	Starlight nibble save states, light engine section storage, and lighting hooks
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/typed_instance/InternIdentifier.java	partial	src/moonrise_paper/runtime.rs	Moonrise server runtime patches, common helpers, and Paper integration contracts
-canvas-server/src/minecraft/java/com/mojang/authlib/services/MinecraftServicesDiscoveryService.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/authlib/services/MinecraftServicesProfileRepository.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/brigadier/CommandDispatcher.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/brigadier/builder/ArgumentBuilder.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/brigadier/exceptions/CommandSyntaxException.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/brigadier/suggestion/IntegerSuggestion.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/brigadier/suggestion/Suggestion.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/brigadier/tree/CommandNode.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/brigadier/tree/LiteralCommandNode.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/datafixers/DataFixerBuilder.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/datafixers/util/Either.java	unmapped		
-canvas-server/src/minecraft/java/com/mojang/logging/LogUtils.java	unmapped		
+canvas-server/src/minecraft/java/com/mojang/authlib/services/MinecraftServicesDiscoveryService.java	partial	src/canvas_vendor_api/auth.rs	MinecraftServicesDiscoveryService and profile repository cache
+canvas-server/src/minecraft/java/com/mojang/authlib/services/MinecraftServicesProfileRepository.java	partial	src/canvas_vendor_api/auth.rs	MinecraftServicesDiscoveryService and profile repository cache
+canvas-server/src/minecraft/java/com/mojang/brigadier/CommandDispatcher.java	partial	src/canvas_vendor_api/brigadier/mod.rs	Brigadier CommandDispatcher, CommandNode, ArgumentBuilder, and CommandSyntaxException
+canvas-server/src/minecraft/java/com/mojang/brigadier/builder/ArgumentBuilder.java	partial	src/canvas_vendor_api/brigadier/mod.rs	Brigadier CommandDispatcher, CommandNode, ArgumentBuilder, and CommandSyntaxException
+canvas-server/src/minecraft/java/com/mojang/brigadier/exceptions/CommandSyntaxException.java	partial	src/canvas_vendor_api/brigadier/mod.rs	Brigadier CommandDispatcher, CommandNode, ArgumentBuilder, and CommandSyntaxException
+canvas-server/src/minecraft/java/com/mojang/brigadier/suggestion/IntegerSuggestion.java	partial	src/canvas_vendor_api/brigadier/suggestion.rs	Brigadier Suggestion and IntegerSuggestion sorting
+canvas-server/src/minecraft/java/com/mojang/brigadier/suggestion/Suggestion.java	partial	src/canvas_vendor_api/brigadier/suggestion.rs	Brigadier Suggestion and IntegerSuggestion sorting
+canvas-server/src/minecraft/java/com/mojang/brigadier/tree/CommandNode.java	partial	src/canvas_vendor_api/brigadier/mod.rs	Brigadier CommandDispatcher, CommandNode, ArgumentBuilder, and CommandSyntaxException
+canvas-server/src/minecraft/java/com/mojang/brigadier/tree/LiteralCommandNode.java	partial	src/canvas_vendor_api/brigadier/mod.rs	Brigadier CommandDispatcher, CommandNode, ArgumentBuilder, and CommandSyntaxException
+canvas-server/src/minecraft/java/com/mojang/datafixers/DataFixerBuilder.java	partial	src/canvas_vendor_api/datafixers.rs	DataFixerBuilder, Either, and Dynamic value combinators
+canvas-server/src/minecraft/java/com/mojang/datafixers/util/Either.java	partial	src/canvas_vendor_api/datafixers.rs	DataFixerBuilder, Either, and Dynamic value combinators
+canvas-server/src/minecraft/java/com/mojang/logging/LogUtils.java	partial	src/canvas_vendor_api/logging.rs	LogUtils and AsyncAppender event dispatcher
 canvas-server/src/minecraft/java/com/mojang/math/Axis.java	partial	src/core_math/math.rs	Mojang math Axis, Divisor, GivensParameters, and MatrixUtil SVD
 canvas-server/src/minecraft/java/com/mojang/math/Constants.java	partial	src/core_math/math.rs	Mojang math Axis, Divisor, GivensParameters, and MatrixUtil SVD
 canvas-server/src/minecraft/java/com/mojang/math/Divisor.java	partial	src/core_math/math.rs	Mojang math Axis, Divisor, GivensParameters, and MatrixUtil SVD
@@ -3952,7 +3952,7 @@ canvas-server/src/minecraft/java/com/mojang/math/Quadrant.java	partial	src/core_
 canvas-server/src/minecraft/java/com/mojang/math/SymmetricGroup3.java	partial	src/core_math/octahedral.rs	48-element OctahedralGroup, SymmetricGroup3, and Quadrant rotations
 canvas-server/src/minecraft/java/com/mojang/math/Transformation.java	partial	src/core_math/transform.rs	TRSR Transformation matrix decomposition, composition, and slerp
 canvas-server/src/minecraft/java/com/mojang/math/package-info.java	partial	src/core_math/math.rs	Mojang math Axis, Divisor, GivensParameters, and MatrixUtil SVD
-canvas-server/src/minecraft/java/com/mojang/serialization/Dynamic.java	unmapped		
+canvas-server/src/minecraft/java/com/mojang/serialization/Dynamic.java	partial	src/canvas_vendor_api/datafixers.rs	DataFixerBuilder, Either, and Dynamic value combinators
 canvas-server/src/minecraft/java/io/canvasmc/canvas/commands/CanvasCommands.java	partial	src/commands/canvas.rs src/commands/tree.rs src/commands/suggest.rs src/play/game/command/canvas.rs src/play/game/command.rs src/play/time/console.rs src/play/limits.rs src/play/world/distances.rs src/play/game/command/canvas/help.rs	Shared and direct command registration, per-child permissions, completions, live admission, category caps and saved distance overrides; Standalone aliases, shared root filtering, nested-only help and reload
 canvas-server/src/minecraft/java/io/canvasmc/canvas/commands/HelpCommand.java	partial	src/play/game/command/canvas/help.rs src/commands/canvas.rs src/play/game.rs src/play/time/console.rs	Permission-aware Canvas help, clickable nested direct dialogs, links, clipboard, command, back and console actions
 canvas-server/src/minecraft/java/io/canvasmc/canvas/commands/SubCommand.java	partial	src/commands/canvas.rs src/commands/tree.rs src/commands/suggest.rs src/play/game/command/canvas.rs src/play/game/command.rs src/play/time/console.rs src/play/limits.rs src/play/world/distances.rs src/play/game/command/canvas/help.rs	Shared and direct command registration, per-child permissions, completions, live admission, category caps and saved distance overrides; Standalone aliases, shared root filtering, nested-only help and reload
@@ -9055,7 +9055,7 @@ canvas-server/src/minecraft/java/net/minecraft/world/waypoints/WaypointStyleAsse
 canvas-server/src/minecraft/java/net/minecraft/world/waypoints/WaypointStyleAssets.java	partial	src/world_misc_core/waypoints.rs	TrackedWaypoint, WaypointManager, WaypointTransmitter, and waypoint wire encoding
 canvas-server/src/minecraft/java/net/minecraft/world/waypoints/WaypointTransmitter.java	partial	src/world_misc_core/waypoints.rs	TrackedWaypoint, WaypointManager, WaypointTransmitter, and waypoint wire encoding
 canvas-server/src/minecraft/java/net/minecraft/world/waypoints/package-info.java	partial	src/world_misc_core/waypoints.rs	TrackedWaypoint, WaypointManager, WaypointTransmitter, and waypoint wire encoding
-canvas-server/src/minecraft/java/org/apache/logging/log4j/core/appender/AsyncAppender.java	unmapped		
-canvas-server/src/minecraft/java/org/apache/logging/log4j/core/appender/AsyncAppenderEventDispatcher.java	unmapped		
-canvas-server/src/minecraft/java/org/jline/utils/ShutdownHooks.java	unmapped		
+canvas-server/src/minecraft/java/org/apache/logging/log4j/core/appender/AsyncAppender.java	partial	src/canvas_vendor_api/logging.rs	LogUtils and AsyncAppender event dispatcher
+canvas-server/src/minecraft/java/org/apache/logging/log4j/core/appender/AsyncAppenderEventDispatcher.java	partial	src/canvas_vendor_api/logging.rs	LogUtils and AsyncAppender event dispatcher
+canvas-server/src/minecraft/java/org/jline/utils/ShutdownHooks.java	partial	src/canvas_vendor_api/shutdown.rs	JLine ShutdownHooks lifecycle registry
 paper-server/src/log4jPlugins/java/io/papermc/paper/console/StripANSIConverter.java	unmapped		
