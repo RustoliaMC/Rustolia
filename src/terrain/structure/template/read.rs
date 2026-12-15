@@ -558,6 +558,7 @@ impl Template {
             }
             if let Some(data) = &normalized {
                 let expected = match block.as_str() {
+                    "minecraft:jigsaw" if name.starts_with("minecraft:ruined_portal/") => block,
                     "minecraft:ender_chest" if name.starts_with("minecraft:end_city/") => block,
                     "minecraft:dragon_wall_head" if name.starts_with("minecraft:end_city/") => {
                         "minecraft:skull"
@@ -578,7 +579,11 @@ impl Template {
                     "minecraft:red_bed" => "minecraft:bed",
                     "minecraft:oak_wall_sign" => "minecraft:sign",
                     "minecraft:chest" | "minecraft:furnace" | "minecraft:brewing_stand" => block,
-                    _ => return Err(invalid("unsupported template block entity")),
+                    _ => {
+                        return Err(invalid(format!(
+                            "unsupported template block entity {block} in {name}"
+                        )));
+                    }
                 };
                 if string(field(data, "id")?)? != expected {
                     return Err(invalid("mismatched template block entity"));

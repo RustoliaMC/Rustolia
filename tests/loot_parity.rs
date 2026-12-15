@@ -209,7 +209,7 @@ fn player_harvest_matches_loaded_vanilla_tables() {
         let mut xp_random = random.clone();
         let award = loot
             .experience(&registry, &block, item, &mut xp_random)
-            .unwrap();
+            .unwrap_or_else(|| panic!("unsupported experience: {state:?} {held}"));
         awards += usize::from(award > 0);
         assert_eq!(
             award,
@@ -349,7 +349,8 @@ fn player_harvest_matches_loaded_vanilla_tables() {
             "minecraft:diamond_pickaxe/silk_touch=1",
             Some("minecraft:ender_chest=1"),
         ),
-        ("trapped_chest", "-", None),
+        // VanillaBlockLoot uses the same named-container rule as chest.
+        ("trapped_chest", "-", Some("minecraft:trapped_chest=1")),
         ("tall_grass", "minecraft:shears", None),
         ("gravel", "-", None),
         ("unknown_block", "-", None),

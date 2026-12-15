@@ -209,31 +209,27 @@ struct Parser {
 }
 
 impl Parser {
-    fn table(&self, table: &Value) -> Option<Vec<Pool>> {
+    fn table(&self, table: &Value) -> Option<BlockTable> {
         if table.is_null() {
-            return Some(Vec::new());
+            return Some(BlockTable::default());
         }
         fields(table, &["type", "pools", "modifier", "random_sequence"])?;
-        if table["type"] != "minecraft:block" || !self.modifiers(table)?.is_empty() {
-            return None;
-        }
-        let Some(pools) = table.get("pools") else {
-            return Some(Vec::new());
-        };
-        pools
-            .as_array()?
-            .iter()
-            .map(|pool| {
+        (table["type"] == "minecraft:block").then_some(())?;
+        let modifiers = self.modifiers(table)?;
+        let mut pools = Vec::new();
+        if let Some(entries) = table.get("pools") {
+            for pool in entries.as_array()? {
                 fields(pool, &["entries", "condition", "modifier", "rolls"])?;
                 // All current vanilla block pools roll a single top-level entry once.
                 (number(&pool["rolls"])? == 1).then_some(())?;
-                Some(Pool {
+                pools.push(Pool {
                     condition: self.gate(pool)?,
                     entry: self.entry(single(&pool["entries"])?)?,
                     modifiers: self.modifiers(pool)?,
-                })
-            })
-            .collect()
+                });
+            }
+        }
+        Some(BlockTable { pools, modifiers })
     }
 
     fn entry(&self, value: &Value) -> Option<Entry> {
@@ -486,7 +482,7 @@ mod tests {
             let dump =
                 fixture(json!({"type":"minecraft:alternatives","children":[known, unknown]}));
             let loot = LootTables::parse(dump.to_string().as_bytes()).unwrap();
-            assert!(loot.blocks["test:empty"].is_empty());
+            assert!(loot.blocks["test:empty"].pools.is_empty());
             assert!(!loot.blocks.contains_key("test:block"));
         }
     }
@@ -530,7 +526,7 @@ mod tests {
             random: None,
             survival: None,
         };
-        let entry = &loot.blocks["test:block"][0].entry;
+        let entry = &loot.blocks["test:block"].pools[0].entry;
         assert_eq!(ctx.select(entry).unwrap().unwrap().0, "test:first");
     }
 }

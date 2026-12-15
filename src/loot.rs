@@ -41,8 +41,14 @@ fn simple_container(name: &str) -> bool {
 
 #[derive(Debug)]
 pub struct LootTables {
-    blocks: HashMap<String, Vec<Pool>>,
+    blocks: HashMap<String, BlockTable>,
     item_tags: HashMap<String, HashSet<String>>,
+}
+
+#[derive(Debug, Default)]
+struct BlockTable {
+    pools: Vec<Pool>,
+    modifiers: Vec<Modifier>,
 }
 
 #[derive(Debug)]
@@ -420,7 +426,7 @@ impl LootTables {
             || crate::chunk::StorageGrid::dispenser_item(&state.name))
             && !self.blocks.contains_key(&state.name);
         let simple = simple_container(&state.name) && !self.blocks.contains_key(&state.name);
-        let pools = self.blocks.get(if simple {
+        let table = self.blocks.get(if simple {
             "minecraft:crafting_table"
         } else if named_storage {
             "minecraft:chest"
@@ -444,7 +450,7 @@ impl LootTables {
             },
         };
         let mut drops = Vec::new();
-        for pool in pools {
+        for pool in &table.pools {
             if !ctx.matches(&pool.condition)? {
                 continue;
             }
@@ -452,7 +458,11 @@ impl LootTables {
                 continue;
             };
             let mut count = 1;
-            for modifier in modifiers.iter().chain(&pool.modifiers) {
+            for modifier in modifiers
+                .iter()
+                .chain(&pool.modifiers)
+                .chain(&table.modifiers)
+            {
                 if ctx.matches(&modifier.condition)? {
                     count = ctx.modify(count, &modifier.operation)?;
                 }
