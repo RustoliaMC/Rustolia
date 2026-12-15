@@ -1,0 +1,781 @@
+//! Live NaturalSpawner monster, creature and aquatic groups.
+//! Original creature generation is separate from this per-tick pass.
+use super::*;
+use crate::drops::motion::Blocks;
+use crate::level::BuiltinDimension;
+use crate::mobs::Target;
+use crate::random::RandomSource;
+use crate::registry::CollisionBox;
+
+mod cats;
+mod fortress;
+pub(super) mod habitat;
+mod patrol;
+mod siege;
+mod tables;
+mod thunder;
+mod trader;
+pub(in crate::play::world) use cats::{Claim, claims};
+pub(in crate::play::world) use fortress::{Fortress, fortresses};
+use habitat::{Charge, Habitat};
+
+type Terrain = HashMap<ChunkPos, Arc<ChunkData>>;
+
+fn nearest(players: &[Target], [x, y, z]: [f64; 3]) -> Option<f64> {
+    players
+        .iter()
+        .map(|p| {
+            let [a, b, c] = p.pos;
+            (a - x) * (a - x) + (b - y) * (b - y) + (c - z) * (c - z)
+        })
+        .reduce(f64::min)
+}
+
+fn counts_toward_cap(mob: &Mob) -> bool {
+    use crate::mobs::SpawnOrigin::{ChunkGen, Natural};
+    matches!(mob.spawn_origin, Some(Natural | ChunkGen)) && !persistent(mob)
+}
+
+fn persistent(mob: &Mob) -> bool {
+    mob.persistent
+        || mob.kind.nautilus() && mob.horse.tamed
+        || mob.fish.from_bucket
+        || mob.brain.raid.is_some()
+        || mob.kind == Kind::Warden
+        || mob.carried_block.is_some()
+        || mob.has_leash()
+        || mob.kind == Kind::ZombieVillager
+            && (mob.conversion_time.is_some() || mob.villager.xp != 0)
+}
+
+// Mob.checkDespawn runs before serverAiStep. The default Paper ranges
+// for monsters are spheres of radius 32 and 128. NoActionTime is transient.
+pub(super) fn despawn(
+    mob: &mut Mob,
+    players: &[Target],
+    terrain: &Terrain,
+    sim: &Simulation,
+    climate: &exposure::Climate<'_>,
+) -> io::Result<bool> {
+    if mob.health <= 0. {
+        return Ok(false);
+    }
+    if let Some(distance) = nearest(players, mob.pose.pos) {
+        let far = if mob.kind.fish() { 64. } else { 128. };
+        // AbstractFish and Axolotl override removeWhenFarAway. Other
+        // named mobs rely on the separate PersistenceRequired flag, which
+        // a PlayerNameEntityEvent listener may choose not to set.
+        let may_remove = !persistent(mob)
+            && !(mob.custom_name.is_some() && (mob.kind.fish() || mob.kind == Kind::Axolotl));
+        if may_remove && distance > far * far {
+            return Ok(true);
+        }
+        if distance <= 32. * 32. {
+            mob.brain.no_action_time = 0;
+        } else if may_remove
+            && mob.brain.no_action_time > 600
+            && !mob.pillager.as_deref().is_some_and(|p| p.patrolling)
+        {
+            let mut rng = mob.brain.rng();
+            let discard = rng.next_bounded(800) == 0;
+            mob.brain.random = rng.state().seed;
+            if discard {
+                return Ok(true);
+            }
+        }
+    }
+    // Monster.updateNoActionTime adds two more ticks in bright light.
+    // Blazes always return 1.0. Cubes extend AgeableMob, not Monster.
+    if let Some(chunk) = terrain.get(&mob.pose.chunk()) {
+        let bright = if matches!(mob.kind, Kind::Blaze | Kind::Vex) {
+            true
+        } else if mob.kind.cube_size().is_some() || mob.kind.aquatic() || matches!(mob.kind, Kind::Bat | Kind::Ghast) {
+            false
+        } else {
+            let (sky, block, dark) = climate.eye_levels(mob, chunk, &sim.registry)?;
+            // LevelReader's float curve exceeds 0.5 at raw 12 in the
+            // Overworld and Nether, and 11 with End ambient light 0.25.
+            let threshold = if sim.dimension == BuiltinDimension::End {
+                11
+            } else {
+                12
+            };
+            sky.saturating_sub(dark).max(block) >= threshold
+        };
+        let step = if bright { 3 } else { 1 };
+        mob.brain.no_action_time = mob.brain.no_action_time.wrapping_add(step);
+    }
+    Ok(false)
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Category {
+    Monster,
+    Creature,
+    Axolotls,
+    UndergroundWaterCreature,
+    WaterCreature,
+    WaterAmbient,
+    Ambient,
+}
+
+const CATEGORIES: [Category; 7] = [
+    Category::Monster,
+    Category::Creature,
+    Category::Ambient,
+    Category::Axolotls,
+    Category::UndergroundWaterCreature,
+    Category::WaterCreature,
+    Category::WaterAmbient,
+];
+
+#[derive(Default)]
+struct SpawnGroup {
+    age: Option<u8>,
+    leader: Option<i32>,
+    tropical: Option<i32>,
+    axolotls: Option<[u8; 2]>,
+    solitary: bool,
+}
+
+// Count NATURAL and CHUNK_GEN within ChunkTickConstants.PLAYER_SPAWN_TRACK_RANGE.
+// Paper's default is per-player spawning, with countAllMobsForSpawning=false.
+struct Cap {
+    center: ChunkPos,
+    view_radius: u8,
+    tick_radius: u8,
+    remaining: [usize; CATEGORIES.len()],
+}
+
+impl Cap {
+    fn debit(&mut self, category: Category, cell: ChunkPos, count: usize) {
+        if self.center.x.abs_diff(cell.x) <= 8 && self.center.z.abs_diff(cell.z) <= 8 {
+            let left = &mut self.remaining[category as usize];
+            *left = left.saturating_sub(count);
+        }
+    }
+
+    // NaturalSpawner uses TICK_VIEW_DISTANCE when consulting the cap,
+    // but ChunkMap counts existing mobs in the larger fixed SPAWN_RANGE.
+    fn ticking(&self, cell: ChunkPos) -> bool {
+        self.center
+            .x
+            .abs_diff(cell.x)
+            .max(self.center.z.abs_diff(cell.z))
+            <= u32::from(self.tick_radius)
+    }
+
+    fn spawning_chunk(&self, cell: ChunkPos, range: i8) -> bool {
+        // Canvas NatureSpawnChunkMap uses a disk, clamped to view distance.
+        let Ok(range) = u32::try_from(range) else {
+            return false;
+        };
+        let radius = range.min(8).min(u32::from(self.view_radius));
+        let x = self.center.x.abs_diff(cell.x);
+        let z = self.center.z.abs_diff(cell.z);
+        x <= radius && z <= radius && x * x + z * z <= radius * radius
+    }
+}
+
+struct Pass<'a> {
+    sim: &'a Simulation,
+    players: Vec<Target>,
+    terrain: Terrain,
+    light: point_light::Light,
+    habitat: Habitat,
+    bodies: Vec<CollisionBox>,
+    charges: Vec<Charge>,
+}
+
+impl Simulation {
+    pub(in crate::play::world) fn owner_light(&self) -> point_light::Light {
+        let holders = self
+            .gateway_world
+            .get()
+            .and_then(Weak::upgrade)
+            .map(|world| world.index.clone());
+        point_light::Light::for_level(holders, self.dimension.skylight())
+    }
+
+    pub(in crate::play::world) fn tick_natural_spawns(
+        &self,
+        chunks: &mut Chunks,
+        live: &TickWorld,
+        redstone_time: i64,
+        random: &mut Option<farming::FastRandom>,
+    ) -> io::Result<()> {
+        let rules = self.clock.rules();
+        if !rules.spawn_mobs {
+            return Ok(());
+        }
+        let monsters =
+            self.populate && rules.spawn_monsters && self.difficulty() != Difficulty::Peaceful;
+        // ServerChunkCache uses the owner redstone clock independently of daylight.
+        let creatures =
+            self.populate && self.dimension != BuiltinDimension::End && self.spawn_limits.due(Category::Creature as usize, redstone_time) > 0;
+        let fish = self.populate && self.dimension == BuiltinDimension::Overworld;
+        let thunder = self.thundering();
+        if !monsters && !creatures && !fish && !thunder {
+            return Ok(());
+        }
+        let mut limits = [0; CATEGORIES.len()];
+        for category in CATEGORIES {
+            let active = match category {
+                Category::Monster => monsters,
+                Category::Creature => creatures,
+                _ => fish,
+            };
+            if active {
+                let i = category as usize;
+                limits[i] = self.spawn_limits.due(i, redstone_time);
+            }
+        }
+        let (players, radii) = self.players.spawn_targets();
+        let mut caps: Vec<_> = players
+            .iter()
+            .zip(radii)
+            .filter_map(|(p, [view_radius, _, tick_radius, _])| {
+                let [x, _, z] = p.pos.map(|n| n.floor() as i32);
+                let center = ChunkPos::new(x >> 4, z >> 4);
+                live.owns(center).then_some(Cap {
+                    center,
+                    view_radius,
+                    tick_radius,
+                    remaining: limits,
+                })
+            })
+            .collect();
+        if caps.is_empty() {
+            return Ok(());
+        }
+        // ServerChunkCache.tickSpawningChunk runs thunder before the
+        // monster cap and border checks, in Peaceful difficulty as well.
+        if thunder {
+            self.tick_thunder(chunks, live, &players, &caps)?;
+        }
+        if !monsters && !creatures && !fish {
+            return Ok(());
+        }
+        let border = self.border.at(self.clock.game_time());
+        let half = border.size * 0.5;
+        // WorldBorder.isWithinBounds(ChunkPos) checks both opposite corners.
+        let inside = |center: f64, n: i32| {
+            let min = f64::from(n << 4);
+            min >= center - half && min + 15. < center + half
+        };
+        let mut keys: Vec<_> = chunks
+            .iter()
+            .filter_map(|(&key, loaded)| {
+                (loaded.editable
+                    && !loaded.copied
+                    && loaded.writing.strong_count() == 0
+                    && inside(border.center_x, key.x)
+                    && inside(border.center_z, key.z)
+                    && caps
+                        .iter()
+                        .any(|p| p.spawning_chunk(key, self.mob_spawn_range))
+                    && live
+                        .tick_readiness(key)
+                        .is_some_and(|state| state.status == FullChunkStatus::EntityTicking))
+                .then_some(key)
+            })
+            .collect();
+        if keys.is_empty() {
+            return Ok(());
+        }
+        keys.sort_unstable();
+        let groups = {
+            let state = self.state.lock().unwrap();
+            chunks
+                .keys()
+                .filter_map(|p| state.by_chunk.get(p).cloned())
+                .collect::<Vec<_>>()
+        };
+        let mut bodies: Vec<_> = players.iter().map(|p| p.body).collect();
+        for mob in groups.iter().flat_map(|g| g.iter()) {
+            if counts_toward_cap(mob) {
+                let category = if mob.kind.hostile() || matches!(mob.kind, Kind::ZombieHorse | Kind::CamelHusk | Kind::ZombieNautilus) {
+                    Category::Monster
+                } else if mob.kind == Kind::Bat {
+                    Category::Ambient
+                } else if mob.kind.fish() {
+                    Category::WaterAmbient
+                } else if mob.kind == Kind::Axolotl {
+                    Category::Axolotls
+                } else if mob.kind == Kind::GlowSquid {
+                    Category::UndergroundWaterCreature
+                } else if matches!(mob.kind, Kind::Squid | Kind::Dolphin | Kind::Nautilus) {
+                    Category::WaterCreature
+                } else {
+                    Category::Creature
+                };
+                for cap in &mut caps {
+                    cap.debit(category, mob.pose.chunk(), 1);
+                }
+            }
+            if mob.health > 0. {
+                bodies.push(mob.body(mob.pose.pos));
+            }
+        }
+        if caps.iter().all(|p| p.remaining == [0; CATEGORIES.len()]) {
+            return Ok(());
+        }
+        {
+            let boats = self.boats.lock().unwrap();
+            for key in chunks.keys() {
+                if let Some(group) = boats.get(key) {
+                    bodies.extend(group.iter().map(Boat::body));
+                }
+            }
+        }
+        let terrain = chunks
+            .iter()
+            .filter(|(_, c)| c.editable && !c.copied)
+            .map(|(&key, c)| (key, c.chunk.read().unwrap().clone()))
+            .collect();
+        let mut charges = Vec::new();
+        if self.dimension == BuiltinDimension::Nether {
+            for mob in groups
+                .iter()
+                .flat_map(|g| g.iter())
+                .filter(|m| counts_toward_cap(m))
+            {
+                let point = mob.pose.pos.map(|n| n.floor() as i32);
+                if let Some(cost) = Charge::at(self, &terrain, mob.kind, point) {
+                    charges.push(cost);
+                }
+            }
+        }
+        let mut pass = Pass {
+            sim: self,
+            players,
+            terrain,
+            light: self.owner_light(),
+            habitat: Habitat::new(self),
+            bodies,
+            charges,
+        };
+        if random.is_none() {
+            *random = Some(farming::FastRandom::new(
+                getrandom::u64().map_err(io::Error::other)? as i64,
+            ));
+        }
+        let rng = random.as_mut().unwrap();
+        for key in keys {
+            // NaturalSpawner.spawnForChunk visits categories in enum order.
+            for category in CATEGORIES {
+                if limits[category as usize] == 0 {
+                    continue;
+                }
+                let allowance = caps
+                    .iter()
+                    .filter(|cap| cap.ticking(key))
+                    .map(|cap| cap.remaining[category as usize])
+                    .min()
+                    .unwrap_or(0);
+                if allowance == 0 {
+                    continue;
+                }
+                let added = pass.spawn_chunk(
+                    category,
+                    key,
+                    &chunks[&key].fortresses,
+                    rng,
+                    allowance.min(if category == Category::WaterAmbient { 8 } else { 4 }),
+                )?;
+                if added != 0 {
+                    for cap in &mut caps {
+                        cap.debit(category, key, added);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+// LevelChunk.getHeight(WORLD_SURFACE) + 1. Block edits invalidate the
+// saved map. Skip empty sections when scanning a modified or void column.
+pub(super) fn surface(chunk: &ChunkData, sim: &Simulation, x: i32, z: i32) -> io::Result<i32> {
+    let range = sim.dimension.build_range();
+    if let Some(top) = chunk
+        .heightmap("WORLD_SURFACE", x, z, range.len() as u32)
+        .map_err(io::Error::other)?
+    {
+        return Ok(top);
+    }
+    for layer in sim.dimension.section_range().rev() {
+        if chunk
+            .section(layer)
+            .and_then(|s| s.block_palette())
+            .is_none_or(|palette| matches!(palette,[only] if *only.name()=="minecraft:air"))
+        {
+            continue;
+        }
+        for y in (layer * 16..layer * 16 + 16).rev() {
+            if let Some(state) = chunk.block(x, y, z)
+                && *state.name() != "minecraft:air"
+                && sim
+                    .registry
+                    .chunk_metadata(state)
+                    .is_some_and(|meta| !meta.is_air)
+            {
+                return Ok(y + 1);
+            }
+        }
+    }
+    Ok(range.start)
+}
+
+impl Pass<'_> {
+    fn spawn_chunk(
+        &mut self,
+        category: Category,
+        key: ChunkPos,
+        structures: &[Arc<Fortress>],
+        rng: &mut impl RandomSource,
+        limit: usize,
+    ) -> io::Result<usize> {
+        let chunk = self.terrain[&key].clone();
+        let [x0, z0] = [key.x << 4, key.z << 4];
+        let x = x0 + rng.next_bounded(16);
+        let z = z0 + rng.next_bounded(16);
+        let min = self.sim.dimension.build_range().start;
+        let y = rng.next_int_inclusive(min, surface(&chunk, self.sim, x, z)?);
+        if y <= min
+            || chunk
+                .block(x, y, z)
+                .and_then(|s| self.sim.registry.chunk_metadata(s))
+                .is_some_and(|m| m.redstone_conductor)
+        {
+            return Ok(0);
+        }
+        let mut added = 0;
+        for _ in 0..3 {
+            let mut attempts = (rng.next_float() * 4.).ceil() as i32;
+            let mut selected = None;
+            let mut data = SpawnGroup::default();
+            let mut index = 0;
+            while index < attempts {
+                index += 1;
+                // Canvas replaces the triangular walk with one packed draw
+                // per trial. Both offsets stay relative to the initial column.
+                let pair = rng.next_long() as u64;
+                let offset = |bits: u64| (((bits & 0xffff) * 11) >> 16) as i32 - 5;
+                let px = (x + offset(pair)).clamp(x0, x0 + 15);
+                let pz = (z + offset(pair >> 32)).clamp(z0, z0 + 15);
+                let pos = [f64::from(px) + 0.5, f64::from(y), f64::from(pz) + 0.5];
+                let Some(distance) = nearest(&self.players, pos) else {
+                    continue;
+                };
+                if distance <= 24. * 24. || self.habitat.near_spawn(pos) {
+                    continue;
+                }
+                let point = [px, y, pz];
+                let Some(table) = self.table(category, &chunk, structures, point) else {
+                    if selected.is_none() {
+                        break;
+                    }
+                    continue;
+                };
+                let group = if let Some(group) = selected {
+                    if !table.contains(group) {
+                        continue;
+                    }
+                    group
+                } else {
+                    let Some((group, count)) = table.choose(rng) else {
+                        break;
+                    };
+                    selected = Some(group);
+                    attempts = count;
+                    group
+                };
+                let Some(kind) = group.kind else {
+                    continue;
+                };
+                // EntityType.Builder enables canSpawnFarFromPlayer for
+                // CREATURE, and Animal.removeWhenFarAway returns false.
+                let far = if kind.fish() { 64. } else { 128. };
+                if (category == Category::Creature || distance <= far * far)
+                    && self.try_spawn(kind, &chunk, point, pos, rng, &mut data)?
+                {
+                    added += 1;
+                    if added >= limit || kind == Kind::Ghast || (kind == Kind::Salmon && added >= 5) {
+                        return Ok(added);
+                    }
+                    if data.solitary {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(added)
+    }
+
+    fn try_spawn(
+        &mut self,
+        kind: Kind,
+        chunk: &Arc<ChunkData>,
+        point: [i32; 3],
+        pos: [f64; 3],
+        rng: &mut impl RandomSource,
+        data: &mut SpawnGroup,
+    ) -> io::Result<bool> {
+        let species = kind.id().trim_start_matches("minecraft:");
+        if !kind.guardian()
+            && !kind.aquatic()
+            && !matches!(kind, Kind::Strider | Kind::Drowned)
+            && !population::valid_ground(chunk, &self.sim.registry, species, point)?
+        {
+            return Ok(false);
+        }
+        if !self.allows(kind, point, rng)? {
+            return Ok(false);
+        }
+        let registry = &*self.sim.registry;
+        let spawn = match kind {
+            Kind::MagmaCube(_) => Kind::MagmaCube(4),
+            Kind::Slime(_) => Kind::Slime(4),
+            _ => kind,
+        };
+        let body = kind.body(pos);
+        let mut view = Blocks {
+            registry,
+            block: |x, y, z| {
+                let cell = self.terrain.get(&ChunkPos::new(x >> 4, z >> 4))?;
+                registry.block_id(cell.block(x, y, z)?)
+            },
+        };
+        if !view.obstacles(spawn.body(pos))?.is_empty() {
+            return Ok(false);
+        }
+        let charged = Charge::at(self.sim, &self.terrain, kind, point);
+        if charged
+            .as_ref()
+            .is_some_and(|cost| cost.exceeds(&self.charges))
+        {
+            return Ok(false);
+        }
+        let pose = EntityPose {
+            pos,
+            rotation: [rng.next_float() * 360., 0.],
+            ..Default::default()
+        };
+        // Mob.checkSpawnObstruction tests the entire pre-finalization
+        // body for liquid. A spider can straddle several columns.
+        let [x0, y0, z0] = body.min.map(|n| n.floor() as i32);
+        let [x1, y1, z1] = body.max.map(|n| n.ceil() as i32);
+        for x in x0..x1 {
+            for z in z0..z1 {
+                if !self.terrain.contains_key(&ChunkPos::new(x >> 4, z >> 4)) {
+                    return Ok(false);
+                }
+                for y in y0..y1 {
+                    if !kind.guardian()
+                        && !kind.aquatic()
+                        && !matches!(kind, Kind::Strider | Kind::Drowned)
+                        && view.at([x, y, z])?.is_some_and(|(_, m)| m.has_fluid)
+                    {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        if self
+            .bodies
+            .iter()
+            .any(|other| body.intersects_entity(other))
+        {
+            return Ok(false);
+        }
+        let room_for_camel = if kind == Kind::Husk {
+            let camel = Kind::CamelHusk.body(pos);
+            let [x0, _, z0] = camel.min.map(|v| v.floor() as i32);
+            let [x1, _, z1] = camel.max.map(|v| v.ceil() as i32);
+            (x0..x1).all(|x| (z0..z1).all(|z| self.terrain.contains_key(&ChunkPos::new(x >> 4, z >> 4))))
+                && view.obstacles(camel)?.is_empty()
+                && !self.bodies.iter().any(|other| camel.intersects_entity(other))
+        } else {
+            false
+        };
+        // AbstractCubeMob.setSpawnSize uses level.random, independent of
+        // the regional NaturalSpawner draws.
+        let kind = if kind.cube_size().is_some() {
+            farming::precipitation::with_level_random(|level| {
+                Ok(if matches!(kind, Kind::MagmaCube(_)) {
+                    self.sim.finalize_magma_cube(level)
+                } else {
+                    self.sim.finalize_slime(level)
+                })
+            })?
+        } else {
+            kind
+        };
+        let mut mob = self.sim.spawn_at(kind, pose, false)?;
+        mob.spawn_origin = Some(crate::mobs::SpawnOrigin::Natural);
+        let group = &mut data.age;
+        if kind.schooling() {
+            mob.fish.leader = data.leader;
+            if kind == Kind::TropicalFish {
+                if let Some(variant) = data.tropical {
+                    mob.fish.tropical = variant;
+                    mob.fish.rare = false;
+                } else {
+                    // TropicalFish.finalizeSpawn draws this first variant
+                    // from the level, independently of the placement walk.
+                    farming::precipitation::with_level_random(|level| {
+                        mob.fish.initialize(kind, level);
+                        Ok(())
+                    })?;
+                    data.solitary = mob.fish.rare;
+                    if !data.solitary {
+                        data.tropical = Some(mob.fish.tropical);
+                    }
+                }
+            }
+        }
+        if kind == Kind::ZombieVillager {
+            let Some(name) = habitat::biome(self.sim, &self.terrain, point) else {
+                return Ok(false);
+            };
+            mob.villager.biome = crate::mobs::Villager::for_biome(&name.to_string_lossy());
+        }
+        // The group's first finalized zombie determines the age of every
+        // member. Animal groups only test whether group data already exists.
+        if kind.finalize_equipment() {
+            farming::precipitation::with_level_random(|level| {
+                self.sim
+                    .equip(&mut mob, level, (*group).map(|baby| baby != 0));
+                Ok(())
+            })?;
+            *group = Some(u8::from(mob.baby_zombie));
+        }
+        if kind.nether() {
+            farming::precipitation::with_level_random(|level| mob.finalize_nether(false, level))?;
+        } else if kind.horse_family() {
+            *group = Some(farming::precipitation::with_level_random(|level| {
+                Ok(mob.roll_horse(level, *group))
+            })?);
+        } else if kind.wild_group() {
+            let Some(name) = habitat::biome(self.sim, &self.terrain, point) else {
+                return Ok(false);
+            };
+            *group = Some(farming::precipitation::with_level_random(|level| {
+                Ok(mob.finalize_wild(&name.to_string_lossy(), *group, level))
+            })?);
+        } else if kind == Kind::Parrot {
+            farming::precipitation::with_level_random(|level| {
+                mob.finalize_parrot(level);
+                Ok(())
+            })?;
+        } else if kind == Kind::Cat {
+            farming::precipitation::with_level_random(|level| {
+                self.sim
+                    .finalize_cat(&mut mob, chunk.hut_contains(point), level);
+                Ok(())
+            })?;
+        } else if kind == Kind::Wolf {
+            let Some(name) = habitat::biome(self.sim, &self.terrain, point) else {
+                return Ok(false);
+            };
+            *group = Some(farming::precipitation::with_level_random(|level| {
+                Ok(mob.wolf.finalize(level, &name.to_string_lossy(), *group))
+            })?);
+        } else if kind == Kind::Axolotl {
+            // The first two are adults. Every successive axolotl is a
+            // juvenile, drawn from the same two common colors.
+            mob.fish.axolotl = farming::precipitation::with_level_random(|level| {
+                let variants = data.axolotls.get_or_insert_with(|| crate::mobs::Fish::axolotl_group(level));
+                Ok(variants[level.next_bounded(2) as usize])
+            })?;
+            let size = group.unwrap_or(0);
+            if size >= 2 {
+                mob.age = -24_000;
+            }
+            *group = Some(size + 1);
+        } else if kind.farm_animal() || kind.ageable_water() {
+            self.finalize_animal(&mut mob, point, group.is_none())?;
+            // finalizeSpawn advances group data even on insertion veto.
+            *group = Some(0);
+        }
+        // Husk.finalizeSpawn rolls only on a natural spawn with room for
+        // the mount. The secondary creatures do not increase the pack count.
+        let mut camel_group = None;
+        if kind == Kind::Husk && farming::precipitation::with_level_random(|level| {
+            level.next_float(); // Husk's second canPickUpLoot draw
+            Ok(room_for_camel && level.next_float() < 0.1)
+        })? {
+            mob.jockey_spear();
+            let mut mount = self.sim.spawn(Kind::CamelHusk, pos, false)?;
+            mount.spawn_origin = Some(crate::mobs::SpawnOrigin::Natural);
+            mount.camel.stand_at(self.sim.clock.game_time());
+            mount.camel.animation_time = self.sim.clock.game_time();
+            if mount.mount_jockey(&mut mob)
+                && self.sim.approve_creature(&mount, events::CreatureSpawnReason::Default, || chunk.clone())
+            {
+                let mut archer = self.sim.spawn_at(Kind::Parched, pose, false)?;
+                archer.spawn_origin = Some(crate::mobs::SpawnOrigin::Natural);
+                farming::precipitation::with_level_random(|level| {
+                    self.sim.equip(&mut archer, level, None);
+                    Ok(())
+                })?;
+                let second = if mount.mount_jockey(&mut archer)
+                    && self.sim.approve_creature(&archer, events::CreatureSpawnReason::Default, || chunk.clone()) {
+                    Some(archer)
+                } else {
+                    mount.camel.rear_mob = None;
+                    None
+                };
+                camel_group = Some((mount, second));
+            } else {
+                mob.brain.mob_mount = None;
+                mob.pose = pose;
+            }
+        }
+        let approved = if kind.cube_size().is_some() {
+            self.sim
+                .approve_slime(&mob, crate::play::SlimeSpawnReason::Natural, || {
+                    chunk.clone()
+                })
+        } else {
+            self.sim
+                .approve_creature(&mob, events::CreatureSpawnReason::Natural, || chunk.clone())
+        };
+        if let Some((mut mount, mut second)) = camel_group {
+            if !approved {
+                let first = mount.camel.rear_mob.take();
+                mount.set_mob_passenger(first);
+                if let Some(rider) = second.as_mut() {
+                    rider.ride_jockey(&mount);
+                }
+            }
+            self.bodies.push(mount.body(pos));
+            let mut state = self.sim.state.lock().unwrap();
+            state.insert(mount);
+            if let Some(rider) = second {
+                state.insert(rider);
+            }
+            if approved {
+                state.insert(mob);
+            }
+            return Ok(approved);
+        }
+        if !approved {
+            return Ok(false);
+        }
+        if kind.schooling() {
+            data.leader.get_or_insert(mob.id);
+        }
+        self.bodies.push(mob.body(pos));
+        if let Some(body) = farming::precipitation::with_level_random(|level| {
+            self.sim.insert_spawn(mob, || chunk.clone(), level)
+        })? {
+            self.bodies.push(body);
+        }
+        if let Some(charge) = charged {
+            self.charges.push(charge);
+        }
+        Ok(true)
+    }
+}

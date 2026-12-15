@@ -1,0 +1,363 @@
+//! RideCommand runs on the target's owner. The selected vehicle must be
+//! present on that same owner when it executes. Never unload or steal a
+//! passenger while the plugin hook is deciding whether the link may change.
+use super::*;
+use crate::commands::{data::Candidate, view::RideResult as Status};
+use crate::mobs::Seat;
+use husbandry::ride::Hook;
+
+fn chunk(actor: Candidate) -> ChunkPos {
+    EntityPose {
+        pos: actor.pos,
+        ..Default::default()
+    }
+    .chunk()
+}
+
+fn resident(chunks: &Chunks, owner: &TickWorld, key: ChunkPos) -> bool {
+    owner.owns(key)
+        && chunks.get(&key).is_some_and(|c| c.editable && !c.copied)
+        && owner
+            .chunk_state(key)
+            .is_some_and(|c| c.status == FullChunkStatus::EntityTicking)
+}
+
+fn animal(sim: &Simulation, key: ChunkPos, id: i32, uuid: Option<[u8; 16]>) -> Option<Mob> {
+    let state = sim.state.lock().unwrap();
+    state
+        .by_chunk
+        .get(&key)?
+        .iter()
+        .find(|m| m.id == id && m.health > 0. && uuid.is_none_or(|uid| uid == m.uuid))
+        .cloned()
+}
+
+fn replace(state: &mut State, from: ChunkPos, mob: Mob) -> bool {
+    let Some(group) = state.by_chunk.get_mut(&from) else {
+        return false;
+    };
+    let Some(index) = group
+        .iter()
+        .position(|m| m.id == mob.id && m.uuid == mob.uuid && m.health > 0.)
+    else {
+        return false;
+    };
+    if from == mob.pose.chunk() {
+        Arc::make_mut(group)[index] = mob;
+    } else {
+        Arc::make_mut(group).remove(index);
+        if group.is_empty() {
+            state.by_chunk.remove(&from);
+        }
+        state.insert(mob);
+    }
+    true
+}
+
+fn boat_space(boat: &Boat) -> bool {
+    let capacity = if boat.chest.is_some() || boat.is_cart() {
+        1
+    } else {
+        2
+    };
+    (!boat.is_cart() || boat.kind == Boat::CART) && boat.passengers().len() < capacity
+}
+
+impl World {
+    pub(in crate::play) fn command_board(
+        &self,
+        center: ChunkPos,
+        seat: &Arc<Seat>,
+        target: Candidate,
+    ) -> io::Result<Result<Parked, Status>> {
+        if self.copied() {
+            return Ok(Err(Status::Failed));
+        }
+        let simulation = self.mobs.clone();
+        let owner = self.live.clone();
+        let seat = seat.clone();
+        let events = Hook::new(self, &seat);
+        self.call(center, move |chunks| {
+            let key = chunk(target);
+            if !owner.owns(key) {
+                return Err(Status::CrossRegion);
+            }
+            if target.kind == "minecraft:player" {
+                return Err(Status::Player);
+            }
+            if !resident(chunks, &owner, key) {
+                return Err(Status::Missing);
+            }
+            let sim = simulation.get().ok_or(Status::Missing)?;
+            let (result, pos) = if Kind::from_id(target.kind).is_some() {
+                let mut vehicle =
+                    animal(sim, key, target.id, Some(target.uuid)).ok_or(Status::Missing)?;
+                vehicle.promote_rider();
+                let rear = vehicle.front_rider().is_some();
+                if (rear && (!vehicle.kind.camel() || vehicle.camel.rear.strong_count() > 0))
+                    || vehicle.brain.cart.is_some()
+                    || vehicle.brain.mob_mount.is_some()
+                    || vehicle.mob_passenger().is_some()
+                    || events.is_some_and(|h| !h.fire(chunks, &vehicle, true, true))
+                {
+                    return Err(Status::Failed);
+                }
+                if rear {
+                    vehicle.camel.rear = Arc::downgrade(&seat)
+                } else {
+                    vehicle.brain.rider = Arc::downgrade(&seat)
+                }
+                let pos = vehicle.pose.pos;
+                if !replace(&mut sim.state.lock().unwrap(), key, vehicle.clone()) {
+                    return Err(Status::Missing);
+                }
+                (Parked::Animal(Arc::new(vehicle)), pos)
+            } else {
+                let vehicle = sim
+                    .find_boat(key, target.id)
+                    .filter(|b| b.uuid == target.uuid && b.pose.chunk() == key)
+                    .ok_or(Status::Failed)?;
+                if !boat_space(&vehicle)
+                    || events.is_some_and(|h| !h.boat(chunks, &vehicle, true, true))
+                {
+                    return Err(Status::Failed);
+                }
+                let mut boats = sim.boats.lock().unwrap();
+                let current = boats
+                    .get_mut(&key)
+                    .and_then(|list| {
+                        list.iter_mut()
+                            .find(|b| b.id == vehicle.id && b.uuid == vehicle.uuid)
+                    })
+                    .ok_or(Status::Missing)?;
+                let mut riders = current.driver_seats().collect::<Vec<_>>();
+                riders.push(seat.clone());
+                current.attach_transferred(&riders);
+                (
+                    Parked::Boat(Arc::new(current.clone()), None),
+                    current.pose.pos,
+                )
+            };
+            sim.vehicle_event(chunks, pos, "minecraft:entity_mount", seat.player);
+            Ok(result)
+        })
+    }
+
+    pub(in crate::play) fn command_ride_mob(
+        &self,
+        target: Candidate,
+        vehicle: Option<Candidate>,
+    ) -> io::Result<Status> {
+        let center = chunk(target);
+        if self.copied()
+            || !self
+                .live
+                .chunk_state(center)
+                .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
+        {
+            return Ok(Status::Missing);
+        }
+        let simulation = self.mobs.clone();
+        let owner = self.live.clone();
+        self.dispatch(center, RequestMode::Resident, move |chunks| {
+            if !resident(chunks, &owner, center) {
+                return Status::Missing;
+            }
+            if vehicle.is_some_and(|v| !owner.owns(chunk(v))) {
+                return Status::CrossRegion;
+            }
+            if Kind::from_id(target.kind).is_none() {
+                return if vehicle.is_none() {
+                    Status::NotRiding
+                } else if vehicle.is_some_and(|v| v.id == target.id) {
+                    Status::Loop
+                } else {
+                    Status::Failed
+                };
+            }
+            let Some(sim) = simulation.get() else {
+                return Status::Missing;
+            };
+            let Some(rider) = animal(sim, center, target.id, Some(target.uuid)) else {
+                return Status::Missing;
+            };
+            let current = rider.brain.mob_mount.or(rider.brain.cart);
+            let (key, id, uuid, boarding) = match (current, vehicle) {
+                (Some(id), _) => (center, id, None, false),
+                (None, None) => return Status::NotRiding,
+                (None, Some(v)) => {
+                    if v.kind == "minecraft:player" {
+                        return Status::Player;
+                    }
+                    if v.id == rider.id || rider.mob_passenger() == Some(v.id) {
+                        return Status::Loop;
+                    }
+                    if rider.mob_passenger().is_some() || rider.front_rider().is_some() {
+                        return Status::Failed;
+                    }
+                    (chunk(v), v.id, Some(v.uuid), true)
+                }
+            };
+            let duplicate = current.is_some() && vehicle.is_some();
+            let outcome = if let Some(mount) = animal(sim, key, id, uuid) {
+                if !resident(chunks, &owner, key) {
+                    return Status::CrossRegion;
+                }
+                if duplicate {
+                    return Status::Already(mount.kind.id());
+                }
+                sim.link_animals(chunks, rider, mount, boarding)
+            } else if let Some(boat) = sim
+                .find_boat(key, id)
+                .filter(|b| uuid.is_none_or(|u| b.uuid == u))
+            {
+                if !resident(chunks, &owner, boat.pose.chunk()) {
+                    return Status::CrossRegion;
+                }
+                if duplicate {
+                    return Status::Already(boat.kind);
+                }
+                sim.link_vehicle(chunks, &owner, rider, boat, boarding)
+            } else {
+                return Status::Failed;
+            };
+            match outcome {
+                Ok((kind, pos)) => {
+                    let event = if boarding {
+                        "minecraft:entity_mount"
+                    } else {
+                        "minecraft:entity_dismount"
+                    };
+                    sim.vehicle_event(chunks, pos, event, 0);
+                    if boarding {
+                        Status::Mounted
+                    } else {
+                        Status::Dismounted(kind)
+                    }
+                }
+                Err(reason) => reason,
+            }
+        })
+    }
+}
+
+type Change = Result<(&'static str, [f64; 3]), Status>;
+
+fn release(rider: &mut Mob, top: f64) {
+    rider.brain.cart = None;
+    rider.brain.mob_mount = None;
+    rider.brain.boarding_cooldown = 60;
+    rider.pose.pos[1] = top;
+    rider.pose.motion = [0.; 3];
+    rider.pose.grounded = false;
+    rider.fall_distance = 0.;
+}
+
+impl Simulation {
+    fn link_animals(
+        &self,
+        chunks: &Chunks,
+        mut rider: Mob,
+        mut vehicle: Mob,
+        boarding: bool,
+    ) -> Change {
+        let from = rider.pose.chunk();
+        let key = vehicle.pose.chunk();
+        let hook = Hook::for_mob(self, &rider);
+        let kind = vehicle.kind.id();
+        let pos = vehicle.pose.pos;
+        if boarding {
+            let mut next = vehicle.clone();
+            if !next.mount_command(&mut rider) {
+                return Err(Status::Failed);
+            }
+            if hook.is_some_and(|h| !h.fire(chunks, &vehicle, true, true)) {
+                return Err(Status::Failed);
+            }
+            vehicle = next;
+        } else {
+            let rear = vehicle.camel.rear_mob == Some(rider.id);
+            if !rear && vehicle.mob_passenger() != Some(rider.id) {
+                return Err(Status::Missing);
+            }
+            if hook.is_some_and(|h| !h.fire(chunks, &vehicle, false, true)) {
+                return Err(Status::Dismounted(kind));
+            }
+            let remaining = vehicle.camel.rear_mob.take();
+            if !rear {
+                vehicle.set_mob_passenger(remaining);
+            }
+            rider.pose.pos = vehicle.pose.pos;
+            release(&mut rider, vehicle.body(pos).max[1]);
+        }
+        let _checkpoint = self.rewards.read().unwrap();
+        let mut state = self.state.lock().unwrap();
+        // Both actors are still on this region, never replace one without
+        // first finding the other in the same publication.
+        if !state.by_chunk.get(&from).is_some_and(|g| {
+            g.iter()
+                .any(|m| m.id == rider.id && m.uuid == rider.uuid && m.health > 0.)
+        }) || !replace(&mut state, key, vehicle)
+        {
+            return Err(Status::Missing);
+        }
+        replace(&mut state, from, rider);
+        Ok((kind, pos))
+    }
+
+    fn link_vehicle(
+        &self,
+        chunks: &Chunks,
+        owner: &TickWorld,
+        mut rider: Mob,
+        mut vehicle: Boat,
+        boarding: bool,
+    ) -> Change {
+        let from = rider.pose.chunk();
+        let key = vehicle.pose.chunk();
+        let hook = Hook::for_mob(self, &rider);
+        if boarding {
+            if !boat_space(&vehicle)
+                || vehicle.occupant.is_some()
+                || matches!(rider.kind, Kind::Shulker | Kind::Bat)
+            {
+                return Err(Status::Failed);
+            }
+            if hook.is_some_and(|h| !h.boat(chunks, &vehicle, true, true)) {
+                return Err(Status::Failed);
+            }
+            vehicle.seat_mob(&mut rider);
+            if !resident(chunks, owner, rider.pose.chunk()) {
+                return Err(Status::CrossRegion);
+            }
+        } else {
+            if vehicle
+                .occupant
+                .as_deref()
+                .is_none_or(|(id, m)| *id != rider.id || m.uuid != rider.uuid)
+            {
+                return Err(Status::Missing);
+            }
+            if hook.is_some_and(|h| !h.boat(chunks, &vehicle, false, true)) {
+                return Err(Status::Dismounted(vehicle.kind));
+            }
+            release(&mut rider, vehicle.body().max[1]);
+            vehicle.occupant = None;
+        }
+        let _checkpoint = self.rewards.read().unwrap();
+        let mut state = self.state.lock().unwrap();
+        let mut boats = self.boats.lock().unwrap();
+        let current = boats
+            .get_mut(&key)
+            .and_then(|g| {
+                g.iter_mut()
+                    .find(|b| b.id == vehicle.id && b.uuid == vehicle.uuid)
+            })
+            .ok_or(Status::Missing)?;
+        if !replace(&mut state, from, rider) {
+            return Err(Status::Missing);
+        }
+        current.occupant = vehicle.occupant;
+        Ok((vehicle.kind, vehicle.pose.pos))
+    }
+}

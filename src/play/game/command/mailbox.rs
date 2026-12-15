@@ -1,0 +1,732 @@
+//! Player state is exclusive to its connection. Send remote commands to a
+//! bounded queue tied to that login, and perform each operation on the
+//! current entity owner. Two players targeting each other never wait on
+//! each other's connection or hold a region thread open for a response.
+use super::{
+    Player, Roster, Session, World, advancement, effect, enchant, recipe, sounds, team, title,
+};
+use crate::commands::{ExperienceAction, ExperienceUnit, RegionBar};
+use crate::player_data::BarPlacement;
+use std::collections::VecDeque;
+use std::io;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+use team::{Reply, argument_error, failure};
+pub(in crate::play) mod harm;
+pub(in crate::play) mod view;
+pub(in crate::play) mod mode;
+mod teleport;
+pub(in crate::play) use teleport::Teleport;
+
+pub(in crate::play) const CAPACITY: usize = 16;
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone)]
+pub(in crate::play) enum Action {
+    Attribute(Box<super::attribute::Task>),
+    Item(Box<super::item::Task>),
+    Mode(mode::Change),
+    Harm(Box<harm::Task>),
+    View(Box<view::Task>),
+    Data(Box<super::data::PlayerTask>),
+    Advancement(Arc<advancement::Selection>),
+    Recipe(bool, Arc<[String]>),
+    Sound(Arc<sounds::Request>),
+    TellRaw(Arc<crate::nbt::Tag>, Option<String>),
+    Title(Arc<crate::commands::TitleAction>, Option<String>),
+    Teleport(
+        Option<String>,
+        crate::level::BuiltinDimension,
+        crate::play::PlayerLocation,
+    ),
+    Clear(Option<String>, i32),
+    Enchant(String, i32),
+    Effect(crate::commands::EffectAction, Option<i32>),
+    Experience(ExperienceAction, ExperienceUnit),
+    Give(Box<Option<crate::player_data::Item>>, u32),
+    RegionBar(RegionBar, Option<BarPlacement>),
+}
+
+pub(in crate::play) enum Request {
+    Camera(Option<i32>),
+    Equip(Box<crate::play::world::farming::Wear>),
+    EnforceMode(crate::commands::GameMode),
+    TransferServer(Arc<[u8]>),
+    Target(Action, Receipt),
+    Teleport(Teleport),
+    Whisper(Arc<[u8]>),
+    // SpreadPlayersCommand acknowledges scheduling once per command.
+    // The target has no separate success feedback to send or wait for.
+    Spread {
+        level: crate::level::BuiltinDimension,
+        pos: [f64; 3],
+        until: Instant,
+    },
+}
+
+pub(in crate::play) struct Receipt {
+    until: Instant,
+    active: Arc<Mutex<bool>>,
+    send: mpsc::Sender<Reply>,
+}
+
+// Bound the queue by commands. A single @a operation has at most one
+// response per active login and shares the same deadline across targets.
+pub(in crate::play::game) struct PendingReplies {
+    queue: VecDeque<Pending>,
+    // Region bars reply for each player. Tracked commands reduce the
+    // bounded set of per-login acknowledgements to a single response.
+    tracker: Option<Tracker>,
+}
+
+enum Tracker {
+    Items(Box<super::item::Stage>),
+    Harm(harm::Results),
+    View(view::Results),
+    Effect(effect::Tracker),
+    Advancement(advancement::Tracker),
+    Recipe(recipe::Tracker),
+    Sound(sounds::Tracker),
+    Silent(Option<Reply>),
+    Title(title::Tracker),
+}
+
+impl Tracker {
+    fn for_action(action: &Action) -> Option<Self> {
+        match action {
+            Action::Sound(request) => Some(Self::Sound(sounds::Tracker::new(request.clone()))),
+            Action::TellRaw(..) => Some(Self::Silent(None)),
+            Action::Title(action, _) => Some(Self::Title(title::Tracker::new(action.clone()))),
+            Action::Recipe(give, _) => Some(Self::Recipe(recipe::Tracker::new(*give))),
+            Action::Effect(command, _) => Some(Self::Effect(effect::Tracker::new(command.clone()))),
+            Action::Advancement(selection) => Some(Self::Advancement(advancement::Tracker::new(
+                selection.clone(),
+            ))),
+            _ => None,
+        }
+    }
+
+    fn track(&mut self, reply: Reply) {
+        match self {
+            Self::Items(stage) => stage.track(reply),
+            Self::Silent(result) => {
+                if result.as_ref().is_none_or(|r| r.failed) {
+                    *result = Some(reply);
+                }
+            }
+            Self::Harm(results) => results.track(reply),
+            Self::View(results) => results.track(reply),
+            Self::Sound(tracker) => tracker.track(reply),
+            Self::Title(tracker) => tracker.track(reply),
+            Self::Recipe(tracker) => tracker.track(reply),
+            Self::Effect(tracker) => tracker.track(reply),
+            Self::Advancement(tracker) => tracker.track(reply),
+        }
+    }
+
+    fn finish(self) -> Reply {
+        match self {
+            Self::Items(_) => unreachable!("item sources resume on the issuer's connection"),
+            Self::Silent(result) => result.unwrap_or_else(missing_player),
+            Self::Harm(results) => results.finish(),
+            Self::View(results) => results.finish(),
+            Self::Sound(tracker) => tracker.finish(),
+            Self::Title(tracker) => tracker.finish(),
+            Self::Recipe(tracker) => tracker.finish(),
+            Self::Effect(tracker) => tracker.finish(),
+            Self::Advancement(tracker) => tracker.finish(),
+        }
+    }
+}
+
+impl From<VecDeque<Pending>> for PendingReplies {
+    fn from(queue: VecDeque<Pending>) -> Self {
+        Self {
+            queue,
+            tracker: None,
+        }
+    }
+}
+
+pub(in crate::play::game) struct Pending {
+    until: Instant,
+    active: Arc<Mutex<bool>>,
+    recv: mpsc::Receiver<Reply>,
+    expired: fn() -> Reply,
+}
+
+fn channel(until: Instant, expired: fn() -> Reply) -> (Receipt, Pending) {
+    let active = Arc::new(Mutex::new(true));
+    let (send, recv) = mpsc::channel();
+    (
+        Receipt {
+            until,
+            active: active.clone(),
+            send,
+        },
+        Pending {
+            until,
+            active,
+            recv,
+            expired,
+        },
+    )
+}
+
+impl Receipt {
+    pub(super) fn pending(&self) -> bool {
+        *self.active.lock().unwrap()
+            && Arc::strong_count(&self.active) > 1
+            && Instant::now() < self.until
+    }
+
+    // Serialize cancellation and the decision to keep the staged change.
+    // No owner calls, rollback, encoding or socket writes under this lock.
+    pub(super) fn accept(&self, reply: Reply, rollback: impl FnOnce()) -> bool {
+        {
+            let mut active = self.active.lock().unwrap();
+            if *active && Instant::now() < self.until && self.send.send(reply).is_ok() {
+                *active = false;
+                return true;
+            }
+        }
+        rollback();
+        false
+    }
+}
+
+impl Pending {
+    fn cancel(self) -> Reply {
+        *self.active.lock().unwrap() = false;
+        self.recv.try_recv().unwrap_or_else(|_| (self.expired)())
+    }
+
+    fn wait(self) -> Reply {
+        self.recv
+            .recv_timeout(self.until.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|_| self.cancel())
+    }
+}
+
+pub(super) fn missing_player() -> Reply {
+    argument_error(
+        "argument.entity.notfound.player",
+        vec![],
+        "No player was found".into(),
+    )
+}
+
+pub(super) fn missing_entity() -> Reply {
+    argument_error(
+        "argument.entity.notfound.entity",
+        vec![],
+        "No entity was found".into(),
+    )
+}
+
+fn target(roster: &Roster, name: &str, action: Action) -> Result<Pending, Reply> {
+    let queue = roster.command_target(name).ok_or_else(|| match action {
+        Action::Attribute(_) | Action::Item(_) | Action::View(_) => missing_entity(),
+        Action::Harm(..) | Action::Teleport(..) | Action::Effect(..) | Action::Enchant(..) | Action::Data(..) => missing_entity(),
+        Action::Mode(_)
+        | Action::Sound(..)
+        | Action::TellRaw(..)
+        | Action::Title(..)
+        | Action::Recipe(..)
+        | Action::Advancement(..)
+        | Action::Clear(..)
+        | Action::Experience(..)
+        | Action::Give(..)
+        | Action::RegionBar(..) => missing_player(),
+    })?;
+    enqueue(&queue, action, Instant::now() + TIMEOUT)
+}
+
+fn enqueue(
+    queue: &mpsc::SyncSender<Request>,
+    action: Action,
+    deadline: Instant,
+) -> Result<Pending, Reply> {
+    let (receipt, pending) = channel(
+        deadline,
+        match action {
+            // A retired target leaves the clear command tracker empty.
+            Action::Clear(..) => || failure("No items were found on 0 players"),
+            Action::Enchant(..) => || failure(enchant::RETIRED),
+            Action::Attribute(_) | Action::Item(_) | Action::View(_) => missing_entity,
+            Action::Harm(..) | Action::Effect(..) | Action::Teleport(..) | Action::Data(..) => missing_entity,
+            Action::Mode(_)
+            | Action::Sound(..)
+            | Action::TellRaw(..)
+            | Action::Title(..)
+            | Action::Recipe(..)
+            | Action::Advancement(..)
+            | Action::Experience(..)
+            | Action::Give(..)
+            | Action::RegionBar(..) => missing_player,
+        },
+    );
+    queue
+        .try_send(Request::Target(action, receipt))
+        .map_err(|_| failure("Could not queue the command for this player"))?;
+    Ok(pending)
+}
+
+pub(super) fn console_items(
+    roster: &Roster,
+    jobs: Vec<(String, super::item::Task)>,
+    mut track: impl FnMut(Reply),
+) {
+    let until = Instant::now() + TIMEOUT;
+    let queue: Vec<_> = jobs.into_iter().map(|(name, task)| {
+        let sender = roster.command_target(&name).ok_or_else(missing_entity)?;
+        enqueue(&sender, Action::Item(Box::new(task)), until)
+    }).collect();
+    for job in queue {
+        track(job.map_or_else(|e| e, Pending::wait));
+    }
+}
+
+pub(super) fn items(
+    player: &mut Player,
+    session: &mut Session<'_>,
+    mut stage: super::item::Stage,
+    jobs: Vec<(String, super::item::Task)>,
+) -> io::Result<()> {
+    if session.command_replies.len() >= CAPACITY {
+        return session.command_reply(failure("Too many pending player commands"));
+    }
+    let until = Instant::now() + TIMEOUT;
+    let mut queue = VecDeque::new();
+    for (name, task) in jobs {
+        if name == session.slot.name {
+            let (receipt, pending) = channel(until, missing_entity);
+            super::item::task(player, session, task, receipt)?;
+            stage.track(pending.recv.try_recv().unwrap_or_else(|_| pending.cancel()));
+        } else if let Some(sender) = session.slot.roster.command_target(&name) {
+            match enqueue(&sender, Action::Item(Box::new(task)), until) {
+                Ok(pending) => queue.push_back(pending),
+                Err(error) => stage.track(error),
+            }
+        } else {
+            stage.track(missing_entity());
+        }
+    }
+    if queue.is_empty() {
+        return super::item::resume(player, session, stage);
+    }
+    session.command_replies.push_back(PendingReplies {
+        queue,
+        tracker: Some(Tracker::Items(Box::new(stage))),
+    });
+    Ok(())
+}
+
+pub(in crate::play) fn console(
+    world: &World,
+    roster: &Roster,
+    name: &str,
+    action: Action,
+) -> io::Result<String> {
+    if matches!(action, Action::Enchant(..)) && world.anvils.is_none() {
+        return Err(io::Error::other("Enchantment tables are unavailable"));
+    }
+    if world.live.on_tick_owner() {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "cannot wait for a player command on a tick owner",
+        ));
+    }
+    if name == "@a"
+        && let Some(mut tracker) = Tracker::for_action(&action)
+    {
+        let until = Instant::now() + TIMEOUT;
+        let requests: Vec<_> = roster
+            .command_recipients(None)
+            .iter()
+            .map(|sender| enqueue(sender, action.clone(), until))
+            .collect();
+        if requests.is_empty() {
+            return match action {
+                Action::Sound(..)
+                | Action::TellRaw(..)
+                | Action::Title(..)
+                | Action::Recipe(..)
+                | Action::Advancement(_) => missing_player().console(),
+                _ => failure("No entity was found").console(),
+            };
+        }
+        for request in requests {
+            tracker.track(request.map_or_else(|e| e, Pending::wait));
+        }
+        return tracker.finish().console();
+    }
+    if name == "@a"
+        && let Action::RegionBar(bar, placement) = action
+    {
+        let until = Instant::now() + TIMEOUT;
+        let requests: Vec<_> = roster
+            .command_recipients(None)
+            .iter()
+            .map(|sender| enqueue(sender, Action::RegionBar(bar, placement), until))
+            .collect();
+        if requests.is_empty() {
+            return missing_player().console();
+        }
+        let mut lines = Vec::with_capacity(requests.len());
+        let mut failed = false;
+        for request in requests {
+            match request.map_or_else(Reply::console, |pending| pending.wait().console()) {
+                Ok(line) => lines.push(line),
+                Err(error) => {
+                    failed = true;
+                    lines.push(error.to_string());
+                }
+            }
+        }
+        let text = lines.join("\n");
+        return if failed {
+            Err(io::Error::other(text))
+        } else {
+            Ok(text)
+        };
+    }
+    target(roster, name, action).map_or_else(Reply::console, |pending| pending.wait().console())
+}
+
+impl Session<'_> {
+    /// Terrain searches run away from both the network connection
+    /// and region owners. Replies stay attached to this login.
+    pub(super) fn defer_lookup(
+        &mut self,
+        job: impl FnOnce(&dyn Fn() -> bool) -> Reply + Send + 'static,
+    ) -> io::Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+        struct Permit;
+        impl Drop for Permit {
+            fn drop(&mut self) {
+                ACTIVE.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+
+        if self.command_replies.len() >= CAPACITY
+            || ACTIVE
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    (n < 2).then_some(n + 1)
+                })
+                .is_err()
+        {
+            return self.command_reply(failure("Too many pending searches"));
+        }
+        let permit = Permit;
+        let (receipt, pending) = channel(Instant::now() + Duration::from_secs(60), || {
+            failure("Terrain search interrupted")
+        });
+        let worker = std::thread::Builder::new()
+            .name("terrain-search".into())
+            .spawn(move || {
+                let _permit = permit;
+                // Pending drops when the connection ends or the deadline expires.
+                let active =
+                    || Arc::strong_count(&receipt.active) > 1 && Instant::now() < receipt.until;
+                let reply = job(&active);
+                receipt.accept(reply, || {});
+            });
+        if worker.is_err() {
+            return self.command_reply(failure("Could not start terrain search"));
+        }
+        self.command_replies
+            .push_back(VecDeque::from([pending]).into());
+        Ok(())
+    }
+
+    pub(super) fn command_reply(&mut self, reply: Reply) -> io::Result<()> {
+        if reply.failed || (!reply.silent() && self.level_time.rules().send_command_feedback) {
+            self.system_message(reply.component)?;
+        }
+        Ok(())
+    }
+}
+
+impl Player {
+    pub(super) fn target_command(
+        &mut self,
+        session: &mut Session<'_>,
+        name: &str,
+        action: Action,
+    ) -> io::Result<()> {
+        if name == "@s" || name.eq_ignore_ascii_case(&session.slot.name) {
+            return self.apply_targeted(session, action, None);
+        }
+        if session.command_replies.len() >= CAPACITY {
+            return session.command_reply(failure("Too many pending player commands"));
+        }
+        if name == "@a"
+            && let Some(mut tracker) = Tracker::for_action(&action)
+        {
+            let until = Instant::now() + TIMEOUT;
+            let mut queue = VecDeque::new();
+            for sender in session
+                .slot
+                .roster
+                .command_recipients(Some(session.slot.id))
+            {
+                match enqueue(&sender, action.clone(), until) {
+                    Ok(p) => queue.push_back(p),
+                    Err(reply) => tracker.track(reply),
+                }
+            }
+            // The issuing player has no need to enter its own inbox.
+            let (receipt, pending) = channel(until, missing_player);
+            self.apply_targeted(session, action, Some(receipt))?;
+            queue.push_front(pending);
+            session.command_replies.push_back(PendingReplies {
+                queue,
+                tracker: Some(tracker),
+            });
+            return Ok(());
+        }
+        if name == "@a"
+            && let Action::RegionBar(bar, placement) = action
+        {
+            let mut replies = VecDeque::new();
+            let until = Instant::now() + TIMEOUT;
+            for sender in session
+                .slot
+                .roster
+                .command_recipients(Some(session.slot.id))
+            {
+                match enqueue(&sender, Action::RegionBar(bar, placement), until) {
+                    Ok(pending) => replies.push_back(pending),
+                    Err(error) => session.command_reply(error)?,
+                }
+            }
+            if !replies.is_empty() {
+                session.command_replies.push_back(replies.into());
+            }
+            return self.apply_targeted(session, action, None);
+        }
+        match target(&session.slot.roster, name, action) {
+            Ok(pending) => session
+                .command_replies
+                .push_back(VecDeque::from([pending]).into()),
+            Err(error) => session.command_reply(error)?,
+        }
+        Ok(())
+    }
+
+    fn apply_targeted(
+        &mut self,
+        session: &mut Session<'_>,
+        action: Action,
+        receipt: Option<Receipt>,
+    ) -> io::Result<()> {
+        match action {
+            Action::Attribute(task) => super::attribute::apply_player(self, session, *task, receipt),
+            Action::Item(task) => {
+                if let Some(receipt) = receipt {
+                    super::item::task(self, session, *task, receipt)?;
+                }
+                Ok(())
+            }
+            Action::Mode(change) => {
+                if receipt.as_ref().is_some_and(|r| !r.pending()) { return Ok(()); }
+                let reply = change.apply(self, session)?;
+                if let Some(receipt) = receipt { receipt.accept(reply, || {}); Ok(()) }
+                else {session.command_reply(reply)}
+            }
+            Action::View(task) => {
+                if receipt.as_ref().is_some_and(|r| !r.pending()) { return Ok(()); }
+                let reply = task.apply(self, session)?;
+                if let Some(receipt) = receipt {
+                    receipt.accept(reply, || {});
+                    Ok(())
+                } else { session.command_reply(reply) }
+            }
+            Action::Harm(task) => {
+                if receipt.as_ref().is_some_and(|r| !r.pending()) { return Ok(()); }
+                let reply = task.apply(self, session)?;
+                if let Some(receipt) = receipt {
+                    receipt.accept(reply, || {});
+                    Ok(())
+                } else { session.command_reply(reply) }
+            }
+            Action::Data(task) => {
+                if receipt.as_ref().is_some_and(|r| !r.pending()) {
+                    return Ok(());
+                }
+                let reply = super::data::read_player(self, session, *task);
+                if let Some(receipt) = receipt {
+                    receipt.accept(reply, || {});
+                    Ok(())
+                } else {
+                    session.command_reply(reply)
+                }
+            }
+            Action::Teleport(destination, dimension, to) => {
+                let teams = session.time.teams();
+                let member = |name: &str| team::member(name, true, teams.by_member(name));
+                let reply = if let Some(destination) = destination {
+                    team::translated(
+                        "commands.teleport.success.entity.single",
+                        "Teleported %s to %s",
+                        [member(&session.slot.name), member(&destination)],
+                    )
+                } else {
+                    let [x, y, z] = to.pos.map(|v| {
+                        let text = format!("{v:.6}");
+                        team::Arg(team::string(&text), text)
+                    });
+                    team::translated(
+                        "commands.teleport.success.location.single",
+                        "Teleported %s to %s, %s, %s",
+                        [member(&session.slot.name), x, y, z],
+                    )
+                };
+                // Folia acknowledges the scheduled operation. A subsequent
+                // plugin veto cannot undo feedback, but an expired mailbox
+                // request must never move the player.
+                if let Some(receipt) = receipt {
+                    if !receipt.accept(reply, || {}) {
+                        return Ok(());
+                    }
+                } else {
+                    session.command_reply(reply)?;
+                }
+                if !self.dead() && !self.waiting && self.ride.is_none() && self.confirmed.is_some()
+                {
+                    self.controlled_teleport_to(
+                        session,
+                        dimension,
+                        to,
+                        crate::play::TeleportCause::Command,
+                    )?;
+                }
+                Ok(())
+            }
+            Action::RegionBar(bar, placement) => {
+                self.apply_region_bar(session, bar, placement, receipt)
+            }
+            Action::Clear(item, max_count) => self.apply_clear(session, item, max_count, receipt),
+            Action::Sound(request) => self.apply_sound(session, request, receipt),
+            Action::TellRaw(message, source) => title::tellraw(session, message, source, receipt),
+            Action::Title(action, source) => self.apply_title(session, action, source, receipt),
+            Action::Recipe(give, names) => self.apply_recipes(session, give, names, receipt),
+            Action::Advancement(selection) => self.apply_advancement(session, selection, receipt),
+            Action::Effect(action, source) => {
+                self.apply_effect_command(session, action, source, receipt)
+            }
+            Action::Enchant(id, level) => self.apply_enchant(session, id, level, receipt),
+            Action::Give(item, count) => self.apply_give(session, *item, count, receipt),
+            Action::Experience(action, unit) => {
+                self.apply_experience(session, action, unit, receipt)
+            }
+        }
+    }
+
+    pub(in crate::play::game) fn poll_commands(
+        &mut self,
+        session: &mut Session<'_>,
+    ) -> io::Result<()> {
+        // At most one incoming owner task per pass. Preserve outgoing
+        // remote command response order without blocking this connection.
+        if session.slot.kick_message().is_none()
+            && let Ok(request) = session.slot.command_requests.try_recv()
+        {
+            match request {
+                Request::Equip(request) => self.dispenser_equip(session, *request)?,
+                Request::TransferServer(payload) => {session.conn.send(132,&payload)?;}
+                Request::EnforceMode(mode) => { self.apply_game_mode(mode,session,false,true)?; }
+                Request::Whisper(packet) => super::message::receive(session, &packet)?,
+                Request::Teleport(request) => request.apply(self, session)?,
+                Request::Camera(target) => self.camera_request(session,target)?,
+                Request::Target(action, receipt) if Instant::now() < receipt.until => {
+                    self.apply_targeted(session, action, Some(receipt))?
+                }
+                Request::Spread { level, pos, until }
+                    if Instant::now() < until
+                        && !self.dead()
+                        && !self.waiting
+                        && self.ride.is_none()
+                        && self.confirmed.is_some()
+                        && session
+                            .resolve_world(level.id())
+                            .is_some_and(|world| super::spread::inside(world, pos)) =>
+                {
+                    self.controlled_teleport_to(
+                        session,
+                        level,
+                        crate::play::PlayerLocation {
+                            pos,
+                            rotation: self.pose.rotation,
+                        },
+                        crate::play::TeleportCause::Command,
+                    )?;
+                }
+                _ => {}
+            }
+        }
+        while let Some(mut replies) = session.command_replies.pop_front() {
+            while let Some(pending) = replies.queue.pop_front() {
+                let reply = match pending.recv.try_recv() {
+                    Ok(reply) => reply,
+                    Err(mpsc::TryRecvError::Empty) if Instant::now() < pending.until => {
+                        replies.queue.push_front(pending);
+                        session.command_replies.push_front(replies);
+                        return Ok(());
+                    }
+                    _ => pending.cancel(),
+                };
+                if let Some(tracker) = &mut replies.tracker {
+                    tracker.track(reply);
+                } else {
+                    session.command_reply(reply)?;
+                }
+            }
+            match replies.tracker {
+                Some(Tracker::Items(stage)) => super::item::resume(self, session, *stage)?,
+                Some(tracker) => session.command_reply(tracker.finish())?,
+                None => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn enchant_expiry_and_disconnected_sender_reject_staged_edit() {
+    use crate::player_data::Item;
+    let rejected = |receipt: Receipt| {
+        let original = Item::new("iron_pickaxe", 1).unwrap();
+        let mut slot = Some(Item::new("diamond_pickaxe", 1).unwrap());
+        let success = team::translated("success", "changed", []);
+        assert!(!receipt.accept(success, || slot = Some(original.clone())));
+        assert_eq!(slot, Some(original));
+    };
+    let (late, pending) = channel(Instant::now(), || failure(enchant::RETIRED));
+    rejected(late);
+    assert_eq!(
+        pending.wait().console().unwrap_err().to_string(),
+        enchant::RETIRED
+    );
+    let (abandoned, pending) = channel(Instant::now() + TIMEOUT, missing_player);
+    drop(pending);
+    rejected(abandoned);
+    let (cancelled, pending) = channel(Instant::now() + TIMEOUT, missing_player);
+    assert_eq!(
+        pending.cancel().console().unwrap_err().to_string(),
+        "No player was found"
+    );
+    rejected(cancelled);
+}
+
+#[test]
+fn experience_accepted_before_timeout_prevents_rollback() {
+    let (receipt, pending) = channel(Instant::now() + TIMEOUT, missing_player);
+    let reply = team::translated("success", "done", []);
+    assert!(receipt.accept(reply, || panic!("rolled back valid edit")));
+    // The command may have committed in the window between a console
+    // receive timeout and taking the cancellation lock.
+    assert_eq!(pending.cancel().console().unwrap(), "done");
+}

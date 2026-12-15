@@ -1,0 +1,21 @@
+// Mock the ServerLevel generator accessor used by HeightRangePredicate.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaNetherFeatureDump', JavaExec) {
+                dependsOn 'classes'
+                def agent = project.configurations.mockitoAgent
+                def mockito = project.configurations.detachedConfiguration(
+                    project.dependencies.create("org.mockito:mockito-core:${agent.dependencies.first().version}"))
+                classpath = project.sourceSets.main.runtimeClasspath + mockito
+                jvmArgs "-javaagent:${agent.singleFile.absolutePath}"
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/terrain/NetherFeatureDump.java').absolutePath
+                args project.rootProject.file('target/registry/nether_features.bin').absolutePath
+                args 'nether_features'
+                if (project.hasProperty('rustoliaNetherFeatureTrace')) args 'trace'
+                timeout = java.time.Duration.ofSeconds(120)
+            }
+        }
+    }
+}

@@ -1,0 +1,1071 @@
+//! Optional, synchronous JVM-hosted TCP server. The LocalServer and all tick
+//! workers stop before FFM upcalls are released. Each owner exposes read-only
+//! published chunks and its event preview to Java. The normal crate and CLI
+//! do not load a JVM, search for plugins or enable this route.
+
+use crate::plugins::{Visit, ffi, live_access, register_live};
+use rustolia::chunk::{BlockState, ChunkData};
+use rustolia::chunk_wire::ChunkIds;
+use rustolia::play::{
+    BlockEvent, BreakEvents, BreakRewards, LocalServer, PlaySettings, PlayerEntities,
+    PlayerEventKind, WorldAccess,
+};
+use rustolia::player_data::Item;
+use rustolia::region::ChunkPos;
+use rustolia::registry::RegistrySnapshot;
+use rustolia::scheduler::TickWorld;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+mod animals;
+pub(crate) mod arrows;
+pub(crate) use animals::write_mob;
+mod advancement_events;
+mod boats;
+mod border;
+mod beacons;
+mod buckets;
+mod campfires;
+mod cauldrons;
+mod conversion;
+pub(crate) mod creepers;
+pub(crate) mod crystals;
+pub(crate) mod tnt;
+pub(super) mod dimensions;
+pub(super) mod drops;
+mod endermen;
+mod environment;
+pub(super) mod explosion;
+mod eyes;
+mod fire;
+pub(crate) mod fireballs;
+mod fishing;
+pub(super) mod garden;
+mod growth;
+mod crafters;
+mod hoppers;
+mod interactions;
+mod inventory;
+mod item_frames;
+mod lecterns;
+mod lightning;
+mod locate;
+mod machines;
+mod mob_portals;
+mod limits;
+mod operators;
+mod visibility;
+mod connections;
+mod packs;
+mod feedback;
+mod viewer;
+mod copper;
+mod maps;
+mod pistons;
+mod plates;
+pub(super) mod portal_creation;
+mod raid;
+mod regions;
+mod repairs;
+pub(super) mod signs;
+mod slime;
+mod stands;
+mod statistics;
+mod targets;
+mod teleports;
+mod cushions;
+mod decorations;
+mod picking;
+mod trial;
+mod villagers;
+mod warden;
+mod witch;
+
+type Client = extern "C" fn(port: i32) -> i32;
+type Finish = extern "C" fn() -> i32;
+type Redstone = extern "C" fn(x: i32, y: i32, z: i32, old: i32, proposed: i32) -> i32;
+type Lifecycle = extern "C" fn(
+    name_hi: i64,
+    name_lo: i64,
+    uuid_hi: i64,
+    uuid_lo: i64,
+    id: i32,
+    chunk_x: i32,
+    chunk_z: i32,
+    kind: i32,
+) -> i32;
+type Dispatch = extern "C" fn(
+    name_hi: i64,
+    name_lo: i64,
+    uuid_hi: i64,
+    uuid_lo: i64,
+    x: i32,
+    y: i32,
+    z: i32,
+    old: i32,
+    new: i32,
+    against_x: i32,
+    against_y: i32,
+    against_z: i32,
+    hand: i32,
+    item: i32,
+    count: i32,
+) -> i32;
+
+enum Snapshots {
+    Single(i32, Arc<ChunkData>),
+    Multiple(i32, HashMap<ChunkPos, Arc<ChunkData>>),
+}
+
+pub(crate) fn entity_pose(
+    data: &mut Vec<u8>,
+    (id, uuid, pose): (i32, [u8; 16], rustolia::auxiliary::EntityPose),
+) {
+    data.extend(id.to_be_bytes());
+    data.extend(uuid);
+    for value in pose.pos.into_iter().chain(pose.motion) {
+        data.extend(value.to_be_bytes());
+    }
+    for value in pose.rotation {
+        data.extend(value.to_be_bytes());
+    }
+}
+
+/// The event actor and the eventual stalactite damager share one snapshot.
+pub(crate) fn falling(
+    data: &mut Vec<u8>,
+    id: i32,
+    uuid: [u8; 16],
+    pose: rustolia::auxiliary::EntityPose,
+    state: u32,
+    ticks: i32,
+) {
+    entity_pose(data, (id, uuid, pose));
+    data.push(u8::from(pose.grounded));
+    data.extend(state.to_be_bytes());
+    data.extend(ticks.to_be_bytes());
+}
+
+struct Frame {
+    chunks: Snapshots,
+    preview: Vec<([i32; 3], i32)>,
+    rewards: Option<BreakRewards>,
+    consumed_feed: Option<(i32, usize)>,
+}
+
+impl Frame {
+    // A player and block may share coordinates across a handoff. The
+    // block's owner must be the scheduler of this login's active world.
+    fn player(
+        live: &LiveAccess,
+        uuid: [u8; 16],
+        owner: &Arc<TickWorld>,
+        chunk: Arc<ChunkData>,
+    ) -> Option<(i32, Self)> {
+        let player = live.players.get(uuid)?;
+        let id = i32::try_from(player.id()).ok()?;
+        let dimension = i32::from(dimensions::code(live.players.dimension(id)?));
+        if FRAME.with_borrow(Option::is_some)
+            || !Arc::ptr_eq(owner, &live.dimension(dimension)?.scheduler())
+            || !owner.owns(chunk.pos())
+            || !live.players.owns_entity(id)
+        {
+            return None;
+        }
+        Some((
+            id,
+            Self {
+                chunks: Snapshots::Single(dimension, chunk),
+                preview: Vec::new(),
+                rewards: None,
+                consumed_feed: None,
+            },
+        ))
+    }
+
+    fn multiple(
+        live: &LiveAccess,
+        owner: &Arc<TickWorld>,
+        chunks: HashMap<ChunkPos, Arc<ChunkData>>,
+    ) -> Option<Self> {
+        Self::in_world(live, 0, owner, chunks)
+    }
+
+    fn in_world(
+        live: &LiveAccess,
+        dimension: i32,
+        owner: &Arc<TickWorld>,
+        chunks: HashMap<ChunkPos, Arc<ChunkData>>,
+    ) -> Option<Self> {
+        if FRAME.with_borrow(Option::is_some)
+            || !Arc::ptr_eq(owner, &live.dimension(dimension)?.scheduler())
+            || chunks
+                .iter()
+                .any(|(&pos, data)| data.pos() != pos || !owner.owns(pos))
+        {
+            return None;
+        }
+        Some(Self {
+            chunks: Snapshots::Multiple(dimension, chunks),
+            preview: Vec::new(),
+            rewards: None,
+            consumed_feed: None,
+        })
+    }
+
+    fn dimension(&self) -> i32 {
+        match &self.chunks {
+            Snapshots::Single(id, _) | Snapshots::Multiple(id, _) => *id,
+        }
+    }
+
+    fn local(live: &LiveAccess, owner: &Arc<TickWorld>, chunk: Arc<ChunkData>) -> Option<Self> {
+        if !owner.owns(chunk.pos()) || FRAME.with_borrow(Option::is_some) {
+            return None;
+        }
+        let dimension = live.world_index(owner)?;
+        Some(Self {
+            chunks: Snapshots::Single(dimension, chunk),
+            preview: Vec::new(),
+            rewards: None,
+            consumed_feed: None,
+        })
+    }
+
+    fn captures(&self, [x, y, z]: [i32; 3]) -> bool {
+        (-64..320).contains(&y)
+            && self
+                .chunk(ChunkPos::new(x >> 4, z >> 4))
+                .and_then(|chunk| chunk.block(x, y, z))
+                .is_some()
+    }
+
+    fn chunk(&self, pos: ChunkPos) -> Option<&ChunkData> {
+        match &self.chunks {
+            Snapshots::Single(_, chunk) => (chunk.pos() == pos).then_some(chunk.as_ref()),
+            Snapshots::Multiple(_, chunks) => chunks.get(&pos).map(Arc::as_ref),
+        }
+    }
+
+    // Owner callbacks end with one decision. Only the acting
+    // player's callback can precede it with sendMessage lines, even on veto.
+    fn event_reply(
+        self,
+        players: &PlayerEntities,
+        callback: crate::commands::Dispatch,
+        sender: i32,
+        action: i32,
+        input: Vec<u8>,
+    ) -> Option<String> {
+        let mut lines = {
+            FRAME.set(Some(self));
+            let _frame = ScopedFrame;
+            crate::commands::exchange_bytes(callback, sender, action, input)?
+        };
+        let decision = lines.pop()?;
+        if !lines.is_empty() {
+            if sender < 0 {
+                return None;
+            }
+            players.plugin_messages(sender, lines);
+        }
+        Some(decision)
+    }
+}
+
+pub(super) struct LiveAccess {
+    pub(super) world: WorldAccess,
+    worlds: [Option<WorldAccess>; 3],
+    tickets: regions::Tickets,
+    pub(super) teleports: teleports::Completions,
+    pub(super) players: PlayerEntities,
+    operators: Option<Arc<rustolia::play::Operators>>,
+    pub(super) rules: [Option<rustolia::play::GameRuleAccess>; 3],
+    pub(super) registry: Arc<RegistrySnapshot>,
+    machine_snapshots: bool,
+}
+
+impl LiveAccess {
+    /// Preserve the previous stack on a zero reply. An explicit empty
+    /// replacement is distinct from an unchanged stack.
+    pub(crate) fn item_change(&self, value: &str) -> Option<Option<Option<Item>>> {
+        let (value, patch) = value
+            .split_once(':')
+            .map_or((value, None), |(code, patch)| (code, Some(patch)));
+        let value = value.parse().ok()?;
+        let mut stack = None;
+        self.apply_item(&mut stack, value)?;
+        if let Some(encoded) = patch {
+            let bytes = crate::commands::decode_hex(encoded)?;
+            if !rustolia::menu::read_patch(&bytes, &self.registry, stack.as_mut()?).ok()? {
+                return None;
+            }
+        }
+        Some((value != 0).then_some(stack))
+    }
+
+    /// A mutable block snapshot returns a registry state ID. Preserve the
+    /// native representation when the listener left the proposal unchanged.
+    fn state_reply(&self, reply: &str, proposed: u32, original: BlockState) -> Option<BlockState> {
+        let next = reply.strip_prefix("state ")?.parse::<u32>().ok()?;
+        self.state_edit(next, proposed, original)
+    }
+
+    fn state_edit(&self, next: u32, proposed: u32, original: BlockState) -> Option<BlockState> {
+        if next == proposed {
+            return Some(original);
+        }
+        let state = self.registry.block_state(next)?;
+        Some(state.pairs().fold(
+            BlockState::new(state.name.as_str()),
+            |block, (key, value)| block.with_property(key, value),
+        ))
+    }
+
+    /// JVM stack edits preserve the supplied stack at 0, clear it at 1, or
+    /// encode a plain item ID followed by an 8-bit count. Fail closed on
+    /// disabled items, unknown IDs, overflows or malformed replies.
+    pub(super) fn apply_item(&self, stack: &mut Option<Item>, value: i64) -> Option<()> {
+        *stack = match value {
+            0 => return Some(()),
+            1 => None,
+            256.. => {
+                let id = u32::try_from(value >> 8).ok()?;
+                let count = value as u8;
+                let metadata = self.registry.item_metadata(id)?;
+                if !metadata.enabled || count == 0 || count > metadata.max_stack_size {
+                    return None;
+                }
+                let name = self.registry.name("minecraft:item", id)?;
+                Some(Item::new(name, count).ok()?)
+            }
+            _ => return None,
+        };
+        Some(())
+    }
+}
+
+thread_local! {
+    static FRAME: RefCell<Option<Frame>> = const { RefCell::new(None) };
+}
+
+struct ScopedFrame;
+
+impl Drop for ScopedFrame {
+    fn drop(&mut self) {
+        FRAME.take();
+    }
+}
+
+fn halves(bytes: &[u8; 16]) -> (i64, i64) {
+    let [hi, lo] = bytes.as_chunks::<8>().0 else {
+        unreachable!()
+    };
+    (i64::from_be_bytes(*hi), i64::from_be_bytes(*lo))
+}
+
+fn encoded_name(player: &str) -> Option<(i64, i64)> {
+    if !player.is_ascii() || player.contains('\0') {
+        return None;
+    }
+    let mut name = [0u8; 16];
+    name.get_mut(..player.len())?
+        .copy_from_slice(player.as_bytes());
+    Some(halves(&name))
+}
+
+fn dispatch(
+    event: BlockEvent,
+    registry: &Arc<RegistrySnapshot>,
+    callback: Dispatch,
+    rewards: Option<&mut BreakRewards>,
+) -> Option<bool> {
+    let [x, y, z] = event.pos;
+    let pos = ChunkPos::new(x >> 4, z >> 4);
+    if event.chunk.pos() != pos || !event.owner.owns(pos) || FRAME.with_borrow(Option::is_some) {
+        return None;
+    }
+    let old = i32::try_from(registry.block_id(&event.old)?).ok()?;
+    let new = i32::try_from(registry.block_id(&event.new)?).ok()?;
+    let ([ax, ay, az], hand, item, count) = match &event.place {
+        Some(place) => {
+            // Reject unsupported item patches and cross-owner reads as a
+            // denied edit, without terminating the caller's entire session.
+            let [ax, _, az] = place.against;
+            if place.hand > 1 || !event.owner.owns(ChunkPos::new(ax >> 4, az >> 4)) {
+                return Some(false);
+            }
+            // The legacy callback carries only type and count. The plugin
+            // launcher routes patched stacks through interactions::placement.
+            if matches!(
+                place.item.id.as_str(),
+                "minecraft:potion" | "minecraft:splash_potion" | "minecraft:lingering_potion"
+            ) && *event.new.name() == "minecraft:mud"
+            {
+                let mut water = Item::new(&place.item.id, place.item.count).ok()?;
+                water.set_potion("minecraft:water", registry).ok()?;
+                if place.item != water {
+                    return Some(false);
+                }
+            } else if place.item.has_components() {
+                return Some(false);
+            }
+            let id = registry.id("minecraft:item", &place.item.id)?;
+            (
+                place.against,
+                place.hand as i32,
+                i32::try_from(id).ok()?,
+                i32::from(place.item.count),
+            )
+        }
+        // No held stack on a break. Use its count field for the initial
+        // award so the placement and legacy callback ABI is unchanged.
+        None => ([0; 3], -1, -1, rewards.as_ref().map_or(0, |r| r.experience)),
+    };
+    let (name_hi, name_lo) = encoded_name(&event.player)?;
+    let (uuid_hi, uuid_lo) = halves(&event.uuid);
+    let live = live_access()?;
+    let (_, mut frame) = Frame::player(&live, event.uuid, &event.owner, event.chunk)?;
+    frame
+        .preview
+        .push((event.pos, if hand == -1 { old } else { new }));
+    frame.rewards = rewards.as_deref().copied();
+    FRAME.set(Some(frame));
+    let _frame = ScopedFrame;
+    match callback(
+        name_hi, name_lo, uuid_hi, uuid_lo, x, y, z, old, new, ax, ay, az, hand, item, count,
+    ) {
+        0 => {
+            if let Some(result) = rewards {
+                *result = FRAME.with_borrow(|f| f.as_ref()?.rewards)?;
+            }
+            Some(true)
+        }
+        1..=3 => Some(false),
+        _ => None,
+    }
+}
+
+/// Write only into the current break upcall. Cancelled events discard
+/// their proposed rewards with the rest of the edit.
+// SAFETY: this library owns this symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_break_rewards(items: i32, experience: i32) -> i32 {
+    ffi(|| {
+        FRAME.with_borrow_mut(|frame| {
+            let rewards = frame.as_mut()?.rewards.as_mut()?;
+            if !matches!(items, 0 | 1) {
+                return None;
+            }
+            rewards.drop_items = items == 1;
+            rewards.experience = experience.max(0);
+            Some(0)
+        })
+    })
+}
+
+/// Invoke the TCP client with the selected port. A nonzero status signals
+/// failure. No upcall may throw or outlive this call.
+// SAFETY: this library owns this symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_run(
+    client: Option<Client>,
+    callback: Option<Dispatch>,
+    visit: Option<Visit>,
+) -> i32 {
+    rustolia_live_run_plugins(client, callback, visit, None, None, None, None)
+}
+
+// SAFETY: this library owns this symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_run_events(
+    client: Option<Client>,
+    callback: Option<Dispatch>,
+    visit: Option<Visit>,
+    lifecycle: Option<Lifecycle>,
+    finish: Option<Finish>,
+    commands: Option<crate::commands::Dispatch>,
+) -> i32 {
+    rustolia_live_run_plugins(client, callback, visit, lifecycle, finish, commands, None)
+}
+
+// SAFETY: this library owns this symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_run_plugins(
+    client: Option<Client>,
+    callback: Option<Dispatch>,
+    visit: Option<Visit>,
+    lifecycle: Option<Lifecycle>,
+    finish: Option<Finish>,
+    commands: Option<crate::commands::Dispatch>,
+    rules: Option<crate::rules::Dispatch>,
+) -> i32 {
+    rustolia_live_run_interactions(
+        client, callback, visit, lifecycle, finish, commands, rules, None,
+    )
+}
+
+// SAFETY: this library owns this symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_run_interactions(
+    client: Option<Client>,
+    callback: Option<Dispatch>,
+    visit: Option<Visit>,
+    lifecycle: Option<Lifecycle>,
+    finish: Option<Finish>,
+    commands: Option<crate::commands::Dispatch>,
+    rules: Option<crate::rules::Dispatch>,
+    buckets: Option<buckets::Dispatch>,
+) -> i32 {
+    rustolia_live_run_signals(
+        client, callback, visit, lifecycle, finish, commands, rules, buckets, None,
+    )
+}
+
+// SAFETY: this library owns this symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_run_signals(
+    client: Option<Client>,
+    callback: Option<Dispatch>,
+    visit: Option<Visit>,
+    lifecycle: Option<Lifecycle>,
+    finish: Option<Finish>,
+    commands: Option<crate::commands::Dispatch>,
+    rules: Option<crate::rules::Dispatch>,
+    buckets: Option<buckets::Dispatch>,
+    redstone: Option<Redstone>,
+) -> i32 {
+    rustolia_live_run_difficulty(
+        client, callback, visit, lifecycle, finish, commands, rules, buckets, redstone, None,
+    )
+}
+
+// SAFETY: this library owns this symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_run_difficulty(
+    client: Option<Client>,
+    callback: Option<Dispatch>,
+    visit: Option<Visit>,
+    lifecycle: Option<Lifecycle>,
+    finish: Option<Finish>,
+    commands: Option<crate::commands::Dispatch>,
+    rules: Option<crate::rules::Dispatch>,
+    buckets: Option<buckets::Dispatch>,
+    redstone: Option<Redstone>,
+    difficulty: Option<crate::rules::DifficultyDispatch>,
+) -> i32 {
+    rustolia_live_run_debug(
+        client, callback, visit, lifecycle, finish, commands, rules, buckets, redstone, difficulty,
+        0,
+    )
+}
+
+// SAFETY: this library owns this symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_run_debug(
+    client: Option<Client>,
+    callback: Option<Dispatch>,
+    visit: Option<Visit>,
+    lifecycle: Option<Lifecycle>,
+    finish: Option<Finish>,
+    commands: Option<crate::commands::Dispatch>,
+    rules: Option<crate::rules::Dispatch>,
+    buckets: Option<buckets::Dispatch>,
+    redstone: Option<Redstone>,
+    difficulty: Option<crate::rules::DifficultyDispatch>,
+    debug: i32,
+) -> i32 {
+    ffi(|| {
+        let (client, callback, visit) = (client?, callback?, visit?);
+        let root = std::env::var_os("RUSTOLIA_PLUGIN_SAVE")?;
+        let registry = RegistrySnapshot::load(std::env::var_os("RUSTOLIA_PLUGIN_REGISTRY")?)
+            .inspect_err(|err| eprintln!("Live registry load failed: {err}"))
+            .ok()?;
+        let registry = Arc::new(registry);
+        let directory = std::path::Path::new(&root);
+        let config_root = std::env::var_os("RUSTOLIA_PLUGIN_CONFIG").map(std::path::PathBuf::from);
+        let defaults = config_root.as_deref().or_else(|| directory.parent())?;
+        let mut config = rustolia::config::CanvasConfig::load(defaults)
+            .inspect_err(|err| eprintln!("Live Canvas configuration failed: {err}"))
+            .ok()?;
+        config
+            .apply_dimension(directory)
+            .inspect_err(|err| eprintln!("Live Canvas world configuration failed: {err}"))
+            .ok()?;
+        let ids = registry.clone();
+        let break_ids = ids.clone();
+        let failed = Arc::new(AtomicBool::new(false));
+        let failure = failed.clone();
+        let break_failure = failed.clone();
+        let lifecycle_failure = failed.clone();
+        let signal_failure = failed.clone();
+        let mut settings = PlaySettings {
+            dev_commands: debug == 1,
+            rate: rustolia::tick::TickRate::from_config(
+                config.server.region_scheduler.default_tick_rate,
+            )
+            .inspect_err(|err| eprintln!("Live Canvas tick rate failed: {err}"))
+            .ok()?,
+            overloaded_log_millis: config.server.region_scheduler.overloaded_log_millis,
+            mc227337: config.server.vanilla_fixes.mc227337,
+            mc136249: config.server.vanilla_fixes.mc136249,
+            vanilla_fixes: config.server.vanilla_fixes.clone(),
+            mc30391: config.server.vanilla_fixes.mc30391,
+            mc245394: config.server.vanilla_fixes.mc245394,
+            blacklist_non_player_entities_from_entering_nether_portals: config
+                .server
+                .blacklist_non_player_entities_from_entering_nether_portals,
+            blacklist_non_player_entities_from_entering_end_portals: config
+                .server
+                .blacklist_non_player_entities_from_entering_end_portals,
+            blacklist_non_player_entities_from_entering_gateway_portals: config
+                .server
+                .blacklist_non_player_entities_from_entering_gateway_portals,
+            log_ender_pearl_rewrite_actions: config.server.logs.log_ender_pearl_rewrite_actions,
+            display_world_load_screen_for_cross_region_transfers: config
+                .server
+                .display_world_load_screen_for_cross_region_transfers,
+            purpur_containers: config.server.purpur_containers.clone(),
+            disable_locator_bar_in_all_worlds: config.server.disable_locator_bar_in_all_worlds,
+            optimize_treasure_map_locating: config
+                .server
+                .chunk_system
+                .optimize_treasure_map_locating,
+            fluid_post_processing_algorithm: config
+                .server
+                .chunk_system
+                .fluid_post_processing_algorithm,
+            enchant_command: config.server.enchant_command.clone(),
+            strip_lore_from_entity_items: config.server.networking.strip_lore_from_entity_items,
+            filter_velocity_packet: config.server.networking.filter_velocity_packet,
+            flush_location_while_knockback: config.server.networking.flush_location_while_knockback,
+            disable_chat_reporting: config.server.chat.disable_chat_reporting,
+            drop_settings: rustolia::drops::DropSettings {
+                mc206922: config.server.vanilla_fixes.mc206922,
+                ..Default::default()
+            },
+            player_permissions: commands.map(crate::commands::permissions),
+            plugin_commands: commands.map(crate::commands::provider),
+            chat_events: commands.map(crate::commands::chat_provider),
+            controls: commands.map(crate::commands::controls),
+            configure_events: commands.map(crate::commands::configure),
+            player_details: commands.is_some(),
+            bucket_events: buckets.map(buckets::provider),
+            fish_bucket_events: commands.map(buckets::fish),
+            puffer_state_events: commands.map(buckets::puffer),
+            beacon_events: commands.map(beacons::provider),
+            mob_portal_events: commands.map(mob_portals::provider),
+            campfire_events: commands.map(campfires::provider),
+            harvest_events: commands.map(garden::harvest),
+            shear_entity_events: commands.map(animals::shear),
+            compost_events: commands.map(garden::compost),
+            flower_pot_events: commands.map(garden::pot),
+            crafter_events: commands.map(crafters::provider),
+            sign_change_events: commands.map(signs::provider),
+            conversion_events: commands.map(conversion::provider),
+            slime_split_events: commands.map(slime::provider),
+            slime_spawn_events: commands.map(slime::spawning),
+            lectern_events: commands.map(lecterns::buttons),
+            lectern_insert_events: commands.map(lecterns::insertion),
+            block_interact_events: commands.map(interactions::provider),
+            shear_block_events: commands.map(interactions::shear),
+            block_multi_place_events: commands.map(eyes::provider),
+            love_events: commands.map(animals::provider),
+            ride_events: commands.map(animals::riding),
+            advancement_events: commands.map(advancement_events::provider),
+            statistic_events: commands.map(statistics::provider),
+            horse_events: commands.map(animals::horse),
+            wolf_events: commands.map(animals::wolf),
+            wolf_sit_events: commands.map(animals::sit),
+            piston_events: commands.map(pistons::provider),
+            piston_break_events: commands.map(pistons::breaking),
+            game_events: commands.map(plates::game),
+            sculk_bloom_events: commands.map(plates::bloom),
+            plate_events: commands.map(plates::provider),
+            geyser_events: commands.map(plates::geyser),
+            raid_events: commands.map(raid::provider),
+            trial_spawn_events: commands.map(trial::spawn),
+            spell_events: commands.map(animals::spells),
+            fang_spawn_events: commands.map(animals::fangs),
+            vault_events: commands.map(trial::vault),
+            bell_events: commands.map(plates::bells),
+            armor_stand_events: commands.map(stands::provider),
+            leash_events: commands.map(animals::leash),
+            knot_events: commands.map(animals::knot),
+            boat_place_events: commands.map(boats::place),
+            item_frame_events: commands.map(item_frames::provider),
+            boat_damage_events: commands.map(boats::damage),
+            vehicle_events: commands.map(boats::vehicles),
+            egg_hatch_events: commands.map(animals::hatching),
+            water_bottle_events: commands.map(animals::water),
+            potion_splash_events: commands.map(animals::splashing),
+            cloud_apply_events: commands.map(animals::applying),
+            xp_bottle_events: commands.map(animals::xp_bottles),
+            projectile_hit_events: commands.map(animals::projectile_hits),
+            arrow_events: commands.map(arrows::launches),
+            wind_launch_events: commands.map(animals::wind_launches),
+            wind_prime_events: commands.map(animals::wind_primes),
+            arrow_pickup_events: commands.map(arrows::pickup),
+            fishing_events: commands.map(fishing::provider),
+            gateway_events: commands.map(animals::gateways),
+            target_hit_events: commands.map(animals::target_hits),
+            block_explode_events: commands.map(explosion::provider),
+            crystal_place_events: commands.map(crystals::place),
+            crystal_prime_events: commands.map(crystals::prime),
+            tnt_events: commands.map(tnt::provider),
+            creeper_prime_events: commands.map(creepers::prime),
+            creeper_events: commands.map(creepers::change),
+            lightning_events: commands.map(lightning::provider),
+            skeleton_trap_events: commands.map(lightning::traps),
+            entity_explode_events: commands.map(crystals::explode),
+            entity_change_block_events: commands.map(environment::changing),
+            enderman_attack_events: commands.map(endermen::attacks),
+            pig_zombie_anger_events: commands.map(animals::anger),
+            warden_anger: commands.map(warden::anger),
+            witch_events: commands.map(witch::provider),
+            enderman_escape_events: commands.map(endermen::escapes),
+            entity_teleport_events: commands.map(animals::teleport),
+            shulker_duplicate_events: commands.map(animals::duplicate),
+            creature_spawn_events: commands.map(animals::spawning),
+            career_events: commands.map(villagers::career),
+            trade_events: commands.map(villagers::trade),
+            villager_item_events: commands.map(villagers::items),
+            piglin_barter_events: commands.map(villagers::barter),
+            enter_hive_events: commands.map(animals::hive),
+            target_events: commands.map(targets::provider),
+            cushion_events: commands.map(cushions::provider),
+            decoration_events: commands.map(decorations::provider),
+            pick_events: commands.map(picking::provider),
+            name_entity_events: commands.map(picking::name),
+            breed_events: commands.map(animals::breed),
+            fertilize_events: commands.map(animals::fertilize),
+            bat_events: commands.map(animals::bat),
+            phantom_events: commands.map(animals::phantom),
+            turtle_events: commands.map(animals::turtle),
+            regain_events: commands.map(animals::regain),
+            mob_resurrect_events: commands.map(animals::resurrect),
+            golem_events: commands.map(animals::construct),
+            copper_sort_events: commands.map(copper::provider),
+            village_defense_events: commands.map(animals::defense),
+            cure_effect_events: commands.map(animals::cure_effect),
+            firework_events: commands.map(animals::fireworks),
+            small_fireball_events: commands.map(fireballs::launches),
+            fireball_prime_events: commands.map(fireballs::prime),
+            cauldron_events: commands.map(cauldrons::provider),
+            decay_events: commands.map(environment::decay),
+            form_events: commands.map(environment::form),
+            block_destroy_events: commands.map(environment::destroy),
+            dragon_egg_form_events: commands.map(environment::egg),
+            growth_events: commands.map(growth::provider),
+            fire_events: commands.map(fire::provider),
+            portal_create_events: commands.map(portal_creation::provider),
+            structures_locate_events: commands.map(locate::provider),
+            dispense_events: commands.map(hoppers::dispense),
+            inventory_move_events: commands.map(hoppers::provider),
+            inventory_prepare_events: commands.map(hoppers::prepare_provider),
+            inventory_search_events: commands.map(hoppers::search_provider),
+            anvil_damage_events: commands.map(repairs::anvil),
+            grindstone_events: commands.map(repairs::grindstone),
+            inventory_pickup_events: commands.map(hoppers::pickup_provider),
+            map_filled_events: commands.map(maps::provider),
+            note_events: commands.map(environment::note),
+            redstone_events: redstone.map(|callback| -> rustolia::play::RedstoneEvents {
+                Arc::new(move |event| {
+                    let [x, y, z] = event.pos;
+                    let pos = ChunkPos::new(x >> 4, z >> 4);
+                    if event.chunk.pos() != pos
+                        || !event.owner.owns(pos)
+                        || FRAME.with_borrow(Option::is_some)
+                    {
+                        signal_failure.store(true, Ordering::Relaxed);
+                        return event.old_current;
+                    }
+                    // A redstone event observes the state before the change,
+                    // including reevaluations of a wire already edited this tick.
+                    let Some(frame) = live_access()
+                        .and_then(|live| Frame::local(&live, &event.owner, event.chunk))
+                    else {
+                        signal_failure.store(true, Ordering::Relaxed);
+                        return event.old_current;
+                    };
+                    FRAME.set(Some(frame));
+                    let _frame = ScopedFrame;
+                    callback(x, y, z, event.old_current, event.new_current)
+                })
+            }),
+            block_drop_events: commands.map(drops::provider),
+            ground_damage_events: commands.map(drops::damage),
+            dimension_rule_events: rules.map(crate::rules::provider),
+            clock_time_skip_events: commands.map(crate::rules::night_skip),
+            weather_events: commands.map(crate::rules::weather),
+            border_events: commands.map(border::provider),
+            difficulty_events: difficulty.map(crate::rules::difficulty_provider),
+            player_events: lifecycle.map(|callback| -> rustolia::play::PlayerEvents {
+                Arc::new(move |event| {
+                    let (uuid_hi, uuid_lo) = halves(&event.uuid);
+                    let success = encoded_name(&event.name).is_some_and(|(name_hi, name_lo)| {
+                        callback(
+                            name_hi,
+                            name_lo,
+                            uuid_hi,
+                            uuid_lo,
+                            event.id,
+                            event.chunk.x,
+                            event.chunk.z,
+                            match event.kind {
+                                PlayerEventKind::Quit => 0,
+                                PlayerEventKind::Join => 1,
+                                PlayerEventKind::Loaded { timeout: false } => 2,
+                                PlayerEventKind::Loaded { timeout: true } => 3,
+                                PlayerEventKind::Saved { quit: false } => 4,
+                                PlayerEventKind::Saved { quit: true } => 5,
+                            },
+                        ) == 0
+                    });
+                    if !success {
+                        lifecycle_failure.store(true, Ordering::Relaxed);
+                    }
+                })
+            }),
+            break_events: commands.map(|_| -> BreakEvents {
+                Arc::new(move |event, mut rewards| {
+                    match dispatch(event, &break_ids, callback, Some(&mut rewards)) {
+                        Some(true) => Some(rewards),
+                        Some(false) => None,
+                        None => {
+                            break_failure.store(true, Ordering::Relaxed);
+                            None
+                        }
+                    }
+                })
+            }),
+            block_events: Some(Arc::new(move |event| {
+                if let Some(commands) = commands
+                    && event.place.as_ref().is_some_and(|place| place.item.has_components())
+                {
+                    return interactions::placement(event, commands).unwrap_or(false);
+                }
+                dispatch(event, &ids, callback, None).unwrap_or_else(|| {
+                    failure.store(true, Ordering::Relaxed);
+                    false
+                })
+            })),
+            ..PlaySettings::default()
+        };
+        load_gameplay(&mut settings, &registry, buckets.is_some())?;
+        settings.apply_world(&config.worlds);
+        let name = directory
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("world");
+        settings
+            .apply_overworld_settings(defaults, directory, name)
+            .inspect_err(|err| eprintln!("Live Spigot or Paper configuration failed: {err}"))
+            .ok()?;
+        settings.config_root = config_root;
+        let server = start_server(directory, registry.clone(), settings)
+            .inspect_err(|err| eprintln!("Live server start failed: {err}"))
+            .ok()?;
+        let registration = register_live(
+            LiveAccess {
+                world: server.world_access(),
+                worlds: dimensions::mounts(&server),
+                tickets: regions::Tickets::new(&server),
+                teleports: teleports::Completions::default(),
+                players: server.player_entities(),
+                operators: server.operators(),
+                rules: crate::rules::mounts(&server),
+                registry,
+                machine_snapshots: config.server.tile_entity_snapshot_creation,
+            },
+            visit,
+        );
+        let address = server.address();
+        let status = if registration.is_some() && address.ip().is_loopback() {
+            client(i32::from(address.port()))
+        } else {
+            -1
+        };
+        // Quit callbacks complete on their normal owners. Disable plugins
+        // after all workers join, before releasing published chunks or
+        // writing the final world checkpoint.
+        let mut finished = true;
+        let shutdown = server
+            .shutdown_with(|| {
+                if let Some(finish) = finish && registration.is_some() {
+                    finished = regions::finish_plugins(finish) == 0;
+                }
+            })
+            .inspect_err(|err| eprintln!("Live server shutdown failed: {err}"));
+        drop(registration);
+        shutdown.ok()?;
+        if !finished {
+            return None;
+        }
+        (!failed.load(Ordering::Relaxed)).then_some(status)
+    })
+}
+
+fn load_gameplay(
+    settings: &mut PlaySettings,
+    registry: &RegistrySnapshot,
+    buckets: bool,
+) -> Option<()> {
+    if std::env::var_os("RUSTOLIA_PLUGIN_GAMEPLAY").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        return rustolia::play::assets::load(settings, registry, true)
+            .inspect_err(|err| eprintln!("Live gameplay tables load failed: {err}"))
+            .ok();
+    }
+
+    // Direct FFM hosts supply individual paths and may have a different working directory.
+    settings.map_colors = std::env::var_os("RUSTOLIA_PLUGIN_MAP_COLORS")
+        .map(|path| rustolia::maps::colors::Colors::load(path, registry).map(Arc::new))
+        .transpose()
+        .inspect_err(|err| eprintln!("Live map colors load failed: {err}"))
+        .ok()?;
+    settings.targeting = if buckets {
+        let path = std::env::var_os("RUSTOLIA_PLUGIN_TARGETING")?;
+        let targets = rustolia::targeting::Targeting::load(path, registry)
+            .inspect_err(|err| eprintln!("Live targeting load failed: {err}"))
+            .ok()?;
+        Some(Arc::new(targets))
+    } else {
+        None
+    };
+    settings.consumables = if let Some(path) = std::env::var_os("RUSTOLIA_PLUGIN_CONSUMPTION") {
+        let table = rustolia::consumption::Consumables::load(path, registry)
+            .inspect_err(|error| eprintln!("Live consumables load failed: {error}"))
+            .ok()?;
+        Some(Arc::new(table))
+    } else {
+        None
+    };
+    settings.loot = if let Some(path) = std::env::var_os("RUSTOLIA_PLUGIN_LOOT") {
+        let table = rustolia::loot::LootTables::load(path)
+            .inspect_err(|error| eprintln!("Live loot load failed: {error}"))
+            .ok()?;
+        Some(Arc::new(table))
+    } else {
+        None
+    };
+    settings.brewing = std::env::var_os("RUSTOLIA_PLUGIN_BREWING")
+        .map(|path| rustolia::brewing::Brewing::load(path, registry).map(Arc::new))
+        .transpose()
+        .inspect_err(|err| eprintln!("Live brewing tables load failed: {err}"))
+        .ok()?;
+    settings.anvils = std::env::var_os("RUSTOLIA_PLUGIN_ANVIL")
+        .map(|path| rustolia::anvil::Anvils::load(path, registry).map(Arc::new))
+        .transpose()
+        .inspect_err(|err| eprintln!("Live anvil rules load failed: {err}"))
+        .ok()?;
+    settings.furnaces = std::env::var_os("RUSTOLIA_PLUGIN_FURNACES")
+        .map(|path| rustolia::furnace::Furnaces::load(path, registry).map(Arc::new))
+        .transpose()
+        .inspect_err(|err| eprintln!("Live furnace tables load failed: {err}"))
+        .ok()?;
+    Some(())
+}
+
+// The plugin fixture stays flat unless the host explicitly selected
+// generated terrain. Use the same world resolver and mounts as the console.
+fn start_server(
+    directory: &std::path::Path,
+    registry: Arc<RegistrySnapshot>,
+    mut settings: PlaySettings,
+) -> std::io::Result<LocalServer> {
+    use rustolia::fluids::{Fluids, VANILLA_FLUIDS};
+    use rustolia::play::{DedicatedWorld, MAX_PLAYERS};
+    use rustolia::properties::ServerProperties;
+    use std::io::{Error, ErrorKind};
+
+    let Some(seed) = std::env::var_os("RUSTOLIA_PLUGIN_SEED") else {
+        return LocalServer::with_settings(directory, 0, registry, settings);
+    };
+    let seed = seed
+        .to_str()
+        .and_then(|s| s.parse::<i64>().ok())
+        .ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidInput,
+                "expected a signed 64-bit plugin seed",
+            )
+        })?;
+    let properties = ServerProperties::from_bytes(
+        format!("online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nmax-players={MAX_PLAYERS}\nlevel-seed={seed}\n").as_bytes(),
+    )?;
+    let root = directory
+        .parent()
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "missing plugin session"))?;
+    let world = DedicatedWorld::resolve(root, &properties)?;
+    if world.directory() != directory {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "unexpected generated plugin world path",
+        ));
+    }
+    if settings.fluids.is_none() {
+        settings.fluids = Some(Arc::new(Fluids::load(VANILLA_FLUIDS, &registry)?));
+    }
+    LocalServer::with_properties(world, registry, settings)
+}
+
+fn read(
+    dimension: i32,
+    pos: ChunkPos,
+    operation: impl FnOnce(&RegistrySnapshot, &ChunkData, Option<&Frame>) -> Option<i32>,
+) -> Option<i32> {
+    let access = live_access()?;
+    let world = access.dimension(dimension)?;
+    if !world.scheduler().owns(pos) {
+        return Some(-2);
+    }
+    FRAME.with_borrow(|current| {
+        if let Some(frame) = current
+            && frame.dimension() == dimension
+            && let Some(chunk) = frame.chunk(pos)
+        {
+            return operation(&access.registry, chunk, Some(frame));
+        }
+        let chunk = world.owned_chunk(pos)?;
+        operation(&access.registry, &chunk, None)
+    })
+}
+
+// SAFETY: this library owns this symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_chunk_at(x: i32, z: i32) -> i32 {
+    rustolia_live_world_chunk_at(0, x, z)
+}
+
+// SAFETY: this library owns this symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_world_chunk_at(dimension: i32, x: i32, z: i32) -> i32 {
+    ffi(|| read(dimension, ChunkPos::new(x, z), |_, _, _| Some(0)))
+}
+
+// SAFETY: this library owns this symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_block_get(x: i32, y: i32, z: i32) -> i32 {
+    rustolia_live_world_block_get(0, x, y, z)
+}
+
+// SAFETY: this library owns this symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_world_block_get(dimension: i32, x: i32, y: i32, z: i32) -> i32 {
+    ffi(|| {
+        read(
+            dimension,
+            ChunkPos::new(x >> 4, z >> 4),
+            |registry, chunk, preview| {
+                if let Some(&(_, state)) = preview
+                    .and_then(|frame| frame.preview.iter().find(|(pos, _)| *pos == [x, y, z]))
+                {
+                    return Some(state);
+                }
+                i32::try_from(registry.block_id(chunk.block(x, y, z)?)?).ok()
+            },
+        )
+    })
+}

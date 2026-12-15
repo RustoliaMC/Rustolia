@@ -1,0 +1,164 @@
+//! ShulkerBullet.onHitBlock, onHitEntity and hurtServer.
+use super::*;
+use crate::protocol::{Packet, put_varint};
+
+impl Simulation {
+    pub(super) fn hit_bullet_mob(
+        &self,
+        chunks: &Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        id: i32,
+        hit: BulletHit,
+    ) -> io::Result<()> {
+        let mut victim = None;
+        self.area_targets(chunks, live, hit.pose.chunk(), |pos, index, mob| {
+            if mob.id == id {
+                victim = Some(Impact {
+                    pos,
+                    index,
+                    mob: mob.clone(),
+                    sequence: mob.damage_sequence,
+                });
+            }
+        });
+        let Some(mut impact) = victim else {
+            return Ok(());
+        };
+        if impact.mob.kind == Kind::Enderman {
+            impact.mob.brain.enderman.escape = Some("INDIRECT");
+            self.publish_impacts(vec![impact], Vec::new());
+            return Ok(());
+        }
+        let [x, _, z] = hit.pose.motion;
+        if impact
+            .mob
+            .hurt_shulker_bullet(hit.owner.map(|owner| owner.0), hit.id, |mob| {
+                sweep::push(mob, [x, z])
+            })
+        {
+            self.check_mob_protection(chunks, &mut impact.mob);
+            if impact.mob.health > 0. {
+                impact
+                    .mob
+                    .effects
+                    .give(crate::effects::Kind::Levitation, BulletHit::levitation())?;
+            }
+            if impact.mob.kind == Kind::Shulker && impact.mob.health > 0. {
+                self.publish_shulker_hit(chunks, live, impact)?;
+            } else {
+                self.publish_area_impacts(chunks, ground, vec![impact], false)?;
+            }
+            if self.reload.get(self.mc227337, |s| s.mc227337) {
+                self.bullet_feedback(hit.pose.pos, false);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn bullet_feedback(&self, at: Point, broken: bool) {
+        let (particle, count) = if broken {
+            self.play_sound("minecraft:entity.shulker_bullet.hurt", 5, at, 1., 1.);
+            ("minecraft:crit", 15)
+        } else {
+            ("minecraft:explosion", 2)
+        };
+        if let Some(kind) = self.registry.id("minecraft:particle_type", particle) {
+            let mut payload = Vec::with_capacity(56);
+            put_varint(&mut payload, kind as usize);
+            payload.extend([0, 0]);
+            for coord in at {
+                payload.extend(coord.to_be_bytes());
+            }
+            for value in [0.2f32, 0.2, 0.2, 0., 0., 0.] {
+                payload.extend(value.to_be_bytes());
+            }
+            put_varint(&mut payload, count);
+            payload.push(0);
+            self.players.broadcast(
+                at,
+                32.,
+                Packet {
+                    id: PlayerEntities::LEVEL_PARTICLES,
+                    payload,
+                },
+            );
+        }
+        if !broken {
+            self.play_sound("minecraft:entity.shulker_bullet.hit", 5, at, 1., 1.);
+        }
+    }
+}
+
+impl World {
+    pub(in crate::play) fn bullet_struck_player(&self, at: Point) {
+        if let Some(sim) = self.mobs.get()
+            && sim.reload.get(sim.mc227337, |s| s.mc227337)
+        {
+            sim.bullet_feedback(at, false);
+        }
+    }
+
+    /// Self-defense uses the same owner, visibility and reach checks as an
+    /// attack on a resident. A valid zero-damage swing still resets charge.
+    pub(in crate::play) fn break_bullet(
+        &self,
+        view: &View,
+        id: i32,
+        eye: Point,
+        reach: f64,
+        can_damage: bool,
+    ) -> io::Result<Option<CollisionBox>> {
+        let Some(sim) = self.mobs.get() else {
+            return Ok(None);
+        };
+        if !(FIRST_ID..END_ID).contains(&id) || self.copied() {
+            return Ok(None);
+        }
+        let key = {
+            let groups = sim.bullets.lock().unwrap();
+            if groups.is_empty() {
+                return Ok(None);
+            }
+            grid(view.center).find(|key| {
+                groups
+                    .get(key)
+                    .is_some_and(|v| v.iter().any(|b| b.id == id))
+            })
+        };
+        let Some(key) = key else {
+            return Ok(None);
+        };
+        let border = self.border_at(sim.clock.game_time());
+        let owner = self.live.clone();
+        let simulation = self.mobs.clone();
+        self.call(view.center, move |chunks| {
+            let sim = simulation.get()?;
+            if !owner.owns(key) || !chunks.get(&key).is_some_and(|c| c.editable && !c.copied) {
+                return None;
+            }
+            let mut groups = sim.bullets.lock().unwrap();
+            let group = groups.get_mut(&key)?;
+            let index = group.iter().position(|b| b.id == id)?;
+            let bullet = &group[index];
+            let bounds = bullet.body();
+            let at = bullet.pose.pos;
+            let half = border.size / 2.;
+            if !roster::combat::reachable(eye, &bounds, reach)
+                || !(border.center_x - half..border.center_x + half).contains(&at[0].floor())
+                || !(border.center_z - half..border.center_z + half).contains(&at[2].floor())
+            {
+                return None;
+            }
+            if can_damage {
+                group.remove(index);
+                if group.is_empty() {
+                    groups.remove(&key);
+                }
+                drop(groups);
+                sim.bullet_feedback(at, true);
+            }
+            Some(bounds)
+        })
+    }
+}

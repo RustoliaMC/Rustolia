@@ -1,0 +1,9 @@
+fixture,bytes,operation,iterations,rustolia_us,pumpkin_us
+inventory,1943,decode,2000,7.201,10.506
+inventory,1943,roundtrip,2000,8.983,12.148
+wide,3990,decode,650,21.569,18.557
+wide,3990,roundtrip,650,23.732,21.737
+flat,6752,decode,500,11.342,14.527
+flat,6752,roundtrip,500,14.985,17.656
+lit,43499,decode,350,15.296,23.046
+lit,43499,roundtrip,350,21.908,28.644

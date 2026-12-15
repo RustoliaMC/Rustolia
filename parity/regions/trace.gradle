@@ -1,0 +1,14 @@
+// Attach only when explicitly loaded with -I. Run the driver in JDK source-file mode.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaRegionTrace', JavaExec) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                workingDir = project.layout.buildDirectory.get().asFile
+                mainClass = project.rootProject.file('parity/regions/RegionTrace.java').absolutePath
+                args project.property('rustoliaTrace')
+            }
+        }
+    }
+}

@@ -1,0 +1,750 @@
+mod attributes;
+pub(super) mod boats;
+mod boosts;
+pub(super) mod bullets;
+pub(super) mod cloud;
+pub(super) mod crystals;
+pub(super) mod cushions;
+pub(super) mod paintings;
+pub(super) mod dragon;
+pub(super) mod falling;
+pub(super) mod tnt;
+pub(super) mod fishing;
+pub(super) mod frames;
+mod ground;
+pub(super) mod lightning;
+mod locator;
+mod particles;
+pub(super) mod stands;
+pub(super) mod thrown;
+pub(super) use ground::GroundMovement;
+pub(super) mod movement;
+use super::*;
+use crate::config::Visuals;
+use crate::effects::Kind;
+use crate::play::roster::{EffectAttributes, EffectParticles, Metadata, Pose, Slot, Stance};
+use std::collections::BTreeMap;
+
+pub(super) fn tab(conn: &mut Socket, profile: &Profile, mode: GameMode) -> io::Result<()> {
+    tab_entry(conn,profile,mode,true)
+}
+
+fn tab_entry(conn:&mut Socket,profile:&Profile,mode:GameMode,listed:bool)->io::Result<()>{
+    let mut info = vec![0b1101, 1]; // add, update game mode, list
+    info.extend(profile.id);
+    put_string(&mut info, &profile.name);
+    put_varint(&mut info, profile.properties.len());
+    for property in &profile.properties {
+        put_string(&mut info, &property.name);
+        put_string(&mut info, &property.value);
+        info.push(property.signature.is_some() as u8);
+        if let Some(signature) = &property.signature {
+            put_string(&mut info, signature);
+        }
+    }
+    info.extend([mode.id(), listed as u8]);
+    conn.send(71, &info)
+}
+
+pub(super) fn mode(conn: &mut Socket, profile: [u8; 16], mode: GameMode) -> io::Result<()> {
+    let mut info = vec![4, 1];
+    info.extend(profile);
+    info.push(mode.id());
+    conn.send(71, &info)
+}
+
+impl Player {
+    pub(super) fn metadata(&self, visuals: &Visuals) -> Metadata {
+        let invisible = self.life.effects.level(Kind::Invisibility) > 0;
+        // LivingEntity.updateGlowingStatus is independent of particle visibility.
+        let glowing = self.life.glowing_tag || self.life.effects.get(Kind::Glowing).is_some();
+        // Entity.baseTick masks only FLAG_ONFIRE. The duration and damage
+        // rules are independent. ServerPlayer also treats spectators as invisible.
+        let hide_flames = (visuals.hide_flames_on_entities_with_fire_resistance
+            && self.life.effects.level(Kind::FireResistance) > 0)
+            || (visuals.hide_flames_on_entities_with_invisibility
+                && (invisible || self.abilities.mode == GameMode::Spectator));
+        let flames = self.life.exposure.fire > 0 && !hide_flames;
+        let sleeping_pos = self.sleeping_pos();
+        Metadata {
+            movement: self.attack.known_movement().map(f64::to_bits),
+            flight_motion: self.flight_motion().map(f64::to_bits),
+            riding: self.ride.is_some(),
+            air: self.life.exposure.air,
+            input: self.motion.input,
+            flying: self.abilities.flying,
+            on_fire: self.life.exposure.fire > 0,
+            hero: self.life.effects.get(Kind::HeroOfTheVillage).is_some(),
+            witch: crate::play::roster::WitchTarget {
+                healthy: self.life.state.health >= 8.,
+                slowed: self.life.effects.get(Kind::Slowness).is_some(),
+                poisoned: self.life.effects.get(Kind::Poison).is_some(),
+                weak: self.life.effects.get(Kind::Weakness).is_some(),
+            },
+            flags: self.motion.flags(flames)
+                | (u8::from(invisible) << 5)
+                | (u8::from(glowing) << 6),
+            frozen: self.life.exposure.frozen,
+            scale_bits: self.attributes.scale().to_bits(),
+            stance: match (sleeping_pos, self.motion.stance) {
+                (Some(_), _) => Stance::Sleeping,
+                (None, Stance::Sleeping) => Stance::Standing,
+                (None, stance) => stance,
+            },
+            living: self.life.flags,
+            dead: self.dead(),
+            arrow_count: self.life.arrow_count,
+            stinger_count: self.life.stinger_count,
+            particles: EffectParticles::of(self),
+            attributes: EffectAttributes::of(self),
+            blocking_sword: self.blocking_sword().map(|slot| u8::from(slot == 40)),
+            sleeping_pos,
+            absorption_bits: self.life.effects.absorption().to_bits(),
+            shoulders: self.shoulders.variants(),
+        }
+    }
+
+    pub(super) fn sync_sleep_metadata(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        let next = self.metadata(&session.world.visual_settings());
+        self.motion.stance = next.stance;
+        // Active-use flags are sent separately by the use handler.
+        self.life.metadata.living = self.life.flags;
+        self.life
+            .metadata
+            .sync(session.conn, session.slot.id, next)?;
+        session.refresh(self)
+    }
+}
+
+impl Metadata {
+    pub(super) fn sync(&mut self, conn: &mut Socket, id: i32, next: Self) -> io::Result<()> {
+        // Retain the published visual state without echoing observer fields
+        // to the player receiving individual effect updates.
+        self.particles = next.particles;
+        self.sync_fields(conn, id, next, None)
+    }
+
+    fn sync_fields(
+        &mut self,
+        conn: &mut Socket,
+        id: i32,
+        next: Self,
+        registry: Option<&RegistrySnapshot>,
+    ) -> io::Result<()> {
+        // Input, flight and equipment overlays are not entity data fields.
+        self.blocking_sword = next.blocking_sword;
+        self.movement = next.movement;
+        self.flight_motion = next.flight_motion;
+        self.riding = next.riding;
+        self.input = next.input;
+        self.flying = next.flying;
+        self.on_fire = next.on_fire;
+        self.hero = next.hero;
+        self.attributes = next.attributes;
+        self.scale_bits = next.scale_bits;
+        if next != *self {
+            conn.send(101, &self.delta(id, next, registry)?)?;
+            *self = next;
+        }
+        Ok(())
+    }
+
+    fn delta(
+        self,
+        id: i32,
+        next: Self,
+        registry: Option<&RegistrySnapshot>,
+    ) -> io::Result<Vec<u8>> {
+        let mut data = Vec::new();
+        put_varint(&mut data, id as usize);
+        if self.flags != next.flags {
+            data.extend([0, 0, next.flags]);
+        }
+        if self.air != next.air {
+            data.extend([1, 1]);
+            put_varint(&mut data, next.air as u32 as usize);
+        }
+        if self.stance != next.stance {
+            data.extend([6, 20, next.stance as u8]);
+        }
+        if self.frozen != next.frozen {
+            data.extend([7, 1]);
+            put_varint(&mut data, next.frozen as usize);
+        }
+        if self.living != next.living {
+            data.extend([8, 0, next.living]);
+        }
+        if let Some(registry) = registry {
+            next.particles.append(&mut data, self.particles, registry)?;
+        }
+        if self.arrow_count != next.arrow_count {
+            data.extend([12, 1]);
+            put_varint(&mut data, next.arrow_count as u32 as usize);
+        }
+        if self.stinger_count != next.stinger_count {
+            data.extend([13, 1]);
+            put_varint(&mut data, next.stinger_count as u32 as usize);
+        }
+        if self.sleeping_pos != next.sleeping_pos {
+            // LivingEntity.SLEEPING_POS_ID uses OPTIONAL_BLOCK_POS.
+            data.extend([14, 11, u8::from(next.sleeping_pos.is_some())]);
+            if let Some(pos) = next.sleeping_pos {
+                data.extend(crate::protocol::pack_position(pos).to_be_bytes());
+            }
+        }
+        if self.absorption_bits != next.absorption_bits {
+            data.extend(crate::effects::absorption_field(f32::from_bits(
+                next.absorption_bits,
+            )));
+        }
+        for (index, variant) in next.shoulders.into_iter().enumerate() {
+            if variant != self.shoulders[index] {
+                data.extend([19 + index as u8, 19, variant]);
+            }
+        }
+        data.push(0xff);
+        Ok(data)
+    }
+}
+
+pub(super) fn sync_armor(
+    conn: &mut Socket,
+    registry: &RegistrySnapshot,
+    id: i32,
+    current: &mut crate::armor::ArmorStats,
+    next: crate::armor::ArmorStats,
+) -> io::Result<()> {
+    if *current != next {
+        conn.send(crate::armor::UPDATE_ATTRIBUTES, &next.packet(id, registry)?)?;
+        *current = next;
+    }
+    Ok(())
+}
+
+pub(super) fn sync_passives(
+    conn: &mut Socket,
+    registry: &RegistrySnapshot,
+    id: i32,
+    current: &mut crate::enchantments::Passives,
+    next: crate::enchantments::Passives,
+) -> io::Result<()> {
+    if *current != next {
+        conn.send(crate::armor::UPDATE_ATTRIBUTES, &next.packet(id, registry)?)?;
+        *current = next;
+    }
+    Ok(())
+}
+
+struct TabState{
+    listed:bool,
+    display:crate::play::roster::visibility::Display,
+}
+
+impl Default for TabState{
+    fn default()->Self{Self{listed:true,display:Default::default()}}
+}
+
+impl TabState{
+    fn sync(&mut self,conn:&mut Socket,slot:&Slot,uuid:[u8;16],visibility:&crate::play::roster::visibility::Visibility)->io::Result<()>{
+        let listed=slot.visibility.listed(uuid);
+        let display=visibility.display();
+        let mut flags=0u8;
+        if self.listed!=listed{flags|=8}
+        if self.display.name!=display.name{flags|=32}
+        if self.display.order!=display.order{flags|=64}
+        if flags==0{return Ok(())}
+        let mut data=vec![flags,1];
+        data.extend(uuid);
+        if flags&8!=0{data.push(listed as u8)}
+        if flags&32!=0{
+            data.push(display.name.is_some() as u8);
+            if let Some(component)=&display.name{data.extend_from_slice(component)}
+        }
+        if flags&64!=0{put_varint(&mut data,display.order as usize)}
+        conn.send(71,&data)?;
+        self.display=display;
+        self.listed=listed;
+        Ok(())
+    }
+}
+
+struct Tracked {
+    tab:TabState,
+    waypoint: Option<locator::Waypoint>,
+    passives: crate::enchantments::Passives,
+    armor: crate::armor::ArmorStats,
+    mode: GameMode,
+    profile: [u8; 16],
+    shown: Option<movement::Movement>,
+    equipment: super::roster::Equipment,
+    command_attributes: Option<std::sync::Arc<[u8]>>,
+    metadata: Metadata,
+}
+
+#[derive(Default)]
+pub(super) struct Tracker {
+    own_tab: TabState,
+    peers: BTreeMap<i32, Tracked>,
+    pub(super) boosts: boosts::Tracker,
+    hide_players: bool,
+    legacy_attack: bool,
+    receiver: Option<locator::Receiver>,
+    mob_waypoints: BTreeMap<[u8; 16], locator::Waypoint>,
+}
+
+fn spawn(
+    conn: &mut Socket,
+    registry: &RegistrySnapshot,
+    id: i32,
+    profile: [u8; 16],
+    pose: Pose,
+    motion: [f64; 3],
+) -> io::Result<()> {
+    let kind = registry
+        .id("minecraft:entity_type", "minecraft:player")
+        .ok_or_else(|| invalid("missing player type"))?;
+    let entity = crate::auxiliary::EntityPose {
+        pos: pose.pos,
+        rotation: pose.rotation,
+        grounded: pose.grounded,
+        motion,
+    };
+    let data =
+        crate::drops::wire::spawn_with_head(id, profile, entity, kind, movement::angles(pose)[0]);
+    conn.send(1, &data)
+}
+
+fn remove(conn: &mut Socket, id: i32) -> io::Result<()> {
+    let mut data = vec![1];
+    put_varint(&mut data, id as usize);
+    conn.send(78, &data)
+}
+
+impl Session<'_> {
+    // Sweeps and partial blocks both set needsSync, but only a fresh,
+    // unblocked hit calls markHurt and requires velocity for trackers and self.
+    pub(super) fn tracked_motion(
+        &mut self,
+        velocity: [f64; 3],
+        sync_velocity: bool,
+    ) -> io::Result<()> {
+        use crate::drops::wire;
+        let packet = wire::motion(self.slot.id, velocity);
+        self.slot.knockback(
+            self.view.center,
+            velocity,
+            self.filter_velocity_packet,
+            &packet,
+            sync_velocity,
+        );
+        if sync_velocity {
+            self.conn.send(wire::SET_ENTITY_MOTION, &packet)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn wake_animation(&mut self) -> io::Result<()> {
+        // ServerPlayer.stopSleepInBed notifies trackers and self before
+        // clearing the sleeping pose and teleporting out of bed.
+        let mut data = Vec::with_capacity(6);
+        put_varint(&mut data, self.slot.id as usize);
+        data.push(0); // ClientboundAnimatePacket.WAKE_UP
+        self.entity_event(2, &data)
+    }
+
+    pub(super) fn entity_event(&mut self, packet: u32, data: &[u8]) -> io::Result<()> {
+        self.slot.entity_event(self.view.center, packet, data);
+        self.conn.send(packet, data)
+    }
+}
+
+impl Tracker {
+    pub(super) fn shown(&self, id: i32) -> bool {
+        self.peers.get(&id).is_some_and(|peer| peer.shown.is_some())
+    }
+
+    pub(super) fn changed_world(&mut self, world: &World) {
+        self.hide_players = world.visual_settings().dont_track_players_in_entity_tracking;
+        self.legacy_attack = world.combat_settings().restore_old_attack_delay_mechanics;
+        self.receiver = None;
+        self.mob_waypoints.clear();
+        self.boosts = Default::default();
+        for peer in self.peers.values_mut() {
+            peer.shown = None;
+            peer.waypoint = None;
+            peer.equipment = Default::default();
+            peer.metadata = Default::default();
+            peer.armor = Default::default();
+            peer.passives = Default::default();
+        }
+    }
+
+    pub(super) fn new(visuals: &Visuals, legacy_attack: bool) -> Self {
+        Self {
+            hide_players: visuals.dont_track_players_in_entity_tracking,
+            legacy_attack,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn sync(
+        &mut self,
+        conn: &mut Socket,
+        registry: &RegistrySnapshot,
+        slot: &Slot,
+        chat: &mut chat::Chat<'_>,
+        visible: impl Fn(Pose) -> bool,
+        armor: Option<&crate::armor::Armor>,
+    ) -> io::Result<()> {
+        self.own_tab.sync(conn,slot,slot.profile_id,&slot.visibility)?;
+        if let Some(header)=slot.visibility.take_header(){conn.send(125,&header)?;}
+        let peers = slot.listed_peers();
+        for (&id, old) in &self.peers {
+            if !peers.contains_key(&id) {
+                if old.waypoint.is_some() {
+                    locator::disconnect(conn, old.profile)?;
+                }
+                if old.shown.is_some() {
+                    remove(conn, id)?;
+                    slot.visibility.untrack(id, old.profile);
+                }
+                let mut data = vec![1];
+                data.extend(old.profile);
+                conn.send(70, &data)?;
+                chat.forget(old.profile);
+            }
+        }
+        self.peers.retain(|id, _| peers.contains_key(id));
+        for (id, peer) in peers {
+            let (pose, _) = peer.pose.unwrap();
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.peers.entry(id) {
+                let listed=slot.visibility.listed(peer.profile.id);
+                tab_entry(conn, &peer.profile, peer.mode,listed)?;
+                entry.insert(Tracked {
+                    tab:TabState{listed,..Default::default()},
+                    waypoint: None,
+                    profile: peer.profile.id,
+                    mode: peer.mode,
+                    shown: None,
+                    equipment: Default::default(),
+                    command_attributes: None,
+                    metadata: Metadata::default(),
+                    armor: Default::default(),
+                    passives: Default::default(),
+                });
+            }
+            if let Some(key) = peer.chat_session.as_ref() {
+                chat.show_key(conn, peer.profile.id, key)?;
+            }
+            let tracked = self.peers.get_mut(&id).unwrap();
+            tracked.tab.sync(conn,slot,peer.profile.id,&peer.visibility)?;
+            if tracked.mode != peer.mode {
+                mode(conn, peer.profile.id, peer.mode)?;
+                tracked.mode = peer.mode;
+            }
+            // The player list spans levels. Waypoints and entity trackers
+            // belong to a single level, regardless of matching coordinates.
+            let local = peer.dimension == slot.dimension();
+            locator::sync(
+                conn,
+                self.receiver.as_mut().filter(|_| local),
+                &mut tracked.waypoint,
+                &peer,
+                pose,
+            )?;
+            let previous = &mut tracked.shown;
+            // ChunkMap.TrackedEntity.updatePlayer gates entity pairing after
+            // the separate player-list and mode updates above.
+            // ServerPlayer.broadcastToPlayer keeps the tab entry while
+            // suppressing spectators, including those behind another camera.
+            let watching = if slot.spectator_view() { peer.camera.is_some() }
+                else { peer.mode == GameMode::Spectator };
+            if !local || self.hide_players || watching || !visible(pose) {
+                if previous.take().is_some() {
+                    tracked.equipment = Default::default();
+                    tracked.command_attributes = None;
+                    tracked.metadata = Metadata::default();
+                    tracked.armor = Default::default();
+                    tracked.passives = Default::default();
+                    remove(conn, id)?;
+                    slot.visibility.untrack(id, tracked.profile);
+                }
+            } else {
+                if previous.is_none() {
+                    spawn(
+                        conn,
+                        registry,
+                        id,
+                        peer.profile.id,
+                        pose,
+                        peer.metadata.flight_motion.map(f64::from_bits),
+                    )?;
+                    slot.visibility.track(id, tracked.profile);
+                }
+                previous
+                    .get_or_insert_with(|| movement::Movement::new(pose, peer.pose_tick))
+                    .sync(id, pose, peer.pose_tick, |kind, data| conn.send(kind, data))?;
+                if let Some(rockets) = peer.rockets {
+                    self.boosts.observe(id, rockets);
+                }
+                let previous_block = tracked.metadata.blocking_sword;
+                let old_attributes = tracked.metadata.attributes;
+                let blocking = peer.metadata.blocking_sword;
+                let mut next = peer.metadata;
+                if peer.mode == GameMode::Spectator {
+                    next.flags |= 1 << 5;
+                }
+                tracked
+                    .metadata
+                    .sync_fields(conn, id, next, Some(registry))?;
+                if let Some(body) = next.attributes.delta(
+                    old_attributes,
+                    id,
+                    registry,
+                    self.legacy_attack,
+                    [tracked.equipment[0].as_ref(), peer.equipment[0].as_ref()],
+                )? {
+                    conn.send(crate::armor::UPDATE_ATTRIBUTES, &body)?;
+                    tracked.command_attributes = None;
+                }
+                if tracked.equipment != peer.equipment || previous_block != blocking {
+                    // Ordinary equipment sends replace complete attributes.
+                    // Replay any command bases after the gear modifiers.
+                    tracked.command_attributes = None;
+                    let mut data = Vec::new();
+                    put_varint(&mut data, id as usize);
+                    let mut changes = peer
+                        .equipment
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, slot)| {
+                            let hand = Some(*index as u8);
+                            tracked.equipment[*index] != **slot
+                                || (previous_block == hand) != (blocking == hand)
+                        })
+                        .peekable();
+                    while let Some((slot, item)) = changes.next() {
+                        let more = if changes.peek().is_some() { 0x80 } else { 0 };
+                        data.push(slot as u8 | more);
+                        crate::menu::write_hand_stack(
+                            &mut data,
+                            registry,
+                            item.as_ref(),
+                            blocking == Some(slot as u8),
+                        )?;
+                    }
+                    conn.send(104, &data)?;
+                    let mut inv: crate::menu::Inventory = std::array::from_fn(|_| None);
+                    inv[0].clone_from(&peer.equipment[0]);
+                    inv[36..40].clone_from_slice(&peer.equipment[2..]);
+                    let effects = crate::enchantments::Passives::from_inventory(&inv, 0);
+                    sync_passives(conn, registry, id, &mut tracked.passives, effects)?;
+                    if let Some(tables) = armor
+                        && tracked.equipment[2..] != peer.equipment[2..]
+                    {
+                        let next = tables.stats(&inv, registry)?;
+                        sync_armor(conn, registry, id, &mut tracked.armor, next)?;
+                    }
+                    tracked.equipment = peer.equipment;
+                }
+                if let Some(packet) = peer.command_attributes
+                    && !tracked.command_attributes.as_ref().is_some_and(|old| std::sync::Arc::ptr_eq(old, &packet))
+                {
+                    conn.send(crate::armor::UPDATE_ATTRIBUTES, &packet)?;
+                    tracked.command_attributes = Some(packet);
+                }
+            }
+        }
+        for event in slot.notifications.try_iter() {
+            let Some(movement) = self
+                .peers
+                .get_mut(&event.source)
+                .and_then(|peer| peer.shown.as_mut())
+            else {
+                continue;
+            };
+            if let Some(update) = event.knockback {
+                // A newer owner tick can arrive while synchronizing other
+                // peers. Read after dequeue so a delayed hit cannot rewind it.
+                if let Some((pose, tick)) = slot.tracked_pose(event.source)
+                    && visible(pose)
+                {
+                    movement.knockback(
+                        event.source,
+                        pose,
+                        tick,
+                        update,
+                        &event.data,
+                        |kind, data| conn.send(kind, data),
+                    )?;
+                }
+            } else {
+                conn.send(event.packet, &event.data)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn sleeping_metadata_encodes_the_head_and_clears_it_on_wake() {
+    let awake = Metadata::default();
+    let asleep = Metadata {
+        stance: Stance::Sleeping,
+        sleeping_pos: Some([42, 64, 40]),
+        ..awake
+    };
+    assert_eq!(
+        awake.delta(300, asleep, None).unwrap(),
+        [
+            0xac, 2, 6, 20, 2, 14, 11, 1, 0, 0, 10, 128, 0, 2, 128, 64, 0xff
+        ]
+    );
+    assert_eq!(
+        asleep.delta(300, awake, None).unwrap(),
+        [0xac, 2, 6, 20, 0, 14, 11, 0, 0xff]
+    );
+}
+
+#[test]
+fn visual_options_mask_only_the_matching_effects_fire_flag() {
+    let resistant = Visuals {
+        hide_flames_on_entities_with_fire_resistance: true,
+        ..Default::default()
+    };
+    let invisible = Visuals {
+        hide_flames_on_entities_with_invisibility: true,
+        ..Default::default()
+    };
+    for (kind, hide, show, flags) in [
+        (Kind::FireResistance, &resistant, &invisible, 8),
+        (Kind::Invisibility, &invisible, &resistant, 8 | 32),
+    ] {
+        let mut player = Player::default();
+        player.motion.sprint = true;
+        player.life.exposure.fire = 40;
+        player
+            .life
+            .effects
+            .drink(&[crate::brewing::Effect {
+                effect: kind.name().into(),
+                duration: 100,
+                amplifier: 0,
+                ambient: false,
+                visible: true,
+                icon: true,
+                instant: false,
+            }])
+            .unwrap();
+        assert_eq!(player.metadata(hide).flags, flags);
+        assert_eq!(player.metadata(show).flags, flags | 1);
+        assert_eq!(player.life.exposure.fire, 40);
+    }
+}
+
+#[test]
+fn hidden_glowing_expires_independently_of_darkness_after_login() -> io::Result<()> {
+    use crate::effects::{Details, Event};
+    use crate::player_data::{PlayerData, PlayerPose};
+    let mut p = Player::default();
+    let hidden = Details {
+        duration: 1,
+        amplifier: 0,
+        ambient: false,
+        visible: false,
+        icon: false,
+    };
+    p.life.effects.give(Kind::Glowing, hidden)?;
+    p.life.effects.give(
+        Kind::Darkness,
+        Details {
+            duration: 40,
+            ..hidden
+        },
+    )?;
+    let mut save = PlayerData::new_creative("Glow", [1; 16], PlayerPose::default())?;
+    save.set_active_effects(&p.life.effects)?;
+    assert!(save.as_nbt().get("Glowing").is_none());
+    p.life.effects = save.active_effects()?;
+    p.motion.sprint = true;
+    let visuals = Visuals::default();
+    let both = p.metadata(&visuals);
+    assert_eq!(both.flags, 8 | 64);
+    assert!(both.particles.kinds[0].is_none());
+    assert_eq!(p.life.effects.tick(1), [Event::Removed(Kind::Glowing)]);
+    assert!(!p.life.effects.mobility_restricted());
+    assert_eq!(p.life.effects.level(Kind::Darkness), 1);
+    let after = p.metadata(&visuals);
+    assert_eq!(both.delta(4, after, None)?, [4, 0, 0, 8, 0xff]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a vanilla registry snapshot"]
+fn darkness_blends_on_add_and_observers_get_particles() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let mut p = Player::default();
+    p.life.effects.give(
+        Kind::Darkness,
+        crate::effects::Details {
+            duration: 40,
+            amplifier: 1,
+            ambient: false,
+            visible: true,
+            icon: true,
+        },
+    )?;
+    let effect = p.life.effects.get(Kind::Darkness).unwrap();
+    // The client handles Darkness's 22-tick blend. A restore/update skips it.
+    assert_eq!(effect.packet(4, &registry, true)?.last(), Some(&14));
+    assert_eq!(effect.packet(4, &registry, false)?.last(), Some(&6));
+    let meta = p.metadata(&Visuals::default());
+    let mut expected = vec![4, 10, 17, 1];
+    let particle = registry
+        .id("minecraft:particle_type", "minecraft:entity_effect")
+        .unwrap();
+    put_varint(&mut expected, particle as usize);
+    expected.extend((2696993u32 | 255 << 24).to_be_bytes());
+    expected.push(0xff);
+    assert_eq!(
+        Metadata::default().delta(4, meta, Some(&registry))?,
+        expected
+    );
+    Ok(())
+}
+
+#[test]
+fn player_glowing_tag_survives_clearing_active_effects() -> io::Result<()> {
+    use crate::nbt::Tag;
+    use crate::player_data::{PlayerData, PlayerPose};
+    let mut tag = PlayerData::new_creative("Glow", [1; 16], PlayerPose::default())?.into_nbt();
+    tag.insert("Glowing", Tag::Byte(1));
+    let mut data = PlayerData::from_nbt(tag, [1; 16])?;
+    let mut player = Player::default();
+    player.life.glowing_tag = data.glowing_tag()?;
+    player.life.effects.give(
+        Kind::Glowing,
+        crate::effects::Details {
+            duration: 20,
+            amplifier: 0,
+            ambient: false,
+            visible: true,
+            icon: true,
+        },
+    )?;
+    player.life.effects.clear();
+    data.set_active_effects(&player.life.effects)?;
+    data.set_glowing_tag(player.life.glowing_tag);
+    assert_eq!(data.as_nbt().get("Glowing"), Some(&Tag::Byte(1)));
+    assert_eq!(player.metadata(&Visuals::default()).flags, 64);
+    data.set_glowing_tag(false);
+    assert!(data.as_nbt().get("Glowing").is_none());
+    let mut invalid = data.into_nbt();
+    invalid.insert("Glowing", Tag::Int(1));
+    assert!(
+        PlayerData::from_nbt(invalid, [1; 16])?
+            .glowing_tag()
+            .is_err()
+    );
+    Ok(())
+}

@@ -1,0 +1,316 @@
+use super::*;
+use crate::chunk::ChunkData;
+use crate::lighting;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{OnceLock, Weak};
+
+use crate::protocol::PreparedFrame;
+
+pub(super) struct Delivery {
+    light: LightPacket,
+    // Compression is fixed for the lifetime of this server. The frame
+    // contains neither a player ID nor any connection-specific ciphertext.
+    chunk: OnceLock<io::Result<PreparedFrame>>,
+}
+
+impl Delivery {
+    fn new(light: &crate::lighting::ChunkLight) -> Self {
+        Self {
+            light: LightPacket::new(light),
+            chunk: OnceLock::new(),
+        }
+    }
+
+    fn send_chunk(
+        &self,
+        source: &ChunkData,
+        registry: &RegistrySnapshot,
+        conn: &mut Socket,
+    ) -> io::Result<()> {
+        let frame = self
+            .chunk
+            .get_or_init(|| conn.prepare(46, &self.light.chunk(source, registry)?))
+            .as_ref()
+            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+        conn.send_prepared(frame)
+    }
+}
+
+type Packets = HashMap<ChunkPos, Arc<Delivery>>;
+type Batch = Arc<OnceLock<io::Result<Packets>>>;
+
+struct Entry {
+    inputs: Vec<Weak<ChunkData>>,
+    batch: Batch,
+}
+
+/// A world's registry and dimension are fixed. Only share results when all
+/// input snapshots match, including the neighbor fringe. Weak pointers keep
+/// allocation identities distinct across unloads without pinning chunk data.
+#[derive(Default)]
+pub(in crate::play) struct ViewLights(Mutex<VecDeque<Entry>>);
+
+impl ViewLights {
+    fn batch(&self, chunks: &[Arc<ChunkData>]) -> Batch {
+        let mut sorted = chunks.iter().collect::<Vec<_>>();
+        sorted.sort_unstable_by_key(|chunk| chunk.pos());
+        let inputs = sorted.into_iter().map(Arc::downgrade).collect::<Vec<_>>();
+        let mut recent = self.0.lock().unwrap();
+        if let Some(entry) = recent.iter().find(|entry| {
+            entry.inputs.len() == inputs.len()
+                && entry.inputs.iter().zip(&inputs).all(|(a, b)| a.ptr_eq(b))
+        }) {
+            return entry.batch.clone();
+        }
+        if recent.len() == MAX_PLAYERS {
+            recent.pop_front();
+        }
+        let batch = Batch::default();
+        recent.push_back(Entry {
+            inputs,
+            batch: batch.clone(),
+        });
+        batch
+    }
+}
+
+/// Paper sends one empty center chunk to release the terrain screen if
+/// a player reconnects while dead. This is outside normal batch tracking.
+pub(super) fn dead_join_chunk(
+    pos: ChunkPos,
+    registry: &RegistrySnapshot,
+    dimension: crate::level::BuiltinDimension,
+) -> io::Result<Vec<u8>> {
+    let empty = ChunkData::new_flat(
+        pos,
+        dimension.min_section(),
+        dimension.sections(),
+        &[],
+        "minecraft:plains",
+    )
+    .map_err(io::Error::other)?;
+    Ok(crate::chunk_wire::encode_chunk_with(
+        &empty,
+        registry,
+        dimension.sections(),
+        crate::chunk_wire::Lighting::Stored,
+    )?)
+}
+
+// Compute both sides of a split with one column of overlap for incoming
+// light. A 7x7 Overworld input exceeds the engine's temporary section budget,
+// while each half and its halo fit. The packet cache key covers both bands.
+fn compute_packets(
+    inputs: &[Arc<ChunkData>],
+    registry: &RegistrySnapshot,
+    world: &world::World,
+) -> io::Result<Packets> {
+    let dimension = world.dimension();
+    let layers = usize::from(dimension.sections()) + 2;
+    let split = inputs.len() * layers > lighting::MAX_LIGHT_SECTIONS;
+    let mid = inputs.iter().map(|c| c.pos().z).min().unwrap_or_default()
+        + i32::from(world::VIEW_RADIUS)
+        + 1;
+    let mut packets = Packets::with_capacity(inputs.len());
+    for upper in [false, true] {
+        let band = inputs
+            .iter()
+            .filter(|c| !split || if upper { c.pos().z >= mid } else { c.pos().z <= mid + 1 })
+            .collect::<Vec<_>>();
+        let lights = lighting::compute(
+            band.iter().copied().map(AsRef::as_ref),
+            registry,
+            dimension.sections(),
+            dimension.skylight(),
+        )?;
+        world.publish_light(band.into_iter(), &lights);
+        for light in &lights {
+            if !split || (light.pos().z > mid) == upper {
+                packets.insert(light.pos(), Arc::new(Delivery::new(light)));
+            }
+        }
+        if !split {
+            break;
+        }
+    }
+    Ok(packets)
+}
+
+impl Session<'_> {
+    /// Send newly visible terrain and correct the light in overlapping
+    /// chunks. The initial chunk packet already contains both light layers.
+    /// Keep complete masks so removing the last source also clears clients.
+    pub(super) fn relight(&mut self, chunks: &[Arc<ChunkData>]) -> io::Result<()> {
+        // Only connection workers can wait on the same build. Compute outside
+        // the cache lock so an unrelated region can still make progress.
+        if self.send_distance() == 0 {
+            return Ok(());
+        }
+        self.stream
+            .fringe
+            .sample(self.world, self.view.anchor(), self.slot.tick(), true);
+        let inputs: Vec<_> = chunks
+            .iter()
+            .cloned()
+            .chain(self.stream.fringe.inputs())
+            .collect();
+        self.send_lights(chunks, &inputs)
+    }
+
+    /// A newly loaded neighbor or an edited light source can affect the
+    /// edge without sending any local block change to this connection.
+    pub(super) fn refresh_fringe(&mut self) -> io::Result<()> {
+        let changed = self
+            .stream
+            .fringe
+            .sample(self.world, self.view.anchor(), self.slot.tick(), false);
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let adjacent = |a: ChunkPos, b: ChunkPos| a.x.abs_diff(b.x).max(a.z.abs_diff(b.z)) <= 1;
+        let core: Vec<_> = world::grid(self.view.anchor())
+            .filter_map(|p| self.view.chunk(p))
+            .collect();
+        let edge: Vec<_> = core
+            .iter()
+            .filter(|c| changed.iter().any(|&other| adjacent(c.pos(), other)))
+            .cloned()
+            .collect();
+        let inputs: Vec<_> = core
+            .into_iter()
+            .chain(self.stream.fringe.inputs())
+            .filter(|c| edge.iter().any(|p| adjacent(c.pos(), p.pos())))
+            .collect();
+        self.send_lights(&edge, &inputs)
+    }
+
+    fn send_lights(
+        &mut self,
+        chunks: &[Arc<ChunkData>],
+        inputs: &[Arc<ChunkData>],
+    ) -> io::Result<()> {
+        let batch = self.world.lights.batch(inputs);
+        let packets = batch
+            .get_or_init(|| compute_packets(inputs, self.registry, self.world))
+            .as_ref()
+            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+        let mut count = 0;
+        let mut lids = Vec::new();
+        let mut changed = Vec::new();
+        for source in chunks {
+            let pos = source.pos();
+            let packet = &packets[&pos];
+            if let Some(prev) = self.lights.get(&pos) {
+                if Arc::ptr_eq(prev, packet) || prev.light.update == packet.light.update {
+                    continue;
+                }
+                changed.push(pos);
+            } else {
+                if count == 0 {
+                    self.conn.send(12, &[])?;
+                }
+                packet.send_chunk(source, self.registry, self.conn)?;
+                self.view.opening_lids(source, self.registry, &mut lids);
+                self.revisions.insert(pos, source.block_revision());
+                count += 1;
+            }
+            self.lights.insert(pos, packet.clone());
+        }
+        if count > 0 {
+            self.conn.send(11, &[count])?;
+            self.stream.sent_batch();
+            for packet in lids {
+                self.conn.send(packet.id, &packet.payload)?;
+            }
+        }
+        for pos in changed {
+            self.conn.send(49, &self.lights[&pos].light.update)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a registry snapshot and the compiled Canvas classes"]
+    fn dead_login_chunk_matches_paper_empty_level_chunk_without_light_layers() {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let trace = dir.path().join("empty.bin");
+        let result = std::process::Command::new(if cfg!(windows) {
+            "gradlew.bat"
+        } else {
+            "./gradlew"
+        })
+        .args([
+            "--quiet",
+            "--no-configuration-cache",
+            "--console=plain",
+            "-I",
+            "parity/client_load/dead.gradle",
+            ":canvas-server:rustoliaDeadJoin",
+        ])
+        .arg(format!("-PrustoliaTrace={}", trace.display()))
+        .output()
+        .unwrap();
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let expected = std::fs::read(trace).unwrap();
+        let mut actual = vec![46];
+        actual.extend(
+            dead_join_chunk(
+                ChunkPos::new(-102, 98),
+                &registry,
+                crate::level::BuiltinDimension::Overworld,
+            )
+            .unwrap(),
+        );
+        // The Java map has no guaranteed iteration order. Only order the
+        // key/value records, keeping every length and packed word intact.
+        fn parts(packet: &[u8]) -> (&[u8], std::collections::BTreeMap<u32, &[u8]>, &[u8]) {
+            let (header, mut payload) = packet.split_at(9);
+            let mut maps = std::collections::BTreeMap::new();
+            assert_eq!(varint(&mut payload, 5).unwrap(), 3);
+            for _ in 0..3 {
+                let key = varint(&mut payload, 5).unwrap();
+                let len = varint(&mut payload, 5).unwrap() as usize;
+                let map = payload.split_off(..len * 8).unwrap();
+                assert!(maps.insert(key, map).is_none());
+            }
+            (header, maps, payload)
+        }
+        assert_eq!(parts(&actual), parts(&expected));
+    }
+
+    #[test]
+    fn same_snapshots_share_a_batch_but_replaced_neighbors_invalidate_it() {
+        let cache = ViewLights::default();
+        let mut chunks = [0, 1].map(|x| Arc::new(crate::storage::flat_chunk(ChunkPos::new(x, 0))));
+        let original = cache.batch(&chunks);
+        chunks.reverse();
+        assert!(Arc::ptr_eq(&original, &cache.batch(&chunks)));
+        assert!(!Arc::ptr_eq(&original, &cache.batch(&chunks[..1])));
+        Arc::make_mut(&mut chunks[0])
+            .set_block(16, 65, 0, BlockState::new("minecraft:glowstone"))
+            .unwrap();
+        let next = cache.batch(&chunks);
+        assert!(!Arc::ptr_eq(&original, &next));
+        chunks[0] = Arc::new((*chunks[0]).clone());
+        assert!(!Arc::ptr_eq(&next, &cache.batch(&chunks)));
+        for _ in 0..MAX_PLAYERS {
+            chunks[0] = Arc::new((*chunks[0]).clone());
+            cache.batch(&chunks);
+        }
+        assert_eq!(cache.0.lock().unwrap().len(), MAX_PLAYERS);
+        let weak = Arc::downgrade(&chunks[0]);
+        drop(chunks);
+        assert!(weak.upgrade().is_none());
+    }
+}

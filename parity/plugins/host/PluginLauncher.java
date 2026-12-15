@@ -1,0 +1,432 @@
+import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.lang.foreign.Arena;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.UUID;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.TimeUnit;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.alchemy.PotionContents;
+import net.minecraft.world.item.alchemy.Potions;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import org.bukkit.craftbukkit.util.permissions.CraftDefaultPermissions;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.Player;
+import org.bukkit.event.server.ServerLoadEvent;
+import org.bukkit.event.world.WorldInitEvent;
+import org.bukkit.event.world.WorldLoadEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.permissions.PermissibleBase;
+import org.bukkit.permissions.Permission;
+import org.bukkit.permissions.PermissionAttachment;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.PluginLoadOrder;
+import org.bukkit.util.permissions.DefaultPermissions;
+import static org.mockito.Mockito.*;
+
+/** Opt-in local host. JARs run as trusted code with the user's full permissions. */
+public final class PluginLauncher extends LiveHost {
+    private record Actor(Player player, PermissibleBase permissions, AtomicBoolean online) {}
+
+    private final ConcurrentHashMap<Integer, Actor> actors = new ConcurrentHashMap<>();
+    // Bukkit exposes one unmodifiable, live collection. An iterator remains
+    // stable when another region admits or disconnects a player mid-event.
+    private final java.util.concurrent.CopyOnWriteArrayList<Player> roster = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final List<Player> online = java.util.Collections.unmodifiableList(roster);
+    private final CountDownLatch stop = new CountDownLatch(1);
+    private final CountDownLatch finished = new CountDownLatch(1);
+    private final PluginSet plugins = new PluginSet();
+    private final PlayerStatistics statistics;
+    final PlayerVisibility visibility;
+    private final PlayerConnections connections;
+    private final PlayerFeedback feedback;
+    private final ServerLimits limits;
+    private final PlayerWarnings warnings;
+    private final PlayerTeleports teleports;
+    private final CanvasRegions regions;
+    private final PluginAsyncScheduler async = new PluginAsyncScheduler();
+    private volatile boolean worldVisible;
+    private volatile boolean ready;
+
+    PluginLauncher(Arena arena, Path library, PaperPluginManagerImpl manager, org.bukkit.command.SimpleCommandMap map)
+            throws ReflectiveOperationException {
+        super(arena, library, manager, map);
+        var symbols = java.lang.foreign.SymbolLookup.libraryLookup(library, arena);
+        statistics = new PlayerStatistics(this, symbols);
+        visibility = new PlayerVisibility(this, symbols);
+        connections = commands.channels.connections;
+        feedback = new PlayerFeedback(this, symbols);
+        limits = new ServerLimits(scheduler, symbols);
+        worlds.bindLimits(limits);
+        warnings = new PlayerWarnings(this, symbols);
+        teleports = new PlayerTeleports(this, symbols, arena);
+        regions = new CanvasRegions(symbols, worlds);
+        worlds.bindRegions(regions);
+        regions.bind(org.bukkit.Bukkit.getServer());
+        when(org.bukkit.Bukkit.getServer().getAsyncScheduler()).thenReturn(async);
+        when(org.bukkit.Bukkit.getServer().isStopping()).thenAnswer(c -> stop.getCount() == 0);
+        directory(org.bukkit.Bukkit.getServer());
+        commands.channels.bind(org.bukkit.Bukkit.getServer());
+    }
+
+    @SuppressWarnings("deprecation")
+    private void directory(org.bukkit.Server server) {
+        var version = SharedConstants.getCurrentVersion().name();
+        when(server.getMinecraftVersion()).thenReturn(version);
+        when(server.createWorldBorder()).thenCallRealMethod();
+        when(server.getOperators()).thenAnswer(call -> commands.operators.list());
+        var nameWithVersion = server.getName() + " (MC: " + version + ")";
+        when(server.getVersion()).thenReturn(nameWithVersion);
+        doAnswer(call -> { stop.countDown(); return null; }).when(server).shutdown();
+        doReturn(online).when(server).getOnlinePlayers();
+        doAnswer(call -> {
+            String name = call.getArgument(0);
+            if (name == null) throw new IllegalArgumentException("name cannot be null");
+            return server.getWorlds().stream().filter(w -> name.equalsIgnoreCase(w.getName())).findFirst().orElse(null);
+        }).when(server).getWorld(nullable(String.class));
+        when(server.getWorld(any(UUID.class))).thenAnswer(call -> {
+            UUID id = call.getArgument(0);
+            for (var world : server.getWorlds()) {
+                if (id.equals(worlds.metadata.uid(world, worlds.index(world)))) return world;
+            }
+            return null;
+        });
+        // CraftServer handles exact, shortest-prefix and substring matches,
+        // permission subscriptions, and BroadcastMessageEvent on this view.
+        when(server.getPlayer(nullable(String.class))).thenCallRealMethod();
+        when(server.matchPlayer(nullable(String.class))).thenCallRealMethod();
+        when(server.broadcastMessage(anyString())).thenCallRealMethod();
+        when(server.broadcast(anyString(), anyString())).thenCallRealMethod();
+        when(server.broadcast(any(net.kyori.adventure.text.Component.class))).thenCallRealMethod();
+        when(server.broadcast(any(net.kyori.adventure.text.Component.class), anyString())).thenCallRealMethod();
+        when(server.getEntity(nullable(UUID.class))).thenAnswer(call -> {
+            UUID id = call.getArgument(0);
+            if (id == null) throw new IllegalArgumentException("uuid cannot be null");
+            var player = server.getPlayer(id);
+            if (player != null) return player;
+            // Only the entities exposed on this event's owner are available.
+            Entity[] local = { MobSnapshot.current.get(), MobSnapshot.target.get(), StandEvents.current.get(),
+                PlateEvents.current.get(), LaunchEvents.current.get(), ArrowEvents.current.get(),
+                RocketEvents.current.get(), FireballEvents.current.get(), BoatEvents.current.get(),
+                FallingEvents.current.get(), HopperEvents.current.get(), GroundItemView.child.get(), TntEvents.current.get(),
+                CrystalEvents.current.get(), FrameEvents.current.get(), DecorationEvents.current.get() };
+            for (Entity entity : local) {
+                if (entity != null && id.equals(entity.getUniqueId()) && ownsEntity(entity)) return entity;
+            }
+            return null;
+        });
+    }
+
+    private Actor actor(int id, String name, UUID uuid) {
+        var player = mock(org.bukkit.craftbukkit.entity.CraftPlayer.class, withSettings().stubOnly());
+        var handle = mock(net.minecraft.server.level.ServerPlayer.class, withSettings().stubOnly());
+        when(handle.getBukkitEntity()).thenReturn(player);
+        when(handle.getId()).thenReturn(id);
+        when(handle.getUUID()).thenReturn(uuid);
+        when(player.getHandle()).thenReturn(handle);
+        when(player.getServer()).thenReturn(org.bukkit.Bukkit.getServer());
+        var tasks = scheduler.entity(id);
+        when(player.getEntityId()).thenReturn(id);
+        when(player.getName()).thenReturn(name);
+        when(player.displayName()).thenReturn(net.kyori.adventure.text.Component.text(name));
+        when(handle.getDisplayName()).thenAnswer(call -> io.papermc.paper.adventure.PaperAdventure.asVanilla(player.displayName()));
+        when(player.getDisplayName()).thenReturn(name);
+        when(player.getPlayer()).thenReturn(player);
+        visibility.attach(player, id);
+        when(player.getFacing()).thenAnswer(call -> org.bukkit.craftbukkit.block.CraftBlock.notchToBlockFace(
+            net.minecraft.core.Direction.fromYRot(player.getYaw())));
+        when(player.getChunk()).thenAnswer(call -> player.getLocation().getChunk());
+        when(player.getUniqueId()).thenReturn(uuid);
+        when(player.getWorld()).thenAnswer(call -> worlds.player(id));
+        worlds.distances.attach(player, id);
+        connections.attach(player, id);
+        feedback.attach(player, id);
+        commands.channels.attach(player, id);
+        commands.packs.attach(player, id);
+        LifeEvents.attach(player);
+        statistics.attach(player, id);
+        warnings.attach(player, id);
+        teleports.attach(player, id);
+        when(player.getScheduler()).thenReturn(tasks);
+        var online = new AtomicBoolean(true);
+        when(player.isOnline()).thenAnswer(ignored -> online.get());
+        when(player.isConnected()).thenAnswer(ignored -> online.get());
+        when(player.isValid()).thenAnswer(ignored -> online.get() && !player.isDead());
+        when(player.isInWorld()).thenAnswer(ignored -> online.get());
+        // CraftHumanEntity passes itself as the parent. Attachments and
+        // subscriptions must point back to the same login seen by plugins.
+        var permissions = commands.operators.attach(player, id, uuid);
+        var delegate = org.mockito.AdditionalAnswers.delegatesTo(permissions);
+        org.mockito.stubbing.Answer<Object> query = call -> {
+            commands.operators.refresh(player);
+            return delegate.answer(call);
+        };
+        doAnswer(query).when(player).hasPermission(nullable(String.class));
+        doAnswer(query).when(player).hasPermission(nullable(Permission.class));
+        doAnswer(query).when(player).isPermissionSet(nullable(String.class));
+        doAnswer(query).when(player).isPermissionSet(nullable(Permission.class));
+        doAnswer(query).when(player).getEffectivePermissions();
+        doAnswer(delegate).when(player).recalculatePermissions();
+        doAnswer(delegate).when(player).addAttachment(nullable(Plugin.class));
+        doAnswer(delegate).when(player).addAttachment(nullable(Plugin.class), nullable(String.class), anyBoolean());
+        doAnswer(delegate).when(player).removeAttachment(nullable(PermissionAttachment.class));
+        commands.attach(player);
+        return new Actor(player, permissions, online);
+    }
+
+    @Override boolean ownsEntity(Entity entity) {
+        if (regions.disabling()) return true;
+        if (SpectatorEvents.owns(entity)) return true;
+        if (entity != null && TntEvents.current.get() == entity) return true;
+        if (PlateEvents.current.get() == entity && entity != null) return true;
+        if (entity instanceof org.bukkit.entity.EnderCrystal) return CrystalEvents.current.get() == entity
+            && owns(entity.getWorld(), entity.getLocation().getBlockX() >> 4, entity.getLocation().getBlockZ() >> 4);
+        if (entity instanceof org.bukkit.entity.FishHook) return FishingEvents.current.get() == entity;
+        if (entity instanceof org.bukkit.entity.LeashHitch) return KnotEvents.current.get() == entity;
+        if (entity instanceof org.bukkit.entity.LlamaSpit && FangEvents.spit.get() == entity) return true;
+        if (entity instanceof org.bukkit.entity.EvokerFangs) return FangEvents.current.get() == entity;
+        if (entity instanceof org.bukkit.entity.ArmorStand) return StandEvents.current.get() == entity;
+        if (entity instanceof org.bukkit.entity.Cushion) return CushionEvents.current.get() == entity;
+        if (entity instanceof org.bukkit.entity.Painting) return DecorationEvents.current.get() == entity;
+        if (entity instanceof org.bukkit.entity.ItemFrame) return FrameEvents.current.get() == entity;
+        if (entity instanceof org.bukkit.entity.Boat || entity instanceof org.bukkit.entity.Minecart)
+            return BoatEvents.owns(entity);
+        if (entity instanceof org.bukkit.entity.FallingBlock) return FallingEvents.current.get() == entity;
+        if (entity instanceof org.bukkit.entity.Item) return HopperEvents.current.get() == entity || GroundItemView.child.get() == entity;
+        if (entity instanceof org.bukkit.entity.Mob
+            && (MobSnapshot.current.get() == entity || MobSnapshot.target.get() == entity || TargetEvents.previous(entity)
+                || ConversionEvents.candidate.get() == entity || BreedEvents.owns(entity) || RaidEvents.owns(entity)
+                || AnimalEvents.leashAnimal.get() == entity || BoatEvents.passenger(entity))) return true;
+        var change = CauldronEvents.current.get();
+        if (entity instanceof org.bukkit.entity.Mob && change != null && change.getEntity() == entity) return true;
+        if (entity instanceof org.bukkit.entity.Animals) return AnimalEvents.current.get() == entity;
+        if (entity instanceof org.bukkit.entity.LightningStrike) return LightningEvents.current.get() == entity;
+        if (entity instanceof org.bukkit.entity.Projectile && LaunchEvents.current.get() == entity) return true;
+        if ((entity instanceof org.bukkit.entity.Breeze || entity instanceof org.bukkit.entity.Witch
+            || entity instanceof org.bukkit.entity.Snowman || entity instanceof org.bukkit.entity.Llama) && LaunchEvents.current.get() != null
+            && LaunchEvents.current.get().getShooter() == entity) return true;
+        if (entity instanceof org.bukkit.entity.AbstractArrow) return ArrowEvents.current.get() == entity;
+        if (entity instanceof org.bukkit.entity.Monster && ArrowEvents.current.get() != null
+            && ArrowEvents.current.get().getShooter() == entity) return true;
+        if (entity instanceof org.bukkit.entity.SizedFireball) return FireballEvents.current.get() == entity;
+        if ((entity instanceof org.bukkit.entity.Blaze || entity instanceof org.bukkit.entity.Ghast)
+            && FireballEvents.current.get() != null
+            && FireballEvents.current.get().getShooter() == entity) return true;
+        if (entity instanceof org.bukkit.entity.Firework) return RocketEvents.current.get() == entity;
+        if (entity instanceof org.bukkit.entity.Villager && RocketEvents.owns(entity)) return true;
+        if (entity instanceof org.bukkit.entity.AreaEffectCloud) return CloudEvents.current.get() == entity;
+        int id = entity.getEntityId();
+        var actor = actors.get(id);
+        return actor != null && entity == actor.player && scheduler.ownsEntity(id);
+    }
+
+    @Override List<Player> onlinePlayers() {
+        return online;
+    }
+
+    @Override void onPlayerSave(int id, boolean quit) {
+        // A disconnect keeps the actor until the native entity retires. Do
+        // not republish it in the online roster after the quit callback.
+        var actor = actors.get(id);
+        if (ready && actor != null)
+            manager.callEvent(new io.canvasmc.canvas.event.PlayerSaveEvent(actor.player, quit));
+    }
+
+    @Override void onPlayer(String name, UUID uuid, int id, int x, int z, Lifecycle event) {
+        if (!ready) return;
+        if (event == Lifecycle.JOIN && actors.putIfAbsent(id, actor(id, name, uuid)) != null) {
+            throw new IllegalStateException("Duplicate player join");
+        }
+        var actor = actors.get(id);
+        if (actor == null) return;
+        if (event == Lifecycle.JOIN) roster.add(actor.player);
+        try {
+            if (event == Lifecycle.JOIN) commands.channels.advertise(id);
+            notifyPlayer(actor.player, event);
+        } finally {
+            if (event == Lifecycle.QUIT) {
+                actor.online.set(false);
+                commands.presentation.detach(id);
+                visibility.detach(id);
+                commands.channels.detach(id);
+                commands.packs.detach(id);
+                roster.remove(actor.player);
+            }
+        }
+    }
+
+    @Override int onEdit(long nameHi, long nameLo, long uuidHi, long uuidLo,
+                         int x, int y, int z, int old, int next,
+                         int ax, int ay, int az, int hand, int item, int count) throws Throwable {
+        if (!ready) return 1;
+        var uuid = new UUID(uuidHi, uuidLo);
+        var actor = actors.get(scheduler.findEntity(uuid));
+        if (actor == null || !actor.online.get() || !actor.player.getName().equals(playerName(nameHi, nameLo))) {
+            return 1;
+        }
+        if (hand == -1) {
+            var event = new org.bukkit.event.block.BlockBreakEvent(actor.player.getWorld().getBlockAt(x, y, z), actor.player);
+            event.setExpToDrop(count);
+            manager.callEvent(event);
+            if (event.isCancelled()) return 1;
+            return (int) breakRewards.invokeExact(event.isDropItems() ? 1 : 0, event.getExpToDrop());
+        }
+        var held = placementStack(item, count, next);
+        var slot = hand == 1 ? EquipmentSlot.OFF_HAND : EquipmentSlot.HAND;
+        return BlockEvents.dispatch(manager, actor.player.getWorld(), actor.player, new BlockPos(x, y, z),
+            Block.stateById(old), new BlockPos(ax, ay, az), held, slot);
+    }
+
+    // The fixed placement callback accepts exactly the plain water
+    // component for this conversion. Rust rejects any additional patch.
+    static ItemStack placementStack(int item, int count, int next) {
+        var type = BuiltInRegistries.ITEM.byId(item);
+        if ((type == Items.POTION || type == Items.SPLASH_POTION || type == Items.LINGERING_POTION)
+            && Block.stateById(next).is(Blocks.MUD)) {
+            return PotionContents.createItemStack(type, Potions.WATER).copyWithCount(count);
+        }
+        return new ItemStack(type, count);
+    }
+
+    private void console() {
+        try {
+            var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+            for (String line; (line = input.readLine()) != null;) {
+                if (line.strip().equalsIgnoreCase("stop")) break;
+                Bootstrap.realStdoutPrintln("Type stop to shut down.");
+            }
+        } catch (IOException error) {
+            failure.compareAndSet(null, error);
+        } finally {
+            stop.countDown();
+        }
+    }
+
+    boolean worldVisible() {
+        return worldVisible;
+    }
+
+    private void startPlugins() {
+        worlds.distances.attach(org.bukkit.Bukkit.getServer());
+        limits.attach(org.bukkit.Bukkit.getServer());
+        plugins.load(manager);
+        plugins.enable(manager, PluginLoadOrder.STARTUP);
+        worldVisible = true;
+        for (var world : worlds.list()) {
+            manager.callEvent(new WorldInitEvent(world));
+            new WorldLoadEvent(world).callEvent();
+        }
+        plugins.enable(manager, PluginLoadOrder.POSTWORLD);
+        DefaultPermissions.registerCorePermissions();
+        CraftDefaultPermissions.registerCorePermissions();
+        manager.callEvent(new ServerLoadEvent(ServerLoadEvent.LoadType.STARTUP));
+        ready = true;
+    }
+
+    @Override void onServer(int port) throws Exception {
+        // Drain asynchronous plugin code before native callbacks and the
+        // shared arena go away. A running task can still finish a region save.
+        try (regions; async) {
+            runPlugins(port);
+        }
+    }
+
+    private void runPlugins(int port) throws Exception {
+        when(org.bukkit.Bukkit.getServer().getPort()).thenReturn(port);
+        scheduler.startup(this::startPlugins);
+        Bootstrap.realStdoutPrintln("RUSTOLIA READY 127.0.0.1:" + port);
+        Thread.ofPlatform().name("Rustolia console").daemon(true).start(this::console);
+        while (!stop.await(250, TimeUnit.MILLISECONDS)) {
+            if (failure.get() != null || scheduler.taskFailure() != null) break;
+            scheduler.collectCompleted();
+            regions.drainMigrations();
+            actors.forEach((id, actor) -> {
+                if (scheduler.collectRetired(id) && actors.remove(id, actor)) {
+                    commands.operators.detach(id);
+                    actor.permissions.clearPermissions();
+                }
+            });
+        }
+    }
+
+    @Override void onStopped() {
+        stop.countDown();
+        ready = false;
+        teleports.close();
+        scheduler.quiesce();
+        regions.disablePlugins(manager::disablePlugins);
+        actors.forEach((id, actor) -> {
+            commands.presentation.detach(id);
+            visibility.detach(id);
+            commands.channels.detach(id);
+            commands.packs.detach(id);
+            commands.operators.detach(id);
+            actor.permissions.clearPermissions();
+        });
+        roster.clear();
+        actors.clear();
+        for (var plugin : manager.getPlugins()) {
+            if (plugin.isEnabled() || !org.bukkit.event.HandlerList.getRegisteredListeners(plugin).isEmpty()
+                || !scheduler.services.getRegistrations(plugin).isEmpty()) {
+                throw new IllegalStateException("Plugin survived shutdown: " + plugin.getName());
+            }
+        }
+    }
+
+    private void shutdown() {
+        stop.countDown();
+        try {
+            if (!finished.await(20, TimeUnit.SECONDS)) {
+                System.err.println("Plugin host shutdown timed out");
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    public static void main(String[] args) throws Throwable {
+        if (args.length < 2) throw new IllegalArgumentException("Use parity/plugins/launch.sh --plugin <local.jar>");
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        // CraftGameRule conversion needs the same registry access as the
+        // assembled data pack, including built-in holders and item defaults.
+        org.bukkit.craftbukkit.CraftRegistry.setMinecraftRegistry(RegistryDump.load().compositeAccess());
+        try (var arena = Arena.ofShared()) {
+            var host = PluginProbe.launcher(arena, Path.of(args[0]));
+            var hook = new Thread(host::shutdown, "Rustolia shutdown");
+            Runtime.getRuntime().addShutdownHook(hook);
+            try (var plugins = host.plugins) {
+                try {
+                    plugins.prepare(Arrays.stream(args).skip(1).map(Path::of).toList());
+                    host.runSession();
+                } catch (Throwable error) {
+                    // Bootstrap redirects System.err to asynchronous logging.
+                    // Preserve a concise failure even during JVM shutdown.
+                    Bootstrap.realStdoutPrintln("RUSTOLIA FAILED " + error);
+                    throw error;
+                }
+                Bootstrap.realStdoutPrintln("RUSTOLIA STOPPED");
+            } finally {
+                host.finished.countDown();
+                try {
+                    Runtime.getRuntime().removeShutdownHook(hook);
+                } catch (IllegalStateException shuttingDown) {
+                    // The shutdown hook is already waiting for us.
+                }
+            }
+        }
+    }
+}

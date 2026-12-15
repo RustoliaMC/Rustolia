@@ -1,0 +1,21 @@
+name: Foundation
+main: fixture.Foundation
+version: '1.0'
+api-version: '26.3'
+folia-supported: true
+load: STARTUP
+permissions:
+  foundation.shared:
+    default: true
+  foundation.group:
+    default: false
+    children:
+      garden.view: false
+      foundation.hidden: true
+  foundation.hidden:
+    default: false
+commands:
+  grants:
+    description: Inspect permissions before and after an attachment
+    usage: '/<command>'
+    permission: minecraft.command.me

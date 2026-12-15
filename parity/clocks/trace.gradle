@@ -1,0 +1,15 @@
+// Tick on a Canvas global runner and use the mounted clock and packet codecs.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaClockTrace', JavaExec) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/clocks/ClockTrace.java').absolutePath
+                args project.property('rustoliaTrace')
+                timeout = java.time.Duration.ofSeconds(120)
+            }
+        }
+    }
+}

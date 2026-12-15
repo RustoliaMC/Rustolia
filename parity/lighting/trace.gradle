@@ -1,0 +1,22 @@
+// The harness shares the engine package so it can initialize the section
+// caches normally allocated from a live Level in StarLightEngine.setWorld.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            def compile = project.tasks.register('rustoliaCompileLightingTrace', JavaCompile) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                source project.rootProject.file('parity/lighting/LightingTrace.java')
+                destinationDirectory = project.layout.buildDirectory.dir('tmp/rustoliaCompileLightingTrace/classes')
+            }
+            project.tasks.register('rustoliaLightingTrace', JavaExec) {
+                dependsOn compile
+                classpath = project.files(compile) + project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = 'ca.spottedleaf.moonrise.patches.starlight.light.LightingTrace'
+                args project.property('rustoliaTrace')
+                timeout = java.time.Duration.ofSeconds(120)
+            }
+        }
+    }
+}

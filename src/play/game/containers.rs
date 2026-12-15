@@ -1,0 +1,1789 @@
+//! Container state lives on the player's connection. The owner publishes
+//! shared container contents in the same immutable snapshot as the containing block.
+use super::*;
+use crate::chunk::{ChunkData, StorageGrid};
+use crate::menu::{self, Click, Inventory, Menu};
+mod beacon;
+mod boat;
+mod crafter;
+mod ender;
+mod horse;
+mod lectern;
+mod merchant;
+pub(super) use roster::EnderChest;
+
+struct SharedMenu {
+    barrel: Option<world::BarrelViewer>,
+    timers: Option<[i32; 4]>,
+    pos: [i32; 3],
+    snapshot: Arc<ChunkData>,
+}
+
+pub(super) struct Containers {
+    pub(super) active: Menu,
+    // InventoryMenu keeps its own state ID while a different container is
+    // active. Its grid and cursor have already been returned on open.
+    inventory_state: u16,
+    equipment_before: Option<Box<[Option<Item>; 5]>>,
+    shared: Option<SharedMenu>,
+    boat: Option<boat::Screen>,
+    horse: Option<horse::Screen>,
+    lid: Option<world::LidViewer>,
+    double: Option<world::DoubleChest>,
+    ender: Option<ender::Screen>,
+    lectern: Option<lectern::Screen>,
+    /// Private station inputs and previews belong to the active menu.
+    station: Option<[i32; 3]>,
+    last_station_sound: i64,
+    next_id: u8,
+}
+
+impl Containers {
+    pub(super) fn cursor(&self) -> Option<&Item> {
+        self.active.cursor()
+    }
+
+    fn return_to_inventory(&mut self) {
+        if self.active.id() == 0 {
+            self.inventory_state = self.active.state_id();
+        }
+        self.active = Menu::inventory_at(self.inventory_state);
+    }
+
+    pub(super) fn hidden_preview(
+        &mut self,
+        inventory: &Inventory,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Vec<u8>> {
+        debug_assert_ne!(self.active.id(), 0);
+        let mut menu = Menu::inventory_at(self.inventory_state);
+        let packet = menu.slot_sync(0, inventory, registry)?;
+        self.inventory_state = menu.state_id();
+        Ok(packet)
+    }
+
+    /// Keep the last visible equipment until the next container poll. A
+    /// second command may change a slot back before it is broadcast.
+    pub(super) fn queue_equipment(&mut self, before: &Inventory, after: &Inventory) {
+        if self.active.id() != 0 && self.equipment_before.is_none() && before[36..] != after[36..] {
+            self.equipment_before = Some(Box::new(std::array::from_fn(|i| before[36 + i].clone())));
+        }
+    }
+
+    fn broadcast_equipment(
+        &mut self,
+        inventory: &Inventory,
+        registry: &RegistrySnapshot,
+        mut send: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some(before) = self.equipment_before.take() else {
+            return Ok(());
+        };
+        debug_assert_ne!(self.active.id(), 0);
+        // InventoryMenu.broadcastNonContainerSlotChanges visits equipment
+        // head-first and the shield slot last, independently of active IDs.
+        let mut menu = Menu::inventory_at(self.inventory_state);
+        for slot in [5, 6, 7, 8, 45] {
+            let index = menu.player_index(slot).expect("equipment slot");
+            if before[index - 36] != inventory[index] {
+                send(&menu.slot_sync(slot, inventory, registry)?)?;
+            }
+        }
+        self.inventory_state = menu.state_id();
+        Ok(())
+    }
+}
+
+impl Default for Containers {
+    fn default() -> Self {
+        Self {
+            active: Menu::inventory(),
+            inventory_state: 0,
+            equipment_before: None,
+            shared: None,
+            boat: None,
+            horse: None,
+            lid: None,
+            double: None,
+            ender: None,
+            lectern: None,
+            station: None,
+            last_station_sound: 0,
+            next_id: 1,
+        }
+    }
+}
+
+fn settle(
+    mut menu: Menu,
+    mut inventory: Inventory,
+    selected: usize,
+    registry: &RegistrySnapshot,
+    returned: impl FnMut(usize, &Item),
+) -> io::Result<Option<Inventory>> {
+    menu.set_selected(selected)?;
+    let overflow = menu.close_with_returns(&mut inventory, registry, returned)?;
+    Ok(overflow.is_empty().then_some(inventory))
+}
+
+impl Player {
+    /// ServerPlayerGameMode.useItem broadcasts through InventoryMenu even
+    /// while another screen is active. Sword blocking can temporarily add
+    /// its client-only component without changing the inventory stack.
+    pub(super) fn sync_inventory_hand(
+        &mut self,
+        session: &mut Session<'_>,
+        slot: usize,
+        active: bool,
+    ) -> io::Result<()> {
+        let menu_slot = match slot {
+            0..=8 => 36 + slot,
+            40 => 45,
+            _ => return Err(invalid("invalid inventory hand")),
+        };
+        self.sync_inventory_slot(session, menu_slot, active.then_some(slot))
+    }
+
+    pub(super) fn sync_inventory_slot(
+        &mut self,
+        session: &mut Session<'_>,
+        menu_slot: usize,
+        blocking: Option<usize>,
+    ) -> io::Result<()> {
+        let packet = if self.menus.active.id() == 0 {
+            self.menus.active.slot_sync_blocking(
+                menu_slot,
+                &self.inventory,
+                session.registry,
+                blocking,
+            )?
+        } else {
+            let mut menu = Menu::inventory_at(self.menus.inventory_state);
+            let packet =
+                menu.slot_sync_blocking(menu_slot, &self.inventory, session.registry, blocking)?;
+            self.menus.inventory_state = menu.state_id();
+            packet
+        };
+        session.conn.send(menu::SET_SLOT, &packet)
+    }
+
+    /// InventoryMenu.forceHeldSlot resends the menu slot with a new state
+    /// ID. The default for other open menus is a full synchronization.
+    pub(super) fn force_held_slot(
+        &mut self,
+        session: &mut Session<'_>,
+        slot: usize,
+    ) -> io::Result<()> {
+        if self.menus.active.id() != 0 {
+            return self.sync_contents(session);
+        }
+        let menu_slot = if slot == 40 { 45 } else { 36 + slot };
+        let blocking = self.blocking_sword();
+        let packet = self.menus.active.slot_sync_blocking(
+            menu_slot,
+            &self.inventory,
+            session.registry,
+            blocking,
+        )?;
+        session.conn.send(menu::SET_SLOT, &packet)
+    }
+
+    pub(super) fn sync_contents(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        let blocking = self.blocking_sword();
+        let packet =
+            self.menus
+                .active
+                .full_sync_blocking(&self.inventory, session.registry, blocking)?;
+        session.conn.send(menu::SET_CONTENT, &packet)?;
+        if let Some(screen) = &self.menus.lectern {
+            self.sync_lectern_data(session, screen.page)?;
+        } else if self.menus.boat.is_some() || self.menus.horse.is_some() {
+            self.sync_inventory_hand(session, 40, self.blocking_sword() == Some(40))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn close_for_transfer(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        if self.menus.active.id() != 0 {
+            self.close_screen(session, true)?;
+        }
+        Ok(())
+    }
+
+    /// Save carried items and the transient station inputs as they would be
+    /// returned on close. Do not disturb the open menu on periodic saves.
+    pub(super) fn settled_inventory(&self, registry: &RegistrySnapshot) -> io::Result<Inventory> {
+        self.closing_inventory(registry, |_, _| {})
+    }
+
+    fn closing_inventory(
+        &self,
+        registry: &RegistrySnapshot,
+        returned: impl FnMut(usize, &Item),
+    ) -> io::Result<Inventory> {
+        settle(
+            self.menus.active.clone(),
+            self.inventory.clone(),
+            self.selected,
+            registry,
+            returned,
+        )?
+        .ok_or_else(|| invalid("no room for transient inventory"))
+    }
+
+    /// Death must also dispose of overflow when all regular slots are full.
+    pub(super) fn death_inventory(
+        &self,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<(Inventory, Vec<Item>)> {
+        let mut inv = self.inventory.clone();
+        let mut menu = self.menus.active.clone();
+        menu.set_selected(self.selected)?;
+        let drops = menu.close(&mut inv, registry)?;
+        Ok((inv, drops))
+    }
+
+    pub(super) fn has_transient_items(&self) -> bool {
+        self.menus.active.cursor().is_some()
+            || self.menus.active.crafting().iter().any(Option::is_some)
+            || (self.menus.station.is_some()
+                && self.menus.active.container().iter().any(Option::is_some))
+    }
+
+    pub(super) fn release_openers(&mut self, session: &Session<'_>) -> io::Result<()> {
+        self.menus.lid = None;
+        if let Some(boat) = self.menus.boat.take() {
+            session.world.chest_vehicle_event(
+                &session.view, session.slot.id, boat.id, boat.uuid, false,
+            )?;
+        }
+        if let Some(shared) = &mut self.menus.shared
+            && let Some(viewer) = shared.barrel.take()
+        {
+            session
+                .world
+                .release_barrel(&session.view, viewer, shared.snapshot.pos())?;
+        }
+        Ok(())
+    }
+
+    fn close_screen(&mut self, session: &mut Session<'_>, server: bool) -> io::Result<()> {
+        // Inventory.placeItemBackInInventory sends one update per successful
+        // insertion, cursor first and then the inputs in container order.
+        // Stage them until the entire settlement succeeds.
+        let mut updates = Vec::new();
+        // BeaconMenu.removed returns the cursor but tosses a pending payment.
+        // Periodic snapshots still return both to the saved inventory.
+        let mut closing = self.menus.active.clone();
+        let payment = closing.take_beacon_payment();
+        let inventory = settle(
+            closing, self.inventory.clone(), self.selected, session.registry,
+            |index, item| updates.push((index, item.clone())),
+        )?.ok_or_else(|| invalid("no room for transient inventory"))?;
+        self.broadcast_hidden_equipment(session)?;
+        if server && self.menus.active.id() != 0 {
+            session
+                .conn
+                .send(menu::CLOSE_SCREEN, &self.menus.active.close_packet())?;
+        }
+        self.release_openers(session)?;
+        if let Some(payment) = payment {
+            self.throw_items(session, vec![payment])?;
+        }
+        self.menus.return_to_inventory();
+        if let Some(screen) = self.menus.lectern.take() {
+            self.restore_lectern_inventory(session, screen)?;
+        }
+        self.menus.shared = None;
+        self.menus.boat = None;
+        self.menus.horse = None;
+        self.menus.double = None;
+        if self.menus.ender.take().is_some() {
+            self.ender.close();
+        }
+        self.menus.station = None;
+        self.inventory = inventory;
+        for (index, item) in updates {
+            self.send_slot_value(session.conn, session.registry, index, Some(&item))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn select_bundle(
+        &mut self,
+        session: &mut Session<'_>,
+        slot: i32,
+        index: i32,
+    ) -> io::Result<()> {
+        let menu = &self.menus.active;
+        // CraftEventFactory omits the creative inventory's ambiguous slot
+        // zero and deselection. The menu still processes those packets.
+        if session.controls.is_some()
+            && !(menu.id() == 0 && self.abilities.mode == GameMode::Creative)
+            && index >= 0
+            && let Ok(raw) = usize::try_from(slot)
+            && let Some(Some(item)) = menu.slot(raw, &self.inventory)
+            && item.is_bundle()
+            && item.bundle_selection() != index
+            && item
+                .bundle_contents()
+                .is_some_and(|entries| (index as usize) < entries.len())
+        {
+            let top = if menu.id() == 0 {
+                5
+            } else if menu.is_lectern() {
+                1
+            } else {
+                menu.slot_count() as i32 - 36
+            };
+            let event = PlayerControl::BundleSelect {
+                slot,
+                converted: menu.player_index(raw).unwrap_or(raw) as i32,
+                top,
+                bundle: item.clone(),
+                previous: item.bundle_selection(),
+                index,
+            };
+            self.life_event(session, event)?;
+        }
+        self.menus
+            .active
+            .select_bundle(&mut self.inventory, slot, index);
+        Ok(())
+    }
+
+    pub(super) fn handle_close(
+        &mut self,
+        session: &mut Session<'_>,
+        data: &[u8],
+    ) -> io::Result<()> {
+        if menu::decode_close(data)? == self.menus.active.id() {
+            self.close_screen(session, false)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn open_workbench(
+        &mut self,
+        session: &mut Session<'_>,
+        pos: [i32; 3],
+    ) -> io::Result<bool> {
+        if !self.in_reach(pos)
+            || self.abilities.mode == GameMode::Spectator
+            || session.world.recipes.is_none()
+        {
+            return Ok(false);
+        }
+        self.close_screen(session, true)?;
+        let id = self.menus.next_id;
+        self.menus.next_id = 1 + id % 100;
+        let mut menu = Menu::workbench(id)?;
+        if let Some(maps) = &session.world.maps {
+            menu.set_maps(maps.clone());
+        }
+        session.conn.send(
+            menu::OPEN_SCREEN,
+            &menu.open_packet("Crafting", session.registry)?,
+        )?;
+        self.menus.station = Some(pos);
+        self.menus.active = menu;
+        self.sync_contents(session)?;
+        self.stats
+            .custom(session, "minecraft:interact_with_crafting_table", 1);
+        Ok(true)
+    }
+
+    pub(super) fn open_combiner(
+        &mut self,
+        session: &mut Session<'_>,
+        pos: [i32; 3],
+        block: &str,
+    ) -> io::Result<bool> {
+        // These stations own only transient player inputs. Anvil wear and
+        // grindstone rewards still require the native world edit path.
+        if (!session.world.supports_chests()
+            && !matches!(
+                block,
+                "minecraft:cartography_table"
+                    | "minecraft:loom"
+                    | "minecraft:smithing_table"
+                    | "minecraft:stonecutter"
+            ))
+            || !self.in_reach(pos)
+            || self.abilities.mode == GameMode::Spectator
+        {
+            return Ok(false);
+        }
+        let id = self.menus.next_id;
+        let world = session.world;
+        let r = session.registry;
+        let (menu, screen, data) = match block {
+            "minecraft:cartography_table" => {
+                let Some(maps) = &world.maps else {
+                    return Ok(false);
+                };
+                let menu = Menu::cartography(id, maps.clone())?;
+                let screen = menu.open_cartography_packet(r)?;
+                (menu, screen, None)
+            }
+            "minecraft:loom" => {
+                let Some(patterns) = &world.loom else {
+                    return Ok(false);
+                };
+                let menu = Menu::loom(id, patterns.clone())?;
+                let screen = menu.open_loom_packet(r)?;
+                let data = menu.loom_data_packet()?;
+                (menu, screen, Some(data))
+            }
+            "minecraft:stonecutter" => {
+                let Some(tables) = &world.stonecutters else {
+                    return Ok(false);
+                };
+                let menu = Menu::stonecutter(id, tables.clone())?;
+                let screen = menu.open_stonecutter_packet(r)?;
+                let data = menu.stonecutter_data_packet()?;
+                (menu, screen, Some(data))
+            }
+            "minecraft:smithing_table" => {
+                let Some(tables) = &world.smithing else {
+                    return Ok(false);
+                };
+                let menu = Menu::smithing(id, tables.clone())?;
+                let screen = menu.open_smithing_packet(r)?;
+                let data = menu.smithing_error_packet()?;
+                (menu, screen, Some(data))
+            }
+            "minecraft:grindstone" => {
+                let Some(tables) = &world.grindstones else {
+                    return Ok(false);
+                };
+                let menu = Menu::grindstone(id, tables.clone())?;
+                let screen = menu.open_grindstone_packet(r)?;
+                (menu, screen, None)
+            }
+            name if crate::anvil::is_anvil(name) => {
+                let Some(tables) = &world.anvils else {
+                    return Ok(false);
+                };
+                let menu = Menu::anvil(id, tables.clone())?;
+                let screen = menu.open_anvil_packet(r)?;
+                let data = menu.anvil_cost_packet()?;
+                (menu, screen, Some(data))
+            }
+            _ => return Ok(false),
+        };
+        self.close_screen(session, true)?;
+        self.menus.next_id = 1 + id % 100;
+        session.conn.send(menu::OPEN_SCREEN, &screen)?;
+        self.menus.station = Some(pos);
+        self.menus.last_station_sound = 0;
+        self.menus.active = menu;
+        self.sync_contents(session)?;
+        if let Some(data) = data {
+            session.conn.send(menu::SET_DATA, &data)?;
+        }
+        self.stats.custom(
+            session,
+            match block {
+                "minecraft:cartography_table" => "minecraft:interact_with_cartography_table",
+                "minecraft:loom" => "minecraft:interact_with_loom",
+                "minecraft:stonecutter" => "minecraft:interact_with_stonecutter",
+                "minecraft:smithing_table" => "minecraft:interact_with_smithing_table",
+                "minecraft:grindstone" => "minecraft:interact_with_grindstone",
+                _ => "minecraft:interact_with_anvil",
+            },
+            1,
+        );
+        Ok(true)
+    }
+
+    pub(super) fn handle_rename(
+        &mut self,
+        session: &mut Session<'_>,
+        data: &[u8],
+    ) -> io::Result<()> {
+        let name = menu::decode_rename(data)?;
+        self.poll_menu(session)?;
+        if self.abilities.mode != GameMode::Spectator
+            && self.menus.active.rename(
+                name,
+                self.abilities.mode == GameMode::Creative,
+                session.registry,
+            )?
+        {
+            session
+                .conn
+                .send(menu::SET_DATA, &self.menus.active.anvil_cost_packet()?)?;
+            self.sync_contents(session)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn open_enchanting(
+        &mut self,
+        session: &mut Session<'_>,
+        pos: [i32; 3],
+    ) -> io::Result<bool> {
+        let [x, y, z] = pos;
+        let Some(tables) = &session.world.enchanting else {
+            return Ok(false);
+        };
+        if !session.world.supports_chests()
+            || !self.in_reach(pos)
+            || self.abilities.mode == GameMode::Spectator
+        {
+            return Ok(false);
+        }
+        let Some(snapshot) = session.view.chunk(ChunkPos::new(x >> 4, z >> 4)) else {
+            return Ok(false);
+        };
+        let Ok(fields) = snapshot.enchanting_table(x, y, z) else {
+            return Ok(false);
+        };
+        let Ok(label) = snapshot.machine_name(pos) else {
+            return Ok(false);
+        };
+        if (session.world.copied() && label.is_some())
+            || fields.get("components").is_some_and(
+                |tag| !matches!(tag, crate::nbt::Tag::Compound(values) if values.is_empty()),
+            )
+        {
+            return Ok(false);
+        }
+        self.close_screen(session, true)?;
+        let id = self.menus.next_id;
+        self.menus.next_id = 1 + id % 100;
+        let menu = Menu::enchanting(
+            id,
+            tables.clone(),
+            self.experience.seed,
+            Self::bookshelves(session, pos),
+        )?;
+        let open = match label {
+            Some(name) => menu.open_packet(&name, session.registry)?,
+            None => menu.open_enchanting_packet(session.registry)?,
+        };
+        session.conn.send(menu::OPEN_SCREEN, &open)?;
+        self.menus.station = Some(pos);
+        self.menus.active = menu;
+        self.sync_contents(session)?;
+        self.update_offers(session, None)?;
+        Ok(true)
+    }
+
+    fn bookshelves(session: &Session<'_>, pos: [i32; 3]) -> u8 {
+        session.world.enchanting.as_ref().map_or(0, |tables| {
+            tables.bookshelves(pos, session.world.reload.get(session.world.full_chiseled_bookshelves, |s| s.full_chiseled_bookshelves), |at| {
+                session.registry.block_id(&session.view.block(at)?)
+            })
+        })
+    }
+
+    fn update_offers(
+        &self,
+        session: &mut Session<'_>,
+        previous: Option<[i32; 10]>,
+    ) -> io::Result<()> {
+        if let Some(data) = self.menus.active.enchanting_data() {
+            for (index, value) in data.into_iter().enumerate() {
+                if previous.is_none_or(|p| p[index] != value) {
+                    let packet = self
+                        .menus
+                        .active
+                        .enchanting_data_packet(index as u8, value)?;
+                    session.conn.send(menu::SET_DATA, &packet)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn handle_button(
+        &mut self,
+        session: &mut Session<'_>,
+        data: &[u8],
+    ) -> io::Result<()> {
+        let (id, button) = menu::decode_button(data)?;
+        self.poll_menu(session)?;
+        if self.abilities.mode == GameMode::Spectator || id != self.menus.active.id() {
+            return Ok(());
+        }
+        if self.menus.active.is_lectern() {
+            return self.lectern_button(session, button);
+        }
+        if self.menus.active.is_loom() {
+            if button as usize >= self.menus.active.loom_options().len() {
+                return Ok(());
+            }
+            // Paper sends the current slots and data before applying a
+            // pattern selection, including a repeated valid button.
+            self.sync_contents(session)?;
+            session
+                .conn
+                .send(menu::SET_DATA, &self.menus.active.loom_data_packet()?)?;
+            let old_selection = self.menus.active.loom_selection();
+            let old_result = self.menus.active.container()[3].clone();
+            self.menus.active.select_loom(button)?;
+            if self.menus.active.container()[3] != old_result {
+                let packet = self
+                    .menus
+                    .active
+                    .slot_sync(3, &self.inventory, session.registry)?;
+                session.conn.send(menu::SET_SLOT, &packet)?;
+            }
+            if self.menus.active.loom_selection() != old_selection {
+                session
+                    .conn
+                    .send(menu::SET_DATA, &self.menus.active.loom_data_packet()?)?;
+            }
+            return Ok(());
+        }
+        if self.menus.active.is_stonecutter() {
+            if self.menus.active.select_stonecutter(button) {
+                session.conn.send(
+                    menu::SET_DATA,
+                    &self.menus.active.stonecutter_data_packet()?,
+                )?;
+                self.sync_contents(session)?;
+            }
+            return Ok(());
+        }
+        if !self.menus.active.is_enchanting() {
+            return Ok(());
+        }
+        let mut active = self.menus.active.clone();
+        let mut xp = self.experience;
+        let mut random = self.random.clone();
+        if !active.enchant(
+            button,
+            &mut xp,
+            self.abilities.mode == GameMode::Creative,
+            session.registry,
+            &mut random,
+        )? {
+            return Ok(());
+        }
+        // An enchanted book cannot stack with ordinary books. Ensure a
+        // disconnect can return it before committing any items, XP or RNG.
+        if settle(
+            active.clone(),
+            self.inventory.clone(),
+            self.selected,
+            session.registry,
+            |_, _| {},
+        )?
+        .is_none()
+        {
+            return self.sync_contents(session);
+        }
+        let previous = std::mem::replace(&mut self.menus.active, active);
+        self.experience = xp;
+        self.random = random;
+        self.advance_event(session, crate::advancements::Event::Enchant, "")?;
+        for (index, item) in previous.container().iter().enumerate() {
+            if item != &self.menus.active.container()[index] {
+                let packet =
+                    self.menus
+                        .active
+                        .slot_sync(index, &self.inventory, session.registry)?;
+                session.conn.send(menu::SET_SLOT, &packet)?;
+            }
+        }
+        self.update_offers(session, previous.enchanting_data())?;
+        session
+            .conn
+            .send(crate::experience::SET_EXPERIENCE, &self.experience.packet())
+    }
+
+    fn deny_spectator_loot(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        // ServerPlayer.openMenu allocates an ID before the provider
+        // refuses to roll loot for a spectator. Blocked chests have
+        // already returned before obtaining a provider.
+        self.menus.next_id = 1 + self.menus.next_id % 100;
+        let mut message = chat::translated("container.spectatorCantOpen", true)?;
+        message.push(1); // Overlay, even when chat is hidden.
+        session.conn.send(124, &message)?;
+        Ok(())
+    }
+
+    pub(super) fn open_chest(
+        &mut self,
+        session: &mut Session<'_>,
+        pos: [i32; 3],
+    ) -> io::Result<bool> {
+        let [x, y, z] = pos;
+        if !self.in_reach(pos) {
+            return Ok(false);
+        }
+        let Some(mut snapshot) = session.world.storage_snapshot(&session.view, pos)? else {
+            return Ok(false);
+        };
+        let Some(grid) = snapshot
+            .block(x, y, z)
+            .and_then(|block| StorageGrid::for_block(block, session.world.barrel_rows))
+        else {
+            return Ok(false);
+        };
+        let blocked = |session: &Session<'_>, [x, y, z]: [i32; 3]| {
+            session.world.sitting_cat([x, y, z])
+                || !session.world.allow_blocked_chests()
+                    && session.view.block([x, y + 1, z]).is_some_and(|state| {
+                        session
+                            .registry
+                            .chunk_metadata(&state)
+                            .is_none_or(|m| m.redstone_conductor)
+                    })
+        };
+        if grid.is_shulker() && !session.world.shulker_access(&session.view, pos)? {
+            return Ok(true);
+        }
+        if !grid.is_shulker()
+            && !grid.is_barrel()
+            && !grid.is_dispenser_menu()
+            && blocked(session, pos)
+        {
+            return Ok(true);
+        }
+        if (grid.is_barrel() || matches!(grid, StorageGrid::SINGLE_CHEST | StorageGrid::DISPENSER))
+            && !session.world.copied()
+        {
+            let Ok(roll) = grid.chest_roll(&snapshot, pos) else {
+                return Ok(false);
+            };
+            if roll.is_some() {
+                if self.abilities.mode == GameMode::Spectator {
+                    self.deny_spectator_loot(session)?;
+                    return Ok(true);
+                }
+                let Some(updated) = session.world.unpack_loot(&session.view, pos, snapshot)? else {
+                    return Ok(false);
+                };
+                // RandomizableContainer.unpackLootTable grants this only to the
+                // player who caused the roll, never to a later or racing opener.
+                if let Some(table) = updated.generated {
+                    self.advance_event(session, crate::advancements::Event::Loot, table.key())?;
+                }
+                snapshot = updated.snapshot;
+            }
+        }
+        let (double, items) = if grid.is_half() {
+            let Some(pair) =
+                crate::chunk::ChestPair::from_half(pos, snapshot.block(x, y, z).unwrap())
+            else {
+                return Ok(false);
+            };
+            if blocked(session, pair.partner(pos).unwrap()) {
+                return Ok(true);
+            }
+            let Some(mut combined) = session.world.double_chest(&session.view, pair)? else {
+                return Ok(false);
+            };
+            if !session.world.copied() {
+                let Ok(rolls) = combined.rolls() else {
+                    return Ok(false);
+                };
+                if rolls.iter().any(Option::is_some) {
+                    if self.abilities.mode == GameMode::Spectator {
+                        self.deny_spectator_loot(session)?;
+                        return Ok(true);
+                    }
+                    let Some((opened, generated)) =
+                        session
+                            .world
+                            .unpack_double_chest(&session.view, pair, rolls)?
+                    else {
+                        return Ok(false);
+                    };
+                    for roll in generated.into_iter().flatten() {
+                        self.advance_event(
+                            session,
+                            crate::advancements::Event::Loot,
+                            roll.table.key(),
+                        )?;
+                    }
+                    combined = opened;
+                }
+            }
+            let Ok(items) = combined.slots(session.registry) else {
+                return Ok(false);
+            };
+            (Some(combined), items)
+        } else {
+            let Ok(items) = grid.read(&snapshot, pos, session.registry) else {
+                return Ok(false);
+            };
+            (None, items)
+        };
+        let Ok(label) = double.as_ref().map_or_else(
+            || grid.menu_name(&snapshot, pos),
+            world::DoubleChest::menu_name,
+        ) else {
+            return Ok(false);
+        };
+        self.close_screen(session, true)?;
+        let id = self.menus.next_id;
+        self.menus.next_id = 1 + id % 100;
+        let barrel = if grid.is_barrel() && self.abilities.mode != GameMode::Spectator {
+            let Some(viewer) = session.world.open_barrel((&session.view, session.slot.id), pos)? else {
+                return Ok(false);
+            };
+            Some(viewer)
+        } else {
+            None
+        };
+        if !grid.is_barrel()
+            && !grid.is_dispenser_menu()
+            && self.abilities.mode != GameMode::Spectator
+        {
+            let source = if grid.is_shulker() {
+                world::OpenLid::Shulker(pos)
+            } else if let Some(menu) = &double {
+                world::OpenLid::Double(menu.pair)
+            } else if let Some(name) = snapshot
+                .block(x, y, z)
+                .and_then(crate::chunk::ChestPair::material)
+                && crate::chunk::ChestPair::named_variant(name)
+            {
+                world::OpenLid::Variant(pos, name)
+            } else {
+                world::OpenLid::Single(pos)
+            };
+            let Some(viewer) = session.world.open_lid((&session.view, session.slot.id), source)? else {
+                return Ok(false);
+            };
+            self.menus.lid = Some(viewer);
+        }
+        session.flush_effects(true)?;
+        let (rows, title) = if double.is_some() {
+            (6, "Large Chest")
+        } else if grid.is_barrel() {
+            (grid.rows(), "Barrel")
+        } else {
+            (grid.rows(), "Chest")
+        };
+        let menu = if grid.is_shulker() {
+            Menu::shulker_box(id, items)?
+        } else {
+            Menu::chest(id, rows, items)?
+        };
+        let packet = if grid.is_dispenser_menu() {
+            menu.open_dispenser_packet(
+                grid == StorageGrid::DROPPER,
+                label.as_deref(),
+                session.registry,
+            )?
+        } else if grid.is_shulker() && label.is_none() {
+            menu.open_shulker_packet(session.registry)?
+        } else {
+            menu.open_packet(label.as_deref().unwrap_or(title), session.registry)?
+        };
+        session.conn.send(menu::OPEN_SCREEN, &packet)?;
+        self.menus.double = double;
+        self.menus.shared = (!grid.is_half()).then_some(SharedMenu {
+            barrel,
+            pos,
+            snapshot,
+            timers: None,
+        });
+        self.menus.active = menu;
+        self.sync_contents(session)?;
+        self.stats.custom(
+            session,
+            if grid == StorageGrid::DISPENSER {
+                "minecraft:inspect_dispenser"
+            } else if grid == StorageGrid::DROPPER {
+                "minecraft:inspect_dropper"
+            } else if grid.is_shulker() {
+                "minecraft:open_shulker_box"
+            } else if grid.is_barrel() {
+                "minecraft:open_barrel"
+            } else if grid.is_trapped() {
+                "minecraft:trigger_trapped_chest"
+            } else {
+                "minecraft:open_chest"
+            },
+            1,
+        );
+        Ok(true)
+    }
+
+    pub(super) fn open_hopper(
+        &mut self,
+        session: &mut Session<'_>,
+        pos: [i32; 3],
+    ) -> io::Result<bool> {
+        if !self.in_reach(pos) {
+            return Ok(false);
+        }
+        let Some(snapshot) = session.world.storage_snapshot(&session.view, pos)? else {
+            return Ok(false);
+        };
+        let [x, y, z] = pos;
+        let Ok(hopper) = snapshot.hopper(x, y, z, session.registry) else {
+            return Ok(false);
+        };
+        let Ok(label) = snapshot.machine_name(pos) else {
+            return Ok(false);
+        };
+        let id = self.menus.next_id;
+        let menu = Menu::hopper(id, hopper.slots.into())?;
+        self.close_screen(session, true)?;
+        self.menus.next_id = 1 + id % 100;
+        let open = match label {
+            Some(name) => menu.open_packet(&name, session.registry)?,
+            None => menu.open_hopper_packet(session.registry)?,
+        };
+        session.conn.send(menu::OPEN_SCREEN, &open)?;
+        self.menus.shared = Some(SharedMenu {
+            barrel: None,
+            pos,
+            snapshot,
+            timers: None,
+        });
+        self.menus.active = menu;
+        self.sync_contents(session)?;
+        self.stats.custom(session, "minecraft:inspect_hopper", 1);
+        Ok(true)
+    }
+
+    pub(super) fn open_brewing(
+        &mut self,
+        session: &mut Session<'_>,
+        pos: [i32; 3],
+    ) -> io::Result<bool> {
+        let [x, y, z] = pos;
+        let Some(tables) = session.world.brewing() else {
+            return Ok(false);
+        };
+        if !self.in_reach(pos) {
+            return Ok(false);
+        }
+        let Some(snapshot) = session.world.storage_snapshot(&session.view, pos)? else {
+            return Ok(false);
+        };
+        let Ok(stand) = snapshot.brewing_stand(x, y, z, session.registry) else {
+            return Ok(false);
+        };
+        let Ok(label) = snapshot.machine_name(pos) else {
+            return Ok(false);
+        };
+        self.close_screen(session, true)?;
+        let id = self.menus.next_id;
+        self.menus.next_id = 1 + id % 100;
+        let menu = Menu::brewing(id, &stand, tables.clone())?;
+        let open = match label {
+            Some(name) => menu.open_packet(&name, session.registry)?,
+            None => menu.open_brewing_packet(session.registry)?,
+        };
+        session.conn.send(menu::OPEN_SCREEN, &open)?;
+        self.menus.shared = Some(SharedMenu {
+            barrel: None,
+            pos,
+            snapshot,
+            timers: None,
+        });
+        self.menus.active = menu;
+        self.sync_contents(session)?;
+        self.update_timers(session, stand.data())?;
+        self.stats
+            .custom(session, "minecraft:interact_with_brewingstand", 1);
+        Ok(true)
+    }
+
+    pub(super) fn open_furnace(
+        &mut self,
+        session: &mut Session<'_>,
+        pos: [i32; 3],
+    ) -> io::Result<bool> {
+        use crate::furnace::FurnaceKind;
+        let [x, y, z] = pos;
+        let Some(tables) = session.world.furnaces() else {
+            return Ok(false);
+        };
+        if !self.in_reach(pos) {
+            return Ok(false);
+        }
+        let Some(snapshot) = session.world.storage_snapshot(&session.view, pos)? else {
+            return Ok(false);
+        };
+        let Ok(furnace) = snapshot.furnace(x, y, z, session.registry) else {
+            return Ok(false);
+        };
+        let Ok(label) = snapshot.machine_name(pos) else {
+            return Ok(false);
+        };
+        self.close_screen(session, true)?;
+        let id = self.menus.next_id;
+        self.menus.next_id = 1 + id % 100;
+        let menu = Menu::furnace(id, &furnace, tables.clone())?;
+        let title = match furnace.kind() {
+            FurnaceKind::Furnace => "Furnace",
+            FurnaceKind::BlastFurnace => "Blast Furnace",
+            FurnaceKind::Smoker => "Smoker",
+        };
+        session.conn.send(
+            menu::OPEN_SCREEN,
+            &menu.open_packet(label.as_deref().unwrap_or(title), session.registry)?,
+        )?;
+        self.menus.shared = Some(SharedMenu {
+            barrel: None,
+            pos,
+            snapshot,
+            timers: None,
+        });
+        self.menus.active = menu;
+        self.sync_contents(session)?;
+        self.update_timers(session, furnace.data())?;
+        self.stats.custom(
+            session,
+            match furnace.kind() {
+                FurnaceKind::Furnace => "minecraft:interact_with_furnace",
+                FurnaceKind::BlastFurnace => "minecraft:interact_with_blast_furnace",
+                FurnaceKind::Smoker => "minecraft:interact_with_smoker",
+            },
+            1,
+        );
+        Ok(true)
+    }
+
+    fn update_timers(&mut self, session: &mut Session<'_>, timers: [i32; 4]) -> io::Result<()> {
+        let previous = self.menus.shared.as_mut().unwrap().timers.replace(timers);
+        for (index, value) in timers.into_iter().enumerate() {
+            if previous.is_none_or(|p| p[index] != value) {
+                let packet = if self.menus.active.is_brewing() {
+                    self.menus.active.brewing_data_packet(index as u8, value)?
+                } else {
+                    self.menus.active.furnace_data_packet(index as u8, value)?
+                };
+                session.conn.send(menu::SET_DATA, &packet)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn broadcast_hidden_equipment(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        self.menus
+            .broadcast_equipment(&self.inventory, session.registry, |packet| {
+                session.conn.send(menu::SET_SLOT, packet)
+            })
+    }
+
+    pub(super) fn refresh_crafting_limit(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        let menu = &mut self.menus.active;
+        if let Some(book) = &session.world.recipes
+            && menu.crafting_limit(
+                session.client_rules.limited_crafting,
+                self.recipe_book.as_ref().map(|state| &state.known),
+                book,
+                session.registry,
+            )?
+        {
+            let packet = menu.slot_sync(0, &self.inventory, session.registry)?;
+            session.conn.send(menu::SET_SLOT, &packet)?;
+        }
+        Ok(())
+    }
+
+    /// Poll a shared pointer instead of copying the container every game tick.
+    /// Ignore unrelated block edits and notify other viewers of changed slots.
+    pub(super) fn poll_menu(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        self.refresh_crafting_limit(session)?;
+        self.broadcast_hidden_equipment(session)?;
+        if self
+            .menus
+            .lid
+            .as_ref()
+            .is_some_and(world::LidViewer::removed)
+        {
+            return self.close_screen(session, true);
+        }
+        if let Some(screen) = self.menus.ender {
+            return self.poll_ender(session, screen);
+        }
+        if self.menus.lectern.is_some() {
+            return self.poll_lectern(session);
+        }
+        if self.menus.boat.is_some() {
+            return self.poll_boat_chest(session);
+        }
+        if let Some(screen) = self.menus.horse {
+            return self.poll_horse(session, screen);
+        }
+        if self.menus.active.trader().is_some() {
+            return self.poll_merchant(session);
+        }
+        if let Some(pos) = self.menus.station {
+            let active = &self.menus.active;
+            if active.is_beacon() {
+                return self.poll_beacon(session, pos);
+            }
+            let valid = session.view.block(pos).is_some_and(|state| {
+                if active.is_workbench() {
+                    *state.name() == "minecraft:crafting_table"
+                } else if active.is_enchanting() {
+                    *state.name() == "minecraft:enchanting_table"
+                } else if active.is_cartography() {
+                    *state.name() == "minecraft:cartography_table"
+                } else if active.is_stonecutter() {
+                    *state.name() == "minecraft:stonecutter"
+                } else if active.is_loom() {
+                    *state.name() == "minecraft:loom"
+                } else if active.is_smithing() {
+                    *state.name() == "minecraft:smithing_table"
+                } else if active.is_grindstone() {
+                    *state.name() == "minecraft:grindstone"
+                } else {
+                    active.is_anvil() && crate::anvil::is_anvil(&state.name().to_string_lossy())
+                }
+            });
+            if self.waiting || !self.within_range(pos, 4.) || !valid {
+                return self.close_screen(session, true);
+            }
+        }
+        if let Some(double) = &self.menus.double {
+            if self.waiting
+                || double
+                    .pair
+                    .positions()
+                    .iter()
+                    .any(|&p| !self.within_range(p, 4.))
+            {
+                return self.close_screen(session, true);
+            }
+            if !double.changed(&session.view) {
+                return Ok(());
+            }
+            let Some(next) = session.world.double_chest(&session.view, double.pair)? else {
+                return self.close_screen(session, true);
+            };
+            let Ok(items) = next.slots(session.registry) else {
+                return self.close_screen(session, true);
+            };
+            self.menus.double = Some(next);
+            return self.sync_slots(session, items);
+        }
+        let Some(shared) = &self.menus.shared else {
+            return Ok(());
+        };
+        let [x, y, z] = shared.pos;
+        if self.waiting
+            || !self.within_range(shared.pos, 4.)
+            || shared
+                .barrel
+                .as_ref()
+                .is_some_and(world::BarrelViewer::removed)
+        {
+            return self.close_screen(session, true);
+        }
+        let Some(snapshot) = session.view.chunk(shared.snapshot.pos()) else {
+            return self.close_screen(session, true);
+        };
+        if Arc::ptr_eq(&snapshot, &shared.snapshot) {
+            return Ok(());
+        }
+        if self.menus.active.is_crafter() {
+            return self.poll_crafter(session, snapshot);
+        }
+        let items = if self.menus.active.is_hopper() {
+            if session.world.copied()
+                && !snapshot.accepts_copied_hopper(shared.pos, session.registry)
+            {
+                return self.close_screen(session, true);
+            }
+            let Ok(hopper) = snapshot.hopper(x, y, z, session.registry) else {
+                return self.close_screen(session, true);
+            };
+            hopper.slots.into()
+        } else if self.menus.active.is_brewing() {
+            let Ok(stand) = snapshot.brewing_stand(x, y, z, session.registry) else {
+                return self.close_screen(session, true);
+            };
+            self.update_timers(session, stand.data())?;
+            stand.slots().to_vec()
+        } else if self.menus.active.is_furnace() {
+            let Ok(furnace) = snapshot.furnace(x, y, z, session.registry) else {
+                return self.close_screen(session, true);
+            };
+            if shared.snapshot.block(x, y, z).map(BlockState::name)
+                != snapshot.block(x, y, z).map(BlockState::name)
+            {
+                return self.close_screen(session, true);
+            }
+            self.update_timers(session, furnace.data())?;
+            furnace.slots().to_vec()
+        } else {
+            let Some(grid) = shared
+                .snapshot
+                .block(x, y, z)
+                .and_then(|block| StorageGrid::for_block(block, session.world.barrel_rows))
+            else {
+                return self.close_screen(session, true);
+            };
+            if grid == StorageGrid::SINGLE_CHEST
+                && shared.snapshot.block(x, y, z).map(BlockState::name)
+                    != snapshot.block(x, y, z).map(BlockState::name)
+            {
+                return self.close_screen(session, true);
+            }
+            let Ok(items) = grid.read(&snapshot, shared.pos, session.registry) else {
+                return self.close_screen(session, true);
+            };
+            items
+        };
+        self.menus.shared.as_mut().unwrap().snapshot = snapshot;
+        self.sync_slots(session, items)
+    }
+
+    fn sync_slots(
+        &mut self,
+        session: &mut Session<'_>,
+        items: Vec<Option<Item>>,
+    ) -> io::Result<()> {
+        for (index, stack) in items.into_iter().enumerate() {
+            if self.menus.active.set_container_slot(index, stack)? {
+                let packet =
+                    self.menus
+                        .active
+                        .slot_sync(index, &self.inventory, session.registry)?;
+                session.conn.send(menu::SET_SLOT, &packet)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn resync_click(&mut self, session: &mut Session<'_>, click: &Click) -> io::Result<()> {
+        self.sync_contents(session)?;
+        if click.button == 40 && self.menus.boat.is_none() && self.menus.horse.is_none() {
+            // sendAllDataToRemote also restores the predicted offhand.
+            self.sync_inventory_hand(session, 40, self.blocking_sword() == Some(40))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn handle_place_recipe(
+        &mut self,
+        session: &mut Session<'_>,
+        mut data: &[u8],
+    ) -> io::Result<()> {
+        let container = varint(&mut data, 5)?;
+        let display = varint(&mut data, 5)?;
+        let [use_max] = read(&mut data)?;
+        end(data)?;
+        if self.abilities.mode == GameMode::Spectator {
+            return Ok(());
+        }
+        self.poll_menu(session)?;
+        let world = session.world;
+        let cooking = self.menus.active.is_furnace();
+        let book = world.recipes.as_deref();
+        let entry = if cooking {
+            world
+                .furnaces()
+                .and_then(|tables| tables.display(display))
+                .filter(|entry| self.menus.active.accepts_cooking_recipe(&entry.recipe))
+        } else if !self.menus.active.crafting().is_empty() {
+            book.and_then(|book| book.display(display))
+        } else {
+            None
+        };
+        let Some(entry) = entry else {
+            return Ok(());
+        };
+        if container != u32::from(self.menus.active.id())
+            || self
+                .recipe_book
+                .as_ref()
+                .is_none_or(|state| !state.known.contains(&entry.recipe))
+        {
+            return Ok(());
+        }
+        // ServerGamePacketListenerImpl checks ownership of the clicked
+        // display before the event. A redirect selects another registered
+        // recipe for placement, but ghost feedback keeps the clicked display.
+        let mut make_all = use_max != 0;
+        let mut redirect = None;
+        if session.controls.is_some() {
+            let reply = self.life_event(
+                session,
+                PlayerControl::RecipeClick {
+                    recipe: entry.recipe.clone(),
+                    make_all,
+                },
+            )?;
+            if reply.cancelled {
+                return Ok(());
+            }
+            if let Some(LifeChange::RecipeClick {
+                recipe,
+                make_all: all,
+            }) = reply.life
+            {
+                let accepted = if cooking {
+                    self.menus.active.accepts_cooking_recipe(&recipe)
+                } else {
+                    book.is_some_and(|book| !book.displays_for(&recipe).is_empty())
+                };
+                if !accepted {
+                    return Ok(());
+                }
+                redirect = Some(recipe);
+                make_all = all;
+            }
+        }
+        let mut active = self.menus.active.clone();
+        let mut inventory = self.inventory.clone();
+        active.set_selected(self.selected)?;
+        let recipe = redirect.as_deref().unwrap_or(&entry.recipe);
+        let (previews, ghost) = if cooking {
+            let ghost =
+                active.place_cooking_recipe(&mut inventory, recipe, make_all, session.registry)?;
+            (Vec::new(), ghost)
+        } else {
+            active.place_recipe(
+                &mut inventory,
+                recipe,
+                make_all,
+                book.expect("crafting display"),
+                session.registry,
+            )?
+        };
+        // Apply the same disconnect and autosave guarantee as ordinary clicks.
+        if settle(
+            active.clone(),
+            inventory.clone(),
+            self.selected,
+            session.registry,
+            |_, _| {},
+        )?
+        .is_none()
+        {
+            return Ok(());
+        }
+        let mut timers = None;
+        if cooking && active.container() != self.menus.active.container() {
+            let Some(shared) = &mut self.menus.shared else {
+                return Ok(());
+            };
+            let Some((snapshot, _)) = world.write_menu_slots(
+                &session.view,
+                shared.pos,
+                shared.snapshot.clone(),
+                active.container().to_vec(),
+                world::ContainerEdit::PlaceRecipe,
+            )?
+            else {
+                // A competing viewer or cooking tick won. Discard both
+                // staged changes before refreshing the authoritative slots.
+                return self.poll_menu(session);
+            };
+            let [x, y, z] = shared.pos;
+            timers = Some(snapshot.furnace(x, y, z, session.registry)?.data());
+            shared.snapshot = snapshot;
+        }
+        // The furnace input is slot 0. Only crafting has a separate preview.
+        let changed: Vec<_> = (usize::from(!cooking)..active.slot_count())
+            .filter(|&i| active.slot(i, &inventory) != self.menus.active.slot(i, &self.inventory))
+            .collect();
+        self.menus.queue_equipment(&self.inventory, &inventory);
+        self.inventory = inventory;
+        self.menus.active = active;
+        for preview in previews {
+            session.conn.send(menu::SET_SLOT, &preview)?;
+        }
+        if ghost {
+            session.conn.send(
+                crate::crafting::PLACE_GHOST_RECIPE,
+                &entry.ghost(self.menus.active.id()),
+            )?;
+        }
+        let blocking = self.blocking_sword();
+        for i in changed {
+            let packet = self.menus.active.slot_sync_blocking(
+                i,
+                &self.inventory,
+                session.registry,
+                blocking,
+            )?;
+            session.conn.send(menu::SET_SLOT, &packet)?;
+        }
+        if let Some(data) = timers {
+            self.update_timers(session, data)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn handle_click(
+        &mut self,
+        session: &mut Session<'_>,
+        data: &[u8],
+    ) -> io::Result<()> {
+        let click = Click::decode(data, session.registry)?;
+        self.poll_menu(session)?;
+        if self.menus.active.id() != click.container_id {
+            return Ok(());
+        }
+        if self.abilities.mode == GameMode::Spectator || self.menus.active.is_lectern() {
+            return self.resync_click(session, &click);
+        }
+        let mut inventory = self.inventory.clone();
+        let mut active = self.menus.active.clone();
+        active.set_selected(self.selected)?;
+        if active.is_enchanting()
+            && let Some(pos) = self.menus.station
+        {
+            active.set_bookshelves(Self::bookshelves(session, pos));
+        }
+        let creative = self.abilities.mode == GameMode::Creative;
+        let mut xp = self.experience;
+        let mut changes = if active.is_anvil() {
+            active.click_anvil(&mut inventory, &click, creative, session.registry, &mut xp)?
+        } else {
+            active.click_with_recipes(
+                &mut inventory,
+                &click,
+                creative,
+                session.registry,
+                session.world.recipes.as_deref(),
+            )?
+        };
+        if changes.ignored {
+            return Ok(());
+        }
+
+        // Keep a reversible inventory snapshot for disconnect and autosave.
+        if settle(
+            active.clone(),
+            inventory.clone(),
+            self.selected,
+            session.registry,
+            |_, _| {},
+        )?
+        .is_none()
+        {
+            return self.resync_click(session, &click);
+        }
+        if !changes.traded.is_empty()
+            && !self.buy_trade(session, &click, &mut active, &mut inventory, &mut changes)?
+        {
+            self.poll_menu(session)?;
+            self.resync_click(session, &click)?;
+            return self.send_trades(session);
+        }
+        let mut furnace_awards = crate::furnace::ResultAwards::default();
+        let mut new_timers = None;
+        if let Some(screen) = self.menus.horse
+            && active.container() != self.menus.active.container()
+            && !self.write_horse(session, screen, &active)?
+        {
+            self.poll_menu(session)?;
+            if self.menus.horse.is_none() {
+                return Ok(());
+            }
+            return self.resync_click(session, &click);
+        }
+        if let Some(boat) = &self.menus.boat
+            && active.container() != self.menus.active.container()
+            && !session.world.write_boat_contents(
+                &session.view,
+                session.slot,
+                boat.id,
+                boat.uuid,
+                self.menus.active.container().to_vec(),
+                active.container().to_vec(),
+            )?
+        {
+            // Neither the staged player inventory nor the cursor may be
+            // committed if another viewer or a broken boat won the race.
+            self.poll_menu(session)?;
+            if self.menus.boat.is_none() {
+                return Ok(());
+            }
+            return self.resync_click(session, &click);
+        }
+        if let Some(combined) = &self.menus.double
+            && active.container() != self.menus.active.container()
+        {
+            let Some(updated) = session.world.write_double_chest(
+                &session.view,
+                combined,
+                active.container().to_vec(),
+            )?
+            else {
+                self.poll_menu(session)?;
+                return self.resync_click(session, &click);
+            };
+            self.menus.double = Some(updated);
+        }
+        if let Some(shared) = &mut self.menus.shared
+            && active.container() != self.menus.active.container()
+        {
+            let updated = session.world.write_container(
+                &session.view,
+                shared.pos,
+                shared.snapshot.clone(),
+                active.container().to_vec(),
+                changes.furnace_taken != 0,
+            )?;
+            let Some((snapshot, award)) = updated else {
+                self.poll_menu(session)?;
+                return self.resync_click(session, &click);
+            };
+            let [x, y, z] = shared.pos;
+            shared.snapshot = snapshot;
+            furnace_awards = award;
+            if active.is_brewing() {
+                new_timers = Some(
+                    shared
+                        .snapshot
+                        .brewing_stand(x, y, z, session.registry)?
+                        .data(),
+                );
+            } else if active.is_furnace() {
+                new_timers = Some(shared.snapshot.furnace(x, y, z, session.registry)?.data());
+            }
+        }
+        if let Some(award) = changes.grindstone_taken
+            && !session.world.grindstone_award(
+                &session.view,
+                session.slot,
+                self.menus.station.expect("active grindstone"),
+                award,
+            )?
+        {
+            return self.close_screen(session, true);
+        }
+        if changes.anvil_taken {
+            use crate::random::RandomSource;
+            let pos = self.menus.station.expect("active anvil");
+            let mut random = self.random.clone();
+            let damage = !creative && random.next_float() < 0.12;
+            if !session.world.wear_anvil(
+                &session.view,
+                session.slot,
+                pos,
+                damage,
+                active.anvil_use(),
+            )? {
+                self.poll_menu(session)?;
+                return self.resync_click(session, &click);
+            }
+            self.random = random;
+            self.experience = xp;
+        }
+        if let Some(screen) = &mut self.menus.ender {
+            let Some(revision) = self.ender.commit(screen.revision, active.container()) else {
+                self.poll_menu(session)?;
+                return self.resync_click(session, &click);
+            };
+            screen.revision = revision;
+        }
+        // A forced offhand send doesn't update InventoryMenu.remoteSlots.
+        // The next container poll publishes actual changes independently.
+        self.menus.queue_equipment(&self.inventory, &inventory);
+        self.inventory = inventory;
+        let loom_selection = self.menus.active.loom_selection();
+        let selection = self.menus.active.stonecutter_selection();
+        let smithing_error = self.menus.active.smithing_error();
+        let previous_cost = self.menus.active.anvil_cost();
+        let previous = self.menus.active.enchanting_data();
+        let merchant_changed =
+            active.trader().is_some() && active.container() != self.menus.active.container();
+        let purchases = self
+            .menus
+            .active
+            .trader()
+            .filter(|_| !changes.traded.is_empty())
+            .map(|m| (m.offers.clone(), self.menus.active.cursor().is_none()));
+        self.menus.active = active;
+        if changes.brewed_potion {
+            self.advance_event(session, crate::advancements::Event::Brew, "")?;
+        }
+        if let Some((offers, empty_cursor)) = purchases {
+            self.award_trades(session, &click, &offers, empty_cursor, &changes.traded)?;
+            self.send_trades(session)?;
+        } else if merchant_changed {
+            self.trade_feedback(session)?;
+        }
+        if let Some(cue) = changes.bundle_sound
+            && let Some(id) = session.registry.id("minecraft:sound_event", cue)
+        {
+            use crate::random::RandomSource;
+            let (volume, pitch) = if cue == "minecraft:item.bundle.insert_fail" {
+                (1., 1.)
+            } else {
+                (0.8, 0.8 + self.random.next_float() * 0.4)
+            };
+            session.world.effects.sound_at(
+                self.pose.pos,
+                id,
+                crate::protocol::sound::PLAYERS,
+                volume,
+                pitch,
+                Some(session.slot.id),
+            );
+        }
+        if loom_selection != self.menus.active.loom_selection() {
+            session
+                .conn
+                .send(menu::SET_DATA, &self.menus.active.loom_data_packet()?)?;
+        }
+        if let Some(recipe) = &changes.station_recipe {
+            self.award_recipes(session, std::iter::once(recipe.as_str()))?;
+            self.advance_event(session, crate::advancements::Event::Craft, recipe)?;
+            if self.menus.active.is_smithing()
+                && let Some(pos) = self.menus.station
+            {
+                // SmithingMenu.onTake uses LevelEvent.SOUND_SMITHING_TABLE_USED.
+                session.world.effects.level_event(pos, 1044);
+            }
+        }
+        if changes.loom_taken
+            || changes.cartography_taken
+            || (changes.station_recipe.is_some() && self.menus.active.is_stonecutter())
+        {
+            let cue = if changes.cartography_taken {
+                "minecraft:ui.cartography_table.take_result"
+            } else if changes.loom_taken {
+                "minecraft:ui.loom.take_result"
+            } else {
+                "minecraft:ui.stonecutter.take_result"
+            };
+            let now = session.level_time.game_time();
+            if self.menus.last_station_sound != now
+                && let Some(sound) = session.registry.id("minecraft:sound_event", cue)
+            {
+                let pos = self.menus.station.expect("active station");
+                session.world.effects.block_sound(pos, sound, 1., 1., None);
+                self.menus.last_station_sound = now;
+            }
+        }
+        if selection != self.menus.active.stonecutter_selection() {
+            session.conn.send(
+                menu::SET_DATA,
+                &self.menus.active.stonecutter_data_packet()?,
+            )?;
+        }
+        if smithing_error != self.menus.active.smithing_error() {
+            session
+                .conn
+                .send(menu::SET_DATA, &self.menus.active.smithing_error_packet()?)?;
+        }
+        if previous_cost != self.menus.active.anvil_cost() {
+            session
+                .conn
+                .send(menu::SET_DATA, &self.menus.active.anvil_cost_packet()?)?;
+        }
+        if changes.anvil_taken && !creative {
+            session
+                .conn
+                .send(crate::experience::SET_EXPERIENCE, &self.experience.packet())?;
+        }
+        if previous.is_some() {
+            self.update_offers(session, previous)?;
+        }
+        if let Some(timers) = new_timers {
+            self.update_timers(session, timers)?;
+        }
+        for (key, count) in &changes.crafted_items {
+            self.stats
+                .increment(session, statistics::CRAFTED, key, *count);
+        }
+        self.throw_items(session, changes.dropped)?;
+        session.world.award_experience(
+            &session.view,
+            self.pose.pos,
+            furnace_awards.points,
+            crate::experience::OrbOrigin::Furnace(Some(session.slot.profile_id)),
+        )?;
+        if !furnace_awards.recipes.is_empty() {
+            self.award_recipes(session, furnace_awards.recipes.iter().map(String::as_str))?;
+        }
+        // Replay slotChangedCraftingGrid only once the click is committed.
+        // CraftItemEvent then forces the menu and personal offhand before
+        // handleContainerClick applies the client's predicted hashes.
+        let mut awards = changes.crafted.iter().peekable();
+        for (i, item) in changes.crafting_previews.iter().enumerate() {
+            // ResultSlot.checkTakeAchievements runs before removing the
+            // first ingredient, but never for previews or creative clones.
+            if let Some((_, recipe)) = awards.next_if(|(index, _)| *index == i) {
+                self.award_recipes(session, std::iter::once(recipe.as_str()))?;
+                self.advance_event(session, crate::advancements::Event::Craft, recipe)?;
+            }
+            let packet = self
+                .menus
+                .active
+                .crafting_slot_sync(item.as_ref(), session.registry)?;
+            session.conn.send(menu::SET_SLOT, &packet)?;
+        }
+        if changes.craft_event {
+            self.sync_contents(session)?;
+            self.sync_inventory_hand(session, 40, self.blocking_sword() == Some(40))?;
+        }
+        if changes.resync {
+            self.resync_click(session, &click)?;
+            if (changes.craft_event || !changes.crafting_previews.is_empty()) && click.button != 40
+            {
+                self.sync_inventory_hand(session, 40, self.blocking_sword() == Some(40))?;
+            }
+        } else {
+            let blocking = self.blocking_sword();
+            for index in changes.corrections {
+                let packet = self.menus.active.slot_sync_blocking(
+                    index,
+                    &self.inventory,
+                    session.registry,
+                    blocking,
+                )?;
+                session.conn.send(menu::SET_SLOT, &packet)?;
+            }
+            if changes.correct_cursor {
+                session.conn.send(
+                    menu::SET_CURSOR_ITEM,
+                    &self.menus.active.cursor_sync(session.registry)?,
+                )?;
+            }
+        }
+        if click.button == 40 && self.menus.active.id() != 0 {
+            // ServerGamePacketListenerImpl.handleContainerClick sends
+            // InventoryMenu slot 45 after corrections even if F did nothing.
+            self.sync_inventory_hand(session, 40, self.blocking_sword() == Some(40))?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn hidden_inventory_updates_keep_their_own_state_across_screens() -> io::Result<()> {
+    let registry = &RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let mut menus = Containers {
+        active: Menu::inventory_at(32767),
+        ..Containers::default()
+    };
+    let mut inventory: Inventory = std::array::from_fn(|_| None);
+    inventory[36] = Some(Item::new("iron_boots", 1)?);
+    inventory[39] = Some(Item::new("iron_helmet", 1)?);
+    inventory[40] = Some(Item::new("oak_log", 1)?);
+    menus.return_to_inventory();
+    menus.active = Menu::workbench(7)?;
+    menus.active.full_sync(&inventory, registry)?;
+    let cleared = std::array::from_fn(|_| None);
+    menus.queue_equipment(&inventory, &cleared);
+    assert_eq!(menus.hidden_preview(&cleared, registry)?, [0, 0, 0, 0, 0]);
+    let mut packets = Vec::new();
+    menus.broadcast_equipment(&cleared, registry, |packet| {
+        packets.push(packet.to_vec());
+        Ok(())
+    })?;
+    assert_eq!(
+        packets,
+        [[0, 1, 0, 5, 0], [0, 2, 0, 8, 0], [0, 3, 0, 45, 0]]
+    );
+    assert_eq!(menus.active.state_id(), 1);
+    menus.return_to_inventory();
+    assert_eq!(
+        menus.active.slot_sync(0, &cleared, registry)?,
+        [0, 4, 0, 0, 0]
+    );
+    Ok(())
+}

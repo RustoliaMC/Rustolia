@@ -1,0 +1,15 @@
+// Keep generated registry and protocol data under target, outside source control.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaRegistryDump', JavaExec) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/registry/RegistryDump.java').absolutePath
+                args project.rootProject.file('target/registry/vanilla.bin').absolutePath
+                timeout = java.time.Duration.ofSeconds(180)
+            }
+        }
+    }
+}

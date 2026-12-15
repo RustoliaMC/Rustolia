@@ -1,0 +1,193 @@
+//! Vanilla runtime IDs and client configuration from the compiled Canvas
+//! server. Generate the local snapshot as described in parity/registry/README.md.
+//! No Minecraft data files are compiled into this crate.
+
+mod display;
+mod metadata;
+mod mining;
+pub use mining::{MiningResult, MiningTool};
+mod packet;
+mod read;
+mod statistics;
+pub(crate) use statistics::{StatId, StatRegistry, statistic_target};
+
+pub(crate) use metadata::BlockSounds;
+pub use metadata::{BlockMetadata, CollisionBox, ItemMetadata};
+use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
+
+pub const VANILLA_SNAPSHOT: &str = "target/registry/vanilla.bin";
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// A clientbound configuration packet. The payload excludes the packet ID,
+/// length prefix and any compression envelope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigPacket {
+    pub id: u32,
+    pub payload: Vec<u8>,
+}
+
+/// One complete choice of the named block's properties, sorted by key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockState {
+    pub name: String,
+    pub properties: Vec<(String, String)>,
+}
+
+impl BlockState {
+    pub fn pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.properties
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+}
+
+#[derive(Default)]
+struct Table {
+    entries: Vec<String>,
+    ids: HashMap<String, u32>,
+}
+
+#[derive(Default)]
+struct Family {
+    base: Option<u32>,
+    // Sorted by the complete property vector, independent of Java ID order.
+    ids: Vec<u32>,
+}
+
+#[derive(Default)]
+struct States {
+    entries: Vec<BlockState>,
+    families: HashMap<String, Family>,
+}
+
+impl States {
+    fn id(&self, name: &str, properties: &[(&str, &str)]) -> Option<u32> {
+        let family = self.families.get(name)?;
+        let default = self.entries.get(family.base? as usize)?;
+        if properties.len() != default.properties.len() {
+            return None;
+        }
+        let mut sorted;
+        let pairs = if properties.windows(2).all(|p| p[0].0 < p[1].0) {
+            properties
+        } else {
+            sorted = properties.to_vec();
+            sorted.sort_unstable();
+            &sorted
+        };
+        let slot = family
+            .ids
+            .binary_search_by(|&id| self.entries[id as usize].pairs().cmp(pairs.iter().copied()))
+            .ok()?;
+        Some(family.ids[slot])
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct JukeboxSong {
+    pub id: u32,
+    pub stop_at: i64,
+    pub signal: u8,
+}
+
+pub struct RegistrySnapshot {
+    protocol: u32,
+    data_version: u32,
+    tables: std::sync::Arc<BTreeMap<String, Table>>,
+    stat_names: std::sync::OnceLock<Vec<String>>,
+    damage_tags: std::sync::OnceLock<HashMap<String, Vec<u32>>>,
+    blocks: States,
+    fluids: States,
+    metadata: metadata::Metadata,
+    tools: Vec<Option<MiningTool>>,
+    packets: Vec<ConfigPacket>,
+    songs: HashMap<String, JukeboxSong>,
+    displays: Vec<(crate::nbt::Tag, String)>,
+}
+
+impl RegistrySnapshot {
+    pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
+        let mut bytes = Vec::new();
+        File::open(path)?
+            .take(MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        Self::from_bytes(&bytes)
+    }
+
+    pub(crate) fn jukebox_song(&self, item: &str) -> Option<JukeboxSong> {
+        self.songs.get(item).copied()
+    }
+
+    pub fn protocol_version(&self) -> u32 {
+        self.protocol
+    }
+
+    pub fn data_version(&self) -> u32 {
+        self.data_version
+    }
+
+    pub fn registries(&self) -> impl ExactSizeIterator<Item = (&str, &[String])> {
+        self.tables
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.entries.as_slice()))
+    }
+
+    /// Names are fully qualified. Entries are in numeric runtime ID order.
+    pub fn entries(&self, registry: &str) -> Option<&[String]> {
+        Some(&self.tables.get(registry)?.entries)
+    }
+
+    pub fn id(&self, registry: &str, name: &str) -> Option<u32> {
+        self.tables.get(registry)?.ids.get(name).copied()
+    }
+
+    pub fn name(&self, registry: &str, id: u32) -> Option<&str> {
+        Some(self.entries(registry)?.get(id as usize)?)
+    }
+
+    pub fn block_states(&self) -> &[BlockState] {
+        &self.blocks.entries
+    }
+
+    pub fn block_state(&self, id: u32) -> Option<&BlockState> {
+        self.blocks.entries.get(id as usize)
+    }
+
+    /// Require every property exactly once. Pair order does not matter.
+    pub fn block_state_id(&self, name: &str, properties: &[(&str, &str)]) -> Option<u32> {
+        self.blocks.id(name, properties)
+    }
+
+    pub fn default_block_state(&self, name: &str) -> Option<u32> {
+        self.blocks.families.get(name)?.base
+    }
+
+    pub fn fluid_states(&self) -> &[BlockState] {
+        &self.fluids.entries
+    }
+
+    pub fn fluid_state(&self, id: u32) -> Option<&BlockState> {
+        self.fluids.entries.get(id as usize)
+    }
+
+    pub fn fluid_state_id(&self, name: &str, properties: &[(&str, &str)]) -> Option<u32> {
+        self.fluids.id(name, properties)
+    }
+
+    pub fn default_fluid_state(&self, name: &str) -> Option<u32> {
+        self.fluids.families.get(name)?.base
+    }
+
+    /// Features, empty known-pack request, full registry data, then tags.
+    /// The connection must wait for the known-pack response after packet 15.
+    pub fn configuration_packets(&self) -> &[ConfigPacket] {
+        &self.packets
+    }
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}

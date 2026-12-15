@@ -1,0 +1,1664 @@
+use super::time;
+use super::*;
+use crate::chunk::BlockState;
+use crate::chunk_wire::{ChunkIds, LightPacket};
+use crate::level::BuiltinDimension;
+use crate::protocol::{ClientInformation, ConfiguredClient, Packet, keepalive::Reply};
+use std::io::Read;
+use std::time::{Duration, Instant};
+
+mod advancement_events;
+mod advancements;
+mod attack;
+mod attributes;
+mod beds;
+mod books;
+pub(super) mod boost;
+mod buckets;
+mod camera;
+mod chat;
+mod channels;
+mod queries;
+mod chorus;
+mod client_load;
+mod shoulders;
+pub use chat::ChatEvents;
+pub(super) mod command;
+pub use command::{PluginCommand, PluginCommands};
+mod containers;
+mod controls;
+pub use controls::{
+    BedEnterResult, CommandDamageActor, CommandDamageSource, ControlReply, CreeperSource,
+    EffectCause, FireworkSource, LifeChange,
+    PlayerControl, PlayerControls, PlayerDeath, PlayerHands, RespawnSource, SpawnChangeCause,
+    TeleportCause,
+};
+mod eating;
+mod effects;
+mod fishing;
+mod hazards;
+mod husbandry;
+mod interaction;
+mod inventory;
+mod items;
+mod level_info;
+mod life;
+pub(super) use life::bed_spawn::wake_villager;
+mod light;
+mod streaming;
+pub(super) use light::ViewLights;
+mod map_paint;
+mod maps;
+pub(super) use maps::Carriers;
+mod mining;
+mod mobs;
+mod motion;
+mod pearl;
+mod pick;
+mod portal;
+mod profiles;
+mod raid;
+mod recipe_book;
+pub use raid::RaidBar;
+mod region_bars;
+mod riding;
+mod rules;
+mod scoreboard;
+mod shield;
+mod signs;
+pub(super) mod statistics;
+mod throw;
+use crate::player_data::{Item, PlayerAbilities};
+mod tracking;
+mod transfer;
+use super::roster::{Pose, Slot};
+use super::world::View;
+type Socket = Connection<transport::Transport>;
+const OVERWORLD: &str = BuiltinDimension::Overworld.id();
+const NETWORK_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+fn spawn_info(player: &Player, world: &World, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
+    dimension_info(
+        player,
+        registry,
+        world.dimension(),
+        world.seed(),
+        world.flat(),
+    )
+}
+
+fn dimension_info(
+    player: &Player,
+    registry: &RegistrySnapshot,
+    dimension: BuiltinDimension,
+    seed: Option<i64>,
+    flat: bool,
+) -> io::Result<Vec<u8>> {
+    let abilities = player.abilities;
+    let mut login = Vec::new();
+    let holder = registry
+        .id("minecraft:dimension_type", dimension.id())
+        .ok_or_else(|| invalid("missing destination dimension type"))?;
+    put_varint(&mut login, holder as usize);
+    put_string(&mut login, dimension.id());
+    let seed = seed.map_or(0i64, |seed| {
+        let digest = openssl::sha::sha256(&seed.to_le_bytes());
+        i64::from_le_bytes(digest[..8].try_into().unwrap())
+    });
+    login.extend(seed.to_be_bytes());
+    login.extend([
+        abilities.mode.id(),
+        abilities.previous.map_or(0, |prev| prev.id() + 1),
+        0,
+        flat as u8,
+        player.life.previous_death.is_some() as u8,
+    ]);
+    if let Some((name, pos)) = &player.life.previous_death {
+        put_string(&mut login, name);
+        login.extend(interaction::pack(*pos).to_be_bytes());
+    }
+    put_varint(&mut login, player.life.portal_cooldown as u32 as usize);
+    // FlatLevelSource overrides the noise generator sea level. Both
+    // fields are signed Java VarInts, including the negative flat value.
+    let sea_level = if flat { -63 } else { dimension.sea_level() };
+    put_varint(&mut login, sea_level as u32 as usize);
+    Ok(login)
+}
+
+fn write_level_keys(
+    login: &mut Vec<u8>,
+    destination: BuiltinDimension,
+    levels: &[BuiltinDimension],
+) -> io::Result<()> {
+    if !levels.contains(&destination)
+        || levels
+            .iter()
+            .enumerate()
+            .any(|(i, level)| levels[..i].contains(level))
+    {
+        return Err(invalid("invalid login level keys"));
+    }
+    put_varint(login, levels.len());
+    for level in levels {
+        put_string(login, level.id());
+    }
+    Ok(())
+}
+
+fn enter(session: &mut Session<'_>, player: &Player, profile: &Profile) -> io::Result<()> {
+    let conn = &mut *session.conn;
+    let slot = session.slot;
+    let world = session.world;
+    let registry = session.registry;
+    let pose = player.pose;
+    let abilities = player.abilities;
+    let online = matches!(conn.stream(), transport::Transport::Encrypted(_));
+    // ClientboundLoginPacket and CommonPlayerSpawnInfo
+    let mut login = slot.id.to_be_bytes().to_vec();
+    login.push(0);
+    write_level_keys(&mut login, world.dimension(), world.login_dimensions())?;
+    put_varint(&mut login, slot.max_players());
+    login.extend([world.view_distance(), world.simulation_distance()]);
+    login.extend(session.client_rules.login());
+    login.extend(spawn_info(player, world, registry)?);
+    // Canvas PlayerList sets the login's enforcesSecureChat bit in no-report
+    // mode even though status does not require a secure profile.
+    login.extend([online as u8, (session.chat.disable_reporting || session.chat.require_signatures) as u8]);
+    conn.send(50, &login)?;
+
+    conn.send(10, &level_info::difficulty(session.difficulty))?;
+    conn.send(65, &abilities.packet())?;
+    conn.send(107, &[player.selected as u8])?;
+    if let Some(tables) = &world.stonecutters {
+        conn.send(crate::stonecutter::UPDATE_RECIPES, tables.update_packet())?;
+    }
+    let level = slot.operator_level();
+    command::send_level(conn, slot.id, level.unwrap_or(4))?;
+    // The Bukkit player and its permission attachments exist only after join.
+    let commands = command::for_mounts(command::available(world, level, false), session.worlds);
+    conn.send(16, &commands.tree())?;
+    session.sent_level = level;
+    session.sent_commands = commands;
+    player.send_recipe_book(session)?;
+    session.sync_scoreboard()?;
+    session.conn.send(73, &position_packet(1, pose))?;
+    // Paper sends level info both before adding the player to the
+    // destination and after publishing the initial player list.
+    session.send_level_info()?;
+    session.sync_bosses()?;
+    session.send_view_settings()?;
+    tracking::tab(session.conn, profile, abilities.mode)?;
+    session.send_level_info()
+}
+
+fn position_packet(id: u32, pose: Pose) -> Vec<u8> {
+    position_with_motion(id, pose, [0.; 3])
+}
+
+fn position_with_motion(id: u32, pose: Pose, motion: [f64; 3]) -> Vec<u8> {
+    let mut data = Vec::new();
+    put_varint(&mut data, id as usize);
+    for v in pose.pos {
+        data.extend(v.to_be_bytes());
+    }
+    for v in motion {
+        data.extend(v.to_be_bytes());
+    }
+    for v in pose.rotation {
+        data.extend(v.to_be_bytes());
+    }
+    data.extend([0; 4]);
+    data
+}
+
+fn send_center(conn: &mut Socket, center: ChunkPos) -> io::Result<()> {
+    let mut point = Vec::new();
+    for c in [center.x, center.z] {
+        put_varint(&mut point, c as u32 as usize);
+    }
+    conn.send(96, &point)
+}
+
+/// Per-connection state. An owner publishes immutable chunk snapshots and
+/// queues edits. Packet encoding and network writes stay on this thread.
+struct Session<'a> {
+    conn: &'a mut Socket,
+    registry: &'a RegistrySnapshot,
+    world: &'a World,
+    worlds: Option<&'a dimensions::Worlds>,
+    slot: &'a Slot,
+    /// Server-wide scoreboard, teams, boss bars, stopwatches and difficulty.
+    time: &'a time::Time,
+    /// Current level's rules, weather, sleep vote and clocks.
+    level_time: &'a time::Time,
+    armor: Option<&'a crate::armor::Armor>,
+    targeting: Option<&'a crate::targeting::Targeting>,
+    consumables: Option<&'a crate::consumption::Consumables>,
+    plugin_commands: Option<&'a PluginCommands>,
+    sent_level: Option<u8>,
+    sent_commands: crate::commands::CommandSet,
+    chat: chat::Chat<'a>,
+    payloads: Vec<crate::protocol::custom::Payload>,
+    channels_ready: bool,
+    pack_required: bool,
+    advancement_events: Option<&'a AdvancementEvents>,
+    controls: Option<&'a PlayerControls>,
+    permissions: Option<&'a PlayerPermissions>,
+    containers: &'a crate::config::PurpurContainers,
+    player_details: bool,
+    transfer_screen: bool,
+    appearance: transfer::Appearance,
+    filter_text: bool,
+    cursor: time::Cursor,
+    scores: time::ScoreCursor,
+    boss_events: Arc<crate::boss::BossEvents>,
+    bosses: crate::boss::Cursor,
+    region_bars: &'a crate::config::RegionBars,
+    flush_location_while_knockback: bool,
+    filter_velocity_packet: bool,
+    command_replies: std::collections::VecDeque<command::mailbox::PendingReplies>,
+    border_revision: u64,
+    spawn_revision: u64,
+    difficulty: (crate::properties::Difficulty, bool),
+    ticking: (TickRate, bool),
+    last_tick_check: Instant,
+    tick_updates: u64,
+    last_book_edit: Option<Instant>,
+    recipe_watch: recipe_book::Watch,
+    client_rules: rules::ClientFlags,
+    sent_simulation_distance: u8,
+    view: View,
+    stream: streaming::Stream,
+    load_budget: Arc<world::streaming::Budget>,
+    delivery: crate::config::ChunkDelivery,
+    sent_distance: Option<u8>,
+    lights: std::collections::HashMap<ChunkPos, Arc<light::Delivery>>,
+    revisions: std::collections::HashMap<ChunkPos, u64>,
+}
+
+impl<'a> Session<'a> {
+    fn new(
+        conn: &'a mut Socket,
+        registry: &'a RegistrySnapshot,
+        world: &'a World,
+        slot: &'a Slot,
+        time: &'a time::Time,
+        settings: &'a PlaySettings,
+        view: View,
+    ) -> Self {
+        let mut cursor = time::Cursor::default();
+        let difficulty = time.initial_difficulty(world, &mut cursor, settings.difficulty);
+        let level_time = world.time.as_ref().unwrap_or(time);
+        if world.shared_time && world.dimension() != BuiltinDimension::Overworld {
+            cursor.manager = Some(time.clone());
+        }
+        Self {
+            conn,
+            registry,
+            world,
+            worlds: None,
+            slot,
+            view,
+            stream: Default::default(),
+            load_budget: Arc::new(world::streaming::Budget::new(settings.chunk_delivery)),
+            delivery: settings.chunk_delivery,
+            sent_distance: None,
+            lights: Default::default(),
+            revisions: Default::default(),
+            time,
+            level_time,
+            cursor,
+            scores: Default::default(),
+            boss_events: time.bosses(),
+            bosses: Default::default(),
+            region_bars: &settings.region_bars,
+            flush_location_while_knockback: settings.flush_location_while_knockback,
+            filter_velocity_packet: settings.filter_velocity_packet,
+            command_replies: Default::default(),
+            border_revision: 0,
+            spawn_revision: 0,
+            difficulty,
+            ticking: (settings.rate, false),
+            last_tick_check: Instant::now(),
+            tick_updates: world.live.tick_updates(),
+            last_book_edit: None,
+            recipe_watch: Default::default(),
+            client_rules: rules::ClientFlags::from(level_time.rules()),
+            sent_simulation_distance: slot.simulation_distance(world),
+            armor: settings.armor.as_deref(),
+            targeting: settings.targeting.as_deref(),
+            consumables: settings.consumables.as_deref(),
+            plugin_commands: settings.plugin_commands.as_ref(),
+            sent_level: None,
+            sent_commands: crate::commands::CommandSet::only(&[]),
+            chat: chat::Chat::new(settings),
+            payloads: Vec::new(),
+            channels_ready: false,
+            pack_required: false,
+            advancement_events: settings.advancement_events.as_ref(),
+            controls: settings.controls.as_ref(),
+            permissions: settings.player_permissions.as_ref(),
+            containers: &settings.purpur_containers,
+            player_details: settings.player_details,
+            transfer_screen: settings.display_world_load_screen_for_cross_region_transfers,
+            appearance: Default::default(),
+            filter_text: false,
+        }
+    }
+
+    fn sync_bosses(&mut self) -> io::Result<()> {
+        self.boss_events
+            .sync(&mut self.bosses, self.slot.profile_id, |id, body| {
+                self.conn.send(id, body)
+            })
+    }
+
+    fn sync_time(&mut self) -> io::Result<()> {
+        self.sync_rule_changes()?;
+        self.sync_tick_state()?;
+        self.sync_spawn()?;
+        let view = self.slot.presentation.atmosphere(
+            self.world.dimension(), self.level_time.game_time(), false,
+        );
+        self.cursor.select_clock(view.clock, view.resync);
+        let (time, weather) = self.level_time.poll(&mut self.cursor, self.slot.id);
+        self.time.poll_difficulty(&mut self.cursor);
+        self.send_difficulty_changes()?;
+        self.sync_scoreboard()?;
+        self.sync_bosses()?;
+        if let Some(packet) = time {
+            self.conn.send(115, &packet)?;
+        }
+        if view.weather_changed {
+            let raining = view.downfall.unwrap_or_else(|| {
+                self.world.dimension() == BuiltinDimension::Overworld
+                    && self.level_time.climate().1.is_raining()
+            });
+            self.conn.send(39, &[if raining { 2 } else { 1 }, 0, 0, 0, 0])?;
+        }
+        if let Some(rain) = view.rain {
+            let [a, b, c, d] = rain.to_be_bytes();
+            self.conn.send(39, &[7, a, b, c, d])?;
+        }
+        if self.world.dimension() == BuiltinDimension::Overworld {
+            for mut body in weather {
+                if let Some(downfall) = view.downfall {
+                    if body[0] != 8 {
+                        continue;
+                    }
+                    if !downfall {
+                        body[1..].fill(0);
+                    }
+                }
+                self.conn.send(39, &body)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn send_difficulty_changes(&mut self) -> io::Result<()> {
+        for update in self.cursor.difficulty.drain(..) {
+            self.difficulty = update;
+            self.conn.send(10, &level_info::difficulty(update))?;
+        }
+        Ok(())
+    }
+
+    fn refresh(&mut self, player: &Player) -> io::Result<()> {
+        self.slot.set_loading_mode(player.abilities.mode);
+        self.recenter(player.pose.chunk())?;
+        self.publish(player);
+        Ok(())
+    }
+
+    fn publish(&self, player: &Player) {
+        self.slot.publish(
+            player.pose,
+            player.equipment(),
+            player.abilities.mode,
+            player.metadata(&self.world.visual_settings()),
+            self.player_details.then(|| player.details()),
+        );
+    }
+
+    fn recenter(&mut self, center: ChunkPos) -> io::Result<()> {
+        if center != self.view.center
+            || (center != self.view.anchor() && self.slot.can_generate(self.world))
+        {
+            self.world.save_chunks()?;
+            let (next, chunks) =
+                self.world
+                    .watch_player(self.slot, center, Some(&self.view))?;
+            self.install_view(next, chunks, center)?;
+        }
+        Ok(())
+    }
+
+    fn install_view(
+        &mut self,
+        mut next: View,
+        mut chunks: Vec<Arc<crate::chunk::ChunkData>>,
+        center: ChunkPos,
+    ) -> io::Result<()> {
+        let anchor = next.anchor();
+        next.center = center;
+        next.sync_simulation(
+            self.world,
+            self.slot.distances_for(self.world, false),
+            self.slot.can_generate(self.world),
+            &self.load_budget,
+        )?;
+        self.slot.move_to(center)?;
+        self.flush()?;
+        send_center(self.conn, anchor)?;
+        let radius = self.send_distance();
+        for old in world::grid(self.view.anchor()).filter(|&p| !world::visible(anchor, p)) {
+            if radius != 0 && !self.stream.retain_core_column(anchor, old, radius) {
+                self.conn.send(38, &old.packed().to_be_bytes())?;
+            }
+            self.lights.remove(&old);
+            self.revisions.remove(&old);
+        }
+        self.stream.relocate(self.conn, &next, radius)?;
+        self.view = next;
+        for chunk in &mut chunks {
+            *chunk = self.view.chunk(chunk.pos()).unwrap();
+        }
+        self.relight(&chunks)
+    }
+}
+
+pub(super) fn allowed([x, y, z]: [f64; 3]) -> bool {
+    x.abs() < 29_999_984. && z.abs() < 29_999_984. && (-2048.0..=512.).contains(&y)
+}
+
+struct Player {
+    advancement_message: std::cell::Cell<Option<Vec<u8>>>,
+    stats: statistics::Statistics,
+    random: crate::random::XoroshiroRandomSource,
+    abilities: PlayerAbilities,
+    mining: Option<mining::Dig>,
+    attack: attack::AttackState,
+    life: life::Life,
+    client_load: client_load::ClientLoad,
+    motion: motion::Movement,
+    camera: Option<camera::Camera>,
+    waypoint: crate::protocol::waypoint::Icon,
+    post_effects: crate::player_data::PostEffects,
+    ride: Option<riding::Ride>,
+    shoulders: shoulders::Shoulders,
+    experience: crate::experience::Experience,
+    bars: crate::player_data::RegionBars,
+    scoreboard_tags: Arc<std::sync::Mutex<crate::auxiliary::EntityTags>>,
+    warden: Arc<std::sync::Mutex<crate::player_data::WardenTracker>>,
+    advancements: Option<advancements::Progress>,
+    recipe_book: Option<crate::player_data::RecipeBookState>,
+    displays: region_bars::Displays,
+    attributes: crate::attributes::Attributes,
+    attribute_packet: Option<Arc<[u8]>>,
+    xp_delay: i32,
+    pose: Pose,
+    last_move: Option<PlayerLocation>,
+    teleport: u32,
+    waiting: bool,
+    selected: usize,
+    inventory: [Option<Item>; 41],
+    menus: containers::Containers,
+    sign_editor: Option<world::SignEditor>,
+    ender: containers::EnderChest,
+    drop_window: Option<(Instant, u8)>,
+    confirmed: Option<Pose>,
+    confirmed_dimension: BuiltinDimension,
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Self {
+            advancement_message: Default::default(),
+            stats: Default::default(),
+            random: crate::random::XoroshiroRandomSource::new(0),
+            abilities: PlayerAbilities::new(GameMode::Creative),
+            mining: None,
+            attack: Default::default(),
+            life: Default::default(),
+            client_load: Default::default(),
+            motion: Default::default(),
+            camera: None,
+            waypoint: Default::default(),
+            post_effects: Default::default(),
+            ride: None,
+            shoulders: Default::default(),
+            experience: Default::default(),
+            bars: Default::default(),
+            scoreboard_tags: Default::default(),
+            warden: Default::default(),
+            advancements: None,
+            recipe_book: None,
+            displays: Default::default(),
+            attributes: Default::default(),
+            attribute_packet: None,
+            xp_delay: 0,
+            pose: Pose::default(),
+            last_move: None,
+            teleport: 1,
+            waiting: true,
+            selected: 0,
+            inventory: std::array::from_fn(|_| None),
+            menus: Default::default(),
+            sign_editor: None,
+            ender: Default::default(),
+            drop_window: None,
+            confirmed: None,
+            confirmed_dimension: BuiltinDimension::Overworld,
+        }
+    }
+}
+
+fn read<const N: usize>(data: &mut &[u8]) -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    data.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn end(data: &[u8]) -> io::Result<()> {
+    if data.is_empty() {
+        Ok(())
+    } else {
+        Err(invalid("trailing packet data"))
+    }
+}
+
+impl Player {
+    fn details(&self) -> roster::DetailSource<'_> {
+        roster::DetailSource {
+            inventory: &self.inventory,
+            selected: self.selected,
+            vitals: self.life.state,
+            experience: self.experience,
+            xp_delay: self.xp_delay,
+            sleep_ticks: self.life.sleep_ticks,
+        }
+    }
+
+    fn movement(&mut self, id: u32, mut data: &[u8]) -> io::Result<bool> {
+        let mut pose = self.pose;
+        if matches!(id, 0 | 30 | 31) {
+            for v in &mut pose.pos {
+                *v = f64::from_be_bytes(read(&mut data)?);
+                if !v.is_finite() {
+                    return Err(invalid("invalid player position"));
+                }
+            }
+        }
+        if matches!(id, 0 | 31 | 32) {
+            for v in &mut pose.rotation {
+                *v = f32::from_be_bytes(read(&mut data)?);
+                if !v.is_finite() {
+                    return Err(invalid("invalid player rotation"));
+                }
+            }
+        }
+        if id != 0 {
+            pose.grounded = read::<1>(&mut data)?[0] & 1 != 0;
+        }
+        end(data)?;
+        if self.waiting || self.life.sleeping.is_some()
+            || (id != 0 && (!self.client_load.ready() || self.camera.is_some())) {
+            return Ok(false);
+        }
+        if id != 0 && self.ride.is_some() {
+            // A passenger may look around, but cannot independently walk.
+            self.pose.rotation = pose.rotation;
+            return Ok(false);
+        }
+        let delta = pose
+            .pos
+            .into_iter()
+            .zip(self.pose.pos)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f64>();
+        if !allowed(pose.pos) || delta > self.movement_limit() {
+            self.begin_teleport(self.pose.pos);
+            return Ok(true);
+        }
+        self.pose = pose;
+        Ok(false)
+    }
+
+    fn begin_teleport(&mut self, pos: [f64; 3]) {
+        self.sign_editor = None;
+        self.life.state.fall_distance = 0.;
+        // internalTeleport wraps before sending Integer.MAX_VALUE.
+        self.teleport = (self.teleport + 1) % i32::MAX as u32;
+        self.pose.pos = pos;
+        self.last_move = Some(self.pose.into());
+        self.mining = None;
+        self.waiting = true;
+    }
+
+    /// ServerGamePacketListenerImpl resets lastActionTime for actions and
+    /// accepted displacement. A client's routine tick traffic is passive.
+    fn active_input(&self, id: u32, previous: [f64; 3], slot: &Slot) -> bool {
+        let loaded = self.client_load.ready();
+        match id {
+            12 => true, // Client command, including respawn
+            _ if self.dead() => false,
+            1 => loaded && self.abilities.mode != GameMode::Spectator,
+            7 | 8 => true,
+            9 => slot.chat_visibility() != roster::ChatVisibility::Hidden,
+            crate::menu::CONTAINER_BUTTON_CLICK | crate::menu::CONTAINER_CLICK => true,
+            26 | 41..=43 | 66 | 67 => loaded,
+            30 | 31 if loaded && !self.waiting => {
+                self.pose
+                    .pos
+                    .into_iter()
+                    .zip(previous)
+                    .map(|(a, b)| (a - b).powi(2))
+                    .sum::<f64>()
+                    > f64::from(1.0e-5_f32)
+            }
+            39 | 46 | 54 | 62 => true, // Place recipe, punch, hotbar, sign
+            63 => loaded && self.abilities.mode == GameMode::Spectator,
+            _ => false,
+        }
+    }
+
+    fn handle(&mut self, packet: Packet, session: &mut Session<'_>) -> io::Result<()> {
+        if matches!(packet.id, 21 | 22 | 50) {
+            return session.handle_channel(packet);
+        }
+        let conn = &mut *session.conn;
+        let registry = session.registry;
+        let mut data = packet.payload.as_slice();
+        if self.life.sleeping.is_some()
+            && !matches!(packet.id, 0 | 5..=15 | 30..=33 | 38 | 42 | 44)
+        {
+            return Ok(());
+        }
+        if self.dead() && !matches!(packet.id, 0 | 6 | 10..=15 | 38 | 44) {
+            return Ok(());
+        }
+        match packet.id {
+            0 => {
+                let id = varint(&mut data, 5)?;
+                if id == self.teleport {
+                    if !self.waiting {
+                        return Err(invalid("duplicate teleport response"));
+                    }
+                    // Check the client's final displacement against the
+                    // destination view, including a remote teleport.
+                    session.recenter(self.pose.chunk())?;
+                    self.waiting = false;
+                    self.life.changing_dimension = false;
+                    let old = self.pose;
+                    if self.checked_movement(0, data, &session.view, registry, session.world)?
+                        || self.blocked_spectator_move(session, old)?
+                    {
+                        session
+                            .conn
+                            .send(73, &position_packet(self.teleport, self.pose))?;
+                    }
+                }
+            }
+            1 if !self.waiting
+                && self.client_load.ready()
+                && self.abilities.mode != GameMode::Spectator =>
+            {
+                let entity = varint(&mut data, 5)? as i32;
+                end(data)?;
+                if entity == session.slot.id {
+                    return Err(invalid("cannot attack self"));
+                }
+                self.attack_entity(session, entity)?;
+            }
+            2 | 25 => self.tag_query(session, packet.id, data)?,
+            4 => {
+                // Paper only accepts changes through the server difficulty command.
+                varint(&mut data, 5)?;
+                end(data)?;
+            }
+            29 => {
+                let [locked] = read(&mut data)?;
+                end(data)?;
+                if session.slot.operator_level().is_none_or(|level| level >= 2) {
+                    session.time.lock_difficulty(session.world, locked != 0)?;
+                    session.time.poll_difficulty(&mut session.cursor);
+                    session.send_difficulty_changes()?;
+                }
+            }
+            3 if !self.waiting => {
+                let slot = varint(&mut data, 5)? as i32;
+                let index = varint(&mut data, 5)? as i32;
+                end(data)?;
+                if index < -1 {
+                    return Err(invalid("invalid bundle selection"));
+                }
+                self.select_bundle(session, slot, index)?;
+            }
+            5 if !self.waiting => {
+                let mode =
+                    GameMode::from_id(varint(&mut data, 5)? as i32).unwrap_or(GameMode::Survival);
+                end(data)?;
+                if session
+                    .permitted(session.slot.operator_level(), self.confirmed.is_some())?
+                    .contains(crate::commands::CommandKind::GameMode)
+                {
+                    self.change_mode(mode, session, true)?;
+                }
+            }
+            6 => session.chat_ack(data)?,
+            7 | 8 if !self.waiting => {
+                // The listener checks spam after dispatch, including a
+                // command cancelled by a preprocessing callback.
+                if packet.id == 8 {
+                    if let Some(input) = session.signed_command(data)? {
+                        let result = self.execute_command(session, input);
+                        session.chat.clear_command();
+                        result?;
+                    }
+                } else {
+                    self.command(session, data)?;
+                }
+                session.check_command_spam()?;
+            }
+            9 if !self.waiting => session.player_chat(data)?,
+            10 => session.chat_session(data)?,
+            11 => {
+                let rate = f32::from_be_bytes(read(&mut data)?);
+                end(data)?;
+                session.stream.acknowledged(rate);
+            }
+            12 => {
+                let action = varint(&mut data, 5)?;
+                end(data)?;
+                if action == 0 {
+                    if let Some(detached) = self.exit_credits() {
+                        self.finish_respawn(session, detached, true)?;
+                    } else {
+                        self.respawn(session)?;
+                    }
+                } else if action == 1 {
+                    self.stats.reply(session)?;
+                } else if action == 2
+                    && !self.waiting
+                    && session
+                        .commands()
+                        .contains(crate::commands::CommandKind::GameRule)
+                {
+                    session.send_rules()?;
+                }
+            }
+            13 => {
+                end(data)?;
+                self.attack.client_tick_end();
+            }
+            44 => {
+                end(data)?;
+                self.client_load.confirm();
+                if self.confirmed.is_some() {
+                    self.client_load.notify(session.slot)?;
+                }
+            }
+            14 => {
+                let info = ClientInformation::decode(data)?;
+                session.appearance = (&info).into();
+                session.filter_text = info.filter_text;
+                session.slot.update_client_options(&info);
+            }
+            15 => {
+                let id = varint(&mut data, 5)? as i32;
+                let text = crate::protocol::read_string(&mut data, 256)?;
+                end(data)?;
+                if !self.waiting && text.strip_prefix('/').unwrap_or(text).starts_with("attribute ") {
+                    command::attribute::suggest(self, session, id, text)?;
+                } else {
+                    session.suggest(id, text, !self.waiting)?;
+                }
+            }
+            crate::menu::CONTAINER_BUTTON_CLICK if !self.waiting => {
+                self.handle_button(session, data)?
+            }
+            crate::menu::CONTAINER_CLICK if !self.waiting => self.handle_click(session, data)?,
+            crate::menu::CONTAINER_CLOSE => self.handle_close(session, data)?,
+            20 if !self.waiting => self.toggle_crafter_slot(session, data)?,
+            recipe_book::SETTINGS => self.change_book_settings(session, data)?,
+            recipe_book::SEEN => self.mark_recipe_seen(session, data)?,
+            advancements::SEEN => self.seen_advancements(session, data)?,
+            crate::menu::RENAME_ITEM if !self.waiting => self.handle_rename(session, data)?,
+            books::EDIT_BOOK if !self.waiting => self.edit_book(session, data)?,
+            26 if !self.waiting && self.client_load.ready() => {
+                self.interact_animal(session, data)?
+            }
+            34 => self.vehicle_packet(session, data)?,
+            35 => self.paddle_boat(data)?,
+            36 | 37 if !self.waiting && self.client_load.ready() => {
+                self.pick_item(session, packet.id, data)?
+            }
+            30..=33 if self.ride.is_some() => {
+                self.movement(packet.id, data)?;
+                self.update_steering();
+            }
+            30..=33 if self.life.sleeping.is_some() || self.camera.is_some() || !self.client_load.ready() => {
+                // Decode and reject malformed movement even while loading.
+                self.movement(packet.id, data)?;
+            }
+            30..=33 => {
+                let old = self.pose;
+                if self.checked_movement(packet.id, data, &session.view, registry, session.world)? {
+                    conn.send(73, &position_packet(self.teleport, self.pose))?;
+                } else if self.redirect_move(session, old)? {
+                    return Ok(());
+                } else if self.blocked_spectator_move(session, old)? {
+                    session.conn.send(73, &position_packet(self.teleport, self.pose))?;
+                } else {
+                    self.fall(session, old)?;
+                    if !self.waiting {
+                        self.attack.moved(old.pos, self.pose.pos);
+                    }
+                }
+            }
+            38 if data.len() == 8 => {
+                conn.send(63, data)?;
+                conn.flush_packets()?;
+            }
+            39 if !self.waiting => self.handle_place_recipe(session, data)?,
+            40 => {
+                let [flags] = read(&mut data)?;
+                end(data)?;
+                let flying = flags & 2 != 0;
+                if !self.waiting && self.abilities.mode.may_fly() && self.abilities.flying != flying
+                {
+                    if session
+                        .control(PlayerControl::ToggleFlight(flying))?
+                        .cancelled
+                    {
+                        session.conn.send(65, &self.abilities.packet())?;
+                    } else {
+                        self.abilities.set_flying(flying);
+                    }
+                }
+            }
+            41 | 66 => self.interact(packet.id, data, session)?,
+            42 if !self.waiting => self.player_command(session, data)?,
+            43 if !self.waiting => self.input(session, data)?,
+            crate::menu::SELECT_TRADE if !self.waiting => self.select_trade(session, data)?,
+            53 if !self.waiting => self.select_beacon(session, data)?,
+            54 => {
+                let selected = usize::from(u16::from_be_bytes(read(&mut data)?));
+                if selected >= 9 {
+                    return Err(invalid("unknown hotbar slot"));
+                }
+                end(data)?;
+                if self.selected == selected || self.waiting {
+                    return Ok(());
+                }
+                if session
+                    .control(PlayerControl::HeldSlot {
+                        from: self.selected as u8,
+                        to: selected as u8,
+                    })?
+                    .cancelled
+                {
+                    return session.conn.send(107, &[self.selected as u8]);
+                }
+                if self
+                    .life
+                    .active
+                    .as_ref()
+                    .is_some_and(|(active, _)| active.hand() == crate::consumption::Hand::Main)
+                {
+                    self.cancel_use(session)?;
+                }
+                self.selected = selected;
+            }
+            57 if self.abilities.mode == GameMode::Creative && !self.waiting => {
+                self.creative_slot(data, session)?
+            }
+            58 if !self.waiting
+                && session
+                    .commands()
+                    .contains(crate::commands::CommandKind::GameRule) =>
+            {
+                session.set_rules(data)?
+            }
+            crate::protocol::sign::SIGN_UPDATE if !self.waiting && self.client_load.ready() => {
+                self.update_sign(session, data)?;
+            }
+            63 | 64 if !self.waiting && self.client_load.ready()
+                && self.abilities.mode == GameMode::Spectator => {
+                self.spectator_action(session, packet.id, data)?;
+            }
+            67 if !self.waiting => self.use_item(session, data)?,
+            68 if !self.waiting => command::canvas::help::click(session, data)?,
+            // Other game packets are currently ignored by this isolated fixture.
+            1..=68 => (),
+            _ => return Err(invalid("unknown game packet")),
+        }
+        Ok(())
+    }
+    // Position and world are one persistence checkpoint. An unacknowledged
+    // transfer must not save old coordinates in the destination dimension.
+    fn confirm_pose(&mut self, world: &World) {
+        self.confirmed = Some(self.pose);
+        self.confirmed_dimension = world.dimension();
+    }
+
+    fn finish_join(
+        &mut self,
+        session: &mut Session<'_>,
+        settings: &PlaySettings,
+    ) -> io::Result<()> {
+        if let Some(events) = &settings.player_events {
+            session.slot.join(session.world, events)?;
+        }
+        session.start_channels()?;
+        session.send_plugin_commands()?;
+        // Some clients finish terrain before acknowledging position.
+        // Announce loading only after the join hook.
+        self.client_load.notify(session.slot)?;
+        self.confirm_pose(session.world);
+        Ok(())
+    }
+}
+
+pub(super) fn run(
+    client: ConfiguredClient<'_, transport::Transport>,
+    profile: &Profile,
+    destination: &dimensions::Mounted,
+    registry: &RegistrySnapshot,
+    slot: &Slot,
+    worlds: &dimensions::Worlds,
+    saved: Option<crate::player_data::PlayerData>,
+) -> io::Result<()> {
+    let mut world = destination.world.as_ref();
+    let mut settings = &destination.settings;
+    let time = worlds
+        .primary()
+        .time
+        .as_ref()
+        .ok_or_else(|| invalid("world clock is unavailable"))?;
+    let conn = client.connection;
+    let start = client.start;
+    let mut keepalive = client.keepalive;
+    slot.set_latency(keepalive.latency_ms());
+    let mut last_action = Instant::now();
+    let (mut player, mut data) = Player::load_from(world, profile, settings, registry, saved)?;
+    slot.attach_tags(player.scoreboard_tags.clone(), player.experience.level);
+    slot.remember_waypoint(&player.waypoint);
+    slot.attach_warden(player.warden.clone());
+    if settings.player_details {
+        slot.attach_ender(world, &player.ender);
+        player.stats.attach(slot, time);
+    }
+    if let Some(tables) = settings.armor.as_ref() {
+        tables.stats(&player.inventory, registry)?;
+    }
+    let center = player.pose.chunk();
+    slot.set_loading_mode(player.abilities.mode);
+    let (view, chunks) = world.watch_player(slot, center, None)?;
+    slot.move_to(center)?;
+    conn.batch_play();
+    let mut session = Session::new(conn, registry, world, slot, time, settings, view);
+    session.worlds = Some(worlds);
+    session.payloads = client.payloads;
+    session.pack_required = client.pack_required;
+    slot.set_pack_status(client.pack_status);
+    for payload in &session.payloads {
+        if let Some(brand) = payload.brand()? {
+            slot.set_brand(brand);
+        }
+    }
+    if let Some(info) = &client.info {
+        session.appearance = info.into();
+        session.filter_text = info.filter_text;
+    }
+    enter(&mut session, &player, profile)?;
+    if player.dead() {
+        // Joining while dead still restores active effects. Their removal
+        // belongs to reset, after the client requests respawn.
+        for effect in player.life.effects.iter() {
+            session.conn.send(
+                crate::effects::UPDATE_MOB_EFFECT,
+                &effect.packet(slot.id, registry, false)?,
+            )?;
+        }
+        // Paper's fallback must reach the client even when the normal
+        // chunk loader is still busy. Never cache it as delivered terrain.
+        session.conn.send(
+            46,
+            &light::dead_join_chunk(center, registry, world.dimension())?,
+        )?;
+        player.sync_health(&mut session)?;
+    }
+    session.conn.flush_packets()?;
+    session.relight(&chunks)?;
+    drop(chunks);
+    if !player.dead() {
+        player.restore_effects(&mut session)?;
+        session.slot.remember_attributes(&player.attributes);
+        player.publish_attributes(&mut session)?;
+    }
+    player.send_post_effects(&mut session)?;
+    player.send_inventory(session.conn, registry)?;
+    let mut resume_ride = world.parked_mount(profile.id).is_some();
+    let mut checkpoints = slot.register_saves();
+    // Ender pearl chunk tickets belong to the thrower's login and the
+    // projectile's level. Keep them while the player travels via a portal.
+    let mut pearls = worlds
+        .levels
+        .iter()
+        .map(|level| {
+            let world = level.world.as_ref();
+            let log = world.pearl_log(
+                slot.profile_id,
+                level.settings.log_ender_pearl_rewrite_actions,
+            );
+            (world, world::PearlTickets::default(), log)
+        })
+        .collect::<Vec<_>>();
+    let result = (|| {
+        if player.dead() {
+            // The saved death location is already authoritative. An
+            // immediate respawn may supersede the first teleport before
+            // its acknowledgement, and must still follow the join hook.
+            session.publish(&player);
+            player.finish_join(&mut session, settings)?;
+        }
+        let mut tracker = tracking::Tracker::new(
+            &session.world.visual_settings(),
+            session.world.combat_settings().restore_old_attack_delay_mechanics,
+        );
+        let fresh_trackers = |settings: &PlaySettings| {
+            let ground = items::Tracker::new(
+                settings.filter_velocity_packet,
+                settings.strip_lore_from_entity_items,
+            );
+            let ranges = settings
+                .tracking
+                .scaled(settings.entity_broadcast_range_percentage);
+            let boats = tracking::boats::Tracker::new(settings.filter_velocity_packet);
+            let clouds = tracking::cloud::Tracker::new(ranges.other);
+            let thrown = tracking::thrown::Tracker::new(
+                settings.filter_velocity_packet,
+                settings.strip_lore_from_entity_items,
+                ranges.other,
+            );
+            let falling =
+                tracking::falling::Tracker::new(settings.filter_velocity_packet, ranges.other);
+            let mobs = mobs::Tracker::new(settings.filter_velocity_packet);
+            (ground, boats, clouds, thrown, falling, mobs)
+        };
+        let (mut ground, mut boats, mut clouds, mut thrown, mut falling, mut mobs) =
+            fresh_trackers(settings);
+        let mut painter = map_paint::Painter::default();
+        let mut viewer = maps::Viewer::default();
+        let mut last_save = Instant::now();
+        let mut arena_check = None;
+        let mut dragon = tracking::dragon::Tracker::default();
+        let mut raid = raid::Tracker::default();
+        let mut crystals = tracking::crystals::Tracker::default();
+        let mut primed = tracking::tnt::Tracker::default();
+        let mut lightning = tracking::lightning::Tracker::default();
+        let mut fishing = tracking::fishing::Tracker::default();
+        let mut frames = tracking::frames::Tracker::default();
+        let mut cushions = tracking::cushions::Tracker::default();
+        let mut paintings = tracking::paintings::Tracker::default();
+        let mut stands = tracking::stands::Tracker::default();
+        let mut bullets = tracking::bullets::Tracker::default();
+        loop {
+            if !std::ptr::eq(world, session.world) {
+                if !player.arriving_ride(session.world) {
+                    player.release_ride(world);
+                }
+                if !player.life.rockets.is_empty() {
+                    player.life.rockets.clear();
+                    session.slot.publish_rockets(&[]);
+                }
+                world = session.world;
+                settings = &worlds
+                    .get(world.dimension())
+                    .expect("mounted session")
+                    .settings;
+                // Entity IDs and timestamps in the old level cannot identify
+                // entities in the new one. The tab list remains global.
+                arena_check = None;
+                crystals = Default::default();
+                primed = Default::default();
+                lightning = Default::default();
+                fishing = Default::default();
+                frames = Default::default();
+                cushions = Default::default();
+                paintings = Default::default();
+                stands = Default::default();
+                bullets = Default::default();
+                dragon.reset(session.conn)?;
+                raid.reset(&mut session)?;
+                tracker.changed_world(world);
+                session.slot.visibility.reset_tracking();
+                (ground, boats, clouds, thrown, falling, mobs) = fresh_trackers(settings);
+                painter = Default::default();
+                viewer = Default::default();
+            }
+            let live_settings = world.reload.current();
+            let settings = live_settings.as_deref().unwrap_or(settings);
+            if live_settings.is_some() {
+                session.filter_velocity_packet = settings.filter_velocity_packet;
+                session.flush_location_while_knockback = settings.flush_location_while_knockback;
+                session.transfer_screen = settings.display_world_load_screen_for_cross_region_transfers;
+            }
+            if resume_ride
+                && player.confirmed.is_some()
+                && player.client_load.ready()
+                && !player.waiting
+            {
+                resume_ride = false;
+                player.resume_ride(&mut session, &data)?;
+            }
+            if session.player_details {
+                for index in slot.receive_mending(&mut player.inventory) {
+                    player.send_slot(session.conn, session.registry, index)?;
+                }
+            }
+            if session.player_details
+                && slot.receive_experience(&mut player.experience, &mut player.xp_delay)
+            {
+                session.conn.send(crate::experience::SET_EXPERIENCE, &player.experience.packet())?;
+            }
+            checkpoints.poll(|| {
+                slot.receive_spawnpoint(&mut player.life.respawn, false);
+                player.save_vehicle(world, &mut data)?;
+                player.save(&world.players, &mut data, registry)?;
+                slot.notify_saved(false);
+                last_save = Instant::now();
+                Ok(())
+            });
+            if settings.autosave_players && last_save.elapsed() >= Duration::from_secs(30) {
+                slot.receive_spawnpoint(&mut player.life.respawn, false);
+                player.save_vehicle(world, &mut data)?;
+                player.save(&world.players, &mut data, registry)?;
+                slot.notify_saved(false);
+                world.save_chunks()?;
+                last_save = Instant::now();
+            }
+            // End credits keep a live connection and a pinned view while
+            // the player's entity queue is detached. Keepalive and the
+            // client's PERFORM_RESPAWN remain available during this wait.
+            let mut dismounted = false;
+            if player.watching_credits() {
+                player.release_ride(world);
+                dragon.reset(session.conn)?;
+                raid.reset(&mut session)?;
+            } else {
+                session.refresh_permissions(player.confirmed.is_some())?;
+                player.fit_spectator_view(&mut session)?;
+                session.sync_time()?;
+                player.stats.drain(&session);
+                player.advance_owner_events(&mut session)?;
+                player.poll_commands(&mut session)?;
+                if player.post_effects.dirty {
+                    player.send_post_effects(&mut session)?;
+                }
+                player.poll_camera(&mut session)?;
+                if player.waiting {
+                    slot.set_mob_active(false);
+                }
+                if !std::ptr::eq(world, session.world) {
+                    continue;
+                }
+                if player.confirmed.is_some() {
+                    player.displays.tick(&mut session, &player.bars)?;
+                }
+                let discard =
+                    player.dead() && session.level_time.rules().ender_pearls_vanish_on_death;
+                let tick = session.slot.tick();
+                for (level, tickets, log) in &mut pearls {
+                    // A remote level may renew a UUID-based pearl request,
+                    // never another projectile's local entity-ID request.
+                    let owner = if std::ptr::eq(*level, world) {
+                        session.slot.id
+                    } else {
+                        0
+                    };
+                    tickets.refresh(level, session.slot.profile_id, owner, tick, discard)?;
+                    log.spawned(tickets, level.dimension());
+                }
+                player.poll_bed(&mut session)?;
+                player.poll_pearls(&mut session)?;
+                if !std::ptr::eq(world, session.world) {
+                    session.conn.flush_packets()?;
+                    continue;
+                }
+                dismounted = player.poll_ride(&mut session)?;
+                if !dismounted && player.poll_driver_portal(&mut session)? {
+                    session.conn.flush_packets()?;
+                    continue;
+                }
+                if world.dimension() == BuiltinDimension::End
+                    && !player.dead()
+                    && !player.waiting
+                    && player.confirmed.is_some()
+                    && player.client_load.ready()
+                {
+                    let now = session.slot.tick();
+                    if arena_check.is_none_or(|last| now.wrapping_sub(last) >= 20) {
+                        // Region threads only publish snapshots. The connection
+                        // can safely wait for the arena's tickets and files.
+                        arena_check = Some(now);
+                        world.ensure_end_fight(player.pose.pos)?;
+                    }
+                }
+                player.push_lids(&mut session)?;
+                player.tick_life(&mut session, settings)?;
+                player.poll_shoulders(&mut session)?;
+                if player.ride.as_ref().is_some_and(|ride| ride.submerged) {
+                    dismounted |= player.poll_ride(&mut session)?;
+                }
+                if player.poll_portal(&mut session)? {
+                    session.conn.flush_packets()?;
+                    continue;
+                }
+                session.slot.set_mob_active(
+                    !player.dead() && !player.waiting && player.client_load.ready(),
+                );
+                player.tick_player_hits(&mut session)?;
+                player.tick_mob_strikes(&mut session)?;
+                player.publish_glide(&session);
+                player.tick_attack(&mut session)?;
+                player.tick_mining(&mut session)?;
+                player.poll_sign_editor();
+                player.poll_menu(&mut session)?;
+                player.publish_attributes(&mut session)?;
+                // The first packet for a newly held map must use the same
+                // player tick as its initial surface sample.
+                let map_tick = session.slot.tick();
+                painter.update(&session, &player, map_tick)?;
+                ground.sync(&mut session, &mut player)?;
+                player.check_recipe_triggers(&mut session, settings.disable_criterion_trigger)?;
+                player.flush_advancements(&mut session, true)?;
+                raid.sync(&mut session, &player)?;
+                dragon.sync(
+                    &mut session,
+                    &player,
+                    settings.entity_broadcast_range_percentage,
+                )?;
+                mobs.sync(&mut session, &player)?;
+                falling.sync(&mut session, &player)?;
+                primed.sync(&mut session, &player, settings)?;
+                lightning.sync(&mut session, &player)?;
+                crystals.sync(&mut session, &player)?;
+                frames.sync(&mut session, &player, settings.strip_lore_from_entity_items)?;
+                stands.sync(&mut session, &player, settings.strip_lore_from_entity_items)?;
+                viewer.sync(&mut session, &player, map_tick, frames.maps())?;
+                let shots = session.world.shot_snapshot(session.tracking_view());
+                thrown.sync(&mut session, &player, &shots)?;
+                bullets.sync(&mut session, &player)?;
+                let nearby = session.world.cloud_snapshot(session.tracking_view());
+                clouds.sync(&mut session, &player, &nearby)?;
+                // A passive tick can change hunger, health or inventory in the
+                // absence of any client packets.
+                if session.player_details && !player.waiting {
+                    slot.refresh_details(player.details());
+                }
+                session.flush()?;
+                if !player.waiting && player.client_load.ready() {
+                    session.stream_terrain()?;
+                }
+                for message in slot.announcements.try_iter() {
+                    session.conn.send(124, &message)?;
+                }
+                for text in slot.inbox.try_iter() {
+                    session.message(&text)?;
+                }
+                if session.controls.is_some() {
+                    for _ in 0..slot.take_spawn_notices() {
+                        session.spawn_notification()?;
+                    }
+                }
+            }
+            let send_distance = session.send_distance();
+            if let Some(request) = slot.kick_message() {
+                if session.disconnect_player(&request.cause, &request.reason)? {
+                    return Ok(());
+                }
+                slot.cancel_kick();
+            }
+            player.reply_tag_queries(&session);
+            for packet in slot.take_channel_packets() {
+                session.conn.send(packet.id, &packet.payload)?;
+            }
+            let conn = &mut *session.conn;
+            // A peer may publish while this connection is still joining.
+            // Begin tracking after join hooks and the permission-filtered
+            // command tree. Keep tracking through later teleport requests.
+            if !player.watching_credits() && player.confirmed.is_some() {
+                tracker.set_locator(
+                    &player,
+                    time,
+                    settings,
+                    session.level_time.rules().locator_bar,
+                    slot.id,
+                );
+                tracker.sync_mob_waypoints(conn, session.world, player.ride.as_ref().map(riding::Ride::vehicle_id))?;
+                tracker.sync(
+                    conn,
+                    registry,
+                    slot,
+                    &mut session.chat,
+                    |pose| {
+                        session.world.tracking.player.contains(
+                            player.pose.pos,
+                            pose.pos,
+                            send_distance,
+                        ) && (world::visible(session.view.anchor(), pose.chunk())
+                            || session.stream.contains(pose.chunk()))
+                    },
+                    session.armor,
+                )?;
+                tracker
+                    .boosts
+                    .sync(conn, registry, slot.id, &player, settings)?;
+                for packet in slot.chat_inbox.try_iter() {
+                    session.deliver_chat(&packet)?;
+                }
+                boats.sync(&mut session, &player, &tracker, &mobs)?;
+                mobs.passengers(session.conn, slot.id, &tracker, &boats)?;
+                cushions.sync(&mut session, &player, &tracker)?;
+                paintings.sync(&mut session, &player)?;
+                fishing.sync(&mut session, &player, &tracker)?;
+                player.pair_camera(&mut session, |id| tracker.shown(id) || mobs.shown(id)
+                    || stands.shown(id) || boats.shown(id) || thrown.shown(id)
+                    || ground.shown(id) || dragon.shown(id) || crystals.shown(id))?;
+                let conn = &mut *session.conn;
+                if let Some((id, motion)) = player.life.dismount_correction.take()
+                    && player.waiting
+                    && player.teleport == id
+                {
+                    conn.send(73, &position_with_motion(id, player.pose, motion))?;
+                } else if dismounted {
+                    conn.send(73, &position_packet(player.teleport, player.pose))?;
+                }
+                if let Ok(payload) = slot.latency.try_recv() {
+                    conn.send(71, &payload)?;
+                }
+            }
+            let conn = &mut *session.conn;
+            let poll = keepalive.poll(start.elapsed().as_nanos() as i64);
+            if let Some(id) = poll.challenge {
+                conn.send(45, &id.to_be_bytes())?;
+            }
+            if poll.disconnect {
+                if session.disconnect_player("TIMEOUT", &chat::translated("disconnect.timeout", false)?)? {
+                    return Ok(());
+                }
+                keepalive.handoff();
+            }
+            let idle_minutes = slot.roster.limits.idle_minutes();
+            if idle_minutes > 0 && !player.watching_credits()
+                && last_action.elapsed().as_millis() > idle_minutes as u128 * 60_000
+            {
+                last_action = Instant::now();
+                if session.disconnect_player("IDLING", &chat::translated("multiplayer.disconnect.idling", false)?)? {
+                    return Ok(());
+                }
+            }
+            let conn = &mut *session.conn;
+            conn.flush_packets()?;
+            // Time out only at a frame boundary. A partial read during a packet
+            // terminates the session instead of reinterpreting the next byte.
+            conn.stream()
+                .socket()
+                .set_read_timeout(Some(NETWORK_POLL_INTERVAL))?;
+            match conn.stream().socket().peek(&mut [0]) {
+                Ok(0) => return Ok(()),
+                Ok(_) => (),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+            conn.stream()
+                .socket()
+                .set_read_timeout(Some(Duration::from_secs(15)))?;
+            let packet = conn.receive()?;
+            if packet.id == 28 {
+                let id = i64::from_be_bytes(
+                    packet
+                        .payload
+                        .try_into()
+                        .map_err(|_| invalid("invalid keepalive response"))?,
+                );
+                match keepalive.reply(start.elapsed().as_nanos() as i64, id) {
+                    Reply::Accepted => slot.set_latency(keepalive.latency_ms()),
+                    Reply::Ignored => {}
+                    Reply::Unexpected | Reply::OutOfOrder => {
+                        if session.disconnect_player("TIMEOUT", &chat::translated("disconnect.timeout", false)?)? {
+                            return Ok(());
+                        }
+                        keepalive.handoff();
+                    }
+                }
+            } else {
+                let id = packet.id;
+                if player.watching_credits() && (id != 12 || packet.payload != [0]) {
+                    if id == 38 && packet.payload.len() == 8 {
+                        conn.send(63, &packet.payload)?;
+                    }
+                    continue;
+                }
+                let previous = player.pose.pos;
+                player.handle(packet, &mut session)?;
+                if player.waiting || player.dead() {
+                    if player.dead() || !player.arriving_ride(session.world) {
+                        player.release_ride(world);
+                    }
+                    slot.set_mob_active(false);
+                }
+                if player.active_input(id, previous, slot) {
+                    last_action = Instant::now();
+                }
+                if !player.waiting {
+                    session.refresh(&player)?;
+                    if player.confirmed.is_none() {
+                        player.finish_join(&mut session, settings)?;
+                    } else {
+                        player.confirm_pose(session.world);
+                    }
+                }
+            }
+        }
+    })();
+    // Disconnect, shutdown and protocol errors all take this path. Persist
+    // a committed respawn or the last acknowledged position. An ordinary
+    // pending teleport must never overwrite it.
+    let world = session.world;
+    player.quit_ride(world);
+    session.level_time.sleep_leave(session.slot.id);
+    let closed = player
+        .leave_bed(&mut session, beds::Wake::Disconnect)
+        .and(player.release_openers(&session));
+    player.ender.close();
+    player.stats.drain(&session);
+    // A late event must not prevent the player checkpoint on disconnect.
+    let closed = closed.and(player.advance_owner_events(&mut session));
+    player.stats.custom(&session, "minecraft:leave_game", 1);
+    slot.notify_quit();
+    slot.receive_experience(&mut player.experience, &mut player.xp_delay);
+    slot.receive_mending(&mut player.inventory);
+    for (level, _tickets, log) in pearls {
+        log.saved(level);
+    }
+    player.ender.seal();
+    player.stats.seal();
+    slot.receive_spawnpoint(&mut player.life.respawn, true);
+    player.save_vehicle(world, &mut data)?;
+    player.save(&world.players, &mut data, registry)?;
+    slot.notify_saved(false);
+    player.park_ride(world, &data)?;
+    slot.notify_saved(true);
+    checkpoints.saved_on_exit();
+    session.world.save_chunks()?;
+    result.and(closed)
+}
+
+impl<'a> Session<'a> {
+    fn resolve_world(&self, name: &str) -> Option<&'a World> {
+        let matches = |id: BuiltinDimension| {
+            id.id() == name || id.id().strip_prefix("minecraft:") == Some(name)
+        };
+        if matches(self.world.dimension()) {
+            return Some(self.world);
+        }
+        let destination = self
+            .worlds?
+            .levels
+            .iter()
+            .find(|m| matches(m.world.dimension()))?;
+        Some(&destination.world)
+    }
+
+    /// The connection holds both views until the destination scheduler has
+    /// accepted this login. On failure the detached guard remains bound to
+    /// its original owner and the old view has not been invalidated.
+    fn place_player(
+        &mut self,
+        detached: &crate::entity::DetachedEntity,
+        destination: &'a World,
+        pose: Pose,
+        view: View,
+    ) -> io::Result<()> {
+        self.place_party(detached, destination, pose, view, None).map(drop)
+    }
+
+    fn place_party(
+        &mut self,
+        detached: &crate::entity::DetachedEntity,
+        destination: &'a World,
+        pose: Pose,
+        mut view: View,
+        driver: Option<(&world::DriverLanding, Pose)>,
+    ) -> io::Result<bool> {
+        let center = pose.chunk();
+        if view.center != center {
+            return Err(invalid("destination view does not contain the player"));
+        }
+        if std::ptr::eq(self.world, destination) {
+            // Register the accepted area before dropping the old one so
+            // overlapping simulation chunks keep their queues and clocks.
+            view.sync_simulation(
+                destination,
+                self.slot.distances_for(destination, false),
+                self.slot.can_generate(destination),
+                &self.load_budget,
+            )?;
+            let arrived = detached
+                .transfer(center)
+                .ok_or_else(|| invalid("player transfer unavailable"))?
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(io::Error::other)?;
+            if arrived != center {
+                return Err(invalid("player transfer reached the wrong region"));
+            }
+            if let Some((landing, old)) = driver
+                && !landing.publish(destination, &self.slot.roster.checkpoints)
+            {
+                let restored = detached.transfer(old.chunk())
+                    .ok_or_else(|| invalid("driver rollback unavailable"))?
+                    .recv_timeout(Duration::from_secs(5)).map_err(io::Error::other)?;
+                if restored != old.chunk() {
+                    return Err(invalid("driver rollback reached the wrong region"));
+                }
+                return Ok(false);
+            }
+        } else {
+            let mounted = self
+                .worlds
+                .and_then(|levels| levels.get(destination.dimension()))
+                .filter(|mounted| std::ptr::eq(mounted.world.as_ref(), destination))
+                .ok_or_else(|| invalid("destination was not mounted for this login"))?;
+            let destination_time = destination
+                .time
+                .as_ref()
+                .ok_or_else(|| invalid("destination clock unavailable"))?;
+            self.slot.handoff(detached, destination, pose)?;
+            if let Some((landing, old)) = driver
+                && !landing.publish(destination, &self.slot.roster.checkpoints)
+            {
+                self.slot.handoff(detached, self.world, old)?;
+                return Ok(false);
+            }
+            self.level_time.sleep_leave(self.slot.id);
+            self.level_time = destination_time;
+            self.world = destination;
+            self.load_budget = Arc::new(world::streaming::Budget::new(self.delivery));
+            self.region_bars = &mounted.settings.region_bars;
+            self.cursor = Default::default();
+            if destination.shared_time && destination.dimension() != BuiltinDimension::Overworld {
+                self.cursor.manager = Some(self.time.clone());
+            }
+            self.difficulty = self.time.initial_difficulty(
+                destination,
+                &mut self.cursor,
+                mounted.settings.difficulty,
+            );
+            self.border_revision = 0;
+            self.spawn_revision = 0;
+        }
+        self.slot.require_location(center)?;
+        self.view = view;
+        self.stream.reset(self.conn)?;
+        self.lights.clear();
+        self.revisions.clear();
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod respawn_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn coords(x: f64) -> Vec<u8> {
+        let mut data = Vec::new();
+        for v in [x, 64., 40.5] {
+            data.extend(v.to_be_bytes());
+        }
+        data
+    }
+
+    #[test]
+    fn movement_requires_finite_coordinates_and_correct_packet_shape() {
+        let mut player = Player::default();
+        let mut moved = coords(42.);
+        moved.push(1);
+        assert!(!player.movement(30, &moved).unwrap());
+        assert_eq!(player.pose.pos, SPAWN);
+        player.waiting = false;
+        player.client_load.confirm();
+        assert!(player.movement(30, &moved[..24]).is_err());
+        assert!(!player.movement(30, &moved).unwrap());
+        assert_eq!(player.pose.pos, [42., 64., 40.5]);
+        for value in [f64::NAN, f64::INFINITY] {
+            let mut invalid = coords(value);
+            invalid.push(0);
+            assert!(player.movement(30, &invalid).is_err());
+        }
+        let mut too_far = coords(1000.);
+        too_far.push(0);
+        assert!(player.movement(30, &too_far).unwrap());
+        assert!(player.waiting);
+        assert_eq!(player.pose.pos, [42., 64., 40.5]);
+        assert_eq!(player.teleport, 2);
+        player.teleport = i32::MAX as u32 - 1;
+        player.begin_teleport(SPAWN);
+        assert_eq!(player.teleport, 0);
+    }
+}

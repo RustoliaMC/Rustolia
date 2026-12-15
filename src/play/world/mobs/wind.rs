@@ -1,0 +1,769 @@
+//! ServerExplosion exposure for wind, respawn blocks and End crystals.
+//! Wind only pushes. The other explosions also deal damage.
+use super::*;
+use crate::play::world::farming::blast::BlastSource;
+use crate::random::RandomSource;
+use crate::registry::CollisionBox;
+
+mod charge;
+#[cfg(test)]
+mod owner;
+
+pub(super) struct Burst {
+    center: Point,
+    radius: f32,
+    // None denotes the Wind Charged status effect.
+    breeze: Option<bool>,
+}
+
+type Point = [f64; 3];
+type Pos = [i32; 3];
+
+fn cell([x, _, z]: Pos) -> ChunkPos {
+    ChunkPos::new(x >> 4, z >> 4)
+}
+
+fn length([x, y, z]: Point) -> f64 {
+    (x * x + y * y + z * z).sqrt()
+}
+
+pub(in crate::play) struct Gust<'a> {
+    pub center: Point,
+    pub radius: f32,
+    pub count: usize,
+    pub registry: &'a RegistrySnapshot,
+    pub legacy_blast: bool,
+    terrain: HashMap<ChunkPos, Arc<ChunkData>>,
+}
+
+impl Gust<'_> {
+    pub fn loaded(&self, key: ChunkPos) -> bool {
+        self.terrain.contains_key(&key)
+    }
+
+    fn read(&self, pos @ [x, y, z]: Pos) -> Option<u32> {
+        let chunk = self.terrain.get(&cell(pos))?;
+        if !(-64..320).contains(&y) {
+            return self.registry.default_block_state("minecraft:air");
+        }
+        self.registry.block_id(chunk.block(x, y, z)?)
+    }
+
+    // Moonrise's getSeenFraction accumulates each axis in double precision.
+    // Missing terrain cannot authorize an impulse through an unloaded wall.
+    fn exposure(&self, body: CollisionBox) -> Option<f32> {
+        let span: Point = std::array::from_fn(|i| body.max[i] - body.min[i]);
+        let step = span.map(|d| 1. / (d * 2. + 1.));
+        let mut offset = body.min;
+        for i in [0, 2] {
+            offset[i] += (1. - (1. / step[i]).floor() * step[i]) * 0.5;
+        }
+        let mut total = 0;
+        let mut visible = 0;
+        let mut t = [0.0f64; 3];
+        while t[0] <= 1. {
+            t[1] = 0.;
+            while t[1] <= 1. {
+                t[2] = 0.;
+                while t[2] <= 1. {
+                    let from = std::array::from_fn(|i| t[i].mul_add(span[i], offset[i]));
+                    if crate::targeting::clear_path(self.registry, from, self.center, |p| {
+                        self.read(p)
+                    })? {
+                        visible += 1;
+                    }
+                    total += 1;
+                    t[2] += step[2];
+                }
+                t[1] += step[1];
+            }
+            t[0] += step[0];
+        }
+        Some(visible as f32 / total as f32)
+    }
+
+    pub fn impulse(&self, pos: Point, eye: Point, body: CollisionBox) -> Option<Point> {
+        self.scaled_impulse(pos, eye, body, 1.)
+    }
+
+    pub fn scaled_impulse(
+        &self,
+        pos: Point,
+        eye: Point,
+        body: CollisionBox,
+        factor: f64,
+    ) -> Option<Point> {
+        self.impact(pos, eye, body, factor)
+            .map(|(_, impulse)| impulse)
+    }
+
+    /// ExplosionDamageCalculator.getEntityDamageAmount uses the unclipped
+    /// exposure factor. Blast protection scales the impulse independently.
+    pub(in crate::play) fn impact(
+        &self,
+        pos: Point,
+        eye: Point,
+        body: CollisionBox,
+        factor: f64,
+    ) -> Option<(f32, Point)> {
+        if self.radius < 1e-5 {
+            return None;
+        }
+        let delta = |p: Point| std::array::from_fn(|i| p[i] - self.center[i]);
+        // Eligibility is measured at the feet. Only direction uses the eyes.
+        let distance = length(delta(pos)) / f64::from(2. * self.radius);
+        if distance > 1. || !self.loaded(cell(pos.map(|v| v.floor() as i32))) {
+            return None;
+        }
+        let direction = delta(eye);
+        let norm = length(direction);
+        let power = (1. - distance) * f64::from(self.exposure(body)?);
+        let damage = ((power * power + power) / 2. * 7. * f64::from(2. * self.radius) + 1.) as f32;
+        let impulse = if norm < f64::from(1e-5f32) {
+            [0.; 3]
+        } else {
+            direction.map(|d| d / norm * (power * factor))
+        };
+        Some((damage, impulse))
+    }
+}
+
+// SimpleExplosionDamageCalculator treats only BLOCKS_WIND_CHARGE_EXPLOSIONS
+// (bedrock and barrier) as resistant. Paper excludes additional permanent
+// blocks from the result without making them ray blockers.
+#[derive(Clone, Copy)]
+enum Cell {
+    Stop,
+    Pass,
+    Hit,
+}
+
+fn classify(name: &str) -> Cell {
+    match name {
+        "minecraft:bedrock" | "minecraft:barrier" => Cell::Stop,
+        "minecraft:air"
+        | "minecraft:cave_air"
+        | "minecraft:void_air"
+        | "minecraft:end_portal_frame"
+        | "minecraft:end_portal"
+        | "minecraft:end_gateway"
+        | "minecraft:command_block"
+        | "minecraft:repeating_command_block"
+        | "minecraft:chain_command_block"
+        | "minecraft:structure_block"
+        | "minecraft:jigsaw" => Cell::Pass,
+        _ => Cell::Hit,
+    }
+}
+
+pub(in crate::play::world) fn rays() -> &'static [Point] {
+    static RAYS: std::sync::OnceLock<Vec<Point>> = std::sync::OnceLock::new();
+    RAYS.get_or_init(|| {
+        let mut rays = Vec::with_capacity(1352);
+        for x in 0..16 {
+            for y in 0..16 {
+                for z in 0..16 {
+                    if [x, y, z].iter().any(|&i| i == 0 || i == 15) {
+                        let d = [x, y, z].map(|v| f64::from(v as f32 / 15. * 2. - 1.));
+                        let norm = length(d);
+                        rays.push(d.map(|v| v / norm * f64::from(0.3f32)));
+                    }
+                }
+            }
+        }
+        rays
+    })
+}
+
+fn positions(
+    center: Point,
+    radius: f32,
+    random: &mut impl RandomSource,
+    mut read: impl FnMut(Pos) -> Cell,
+) -> Vec<Pos> {
+    let mut blocks = Vec::new();
+    let mut cache = HashMap::new();
+    for direction in rays() {
+        let mut at = center;
+        let mut power = radius * (0.7 + random.next_float() * 0.6);
+        while power > 0. {
+            let p = at.map(|v| v.floor() as i32);
+            let block = cache.entry(p).or_insert_with(|| {
+                let block = read(p);
+                if matches!(block, Cell::Hit) {
+                    blocks.push(p);
+                }
+                block
+            });
+            if matches!(block, Cell::Stop) {
+                break;
+            }
+            power -= 0.22500001;
+            for i in 0..3 {
+                at[i] += direction[i];
+            }
+        }
+    }
+    // Util.shuffle, then the reversed non-air list used by CraftBukkit.
+    for size in (2..=blocks.len()).rev() {
+        blocks.swap(size - 1, random.next_bounded(size as i32) as usize);
+    }
+    blocks.reverse();
+    blocks
+}
+
+impl Simulation {
+    pub(in crate::play::world) fn damaging_blast(
+        &self,
+        chunks: &mut Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        center: Point,
+        blast: BlastSource,
+        count: usize,
+    ) -> io::Result<()> {
+        self.resolve_blast(chunks, live, ground, None, center, blast, count)
+            .map(|_| ())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::play::world) fn resolve_blast(
+        &self,
+        chunks: &mut Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        flow: Option<&liquid::Simulation>,
+        center: Point,
+        blast: BlastSource,
+        count: usize,
+    ) -> io::Result<Gust<'_>> {
+        // Sample after removal so the former anchor does not block rays.
+        // A mobile source may be at the owner's edge. Never query a missing
+        // or foreign column, or let missing terrain confer clear sight.
+        let key = cell(center.map(|v| v.floor() as i32));
+        let reach = if blast.power() > 8. { 2 } else { 1 };
+        let mut terrain = HashMap::new();
+        for pos in grid(key) {
+            if pos.x.abs_diff(key.x) <= reach
+                && pos.z.abs_diff(key.z) <= reach
+                && live.owns(pos)
+                && let Some(loaded) = chunks.get(&pos)
+                && loaded.editable
+                && !loaded.copied
+            {
+                terrain.insert(pos, loaded.chunk.read().unwrap().clone());
+            }
+        }
+        let gust = Gust {
+            center,
+            radius: blast.power(),
+            count,
+            registry: &self.registry,
+            legacy_blast: self.combat_settings().use_legacy_blast_protection,
+            terrain,
+        };
+        if gust.radius < 1e-5 {
+            return Ok(gust);
+        }
+        let mut impacts = Vec::new();
+        self.area_targets_in(chunks, live, key, reach, |pos, index, source| {
+            let feet = source.pose.pos;
+            let Some((damage, impulse)) = gust.impact(feet, source.eyes(), source.body(feet), 1.)
+            else {
+                return;
+            };
+            let mut mob = source.clone();
+            match blast {
+                BlastSource::Pillar => mob.hurt_pillar(damage),
+                BlastSource::Block { .. } => mob.hurt_anchor(damage),
+                BlastSource::Creeper { entity, .. } => mob.hurt_creeper_blast(damage, entity),
+                BlastSource::Fireball { shot, .. } => {
+                    if mob.kind == Kind::Wither && (shot.spawn || shot.wither.is_some() && shot.owner > 0) {
+                        return;
+                    }
+                    mob.hurt_crystal(damage, shot.id, shot.owner);
+                    if shot.player() && (mob.damage_sequence != source.damage_sequence || mob.health < source.health) {
+                        mob.kill_credit = Some((shot.shooter, 100));
+                    }
+                }
+                BlastSource::Tnt { source, .. } => mob.hurt_crystal(damage, source.id, source.player),
+                BlastSource::Crystal {
+                    entity, attacker, ..
+                } => mob.hurt_crystal(damage, entity, attacker),
+            }
+            // Immunity to a weaker, repeated hit is not a damage-event veto.
+            if mob.kind != Kind::Shulker {
+                mob.brain.impulse_revision = mob.brain.impulse_revision.wrapping_add(1);
+                for (v, d) in mob.pose.motion.iter_mut().zip(impulse) {
+                    *v += d;
+                }
+            }
+            impacts.push(Impact {
+                pos,
+                index,
+                mob,
+                sequence: source.damage_sequence,
+            });
+        });
+        self.push_shots(&gust, 1.);
+        self.push_tnt(&gust, 1.);
+        let vehicles = self.blast_vehicles(chunks, live, ground, &gust, blast)?;
+        self.blast_crystals(&gust, live, blast);
+        if !matches!(blast, BlastSource::Creeper { .. } | BlastSource::Tnt { .. } | BlastSource::Fireball { .. }) {
+            self.players.damaging_blast(&gust, live, blast);
+        }
+        let shattered = self.blast_stands(chunks, ground, &gust, blast)?;
+        let decorations = self.blast_decorations(chunks, live, ground, &gust, blast)?;
+        // Use the preexisting ground population, never the drops created by
+        // this blast. Keep damage and death rewards in one checkpoint.
+        let _publication = self.rewards.read().unwrap();
+        let skull = if let BlastSource::Creeper { powered: true, .. } = blast
+            && self.clock.rules().mob_drops
+        {
+            // VanillaChargedCreeperExplosionLoot emits at most one eligible
+            // head. Husk and Stray are not part of the pin's exact type list.
+            let head = impacts.iter().find_map(|impact| {
+                let mob = &impact.mob;
+                if mob.health > 0. {
+                    return None;
+                }
+                Some((
+                    mob.pose.pos,
+                    match mob.kind {
+                        Kind::Zombie => "minecraft:zombie_head",
+                        Kind::Skeleton => "minecraft:skeleton_skull",
+                        Kind::WitherSkeleton => "minecraft:wither_skeleton_skull",
+                        Kind::Creeper => "minecraft:creeper_head",
+                        _ => return None,
+                    },
+                ))
+            });
+            if let Some((pos, name)) = head {
+                ground.prepare(
+                    chunks,
+                    ground::Source::Mob(pos),
+                    vec![crate::player_data::Item::new(name, 1)?],
+                )?
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        // DamageSources.explosion distinguishes an attributed blast by
+        // both direct and indirect sources. Anchors have a dedicated type.
+        let cause = match blast {
+            BlastSource::Block { .. } => "minecraft:bad_respawn_point",
+            BlastSource::Fireball { shot, .. } if shot.owner > 0 => "minecraft:player_explosion",
+            BlastSource::Creeper { .. }
+            | BlastSource::Crystal { attacker: 1.., .. }
+            | BlastSource::Tnt { owner: Some(_), .. } => "minecraft:player_explosion",
+            _ => "minecraft:explosion",
+        };
+        if blast.keeps_blocks() {
+            // KEEP protects ItemEntity but not ExperienceOrb.
+            ground.blast(&gust, chunks, live, false, cause);
+        } else {
+            ground.blast(&gust, chunks, live, true, cause);
+        }
+        let feedback = vehicles.into_iter()
+            .filter_map(|vehicle| vehicle.publish(self, chunks, ground, &mut impacts))
+            .collect::<Vec<_>>();
+        self.publish_shattered(ground, shattered);
+        decorations.publish(self, chunks, ground);
+        let mut roses = Vec::new();
+        self.publish_area_deaths(
+            chunks,
+            ground,
+            impacts,
+            matches!(blast, BlastSource::Crystal { attacker, .. } if attacker > 0)
+                || matches!(blast, BlastSource::Fireball { shot, .. } if shot.player())
+                || matches!(blast, BlastSource::Tnt { source, .. } if source.player > 0),
+            |victim| {
+                if blast.wither() {
+                    roses.push(victim.clone());
+                }
+            },
+        )?;
+        if !skull.is_empty() {
+            ground.publish(skull);
+        }
+        drop(_publication);
+        for victim in &roses {
+            self.wither_rose(chunks, live, ground, flow, victim)?;
+        }
+        for event in feedback {
+            event.send(self, chunks);
+        }
+        Ok(gust)
+    }
+
+    pub(super) fn wind_charged(
+        &self,
+        mob: &Mob,
+        chunks: &mut Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        flow: Option<&liquid::Simulation>,
+    ) -> io::Result<()> {
+        let mut center = mob.pose.pos;
+        center[1] += mob.dimensions()[1] * 0.5;
+        let radius = 3. + mob.brain.rng().next_float() * 2.;
+        self.apply_wind(
+            chunks,
+            live,
+            ground,
+            flow,
+            Burst {
+                center,
+                radius,
+                breeze: None,
+            },
+        )
+    }
+
+    pub(super) fn apply_wind(
+        &self,
+        chunks: &mut Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        flow: Option<&liquid::Simulation>,
+        Burst {
+            center,
+            radius,
+            breeze,
+        }: Burst,
+    ) -> io::Result<()> {
+        // A ray reaches at most 10.1 blocks. An entity within 2r and its
+        // exposure samples fit in the source chunk and its eight neighbours.
+        let [x, _, z] = center.map(|v| v.floor() as i32 >> 4);
+        let mut terrain = HashMap::with_capacity(9);
+        for cx in x - 1..=x + 1 {
+            for cz in z - 1..=z + 1 {
+                let key = ChunkPos::new(cx, cz);
+                if let Some(loaded) = chunks.get(&key)
+                    && loaded.editable
+                    && !loaded.copied
+                    && live.owns(key)
+                {
+                    terrain.insert(key, loaded.chunk.read().unwrap().clone());
+                }
+            }
+        }
+        if !terrain.contains_key(&ChunkPos::new(x, z)) {
+            return Ok(());
+        }
+        if let Some(circuit) = self.circuit.upgrade()
+            && let Some(power) = circuit.get()
+        {
+            power.game_event(chunks, center, "minecraft:explode", None);
+        }
+        let mut gust = Gust {
+            center,
+            radius,
+            count: 0,
+            registry: &self.registry,
+            legacy_blast: self.combat_settings().use_legacy_blast_protection,
+            terrain,
+        };
+        // Canvas draws the ray strengths and shuffle from Level.random,
+        // separately from the dying mob. Use the native independent stream.
+        let blocks = positions(center, radius, &mut reward_random()?, |p| {
+            if !(-64..320).contains(&p[1]) {
+                return Cell::Stop;
+            }
+            gust.read(p)
+                .and_then(|id| self.registry.block_state(id))
+                .map_or(Cell::Stop, |s| classify(&s.name))
+        });
+        gust.count = blocks.len();
+        let strength = if breeze == Some(false) {
+            f64::from(1.22f32)
+        } else {
+            1.
+        };
+        self.push_mobs(&gust, strength);
+        self.push_shots(&gust, strength);
+        self.push_tnt(&gust, strength);
+        if let Some(breeze) = breeze {
+            // Wind-charge explosions do not affect ItemEntity, even with
+            // mobGriefing enabled. Experience orbs are still pushed.
+            ground.wind_projectile(&gust, chunks, live, strength);
+            self.players.wind_projectile(&gust, live, breeze);
+            if breeze && !self.clock.rules().mob_griefing {
+                return Ok(());
+            }
+        } else {
+            ground.wind_charged(&gust, chunks, live, self.clock.rules().mob_griefing);
+            self.players.wind_charged(&gust, live);
+        }
+        drop(gust);
+
+        // Re-read each state since an earlier lever can power a later gate.
+        for pos in blocks {
+            let Some(loaded) = chunks.get_mut(&cell(pos)) else {
+                continue;
+            };
+            if loaded.writing.strong_count() != 0 {
+                continue;
+            }
+            let [bx, by, bz] = pos;
+            let id = {
+                let chunk = loaded.chunk.read().unwrap();
+                chunk
+                    .block(bx, by, bz)
+                    .and_then(|s| self.registry.block_id(s))
+            };
+            let Some(state) = id.and_then(|id| self.registry.block_state(id)) else {
+                continue;
+            };
+            if state.name.ends_with("candle") || state.name.ends_with("candle_cake") {
+                if farming::douse_candle(self, loaded, pos)?
+                    && let Some(flow) = flow
+                {
+                    flow.notify(chunks, ground, pos)?;
+                }
+            } else if state.name == "minecraft:bell" {
+                self.ring_bell(chunks, pos, crate::redstone::direction(state), None, None);
+            } else if let Some(circuit) = flow.and_then(|f| f.circuit.get()) {
+                circuit.wind_switch(chunks, ground, pos, state)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn push_shots(&self, gust: &Gust<'_>, strength: f64) {
+        // Same publication order as tick_shots. discard_pearls cannot remove
+        // a flight between this snapshot and commit. No registry queries or
+        // roster access while holding the shot mutex.
+        if self.shots.lock().unwrap().is_empty() {
+            return;
+        }
+        let owners = self.players.shot_owners();
+        let _checkpoint = self.rewards.read().unwrap();
+        let groups = {
+            let shots = self.shots.lock().unwrap();
+            gust.terrain
+                .keys()
+                .filter_map(|cell| shots.get(cell).map(|g| (*cell, g.clone())))
+                .collect::<Vec<_>>()
+        };
+        let mut updated = Vec::new();
+        for (cell, mut group) in groups {
+            let mut changed = false;
+            for i in 0..group.len() {
+                let flight = &group[i];
+                if flight.shot.kind.wind() || !flight.can_push(|id| owners.contains_key(&id)) {
+                    continue;
+                }
+                // Wind charges ignore pushes. Other supported projectiles
+                // preserve the shooter and use the default eye height.
+                let pos = flight.shot.pose.pos;
+                let mut eye = pos;
+                eye[1] += f64::from(0.25f32 * 0.85);
+                if let Some(impulse) = gust.scaled_impulse(pos, eye, flight.shot.body(), strength) {
+                    Arc::make_mut(&mut group)[i]
+                        .shot
+                        .push_from_explosion(impulse);
+                    changed = true;
+                }
+            }
+            if changed {
+                updated.push((cell, group));
+            }
+        }
+        if !updated.is_empty() {
+            self.shots.lock().unwrap().extend(updated);
+        }
+    }
+
+    fn push_mobs(&self, gust: &Gust<'_>, strength: f64) {
+        // Owners are the only writers for these cells. Keep collision
+        // sampling outside the publication lock shared with other regions.
+        let groups = {
+            let state = self.state.lock().unwrap();
+            gust.terrain
+                .keys()
+                .filter_map(|cell| state.by_chunk.get(cell).map(|group| (*cell, group.clone())))
+                .collect::<Vec<_>>()
+        };
+        let mut updated = Vec::new();
+        for (cell, mut group) in groups {
+            let mut changed = false;
+            for i in 0..group.len() {
+                let mob = &group[i];
+                if mob.health <= 0. || mob.kind == Kind::Shulker {
+                    continue;
+                }
+                let pos = mob.pose.pos;
+                let scale = strength * mob.explosion_multiplier();
+                if let Some(impulse) = gust.scaled_impulse(pos, mob.eyes(), mob.body(pos), scale)
+                {
+                    let mob = &mut Arc::make_mut(&mut group)[i];
+                    mob.brain.impulse_revision = mob.brain.impulse_revision.wrapping_add(1);
+                    for (v, d) in mob.pose.motion.iter_mut().zip(impulse) {
+                        *v += d;
+                    }
+                    changed = true;
+                }
+            }
+            if changed {
+                updated.push((cell, group));
+            }
+        }
+        if !updated.is_empty() {
+            self.state.lock().unwrap().by_chunk.extend(updated);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::random::LegacyRandomSource;
+
+    const CENTER: Point = [0.5, 64.5, 0.5];
+
+    fn fixture(wall: i32, [x, y, z]: Pos) -> &'static str {
+        if y < 64 {
+            "minecraft:stone"
+        } else if x == 1 && y < 64 + wall && (wall != 1 || z == 0) {
+            if wall == 3 {
+                "minecraft:bedrock"
+            } else {
+                "minecraft:stone"
+            }
+        } else {
+            "minecraft:air"
+        }
+    }
+
+    #[test]
+    fn wind_charge_ray_selection_matches_canvas() {
+        // ServerExplosion.explode, radius 4, RandomSource.create(13), no
+        // plugin edits. One stone, a low stone wall, then a bedrock wall.
+        for (wall, count) in [(0, 500), (1, 501), (2, 523), (3, 426)] {
+            let blocks = positions(CENTER, 4., &mut LegacyRandomSource::new(13), |p| {
+                classify(fixture(wall, p))
+            });
+            assert_eq!(blocks.len(), count, "wall={wall}");
+            assert_eq!(blocks.iter().collect::<HashSet<_>>().len(), count);
+        }
+        assert!(
+            positions(CENTER, 4., &mut LegacyRandomSource::new(13), |_| classify(
+                "minecraft:barrier"
+            ))
+            .is_empty()
+        );
+    }
+
+    fn loaded_fixture(registry: &RegistrySnapshot, wall: i32, radius: f32) -> Gust<'_> {
+        let key = ChunkPos::new(0, 0);
+        let mut chunk = ChunkData::new_flat(
+            key,
+            0,
+            5,
+            &[(64, BlockState::new("minecraft:stone"))],
+            "minecraft:plains",
+        )
+        .unwrap();
+        for z in 0..16 {
+            for y in 64..64 + wall {
+                chunk
+                    .set_block(1, y, z, BlockState::new(fixture(wall, [1, y, z])))
+                    .unwrap();
+            }
+        }
+        Gust {
+            center: CENTER,
+            radius,
+            count: 0,
+            registry,
+            legacy_blast: false,
+            terrain: HashMap::from([(key, Arc::new(chunk))]),
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn wind_charge_exposure_and_impulse_match_canvas() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let body = CollisionBox {
+            min: [2.2, 64., 1.75],
+            max: [2.8, 65.8, 2.35],
+        };
+        for (wall, exposure) in [(0, 1.), (1, 1. / 9.), (2, 0.), (3, 0.)] {
+            let gust = loaded_fixture(&registry, wall, 4.);
+            // ServerExplosion.getSeenFraction, including the one exposed
+            // corner of the target's box in the single stone case.
+            assert_eq!(gust.exposure(body), Some(exposure));
+            let eye = [2.5, 65.62, 2.05];
+            let velocity = gust.impulse([2.5, 64., 2.05], eye, body).unwrap();
+            assert_eq!(
+                gust.scaled_impulse([2.5, 64., 2.05], eye, body, 0.5),
+                Some(velocity.map(|d| d * 0.5))
+            );
+            assert_eq!(velocity[1] > 0., exposure > 0.);
+            assert_eq!(gust.impulse([8.5, 64.5, 0.5], eye, body), Some([0.; 3]));
+            assert_eq!(gust.impulse([8.6, 64.5, 0.5], eye, body), None);
+            assert_eq!(gust.impulse([-0.5, 64., 2.05], eye, body), None);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires JDK 25, the vanilla registry snapshot and assembled Canvas"]
+    fn wind_charge_explosion_matches_canvas() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let dir = tempfile::tempdir()?;
+        let trace = dir.path().join("wind.txt");
+        let run = std::process::Command::new(if cfg!(windows) {
+            "gradlew.bat"
+        } else {
+            "./gradlew"
+        })
+        .args([
+            "--quiet",
+            "--no-configuration-cache",
+            "--console=plain",
+            "-I",
+            "parity/effects/wind.gradle",
+            ":canvas-server:rustoliaWind",
+        ])
+        .arg(format!("-PrustoliaTrace={}", trace.display()))
+        .output()?;
+        assert!(
+            run.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+
+        let text = std::fs::read_to_string(trace)?;
+        let mut entries = HashSet::new();
+        for row in text.lines() {
+            let mut fields = row.split_whitespace();
+            let wall: i32 = fields.next().unwrap().parse().unwrap();
+            let seed: i64 = fields.next().unwrap().parse().unwrap();
+            let radius: f32 = fields.next().unwrap().parse().unwrap();
+            let count: usize = fields.next().unwrap().parse().unwrap();
+            let impulse: Point = std::array::from_fn(|_| fields.next().unwrap().parse().unwrap());
+            assert!(fields.next().is_none() && entries.insert((wall, seed)));
+            let blocks = positions(CENTER, radius, &mut LegacyRandomSource::new(seed), |p| {
+                classify(fixture(wall, p))
+            });
+            assert_eq!(blocks.len(), count, "{row}");
+            let gust = loaded_fixture(&registry, wall, radius);
+            let body = CollisionBox {
+                min: [2.2, 64., 1.75],
+                max: [2.8, 65.8, 2.35],
+            };
+            let got = gust
+                .impulse([2.5, 64., 2.05], [2.5, 65.62, 2.05], body)
+                .unwrap();
+            assert_eq!(got.map(f64::to_bits), impulse.map(f64::to_bits), "{row}");
+        }
+        assert_eq!(entries.len(), 12);
+        Ok(())
+    }
+}

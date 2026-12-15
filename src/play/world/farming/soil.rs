@@ -1,0 +1,174 @@
+//! FarmlandBlock and the two hoe transforms in BlockTransformers.
+use super::*;
+
+const FARMLAND: &str = "minecraft:farmland";
+
+// In the pinned registry the heightmap motion tag agrees with legacy
+// BlockState.isSolid except for cobwebs, bamboo saplings and signs. This
+// fallback also covers worlds without the optional fluid snapshot.
+pub(in crate::play::world) fn solid(registry: &RegistrySnapshot, state: &BlockState) -> bool {
+    registry.chunk_metadata(state).is_some_and(|meta| {
+        meta.blocks_motion
+            || *state.name() == "minecraft:cobweb"
+            || *state.name() == "minecraft:bamboo_sapling"
+            || state.name().to_string_lossy().ends_with("_sign")
+    })
+}
+
+pub(super) fn moisture(state: &BlockState) -> u8 {
+    match state.property("moisture").map(|s| s.as_utf16()) {
+        Some(&[digit @ 48..=55]) => digit as u8 - b'0',
+        _ => 0,
+    }
+}
+
+// BlockTags.MAINTAINS_FARMLAND includes the fence_gates tag and moving
+// pistons. These exceptions apply both to drying and to a new solid cover.
+fn maintains(above: &BlockState) -> bool {
+    let name = above.name().to_string_lossy();
+    matches!(
+        name.as_str(),
+        "minecraft:pumpkin_stem"
+            | "minecraft:attached_pumpkin_stem"
+            | "minecraft:melon_stem"
+            | "minecraft:attached_melon_stem"
+            | "minecraft:beetroots"
+            | "minecraft:carrots"
+            | "minecraft:potatoes"
+            | "minecraft:torchflower_crop"
+            | "minecraft:torchflower"
+            | "minecraft:pitcher_crop"
+            | "minecraft:wheat"
+            | "minecraft:moving_piston"
+    ) || name.ends_with("_fence_gate")
+}
+
+fn cover(patch: &Patch<'_>, [x, y, z]: [i32; 3]) -> Option<BlockState> {
+    if y == 319 {
+        Some(BlockState::new("minecraft:void_air"))
+    } else {
+        patch.block([x, y + 1, z])
+    }
+}
+
+fn survives(patch: &Patch<'_>, pos: [i32; 3]) -> Option<bool> {
+    let above = cover(patch, pos)?;
+    Some(maintains(&above) || !patch.solid(&above)?)
+}
+
+pub(super) fn placement(patch: &Patch<'_>, pos: [i32; 3]) -> Option<BlockState> {
+    Some(if survives(patch, pos)? {
+        let wet = patch.settings.farmland_always_moist;
+        BlockState::new(FARMLAND).with_property("moisture", if wet { "7" } else { "0" })
+    } else {
+        BlockState::new("minecraft:dirt")
+    })
+}
+
+pub(super) fn to_dirt(patch: &mut Patch<'_>, pos: [i32; 3]) -> io::Result<bool> {
+    patch.set(pos, BlockState::new("minecraft:dirt"))
+}
+
+/// A shape change above schedules this check one tick later. Re-read the
+/// cover so a block removed in the meantime leaves the farmland intact.
+pub(super) fn survival(patch: &mut Patch<'_>, pos: [i32; 3], state: &BlockState) -> io::Result<()> {
+    if *state.name() == FARMLAND && survives(patch, pos) == Some(false) {
+        to_dirt(patch, pos)?;
+    }
+    Ok(())
+}
+
+// A missing neighbor cannot prove the soil is dry. A known water state
+// anywhere in the two 9x9 layers still proves irrigation, even at a seam.
+fn near_water(patch: &Patch<'_>, [x, y, z]: [i32; 3]) -> Option<bool> {
+    let mut complete = true;
+    for dz in -4..=4 {
+        for dx in -4..=4 {
+            for height in y..=(y + 1).min(319) {
+                let Some(meta) = patch
+                    .block([x + dx, height, z + dz])
+                    .and_then(|state| patch.registry.chunk_metadata(&state))
+                else {
+                    complete = false;
+                    continue;
+                };
+                // Check the contained fluid, including waterlogged blocks.
+                if meta.has_fluid
+                    && matches!(
+                        patch.registry.fluid_state(meta.fluid_state)?.name.as_str(),
+                        "minecraft:water" | "minecraft:flowing_water"
+                    )
+                {
+                    return Some(true);
+                }
+            }
+        }
+    }
+    complete.then_some(false)
+}
+
+pub(super) fn random_tick(
+    patch: &mut Patch<'_>,
+    pos @ [x, y, z]: [i32; 3],
+    state: &BlockState,
+) -> io::Result<()> {
+    let current = moisture(state);
+    let wet = if patch.settings.farmland_always_moist || patch.raining_at([x, y + 1, z]) {
+        true
+    } else if let Some(water) = near_water(patch, pos) {
+        water
+    } else {
+        return Ok(());
+    };
+    let next = if wet {
+        7
+    } else if current > 0 {
+        current - 1
+    } else {
+        if cover(patch, pos).is_some_and(|above| !maintains(&above)) {
+            to_dirt(patch, pos)?;
+        }
+        return Ok(());
+    };
+    if next != current {
+        patch.set(
+            pos,
+            state.clone().with_property("moisture", next.to_string()),
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn till(
+    patch: &mut Patch<'_>,
+    pos: [i32; 3],
+    state: &BlockState,
+    face: usize,
+) -> io::Result<bool> {
+    if *state.name() == "minecraft:rooted_dirt" {
+        // Rooted dirt has its own transform with no face or air constraint.
+        let roots = Item::new("hanging_roots", 1)?;
+        if !to_dirt(patch, pos)? {
+            return Ok(false);
+        }
+        patch.drop_item(pos, roots, face);
+        return Ok(true);
+    }
+    if face == 0
+        || !cover(patch, pos)
+            .and_then(|above| patch.registry.chunk_metadata(&above))
+            .is_some_and(|meta| meta.is_air)
+    {
+        return Ok(false);
+    }
+    match state.name().to_string_lossy().as_str() {
+        // TURNS_INTO_FARMLAND uses the default state provider. Canvas's
+        // getStateForPlacement override is only called for direct placement.
+        "minecraft:grass_block" | "minecraft:dirt_path" | "minecraft:dirt" => patch.set(
+            pos,
+            BlockState::new(FARMLAND).with_property("moisture", "0"),
+        ),
+        "minecraft:coarse_dirt" => to_dirt(patch, pos),
+        _ => Ok(false),
+    }
+}

@@ -1,0 +1,15 @@
+// Run against the assembled player, inventory and item codecs.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaImportedPlayer', JavaExec) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/player_data/ImportedPlayer.java').absolutePath
+                args project.property('rustoliaTrace'), project.property('rustoliaMode')
+                timeout = java.time.Duration.ofSeconds(120)
+            }
+        }
+    }
+}

@@ -1,0 +1,46 @@
+// Inject the two actual packet listener methods into a deterministic clock fixture.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            def root = project.rootProject
+            def original = project.file('src/minecraft/java/net/minecraft/server/network/ServerCommonPacketListenerImpl.java')
+            def driver = root.file('parity/keepalive/KeepAliveTrace.java')
+            def generated = project.layout.buildDirectory.file('rustolia/keepalive-src/KeepAliveTrace.java')
+            def generate = project.tasks.register('rustoliaKeepAliveSource') {
+                inputs.files original, driver
+                outputs.file generated
+                doLast {
+                    def text = original.getText('UTF-8')
+                    def methods = ['public void handleKeepAlive(', 'protected void keepConnectionAlive('].collect { name ->
+                        def start = text.indexOf(name)
+                        assert start >= 0
+                        def end = text.indexOf('\n    }',start)
+                        assert end > start
+                        text.substring(start,end+6)
+                    }.join('\n')
+                    methods = methods.replace('System.nanoTime()', 'time')
+                        .replace('Util.getMillis()', '(time / 1000000L)')
+                        .replace('io.canvasmc.canvas.GlobalConfiguration.getInstance().networking.purpurAlternativeKeepalive','alternative')
+                        .replace('io.papermc.paper.connection.DisconnectionReason.TIMEOUT','0')
+                    def output = generated.get().asFile
+                    output.parentFile.mkdirs()
+                    output.setText(driver.getText('UTF-8').replace('// LISTENER_METHODS', methods),'UTF-8')
+                }
+            }
+            def fixture = project.tasks.register('rustoliaCompileKeepAliveTrace',JavaCompile) {
+                dependsOn 'classes', generate
+                source generated
+                classpath = project.sourceSets.main.runtimeClasspath
+                destinationDirectory.set(project.layout.buildDirectory.dir('rustolia/keepalive'))
+                options.compilerArgs.add('-proc:none')
+            }
+            project.tasks.register('rustoliaKeepAliveTrace', JavaExec) {
+                dependsOn fixture
+                classpath = project.files(fixture.flatMap { it.destinationDirectory }) + project.sourceSets.main.runtimeClasspath
+                mainClass = 'KeepAliveTrace'
+                workingDir = temporaryDir
+                timeout = java.time.Duration.ofSeconds(30)
+            }
+        }
+    }
+}

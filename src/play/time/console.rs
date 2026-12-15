@@ -1,0 +1,499 @@
+//! Host controls reuse the player command grammar and the global tick owner.
+use crate::commands::{Command, CommandKind, CommandSet};
+use crate::play::LocalServer;
+use crate::play::game::command::{
+    advancement, data, datapack, execute, fill, forceload, give_limit_error, mailbox, message,
+    sounds, spawnpoint::Change,
+};
+use crate::weather::Weather;
+use std::io;
+
+impl LocalServer {
+    pub fn storage_command(&self, input: &str) -> io::Result<String> {
+        let args = input.strip_prefix("data ").ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, crate::commands::data::USAGE)
+        })?;
+        let request = crate::commands::data::parse(args)?;
+        let (dimension, source) = self.world.spawn_source();
+        let world = self.worlds.get(dimension)
+            .ok_or_else(|| io::Error::other("spawn dimension is not mounted"))?;
+        data::console(&self.worlds, &world.world, &self.roster, source.pos.map(f64::floor), request)
+    }
+
+    pub fn world_command(&self, input: &str) -> io::Result<String> {
+        let commands = CommandSet::only(&[
+            CommandKind::Data,
+            CommandKind::Item,
+            CommandKind::Loot,
+            CommandKind::Attribute,
+            CommandKind::DataPack,
+            CommandKind::Tag,
+            CommandKind::DefaultGameMode,
+            CommandKind::IdleTimeout, CommandKind::Version, CommandKind::SaveOn, CommandKind::SaveOff,
+            CommandKind::GameMode,
+            CommandKind::Op, CommandKind::Deop, CommandKind::Kick, CommandKind::Transfer,
+            CommandKind::BanIp, CommandKind::PardonIp,
+            CommandKind::Ban, CommandKind::BanList,CommandKind::Pardon, CommandKind::Whitelist,
+            CommandKind::Particle,
+            CommandKind::Random,
+            CommandKind::RandomReset,
+            CommandKind::RandomRoll,
+            CommandKind::RandomValue,
+            CommandKind::WorldBorder,
+            CommandKind::Kill,
+            CommandKind::Damage,
+            CommandKind::Rotate,
+            CommandKind::Spectate,
+            CommandKind::Swing,
+            CommandKind::PostEffect,
+            CommandKind::Waypoint,
+            CommandKind::Difficulty,
+            CommandKind::Seed,
+            CommandKind::Locate,
+            CommandKind::Stopwatch,
+            CommandKind::Team,
+            CommandKind::Advancement,
+            CommandKind::BossBar,
+            CommandKind::PlaySound,
+            CommandKind::StopSound,
+            CommandKind::Message,
+            CommandKind::Emote,
+            CommandKind::TeamMessage,
+            CommandKind::TellRaw,
+            CommandKind::Title,
+            CommandKind::Recipe,
+            CommandKind::Raid,
+            CommandKind::RegionBar,
+            CommandKind::RegionTick,
+            CommandKind::CanvasHelp,
+            CommandKind::CanvasReload,
+            CommandKind::MobCaps,
+            CommandKind::WorldDistance,
+            CommandKind::SetMaxPlayers,
+            CommandKind::Scoreboard,
+            CommandKind::Trigger,
+            CommandKind::SpawnPoint,
+            CommandKind::Teleport,
+            CommandKind::Execute,
+            CommandKind::Clone,
+            CommandKind::Fill,
+            CommandKind::FillBiome,
+            CommandKind::Place,
+            CommandKind::ForceLoad,
+            CommandKind::SpreadPlayers,
+            CommandKind::SetWorldSpawn,
+            CommandKind::Clear,
+            CommandKind::Effect,
+            CommandKind::Give,
+            CommandKind::Enchant,
+            CommandKind::Experience,
+            CommandKind::Summon,
+            CommandKind::Weather,
+            CommandKind::TimeQuery,
+            CommandKind::TimeSet,
+            CommandKind::GameRule,
+        ]);
+        // MinecraftServer.createCommandSourceStack resolves the selected
+        // level and the lower corner of its default spawn, with zero angles.
+        let (dimension, source) = self.world.spawn_source();
+        let world = self
+            .worlds
+            .get(dimension)
+            .ok_or_else(|| io::Error::other("spawn dimension is not mounted"))?
+            .world
+            .as_ref();
+        let commands = if world.dev_commands {
+            commands
+        } else {
+            commands.without(CommandKind::Raid)
+        };
+        let local = world.time.as_ref().unwrap_or(&self.time);
+        let registry = world
+            .registry
+            .as_deref()
+            .ok_or_else(|| io::Error::other("world has no registry"))?;
+        let origin = source.pos.map(f64::floor);
+        let body = input.strip_prefix('/').unwrap_or(input);
+        let command = match commands.parse_for_dispatch(input, origin, registry) {
+            Ok(command) => command,
+            Err(error) => {
+                if let Some(reply) = give_limit_error(error, registry, &self.roster, None) {
+                    return reply.console();
+                }
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, error.plain()));
+            }
+        };
+        match command {
+            Command::GameMode(_) => Err(io::Error::new(io::ErrorKind::InvalidInput,"Only players may use this command without a target")),
+            Command::GameModeTargets(mode,selector) => crate::play::game::command::mailbox::mode::console(
+                &self.worlds,world,&self.roster,origin,mode,*selector,local.rules().send_command_feedback),
+            Command::DefaultGameMode(mode) => crate::play::game::command::mailbox::mode::set_default(
+                world,&self.roster,&self.time,mode).console(),
+            Command::Version => crate::play::game::command::server::version().into_iter()
+                .map(|reply| reply.console()).collect::<io::Result<Vec<_>>>().map(|lines| lines.join("\n")),
+            action @ (Command::AutoSave(_) | Command::IdleTimeout(_)) =>
+                crate::play::game::command::server::execute(world, &self.time, &self.roster, action).console(),
+            Command::Admin(request) => crate::play::game::command::admin::console(
+                &self.worlds,world,&self.roster,&self.time,origin,*request),
+            Command::Particle(request) => crate::play::game::command::particles::execute(
+                &self.worlds,world,&self.roster,None,origin,[0.;2],*request).console(),
+            Command::Random(request) => crate::play::game::command::random::execute(
+                world, &self.roster, None, request).console(),
+            Command::WorldBorder(request) => crate::play::game::command::border::execute(world, local, &self.world, request).console(),
+            Command::EntityTag(request) => crate::play::game::command::tags::run(
+                &self.worlds, world, &self.roster, None, origin, *request).console(),
+            Command::Harm(request) => crate::play::game::command::mailbox::harm::console(
+                &self.worlds, world, &self.roster, origin, *request),
+            Command::View(request) => crate::play::game::command::mailbox::view::console(
+                &self.worlds, world, &self.roster, origin, *request),
+            Command::WaypointList => crate::play::game::command::mailbox::view::list_waypoints(
+                world, &self.roster, None).console(),
+            Command::CanvasHelp => Ok(crate::play::game::command::canvas::help::console(commands)),
+            Command::CanvasReload => crate::play::game::command::canvas::reload_console(&self.worlds, &self.time),
+            Command::Canvas(request) => crate::play::game::command::canvas::run(
+                Some(&self.worlds), world, &self.time, &self.roster.limits, None, request,
+            ).console(),
+            Command::Advancement {
+                target,
+                grant,
+                scope,
+            } => match advancement::action(&self.worlds, grant, scope) {
+                Ok(action) => mailbox::console(&self.world, &self.roster, &target, action),
+                Err(reply) => reply.console(),
+            },
+            Command::Sound { target, action } => match target {
+                Some(target) => mailbox::console(
+                    world,
+                    &self.roster,
+                    &target,
+                    sounds::request(action, dimension),
+                ),
+                None => sounds::too_far().console(),
+            },
+            Command::Emote(text) => message::console_emote(registry, &self.time, &self.roster, &text),
+            Command::TeamMessage(_) => Err(io::Error::other("An entity is required to run this command")),
+            Command::Message { target, message } => {
+                message::console(registry, &self.time, &self.roster, &target, &message)
+            }
+            Command::TellRaw { target, message } => mailbox::console(
+                &self.world,
+                &self.roster,
+                &target,
+                mailbox::Action::TellRaw(std::sync::Arc::new(message), None),
+            ),
+            Command::Title { target, action } => mailbox::console(
+                &self.world,
+                &self.roster,
+                &target,
+                mailbox::Action::Title(std::sync::Arc::new(action), None),
+            ),
+            Command::Raid(action) => {
+                crate::play::game::command::raid::console(world, origin, action)
+            }
+            Command::Recipe {
+                target,
+                give,
+                recipe,
+            } => match crate::play::game::command::recipe::action(world, give, recipe) {
+                Ok(action) => mailbox::console(&self.world, &self.roster, &target, action),
+                Err(reply) => reply.console(),
+            },
+            Command::DataPackList => datapack::list().console(),
+            Command::Data(request) => data::console(&self.worlds, world, &self.roster, origin, *request),
+            Command::Loot(request) => crate::play::game::command::item::loot::console(
+                &self.worlds, world, &self.roster, origin, *request,
+            ),
+            Command::Item(request) => crate::play::game::command::item::console(
+                &self.worlds, world, &self.roster, origin, *request,
+            ),
+            Command::Attribute(request) => crate::play::game::command::attribute::console(
+                &self.worlds, world, &self.roster, origin, *request,
+            ),
+            Command::Difficulty(requested) => self
+                .time
+                .difficulty_command(&self.world, None, requested)?
+                .console(),
+            Command::Stopwatch(action) => self.time.stopwatch(&self.world, action)?.console(),
+            Command::Give {
+                target,
+                item,
+                count,
+            } => mailbox::console(
+                &self.world,
+                &self.roster,
+                &target,
+                mailbox::Action::Give(Box::new(item), count),
+            ),
+            // Bare clear calls getPlayerOrException. Explicit @s uses the
+            // selector path and fails with "No player was found" instead.
+            Command::Clone(request) => {
+                fill::clone_blocks(world, Some(&self.worlds), *request).console()
+            }
+            Command::Fill(request) => fill::run(world, request).console(),
+            Command::Place(request) => fill::place(world, request).console(),
+            Command::FillBiome(request) => fill::biome(world, request).console(),
+            Command::ForceLoad(request) => {
+                forceload::run(&self.worlds, dimension, origin, request).console()
+            }
+            Command::Execute(command) => {
+                match execute::resolve(world, &self.roster, None, command) {
+                    Ok(execute::Resolved::Teleport(target, action)) => {
+                        mailbox::console(&self.world, &self.roster, &target, action)
+                    }
+                    Ok(execute::Resolved::Clone(level, request)) => {
+                        let mounted = self
+                            .worlds
+                            .get(level)
+                            .ok_or_else(|| io::Error::other("clone dimension is not mounted"))?;
+                        fill::clone_blocks(&mounted.world, Some(&self.worlds), *request).console()
+                    }
+                    Ok(execute::Resolved::Fill(level, request)) => {
+                        let mounted = self
+                            .worlds
+                            .get(level)
+                            .ok_or_else(|| io::Error::other("fill dimension is not mounted"))?;
+                        fill::run(&mounted.world, request).console()
+                    }
+                    Ok(execute::Resolved::Place(level, request)) => {
+                        let mounted = self.worlds.get(level)
+                            .ok_or_else(|| io::Error::other("place dimension is not mounted"))?;
+                        fill::place(&mounted.world, request).console()
+                    }
+                    Ok(execute::Resolved::FillBiome(level, request)) => {
+                        let mounted = self
+                            .worlds
+                            .get(level)
+                            .ok_or_else(|| io::Error::other("fillbiome dimension is not mounted"))?;
+                        fill::biome(&mounted.world, request).console()
+                    }
+                    Ok(execute::Resolved::ForceLoad(level, origin, request)) => {
+                        forceload::run(&self.worlds, level, origin, request).console()
+                    }
+                    Ok(execute::Resolved::Spawn(level, change)) => {
+                        let mounted = self
+                            .worlds
+                            .get(level)
+                            .ok_or_else(|| io::Error::other("spawn dimension is not mounted"))?;
+                        change.console(&self.time, &mounted.world, &self.roster)
+                    }
+                    Err(reply) => reply.console(),
+                }
+            }
+            Command::TeleportTo {
+                target: Some(target),
+                destination,
+            } => {
+                let Some(action) = self.roster.teleport_destination(&destination) else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "No entity was found",
+                    ));
+                };
+                mailbox::console(&self.world, &self.roster, &target, action)
+            }
+            Command::TeleportTo { .. } | Command::Teleport(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "An entity is required to run this command here",
+            )),
+            Command::Trigger { .. } => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "A player is required to run this command here",
+            )),
+            Command::Clear { .. } if body == "clear" => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "A player is required to run this command here",
+            )),
+            Command::Clear {
+                target,
+                item,
+                max_count,
+            } => mailbox::console(
+                &self.world,
+                &self.roster,
+                &target,
+                mailbox::Action::Clear(item, max_count),
+            ),
+            Command::Effect { .. } if body == "effect clear" => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "An entity is required to run this command here",
+            )),
+            Command::Effect { target, action } => mailbox::console(
+                &self.world,
+                &self.roster,
+                &target,
+                mailbox::Action::Effect(action, None),
+            ),
+            Command::Enchant {
+                target,
+                enchantment,
+                level,
+            } => mailbox::console(
+                &self.world,
+                &self.roster,
+                &target,
+                mailbox::Action::Enchant(enchantment, level),
+            ),
+            Command::Experience {
+                target,
+                action,
+                unit,
+            } => mailbox::console(
+                &self.world,
+                &self.roster,
+                &target,
+                mailbox::Action::Experience(action, unit),
+            ),
+            Command::SetWorldSpawn { pos, rotation } => Change::World(
+                pos,
+                rotation.resolve([0.; 2]),
+            )
+            .console(&self.time, world, &self.roster),
+            Command::SpawnPoint {
+                target,
+                pos,
+                rotation,
+            } => Change::Personal(target, pos, rotation.resolve([0.; 2])).console(
+                &self.time,
+                world,
+                &self.roster,
+            ),
+            Command::RegionBar {
+                bar,
+                target,
+                placement,
+            } => {
+                let name = target.as_deref().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "A player is required to run this command here",
+                    )
+                })?;
+                mailbox::console(
+                    &self.world,
+                    &self.roster,
+                    name,
+                    mailbox::Action::RegionBar(bar, placement),
+                )
+            }
+            Command::BossBar(action) => crate::play::game::command::bossbar::run(
+                &self.time,
+                &self.world,
+                &self.roster,
+                None,
+                action,
+            )?
+            .console(),
+            Command::Scoreboard(action) => crate::play::game::command::scoreboard::console(
+                &self.time,
+                &self.world,
+                &self.roster.team_targets(),
+                action,
+            ),
+            Command::Team(action) => crate::play::game::command::team::run(
+                &self.time,
+                &self.world,
+                None,
+                &self.roster.team_targets(),
+                action,
+            )?
+            .console(),
+            Command::Summon { entity, pos } => {
+                let pos = entity.position(pos, [0.; 2]);
+                if world.copied()
+                    || !crate::play::game::allowed(pos)
+                    || !dimension.build_range().contains(&(pos[1].floor() as i32))
+                {
+                    return Err(io::Error::other(
+                        "summoning requires a position in a playable Rustolia world",
+                    ));
+                }
+                // Keep the target's view ticket until the owner has published
+                // the new resident, even with no players in this region.
+                let chunk = crate::region::ChunkPos::new(
+                    (pos[0].floor() as i32) >> 4,
+                    (pos[2].floor() as i32) >> 4,
+                );
+                let (view, _) = world.watch(chunk)?;
+                let id = world.summon_command(&view, &entity, pos)?;
+                Ok(format!("Summoned {entity} (entity {id})"))
+            }
+            Command::SpreadPlayers(request) => crate::play::game::command::spread::console(
+                world,
+                &self.time,
+                &self.roster,
+                request,
+            ),
+            Command::LocateBiome { biome, origin } => {
+                crate::play::game::command::locate::biome::console(world, biome, origin)
+            }
+            Command::Locate { structure, origin } => {
+                crate::play::game::command::locate::execute(world, &structure, origin).console()
+            }
+            Command::Seed => world
+                .seed()
+                .map(|seed| format!("Seed: [{seed}]"))
+                .ok_or_else(|| io::Error::other("this world has no seed")),
+            Command::TimeQuery(crate::commands::TimeQuery::GameTime) => {
+                Ok(format!("The time is {}", local.game_time()))
+            }
+            Command::TimeQuery(kind) if std::ptr::eq(world, self.world.as_ref()) => {
+                Ok(format!("The time is {}", self.time.query(kind)))
+            }
+            Command::TimeSet(_) | Command::TimeMarker(_)
+                if std::ptr::eq(world, self.world.as_ref()) =>
+            {
+                let ticks = self.time.set(world, command)?;
+                Ok(format!("Set the time to {ticks}"))
+            }
+            Command::TimeQuery(_) | Command::TimeSet(_) | Command::TimeMarker(_) => {
+                let clock = dimension.default_clock().ok_or_else(|| {
+                    io::Error::other(format!(
+                        "There is no default clock in dimension {}",
+                        dimension.id()
+                    ))
+                })?;
+                let (manager, owner) = if world.shared_time {
+                    (&self.time, self.world.as_ref())
+                } else {
+                    (local, world)
+                };
+                if let Command::TimeQuery(kind) = command {
+                    Ok(format!("The time is {}", manager.query_clock(clock, kind)?))
+                } else {
+                    let ticks = manager.set_clock(owner, clock, command)?;
+                    Ok(format!("Set the time to {ticks}"))
+                }
+            }
+            Command::Weather(target, duration) => {
+                local.set_weather(&self.world, target, duration)?;
+                Ok(match target {
+                    Weather::Clear => "Set the weather to clear",
+                    Weather::Rain => "Set the weather to rain",
+                    Weather::Thunder => "Set the weather to thunder",
+                }
+                .into())
+            }
+            Command::GameRule(rule, value) => local.on_global(world, move |time| {
+                let old = time.rules().get(rule);
+                let name = rule.identifier();
+                match value {
+                    None => Ok(format!("Game rule {name} is {old}")),
+                    Some(value) if old == value => Ok(format!("Game rule {name} is already {old}")),
+                    Some(value) => {
+                        if !time.update(None, rule, value)? {
+                            return Err(io::Error::other("game rule change cancelled"));
+                        }
+                        Ok(format!(
+                            "Game rule {name} is now {}",
+                            time.rules().get(rule)
+                        ))
+                    }
+                }
+            }),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unknown world command",
+            )),
+        }
+    }
+}

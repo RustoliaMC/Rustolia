@@ -1,0 +1,15 @@
+// Use patched Canvas classes without starting a world.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaHolderTrace', JavaExec) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/holders/HolderTrace.java').absolutePath
+                args project.property('rustoliaTrace')
+                timeout = java.time.Duration.ofSeconds(60)
+            }
+        }
+    }
+}

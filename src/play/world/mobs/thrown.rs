@@ -1,0 +1,1146 @@
+//! A projectile belongs to its current chunk. Region ticks take immutable
+//! groups and publish source and destination together after all impacts.
+//! Keeping the final sample for a few ticks lets a viewer see a short throw
+//! even if its first poll happens after collision.
+use super::*;
+use crate::random::XoroshiroRandomSource;
+use crate::play::world::farming::dripleaf;
+use crate::thrown::{Hit as Contact, Kind as ProjectileKind, Thrown};
+
+mod loading;
+mod ignite;
+mod pot;
+mod wind;
+pub(super) use loading::Loading;
+
+#[derive(Clone)]
+pub(super) struct Flight {
+    pub(super) shot: Thrown,
+    pub(super) shooter: [u8; 16],
+    pub(super) pending_launch: bool,
+    approved_pearl: Option<Contact>,
+    arrow_reply: Option<arrows::Waiting>,
+    retired: u8,
+    // WindCharge.noDeflectTicks resets at construction, including load.
+    deflect_at: i32,
+    // Projectile.loadedLifetime and the ticket timer reset on entity load.
+    denied: i32,
+    ticket: Option<loading::Ticket>,
+}
+
+impl Flight {
+    pub(super) fn detached(&self) -> Self {
+        Self {
+            ticket: None,
+            ..self.clone()
+        }
+    }
+
+    // A hit sample is retained only for observers. A pearl whose approved
+    // contact awaits the player's inbox must retry that unmodified step.
+    pub(super) fn can_push(&self, online: impl FnOnce([u8; 16]) -> bool) -> bool {
+        self.shot.hit.is_none()
+            && self.approved_pearl.is_none()
+            && (self.shot.kind != ProjectileKind::Pearl || online(self.shooter))
+    }
+
+    pub(super) fn new(shot: Thrown, shooter: [u8; 16]) -> Self {
+        Self {
+            deflect_at: if shot.kind == ProjectileKind::WindCharge {
+                shot.ticks.saturating_add(5)
+            } else {
+                0
+            },
+            shot,
+            shooter,
+            pending_launch: false,
+            approved_pearl: None,
+            arrow_reply: None,
+            retired: 0,
+            denied: 0,
+            ticket: None,
+        }
+    }
+}
+
+#[test]
+fn wind_charge_preserves_pearl_owners_and_pending_contacts() -> io::Result<()> {
+    let shot = Thrown::launch(
+        2,
+        1,
+        crate::player_data::Item::new("ender_pearl", 1)?,
+        EntityPose::default(),
+        1.62,
+        &mut XoroshiroRandomSource::new(19),
+    )?;
+    let mut flight = Flight::new(shot, [7; 16]);
+    assert!(!flight.can_push(|_| false));
+    assert!(flight.can_push(|id| id == [7; 16]));
+    let before = flight.shot.pose.motion;
+    flight.shot.push_from_explosion([0.5, 0., 0.]);
+    let after = flight.shot.pose.motion;
+    assert_eq!(after, [before[0] + 0.5, before[1], before[2]]);
+    assert_eq!(flight.shot.impulse_revision, 1);
+    assert_eq!(flight.shot.owner, 1);
+    let (restored, shooter) = Thrown::load(3, &flight.shot.save(flight.shooter)?)?;
+    assert_eq!(shooter, flight.shooter);
+    assert_eq!(restored.pose.motion, after);
+    assert_eq!(restored.impulse_revision, 0);
+    let contact = Contact::Block([1, 64, 2], 2);
+    flight.approved_pearl = Some(contact);
+    assert!(!flight.can_push(|_| true));
+    flight.shot.hit = flight.approved_pearl.take();
+    assert!(!flight.can_push(|_| true));
+    Ok(())
+}
+
+pub(super) type Shots = HashMap<ChunkPos, Arc<Vec<Flight>>>;
+
+// Runtime ids change on load. Keep the original dragon's UUID, even
+// after removal, and never bind an older flight to a respawned dragon.
+#[derive(Default)]
+struct DragonOwner(std::cell::OnceCell<Option<([u8; 16], i32)>>);
+
+impl DragonOwner {
+    fn resolve(&self, sim: &Simulation, shooter: [u8; 16]) -> i32 {
+        self.0
+            .get_or_init(|| {
+                let dragon = sim.dragon.upgrade()?.active_dragon()?;
+                Some((dragon.uuid, dragon.id))
+            })
+            .as_ref()
+            .filter(|(uuid, _)| *uuid == shooter)
+            .map_or(0, |(_, id)| *id)
+    }
+}
+
+impl World {
+    pub(in crate::play) fn allocate_shot(&self) -> io::Result<Option<i32>> {
+        // All living and thrown entities use the same allocator. A stale
+        // client attack cannot accidentally pick up a newly launched egg.
+        self.mobs.get().map(Simulation::allocate).transpose()
+    }
+
+    pub(in crate::play) fn launch_shot(
+        &self,
+        view: &View,
+        shot: Thrown,
+        shooter: [u8; 16],
+    ) -> io::Result<bool> {
+        let pos = shot.pose.chunk();
+        let firework = matches!(shot.kind, ProjectileKind::Firework { .. });
+        if (pos != view.center
+            && (!firework
+                || pos.x.abs_diff(view.center.x) > 1
+                || pos.z.abs_diff(view.center.z) > 1))
+            || shot.hit.is_some()
+            || shot.ticks != 0
+        {
+            return Ok(false);
+        }
+        let simulation = self.mobs.clone();
+        let live = self.live.clone();
+        self.call(view.center, move |chunks| {
+            if !live.owns(pos) {
+                return false;
+            }
+            let Some(sim) = simulation.get() else {
+                return false;
+            };
+            if !chunks.get(&pos).is_some_and(|c| c.editable && !c.copied) {
+                return false;
+            }
+            let origin = shot.pose.pos;
+            let uuid = shot.uuid;
+            let mut shots = sim.shots.lock().unwrap();
+            Arc::make_mut(shots.entry(pos).or_default()).push(Flight::new(shot, shooter));
+            drop(shots);
+            if let Some(circuit) = sim.circuit.upgrade()
+                && let Some(power) = circuit.get()
+            {
+                power.projectile_event(chunks, sim, origin, uuid, shooter, true, None);
+            }
+            true
+        })
+    }
+
+    pub(in crate::play) fn discard_pearls(&self, shooter: [u8; 16]) {
+        let Some(sim) = self.mobs.get() else {
+            return;
+        };
+        // Serialize against a tick that could otherwise republish the
+        // removed flight from its snapshot, including across a chunk seam.
+        let _publication = sim.rewards.write().unwrap();
+        sim.portals.discard_pearls(shooter);
+        let owned = |f: &Flight| f.shot.kind == ProjectileKind::Pearl && f.shooter == shooter;
+        sim.shots.lock().unwrap().retain(|_, group| {
+            if group.iter().any(owned) {
+                Arc::make_mut(group).retain(|f| !owned(f));
+            }
+            !group.is_empty()
+        });
+    }
+
+    pub(in crate::play) fn shot_snapshot<'a>(
+        &self,
+        area: impl Into<TrackingView<'a>>,
+    ) -> Vec<Thrown> {
+        let view = area.into();
+        let Some(sim) = self.mobs.get() else {
+            return Vec::new();
+        };
+        let groups = {
+            let shots = sim.shots.lock().unwrap();
+            if shots.is_empty() {
+                return Vec::new();
+            }
+            // Level events travel up to 64 blocks independently of
+            // tracker distance and the client's delivered terrain.
+            shots
+                .iter()
+                .filter_map(|(&p, group)| {
+                    let tracked = view.visible(p);
+                    (tracked || p.x.abs_diff(view.center.x).max(p.z.abs_diff(view.center.z)) <= 4)
+                        .then(|| (tracked, group.clone()))
+                })
+                .collect::<Vec<_>>()
+        };
+        let owners = std::cell::OnceCell::new();
+        let pearl_owners = std::cell::OnceCell::new();
+        let dragon = DragonOwner::default();
+        groups
+            .iter()
+            .flat_map(|(tracked, g)| {
+                g.iter()
+                    .filter(move |flight| {
+                        *tracked
+                            || (flight.shot.kind.has_level_event() && flight.shot.hit.is_some())
+                    })
+                    .filter_map(|flight| {
+                        let mut shot = flight.shot.clone();
+                        if flight.arrow_reply.is_some() {
+                            // Retain the visible flight while hurtServer resolves.
+                            // Never checkpoint the pending contact as a fresh shot.
+                            shot.hit = None;
+                        }
+                        if shot.player_arrow()
+                            || (shot.kind == ProjectileKind::BreezeWindCharge
+                                && !shot.breeze_owner())
+                            || matches!(
+                                shot.kind,
+                                ProjectileKind::Firework { .. } | ProjectileKind::WindCharge
+                                    | ProjectileKind::LargeFireball { reflected: true, .. }
+                            )
+                        {
+                            shot.owner = owners
+                                .get_or_init(|| sim.players.shot_owners())
+                                .get(&flight.shooter)
+                                .copied()
+                                .unwrap_or(0);
+                        } else if shot.kind == ProjectileKind::Pearl {
+                            // Canvas removes disconnected owners' pearls and
+                            // adds them back with the login's current id.
+                            shot.owner = *pearl_owners
+                                .get_or_init(|| sim.players.pearl_owners())
+                                .get(&flight.shooter)?;
+                        } else if shot.kind == ProjectileKind::DragonFireball {
+                            shot.owner = dragon.resolve(sim, flight.shooter);
+                        }
+                        Some(shot)
+                    })
+            })
+            .collect()
+    }
+}
+
+impl Simulation {
+    fn strike_dripleaf(
+        &self,
+        chunks: &mut Chunks,
+        ground: &ground::Ground,
+        shot: &Thrown,
+        shooter: [u8;16],
+        contact: Contact,
+    ) -> io::Result<Option<crate::chunk::BlockState>> {
+        let Contact::Block(pos @ [x,y,z], _) = contact else { return Ok(None); };
+        let Some(circuit) = self.circuit.upgrade() else { return Ok(None); };
+        let Some(power) = circuit.get() else { return Ok(None); };
+        let key = ChunkPos::new(x >> 4, z >> 4);
+        let Some(loaded) = chunks.get(&key)
+            .filter(|c| c.editable && !c.copied && c.writing.strong_count()==0)
+        else { return Ok(None); };
+        let old = loaded.chunk.read().unwrap().block(x,y,z).cloned();
+        let source = if self.entity_change_block_events.is_some() {
+            let Some(hit) = self.projectile_snapshot(chunks,shot,shooter,contact) else {
+                return Ok(None);
+            };
+            Some(crate::play::EntityChangeSource::Projectile(Box::new(hit)))
+        } else { None };
+        if dripleaf::press(chunks,ground,self,power,pos,source,true)? {
+            Ok(old)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(in crate::play::world) fn dispense_shot(
+        &self, pos: [i32; 3], face: usize, direction: [f64; 3], mut item: crate::player_data::Item,
+    ) -> io::Result<Option<Thrown>> {
+        if direction.into_iter().any(|d| !d.is_finite() || d.abs() > 16.) {
+            return Ok(None);
+        }
+        item.count = 1;
+        let id = self.allocate()?;
+        let shot = farming::precipitation::with_level_random(|level| {
+            Thrown::dispense(id, pos, face, direction, item, level)
+        })?;
+        Ok((shot.kind.supports(&shot.item, self.potions.as_deref())
+            && self.registry.id("minecraft:entity_type", shot.kind.id()).is_some()
+            && self.dimension.build_range().contains(&(shot.pose.pos[1].floor() as i32)))
+            .then_some(shot))
+    }
+
+    pub(in crate::play::world) fn publish_dispensed_shot(&self, shot: Thrown) {
+        let mut flight = Flight::new(shot, [0; 16]);
+        flight.pending_launch = true;
+        let mut groups = self.shots.lock().unwrap();
+        Arc::make_mut(groups.entry(flight.shot.pose.chunk()).or_default()).push(flight);
+    }
+
+    fn try_deflect(&self, shot: &mut Thrown, residents: &[Arc<Vec<Mob>>]) -> io::Result<()> {
+        let Some(Contact::Entity(id)) = shot.hit else {
+            return Ok(());
+        };
+        if shot.kind.wind() {
+            return Ok(());
+        }
+        let Some(breeze) = residents
+            .iter()
+            .flat_map(|g| g.iter())
+            .find(|m| m.id == id && m.kind == Kind::Breeze)
+        else {
+            return Ok(());
+        };
+        shot.hit = None;
+        if self.deflect_breeze(
+            breeze,
+            &mut shot.pose,
+            &mut shot.last_deflector,
+            &mut shot.impulse_revision,
+            &mut reward_random()?,
+        ) && shot.kind.fireball()
+        {
+            shot.acceleration_power *= 0.5;
+        }
+        Ok(())
+    }
+
+    pub(in crate::play::world) fn tick_shots(
+        &self,
+        chunks: &mut Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        flow: Option<&liquid::Simulation>,
+    ) -> io::Result<()> {
+        // Hold across snapshot and publication. In addition to entity
+        // checkpoints, a death can retire pearls outside the ticking area.
+        let _checkpoint = self.rewards.read().unwrap();
+        let mut groups = {
+            let mut shots = self.shots.lock().unwrap();
+            self.portals.restore_flights(&mut shots, chunks, live);
+            if shots.is_empty() {
+                return Ok(());
+            }
+            chunks
+                .keys()
+                .filter_map(|pos| shots.get(pos).map(|v| (*pos, v.clone())))
+                .collect::<Vec<_>>()
+        };
+        if groups.is_empty() {
+            return Ok(());
+        }
+        groups.sort_unstable_by_key(|(pos, _)| *pos);
+        let mut terrain = HashMap::new();
+        // tick_shots runs once per region tick, across all source chunks.
+        let mut requests = 0_i64;
+        let projectiles = self.projectiles.read().unwrap().clone();
+        let combat = self.combat_settings();
+        let fluids = flow.map(|f| f.tables.as_ref());
+        let players = self.players.mob_targets();
+        let owners = self.players.shot_owners();
+        let pearl_owners = std::cell::OnceCell::new();
+        let dragon = DragonOwner::default();
+        let mut next = HashMap::<ChunkPos, Vec<Flight>>::new();
+        let mut bursts = Vec::new();
+        let mut cart_blasts = Vec::new();
+        let mut fireball_blasts = Vec::new();
+        let mut trident_drops = Vec::new();
+        let mut departures = Vec::new();
+        for (pos, group) in groups {
+            debug_assert!(live.owns(pos));
+            let ticking = live
+                .tick_readiness(pos)
+                .is_some_and(|s| s.status == FullChunkStatus::EntityTicking);
+            next.entry(pos).or_default();
+            let residents = self.mob_snapshot(pos);
+            let mut fixtures = self.stationary_targets(chunks, live, pos);
+            let mut refresh_fixtures = false;
+            let targets = players
+                .iter()
+                .filter(|p| {
+                    chunks.contains_key(&ChunkPos::new(
+                        (p.pos[0].floor() as i32) >> 4,
+                        (p.pos[2].floor() as i32) >> 4,
+                    ))
+                })
+                .map(|p| (p.id, p.body))
+                .chain(
+                    residents
+                        .iter()
+                        .flat_map(|mobs| mobs.iter())
+                        .filter(|m| m.health > 0. && chunks.contains_key(&m.pose.chunk()))
+                        .map(|m| (m.id, m.body(m.pose.pos))),
+                )
+                .collect::<Vec<_>>();
+            for original in group.iter() {
+                let mut flight = original.clone();
+                let shot = &mut flight.shot;
+                if let Some(reply) = &flight.arrow_reply {
+                    if let Some(accepted) = reply.result() {
+                        self.resolve_arrow(shot, accepted);
+                        flight.arrow_reply = None;
+                    }
+                    next.entry(pos).or_default().push(flight);
+                    continue;
+                }
+                if shot.hit.is_some() {
+                    flight.retired += 1;
+                    if flight.retired >= 6 {
+                        continue;
+                    }
+                } else if flight.pending_launch {
+                    flight.pending_launch = false;
+                    if let Some(circuit) = self.circuit.upgrade()
+                        && let Some(power) = circuit.get()
+                    {
+                        power.projectile_event(
+                            chunks,
+                            self,
+                            shot.pose.pos,
+                            shot.uuid,
+                            flight.shooter,
+                            true,
+                            None,
+                        );
+                    }
+                } else if ticking {
+                    shot.owner = if shot.kind == ProjectileKind::DragonFireball {
+                        dragon.resolve(self, flight.shooter)
+                    } else if shot.kind == ProjectileKind::Pearl {
+                        pearl_owners
+                            .get_or_init(|| self.players.pearl_owners())
+                            .get(&flight.shooter)
+                            .copied()
+                            .unwrap_or(0)
+                    } else if shot.mob_owned() {
+                        // Mob ids are stable until restart. The save loader
+                        // relinks them by UUID before publishing the flight.
+                        shot.owner
+                    } else {
+                        owners.get(&flight.shooter).copied().unwrap_or(0)
+                    };
+                    if shot.kind == ProjectileKind::Pearl && shot.owner == 0 {
+                        next.entry(pos).or_default().push(flight);
+                        continue;
+                    }
+                    if shot.returning() {
+                        use crate::thrown::ReturnOwner;
+                        match self.players.return_owner(shot.owner, flight.shooter) {
+                            ReturnOwner::DeadOrSpectator => {
+                                if matches!(shot.kind, ProjectileKind::Arrow(a) if a.pickup == 1) {
+                                    let mut at = shot.pose.pos;
+                                    at[1] += f64::from(0.1f32);
+                                    trident_drops.extend(ground.prepare(
+                                        chunks,
+                                        ground::Source::Mob(at),
+                                        vec![shot.item.clone()],
+                                    )?);
+                                }
+                                continue;
+                            }
+                            ReturnOwner::Eye(eye) => {
+                                let started =
+                                    matches!(shot.kind, ProjectileKind::Arrow(a) if !a.returning);
+                                shot.fly_back(eye);
+                                let to = shot.pose.chunk();
+                                if !live.owns(to)
+                                    || !chunks
+                                        .get(&to)
+                                        .is_some_and(|cell| cell.editable && !cell.copied)
+                                {
+                                    next.entry(pos).or_default().push(original.clone());
+                                    continue;
+                                }
+                                if started {
+                                    self.play_sound(
+                                        "minecraft:item.trident.return",
+                                        6,
+                                        shot.pose.pos,
+                                        10.,
+                                        1.,
+                                    );
+                                }
+                                next.entry(to).or_default().push(flight);
+                                continue;
+                            }
+                            // Retain a returning trident while its owner's login or
+                            // transfer is pending. Never assign it to a different player.
+                            ReturnOwner::Unavailable if matches!(shot.kind, ProjectileKind::Arrow(a) if a.returning) =>
+                            {
+                                next.entry(pos).or_default().push(flight);
+                                continue;
+                            }
+                            ReturnOwner::Unavailable => {}
+                        }
+                    }
+                    if shot.excessive_flight() {
+                        continue;
+                    }
+                    // AbstractWindCharge checks build height before moving.
+                    if shot.kind.wind()
+                        && let Some(cell) = chunks.get(&pos)
+                    {
+                        let ceiling = {
+                            let column = cell.chunk.read().unwrap();
+                            (column.min_section_y() + column.sections().len() as i32) * 16 - 1
+                        };
+                        if shot.pose.pos[1].floor() > f64::from(ceiling + 30) {
+                            shot.hit = Some(Contact::Fuse);
+                            if let Some(burst) =
+                                self.wind_burst(chunks, live, ground, shot, flight.shooter)?
+                            {
+                                bursts.push(burst);
+                            }
+                            next.entry(pos).or_default().push(flight);
+                            continue;
+                        }
+                    }
+                    let before = shot.pose.pos;
+                    let mut read = |[x, y, z]: [i32; 3]| {
+                        let pos = ChunkPos::new(x >> 4, z >> 4);
+                        let chunk = terrain
+                            .entry(pos)
+                            .or_insert_with(|| {
+                                chunks
+                                    .get(&pos)
+                                    .filter(|c| c.editable && !c.copied)
+                                    .map(|c| c.chunk.read().unwrap().clone())
+                            })
+                            .as_ref()?;
+                        let lowest = chunk.min_section_y() * 16;
+                        if y < lowest || y >= lowest + 16 * chunk.sections().len() as i32 {
+                            return self.registry.default_block_state("minecraft:air");
+                        }
+                        self.registry.block_id(chunk.block(x, y, z)?)
+                    };
+                    let mut unavailable = None;
+                    let mut touches = crate::thrown::PortalTouches::default();
+                    if refresh_fixtures {
+                        fixtures = self.stationary_targets(chunks, live, pos);
+                        refresh_fixtures = false;
+                    }
+                    let carts = if matches!(shot.kind, ProjectileKind::Arrow(a) if a.fire > 0 && !a.embedded) {
+                        self.charge_targets(chunks, live, pos)
+                    } else {
+                        Vec::new()
+                    };
+                    if !shot.step_in_world(
+                        &self.registry,
+                        fluids,
+                        &mut read,
+                        targets.iter().chain(&fixtures).copied()
+                            .chain(carts.iter().map(|cart| (cart.id, cart.body()))),
+                        |p| unavailable = Some(p),
+                        Some(&mut touches),
+                    ) {
+                        if shot.unsupported_portal() {
+                            continue;
+                        }
+                        if let Some(dest) = unavailable
+                            && loading::local_miss(
+                                shot.pose,
+                                dest,
+                                |p| live.owns(p),
+                                |p| {
+                                    chunks.contains_key(&p)
+                                        || live.chunk_state(p).is_some_and(|s| {
+                                            s.status != FullChunkStatus::Inaccessible
+                                        })
+                                },
+                            )
+                            && projectiles.discard(&mut requests, &mut flight.denied)
+                        {
+                            continue;
+                        }
+                        // Even a budgeted move waits for a real loaded cell.
+                        // Tick owners never load terrain synchronously.
+                        next.entry(pos).or_default().push(flight);
+                        continue;
+                    }
+                    let to = shot.pose.chunk();
+                    if matches!(
+                        shot.kind,
+                        ProjectileKind::Firework { .. }
+                            | ProjectileKind::Arrow(_)
+                            | ProjectileKind::WindCharge
+                            | ProjectileKind::BreezeWindCharge
+                    ) && !live.owns(to)
+                    {
+                        next.entry(pos).or_default().push(original.clone());
+                        continue;
+                    }
+                    projectiles.renew(&mut flight.ticket, shot, || {
+                        self.players.shot_player(shot.owner, live) == Some(flight.shooter)
+                    });
+                    let Some(cell) = chunks.get(&to).filter(|c| c.editable && !c.copied) else {
+                        continue;
+                    };
+                    if self.outside_world(shot.pose.pos[1]) {
+                        continue;
+                    }
+                    let rocket = matches!(shot.kind, ProjectileKind::Firework { .. });
+                    let deferred_drag = touches.arrow_motion.map(|motion| {
+                        std::mem::replace(&mut shot.pose.motion, motion)
+                    });
+                    if !rocket && live.owns(to)
+                        && flight.approved_pearl.is_none()
+                        && let Some(request) = self.shot_portal(shot, flight.shooter, chunks, &touches.portals)
+                    {
+                        // AbstractArrow handles the portal before it dispatches
+                        // a block/entity hit in the very same step.
+                        let retry = shot.hit.take().map(|_| {
+                            let mut old = Box::new(original.clone());
+                            old.shot.portal_cooldown = shot.portal_cooldown;
+                            old
+                        });
+                        departures.push((request, flight, retry));
+                        continue;
+                    }
+                    if let Some(motion) = deferred_drag {
+                        shot.pose.motion = motion;
+                    }
+                    if rocket {
+                        let block = if let Some(contact @ Contact::Block(at, face)) = shot.hit
+                            && let Some(
+                                name @ ("minecraft:bell"
+                                | "minecraft:target"
+                                | dripleaf::BIG
+                                | "minecraft:chorus_flower"
+                                | crate::chunk::pot::ID),
+                            ) = read(at)
+                                .and_then(|id| self.registry.block_state(id))
+                                .map(|state| state.name.as_str())
+                        {
+                            let key = ChunkPos::new(at[0] >> 4, at[2] >> 4);
+                            if !live.owns(key) || chunks[&key].writing.strong_count() != 0 {
+                                next.entry(pos).or_default().push(original.clone());
+                                continue;
+                            }
+                            // The rocket body stops short of the ray's impact point.
+                            // Only reactive blocks need the precise contact coordinates.
+                            let from = original.shot.pose.pos;
+                            let end = std::array::from_fn(|i| from[i] + shot.pose.motion[i]);
+                            let point =
+                                crate::targeting::clip_path(&self.registry, from, end, &mut read)
+                                    .flatten()
+                                    .map_or(shot.pose.pos, |hit| hit.location);
+                            Some((name, at, face, contact, point))
+                        } else {
+                            None
+                        };
+                        // A veto suppresses an entity contact, or just the superclass
+                        // block callback. The rocket's own block/fuse checks still run.
+                        let approved = shot.hit.is_some()
+                            && self.pre_hit(chunks, shot, flight.shooter, &residents);
+                        if approved {
+                            self.try_deflect(shot, &residents)?;
+                        }
+                        self.finish_firework(chunks, live, ground, shot, flight.shooter)?;
+                        if approved && let Some((name, at, face, contact, point)) = block {
+                            let changed = match name {
+                                "minecraft:bell" => {
+                                    let player = self
+                                        .players
+                                        .shot_player(shot.owner, live)
+                                        .filter(|uuid| *uuid == flight.shooter)
+                                        .map(|uuid| (shot.owner, uuid));
+                                    self.ring_bell(
+                                        chunks,
+                                        at,
+                                        face,
+                                        Some(point[1] - f64::from(at[1])),
+                                        player,
+                                    );
+                                    false
+                                }
+                                dripleaf::BIG => self.strike_dripleaf(
+                                    chunks, ground, shot, flight.shooter, contact,
+                                )?.is_some(),
+                                crate::chunk::pot::ID | "minecraft:chorus_flower" => self
+                                    .shatter_block(
+                                        chunks,
+                                        ground,
+                                        flow,
+                                        shot,
+                                        flight.shooter,
+                                        contact,
+                                    )?
+                                    .is_some(),
+                                _ => self.target_hit(
+                                    chunks,
+                                    ground,
+                                    shot,
+                                    flight.shooter,
+                                    contact,
+                                    point,
+                                )?,
+                            };
+                            if changed {
+                                terrain.clear();
+                            }
+                        }
+                        if let Some(request) = self.shot_portal(shot, flight.shooter, chunks, &touches.portals) {
+                            departures.push((request, flight, None));
+                        } else {
+                            next.entry(to).or_default().push(flight);
+                        }
+                        continue;
+                    }
+                    if let ProjectileKind::Arrow(arrow) = &mut shot.kind {
+                        if arrow.life >= 1200 {
+                            continue;
+                        }
+                        let at = shot.pose.pos.map(|d| d.floor() as i32);
+                        if arrow.fire > 0
+                            && (shot.in_water
+                                || self.is_raining()
+                                    && self.raining_at(
+                                        &HashMap::from([(to, cell.chunk.read().unwrap().clone())]),
+                                        at,
+                                    ))
+                        {
+                            arrow.fire = 0;
+                        }
+                        if let Some(block) = read(at).and_then(|id| self.registry.block_state(id)) {
+                            match block.name.as_str() {
+                                "minecraft:lava" => arrow.fire = arrow.fire.max(300),
+                                "minecraft:fire" | "minecraft:soul_fire" => {
+                                    arrow.fire = arrow.fire.max(160)
+                                }
+                                _ => {}
+                            }
+                        }
+                        if !arrow.embedded {
+                            arrow.fire = (arrow.fire - 1).max(0);
+                        }
+                        if matches!(shot.hit, Some(Contact::Block(..))) {
+                            let key = shot.embedding_chunk();
+                            if !live.owns(key)
+                                || !chunks.get(&key).is_some_and(|c| c.editable && !c.copied)
+                            {
+                                next.entry(pos).or_default().push(original.clone());
+                                continue;
+                            }
+                        }
+                    }
+                    let previous = flight.approved_pearl.take();
+                    if shot.kind == ProjectileKind::Spit && shot.hit.is_none() && shot.in_water {
+                        continue;
+                    }
+                    if shot.hit.is_none() {
+                        next.entry(to).or_default().push(flight);
+                        continue;
+                    }
+                    if let Some(contact) = shot.hit {
+                        if let Contact::Entity(id) = contact {
+                            refresh_fixtures = fixtures.iter().any(|&(target, _)| target == id);
+                        }
+                        if shot.kind == ProjectileKind::DragonFireball {
+                            // DragonFireball.onHit creates the breath cloud on
+                            // this owner, bypassing throwable item callbacks.
+                            self.try_deflect(shot, &residents)?;
+                            if shot.hit.is_some() {
+                                self.dragon_splash(chunks, live, shot, flight.shooter)?;
+                            }
+                            next.entry(to).or_default().push(flight);
+                            continue;
+                        }
+                        let xp_direction = if shot.kind == ProjectileKind::Experience {
+                            let Some(direction) = Self::xp_direction(chunks, live, shot)? else {
+                                next.entry(pos).or_default().push(original.clone());
+                                continue;
+                            };
+                            Some(direction)
+                        } else {
+                            None
+                        };
+                        if let ProjectileKind::SmallFireball { incendiary: true } = shot.kind
+                            && let Contact::Block(at, face) = contact
+                        {
+                            let [x, _, z] = crate::redstone::offset(at, face);
+                            let key = ChunkPos::new(x >> 4, z >> 4);
+                            if !live.owns(key)
+                                || chunks
+                                    .get(&key)
+                                    .is_some_and(|c| c.writing.strong_count() != 0)
+                            {
+                                next.entry(pos).or_default().push(original.clone());
+                                continue;
+                            }
+                        }
+                        if previous != Some(contact) {
+                            let reactive = if let Contact::Block(at, face) = contact
+                                && let Some(name) = read(at)
+                                    .and_then(|id| self.registry.block_state(id))
+                                    .map(|s| s.name.as_str())
+                                && (matches!(name, "minecraft:bell"
+                                    | "minecraft:target"
+                                    | "minecraft:tnt"
+                                    | dripleaf::BIG
+                                    | "minecraft:chorus_flower"
+                                    | crate::chunk::pot::ID)
+                                    || ignite::can_light(shot, name))
+                            {
+                                let key = ChunkPos::new(at[0] >> 4, at[2] >> 4);
+                                // Defer the whole sample before either event if
+                                // the impacted chunk is pinned by another edit.
+                                if !live.owns(key) || chunks[&key].writing.strong_count() != 0 {
+                                    next.entry(pos).or_default().push(original.clone());
+                                    continue;
+                                }
+                                Some((name, at, face))
+                            } else {
+                                None
+                            };
+                            let cart = carts.into_iter().find(|cart| contact == Contact::Entity(cart.id));
+                            let approved = self.pre_hit_with_vehicle(
+                                chunks, shot, flight.shooter, &residents, cart.as_ref(),
+                            );
+                            if approved {
+                                self.try_deflect(shot, &residents)?;
+                            }
+                            if shot.hit.is_some()
+                                && (approved || matches!(contact, Contact::Block(..)))
+                                && let Some(circuit) = self.circuit.upgrade()
+                                && let Some(power) = circuit.get()
+                            {
+                                let hit = match contact {
+                                    Contact::Block(at, _) => Some(at),
+                                    _ => None,
+                                };
+                                power.projectile_event(
+                                    chunks,
+                                    self,
+                                    shot.pose.pos,
+                                    shot.uuid,
+                                    flight.shooter,
+                                    false,
+                                    hit,
+                                );
+                            }
+                            if approved && let Some((name, at, face)) = reactive {
+                                if name == "minecraft:bell" {
+                                    let player = self
+                                        .players
+                                        .shot_player(shot.owner, live)
+                                        .filter(|uuid| *uuid == flight.shooter)
+                                        .map(|uuid| (shot.owner, uuid));
+                                    let height = shot.pose.pos[1] - f64::from(at[1]);
+                                    self.ring_bell(chunks, at, face, Some(height), player);
+                                } else if name != "minecraft:target" {
+                                    let changed = if name == dripleaf::BIG {
+                                        self.strike_dripleaf(chunks, ground, shot, flight.shooter, contact)?
+                                    } else if name == "minecraft:tnt" {
+                                        self.ignite_projectile(chunks, ground, flow, shot, flight.shooter, contact)?
+                                    } else if ignite::can_light(shot, name) {
+                                        self.light_projectile(chunks, ground, shot, flight.shooter, contact)?
+                                    } else {
+                                        self.shatter_block(chunks, ground, flow, shot, flight.shooter, contact)?
+                                    };
+                                    if let Some(old) = changed {
+                                        terrain.clear();
+                                        // AbstractArrow captures lastState before super.onHitBlock.
+                                        // On removal storing air would pin the arrow in midair.
+                                        if matches!(shot.kind, ProjectileKind::Arrow(_)) {
+                                            shot.embed(old);
+                                            self.resolve_arrow(shot, true);
+                                            next.entry(shot.pose.chunk()).or_default().push(flight);
+                                            continue;
+                                        }
+                                    }
+                                } else if self.target_hit(
+                                    chunks,
+                                    ground,
+                                    shot,
+                                    flight.shooter,
+                                    contact,
+                                    shot.pose.pos,
+                                )? {
+                                    terrain.clear();
+                                }
+                            }
+                            if shot.kind == ProjectileKind::Spit {
+                                if approved && let Some(Contact::Entity(id)) = shot.hit
+                                    && let Some(llama) = residents.iter().flat_map(|g| g.iter()).find(|m| {
+                                        m.id == shot.owner && m.uuid == flight.shooter
+                                            && m.kind.llama() && live.owns(m.pose.chunk())
+                                    })
+                                {
+                                    if refresh_fixtures {
+                                        self.hit_decoration(chunks, live, ground, shot, flight.shooter, 1.)?;
+                                    } else {
+                                        self.spit_hit(chunks, live, ground, shot, llama, id)?;
+                                    }
+                                }
+                                if !shot.in_water && !matches!(shot.hit, Some(Contact::Block(..))) {
+                                    shot.hit = None;
+                                    next.entry(to).or_default().push(flight);
+                                }
+                                continue;
+                            }
+                            if matches!(shot.kind, ProjectileKind::Arrow(_)) {
+                                if approved && let Some(cart) = cart {
+                                    let accepted = matches!(shot.kind, ProjectileKind::Arrow(a) if a.fire > 0)
+                                        && self.shot_cart(chunks, live, cart, flight.shooter, shot.pose.motion, &mut cart_blasts)?;
+                                    self.resolve_arrow(shot, accepted);
+                                } else {
+                                    flight.arrow_reply =
+                                        self.finish_arrow(chunks, live, ground, shot, flight.shooter)?;
+                                }
+                                next.entry(shot.pose.chunk()).or_default().push(flight);
+                                continue;
+                            }
+                            if shot.hit.is_none() {
+                                next.entry(to).or_default().push(flight);
+                                continue;
+                            }
+                        }
+                        // Direct damage occurs before wind burst, pearl
+                        // teleport and hatching. Decoration impacts still
+                        // leave the projectile's normal end-of-flight effect.
+                        let fireball = self.fireball_hit(shot, flight.shooter);
+                        let direct_damage = match shot.kind {
+                            ProjectileKind::SmallFireball { .. } => Some(5.),
+                            ProjectileKind::LargeFireball { .. } => Some(6.),
+                            ProjectileKind::WitherSkull { .. } => Some(
+                                if fireball.as_ref().is_some_and(|hit| hit.shooter_mob.is_some()) {
+                                    8.
+                                } else {
+                                    5.
+                                },
+                            ),
+                            ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge => Some(1.),
+                            ProjectileKind::Egg | ProjectileKind::Snowball | ProjectileKind::Pearl => Some(0.),
+                            _ => None,
+                        };
+                        if refresh_fixtures && let Some(damage) = direct_damage {
+                            self.hit_decoration(chunks, live, ground, shot, flight.shooter, damage)?;
+                        }
+                        if shot.kind.wind() {
+                            if let Some(burst) =
+                                self.wind_burst(chunks, live, ground, shot, flight.shooter)?
+                            {
+                                bursts.push(burst);
+                            }
+                            next.entry(to).or_default().push(flight);
+                            continue;
+                        }
+                        if let Some(hit) = fireball {
+                            if hit.power.is_some() || hit.wither.is_some() {
+                                fireball_blasts.push(hit.clone());
+                            }
+                            self.finish_fireball(chunks, live, ground, flow, contact, hit)?;
+                            terrain.clear();
+                            next.entry(to).or_default().push(flight);
+                            continue;
+                        }
+                        if shot.kind == ProjectileKind::Pearl {
+                            // ThrownEnderpearl uses oldPosition(), even for
+                            // an entity contact before the end of this step.
+                            let impact = roster::PearlImpact {
+                                projectile: shot.id,
+                                uuid: shot.uuid,
+                                destination: before,
+                            };
+                            if !self.players.land_pearl(shot.owner, flight.shooter, impact) {
+                                // Disconnect or full player inbox. Retry the
+                                // previous sample without notifying twice
+                                // if it leads to the same approved collision.
+                                let mut retry = original.clone();
+                                retry.approved_pearl = Some(contact);
+                                next.entry(pos).or_default().push(retry);
+                                continue;
+                            }
+                        }
+                        if shot.kind.is_potion() {
+                            let bottle = crate::consumption::drink::Bottle::from_item(&shot.item)
+                                .ok_or_else(|| invalid("invalid potion impact"))?;
+                            let water = bottle.water();
+                            let contents = bottle.raw_effects(self.potions.as_deref())
+                                .ok_or_else(|| invalid("unsupported potion impact"))?;
+                            let effects = contents.as_slice();
+                            // An entity hit centers the cloud on the target's feet,
+                            // while a block hit uses the projectile's position.
+                            let cloud = if shot.kind == ProjectileKind::Lingering {
+                                let pos = match contact {
+                                    Contact::Entity(id) => players
+                                        .iter()
+                                        .find(|p| p.id == id)
+                                        .map(|p| p.pos)
+                                        .or_else(|| {
+                                            residents
+                                                .iter()
+                                                .flat_map(|g| g.iter())
+                                                .find(|m| m.id == id)
+                                                .map(|m| m.pose.pos)
+                                        })
+                                        .or_else(|| self.stand(to, id).map(|s| s.pose.pos))
+                                        .or_else(|| self.decoration(id, to).map(|d| d.pose().pos))
+                                        .ok_or_else(|| {
+                                            invalid("cloud target disappeared from impact snapshot")
+                                        })?,
+                                    Contact::Block(..) | Contact::Fuse => shot.pose.pos,
+                                };
+                                Some(self.cloud_proposal(pos)?)
+                            } else {
+                                None
+                            };
+                            let separate = water
+                                && matches!(contact, Contact::Block(..))
+                                && self.water_bottle_events.is_some();
+                            let (allow_water, mut allow_potion, mut create_cloud) =
+                                self.players.splash(
+                                    shot,
+                                    if separate { &[] } else { effects },
+                                    live,
+                                    water,
+                                    self.splash_hook(chunks, shot, flight.shooter, separate),
+                                    cloud,
+                                );
+                            // AbstractThrownPotion.affectEntitiesAround gates both
+                            // bottles on WaterBottleSplashEvent alone. Cancelling
+                            // the separate potion or cloud event cannot veto it.
+                            let douse = water && allow_water;
+                            if douse
+                                && farming::douse_water(
+                                    self,
+                                    chunks,
+                                    live,
+                                    ground,
+                                    flow,
+                                    shot,
+                                    flight.shooter,
+                                )?
+                            {
+                                terrain.clear();
+                            }
+                            if separate {
+                                if douse {
+                                    self.splash_mobs(chunks, ground, shot, true, &[])?;
+                                }
+                                // Rebuild both the owner snapshot and live player
+                                // candidates, even after a water veto. A second
+                                // pass must never enqueue another extinguish.
+                                (_, allow_potion, create_cloud) = self.players.splash(
+                                    shot,
+                                    effects,
+                                    live,
+                                    false,
+                                    self.splash_hook(chunks, shot, flight.shooter, false),
+                                    cloud,
+                                );
+                            }
+                            if create_cloud && let Some(cloud) = cloud {
+                                self.start_cloud(live, shot, cloud)?;
+                            }
+                            if !allow_water && !allow_potion {
+                                // A vetoed impact removes the tracked entity without
+                                // leaving a splash event for players outside its range.
+                                continue;
+                            }
+                            self.splash_mobs(
+                                chunks,
+                                ground,
+                                shot,
+                                douse && !separate,
+                                if allow_potion && shot.kind == ProjectileKind::Splash {
+                                    effects
+                                } else {
+                                    &[]
+                                },
+                            )?;
+                        } else if let Some(direction) = xp_direction {
+                            shot.show_effect = self.xp_bottle(
+                                chunks,
+                                live,
+                                ground,
+                                shot,
+                                flight.shooter,
+                                direction,
+                            )?;
+                        } else if let Contact::Entity(id) = contact {
+                            if (FIRST_ID..END_ID).contains(&id) {
+                                if shot.kind == ProjectileKind::Snowball {
+                                    self.hit_with_snowball(chunks, ground, shot, id)?;
+                                } else {
+                                    self.hit_with_shot(chunks, shot, id)?;
+                                }
+                            } else if shot.kind.knocks_back(&combat) {
+                                self.players.thrown_impact(id, shot.pose.pos);
+                            }
+                        }
+                        if shot.kind == ProjectileKind::Egg {
+                            let seed = i64::from_be_bytes(shot.uuid[..8].try_into().unwrap());
+                            self.hatch(
+                                chunks,
+                                live,
+                                shot,
+                                flight.shooter,
+                                &mut XoroshiroRandomSource::new(seed),
+                            )?;
+                        }
+                    }
+                }
+                next.entry(shot.pose.chunk()).or_default().push(flight);
+            }
+        }
+        let mut shots = self.shots.lock().unwrap();
+        for (request, flight, retry) in departures {
+            self.detach_flight(request, flight, retry, &mut next);
+        }
+        for (pos, group) in next {
+            if group.is_empty() {
+                shots.remove(&pos);
+            } else {
+                shots.insert(pos, Arc::new(group));
+            }
+        }
+        drop(shots);
+        if !trident_drops.is_empty() {
+            ground.publish(trident_drops);
+        }
+        drop(_checkpoint);
+        // A gust can move other projectiles. Publish the new positions before
+        // taking the immutable flight snapshot used by the explosion.
+        for burst in bursts {
+            self.apply_wind(chunks, live, ground, flow, burst)?;
+        }
+        for (center, blast) in cart_blasts {
+            farming::blast::explode(self, chunks, ground, flow, center, blast)?;
+        }
+        for hit in fireball_blasts {
+            self.explode_fireball(chunks, ground, flow, hit)?;
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,14 @@
+// Invoke the compiled Moonrise collision functions on generated input boxes.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaCollisionTrace', JavaExec) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/physics/CollisionTrace.java').absolutePath
+                timeout = java.time.Duration.ofSeconds(60)
+            }
+        }
+    }
+}

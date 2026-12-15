@@ -1,0 +1,17 @@
+round,version,alternate,edits,light_packets,median_ms,process_cpu_ms
+1,before,dirt,32,0,99.875,236.3
+1,after,dirt,32,0,99.980,128.9
+1,before,glowstone,32,192,100.042,233.6
+1,after,glowstone,32,192,99.712,263.7
+2,after,glowstone,32,192,99.813,262.5
+2,before,glowstone,32,192,100.071,216.4
+2,after,dirt,32,0,99.988,133.2
+2,before,dirt,32,0,100.037,198.4
+3,before,dirt,32,0,99.847,182.9
+3,after,dirt,32,0,99.963,133.8
+3,before,glowstone,32,192,99.736,209.4
+3,after,glowstone,32,192,99.937,258.2
+4,after,glowstone,32,192,100.064,237.0
+4,before,glowstone,32,192,99.977,178.8
+4,after,dirt,32,0,99.988,116.0
+4,before,dirt,32,0,99.942,180.1

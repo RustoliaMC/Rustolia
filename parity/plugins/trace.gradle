@@ -1,0 +1,77 @@
+// Compile the fixture using only Canvas API and its compile-time dependencies.
+// The host sees Canvas server and Mockito. It never has fixture classes on its classpath.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            def root = project.rootProject
+            def fixture = root.file('parity/plugins/fixture')
+            def compilePlugin = project.tasks.register('compileRustoliaPlugin', JavaCompile) {
+                dependsOn ':canvas-api:classes'
+                def api = root.project(':canvas-api').sourceSets.main
+                classpath = api.output + api.compileClasspath
+                source = project.fileTree(fixture) { include '*.java' }
+                destinationDirectory = project.layout.buildDirectory.dir('rustolia/plugin')
+                options.release.set(25)
+            }
+            def jars = ['folia', 'canvas', 'unsupported', 'missing', 'live'].collect { variant ->
+                project.tasks.register("rustolia${variant.capitalize()}Jar", Jar) {
+                    from(compilePlugin) { exclude 'fixture/Service*.class' }
+                    from(new File(fixture, "${variant}.yml")) { rename { 'plugin.yml' } }
+                    archiveFileName = "${variant}.jar"
+                    destinationDirectory = project.layout.buildDirectory.dir('rustolia/jars')
+                }
+            }
+            def host = project.tasks.register('compileRustoliaPluginHost', JavaCompile) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath + project.configurations.testRuntimeClasspath
+                source = root.fileTree('parity/plugins/host') { include '*.java' }
+                source root.file('parity/play/LocalClient.java')
+                source root.file('parity/registry/RegistryDump.java')
+                destinationDirectory = project.layout.buildDirectory.dir('rustolia/host')
+                options.release.set(25)
+            }
+            def services = []
+            [foundation: 'Foundation', demo: 'GardenGuard', serviceclient: 'ServiceClient', servicebase: 'ServiceBase'].each { variant, main ->
+                def jar = project.tasks.register("rustolia${variant.capitalize()}Jar", Jar) {
+                    from(compilePlugin) { include "fixture/${main}.class", "fixture/${main}\$*.class" }
+                    from(new File(fixture, "${variant}.yml")) { rename { 'plugin.yml' } }
+                    archiveFileName = "${variant}.jar"
+                    destinationDirectory = project.layout.buildDirectory.dir('rustolia/jars')
+                }
+                if (variant.startsWith('service')) services.add(jar)
+            }
+            // Start java outside Gradle so stdin, Ctrl+C and shutdown hooks
+            // belong to the same process as the selected plugins.
+            project.tasks.register('rustoliaLauncher') {
+                dependsOn host
+                def options = root.file(project.property('rustoliaHostOptions'))
+                def runtime = project.files(host) + host.get().classpath
+                def agent = project.configurations.mockitoAgent.singleFile
+                doLast {
+                    def quote = { arg -> '"' + arg.replace('\\', '\\\\').replace('"', '\\"') + '"' }
+                    options.setText([
+                        quote("-javaagent:${agent.absolutePath}"),
+                        '--enable-native-access=ALL-UNNAMED',
+                        '-cp',
+                        quote(runtime.asPath)
+                    ].join(System.lineSeparator()) + System.lineSeparator(), 'UTF-8')
+                }
+            }
+            ['rustoliaPluginTrace', 'rustoliaLivePlugin'].each { taskName ->
+                def live = taskName == 'rustoliaLivePlugin'
+                def selected = live ? [jars.last()] : jars.take(4) + services
+                project.tasks.register(taskName, JavaExec) {
+                    dependsOn selected, host
+                    classpath = project.files(host) + host.get().classpath
+                    workingDir = temporaryDir
+                    mainClass = 'PluginProbe'
+                    if (live) args '--live'
+                    args root.file(project.property('rustoliaJvm')).absolutePath
+                    selected.each { args it.get().archiveFile.get().asFile.absolutePath }
+                    timeout = java.time.Duration.ofSeconds(90)
+                    jvmArgs "-javaagent:${project.configurations.mockitoAgent.singleFile}", '--enable-native-access=ALL-UNNAMED'
+                }
+            }
+        }
+    }
+}

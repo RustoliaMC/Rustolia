@@ -1,0 +1,670 @@
+//! Barrels, shulker boxes and ordinary chest block entities use ContainerHelper with ItemStackWithSlot.CODEC.
+//! Preserve unrelated block entities, custom chest fields and component data.
+//! A stack with fields the inventory cannot carry must stay on disk unchanged.
+use super::{BlockState, ChunkData};
+use crate::loot::treasure::{ChestRoll, ChestTable};
+use crate::menu;
+use crate::nbt::{Compound, Tag};
+use crate::player_data::Item;
+use crate::protocol::invalid;
+use crate::registry::RegistrySnapshot;
+use crate::terrain::structure::GeneratedChest;
+use std::io;
+
+pub const CHEST_SLOTS: usize = 27;
+const CHEST: &str = "minecraft:chest";
+const BARREL: &str = "minecraft:barrel";
+const SHULKER: &str = "minecraft:shulker_box";
+const DISPENSER: &str = "minecraft:dispenser";
+const DROPPER: &str = "minecraft:dropper";
+
+/// Fixed-size generic storage. Layout is determined by the block and
+/// configuration, never by the number of occupied slots in the NBT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StorageGrid {
+    kind: &'static str,
+    paired: bool,
+    rows: u8,
+}
+
+pub(super) fn validate(item: &Item, registry: &RegistrySnapshot) -> io::Result<()> {
+    let meta = item.metadata(registry)
+        .ok_or_else(|| invalid("unknown container item"))?;
+    if !meta.enabled
+        || item.id == "minecraft:air"
+        || !(1..=meta.max_stack_size).contains(&item.count)
+        || !menu::supported_with_registry(item, registry)
+    {
+        return Err(invalid("unsupported container stack or components"));
+    }
+    if item.components().get("minecraft:damage").is_some()
+        && (meta.max_damage == 0 || item.damage() > meta.max_damage)
+    {
+        return Err(invalid("invalid container item damage"));
+    }
+    Ok(())
+}
+
+pub(super) fn contents(
+    entity: &Compound,
+    capacity: usize,
+    registry: &RegistrySnapshot,
+) -> io::Result<Vec<Option<Item>>> {
+    read_contents(entity, capacity, registry, false)
+}
+
+fn read_contents(
+    entity: &Compound,
+    capacity: usize,
+    registry: &RegistrySnapshot,
+    shulker: bool,
+) -> io::Result<Vec<Option<Item>>> {
+    if [
+        "LootTable",
+        "LootTableSeed",
+        "Paper.LootableData",
+        "Lock",
+        "lock",
+    ]
+    .iter()
+    .any(|name| entity.get(name).is_some())
+        || !matches!(entity.get("keepPacked"), None | Some(Tag::Byte(0)))
+        || entity
+            .get("components")
+            .is_some_and(|tag| !matches!(tag,Tag::Compound(values) if values.is_empty()))
+    {
+        return Err(invalid(
+            "locked, lootable, packed or component-bearing container",
+        ));
+    }
+    let items = match entity.get("Items") {
+        Some(Tag::List(items)) => items,
+        // ShulkerBoxBlockEntity passes false for alsoWhenEmpty.
+        None if shulker => return Ok(vec![None; capacity]),
+        _ => return Err(invalid("missing or invalid container Items list")),
+    };
+    if items.len() > capacity {
+        return Err(invalid("too many container items"));
+    }
+    let mut slots = vec![None; capacity];
+    for tag in items {
+        let Tag::Compound(fields) = tag else {
+            return Err(invalid("invalid container item compound"));
+        };
+        if fields.iter().any(|(key, _)| {
+            !matches!(
+                key.to_string_lossy().as_str(),
+                "Slot" | "id" | "count" | "components"
+            )
+        }) {
+            return Err(invalid("unrecognized container item fields"));
+        }
+        let index = match fields.get("Slot") {
+            None => 0,
+            Some(&Tag::Byte(n)) => n as u8 as usize,
+            _ => return Err(invalid("invalid container item slot")),
+        };
+        if index >= capacity || slots[index].is_some() {
+            return Err(invalid("invalid or duplicate container item slot"));
+        }
+        let item = Item::parse(fields)?;
+        if shulker && item.is_shulker_box() {
+            return Err(invalid("nested shulker box"));
+        }
+        validate(&item, registry)?;
+        slots[index] = Some(item);
+    }
+    Ok(slots)
+}
+
+fn missing() -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, "missing container block entity")
+}
+
+impl StorageGrid {
+    pub const SINGLE_CHEST: Self = Self {
+        kind: CHEST,
+        paired: false,
+        rows: 3,
+    };
+
+    // Trapped chests have a distinct block entity id, even though the
+    // inventory layout and double-container order match a normal chest.
+    pub(super) fn chest_grid(material: &str, paired: bool) -> Self {
+        let mut grid = if paired {
+            Self::CHEST_HALF
+        } else {
+            Self::SINGLE_CHEST
+        };
+        if material == super::chest_pair::TRAPPED {
+            grid.kind = super::chest_pair::TRAPPED;
+        }
+        grid
+    }
+
+    pub(crate) fn is_trapped(self) -> bool {
+        self.kind == super::chest_pair::TRAPPED
+    }
+
+    pub const SHULKER_BOX: Self = Self {
+        kind: SHULKER,
+        ..Self::SINGLE_CHEST
+    };
+
+    // StorageGrid counts units of nine slots. DispenserMenu arranges
+    // that same range into a 3x3 square instead of a horizontal row.
+    pub const DISPENSER: Self = Self {
+        kind: DISPENSER,
+        paired: false,
+        rows: 1,
+    };
+
+    pub const DROPPER: Self = Self {
+        kind: DROPPER,
+        ..Self::DISPENSER
+    };
+
+    pub(crate) fn dispenser_item(name: &str) -> bool {
+        matches!(name, DISPENSER | DROPPER)
+    }
+
+    pub(crate) fn is_dispenser_menu(self) -> bool {
+        Self::dispenser_item(self.kind)
+    }
+
+    pub(crate) fn entity_id(self) -> &'static str {
+        self.kind
+    }
+
+    pub(crate) const CHEST_HALF: Self = Self {
+        paired: true,
+        ..Self::SINGLE_CHEST
+    };
+
+    pub fn barrel(rows: u8) -> io::Result<Self> {
+        if !(1..=6).contains(&rows) {
+            return Err(invalid("barrel requires one to six rows"));
+        }
+        Ok(Self {
+            kind: BARREL,
+            rows,
+            paired: false,
+        })
+    }
+
+    pub fn for_block(block: &BlockState, barrel_rows: u8) -> Option<Self> {
+        if let Some(material) = super::ChestPair::material(block) {
+            let paired = match block.property("type") {
+                None => false,
+                Some(kind) if *kind == "single" => false,
+                Some(kind) if *kind == "right" || *kind == "left" => true,
+                Some(_) => return None,
+            };
+            Some(Self::chest_grid(material, paired))
+        } else if *block.name() == BARREL {
+            Self::barrel(barrel_rows).ok()
+        } else if *block.name() == DISPENSER {
+            Some(Self::DISPENSER)
+        } else if *block.name() == DROPPER {
+            Some(Self::DROPPER)
+        } else if block.name().as_utf16().last() == Some(&u16::from(b'x'))
+            && Item::shulker_box_id(&block.name().to_string_lossy())
+        {
+            Some(Self::SHULKER_BOX)
+        } else {
+            None
+        }
+    }
+
+    pub fn rows(self) -> u8 {
+        self.rows
+    }
+    pub fn capacity(self) -> usize {
+        usize::from(self.rows) * 9
+    }
+    pub fn is_half(self) -> bool {
+        self.paired
+    }
+    pub fn is_barrel(self) -> bool {
+        self.kind == BARREL
+    }
+
+    pub fn is_shulker(self) -> bool {
+        self.kind == SHULKER
+    }
+
+    fn locate(
+        self,
+        chunk: &ChunkData,
+        [x, y, z]: [i32; 3],
+    ) -> io::Result<Option<(usize, &Compound)>> {
+        if chunk
+            .block(x, y, z)
+            .and_then(|state| Self::for_block(state, self.rows))
+            != Some(self)
+        {
+            return Err(invalid("incorrect container type"));
+        }
+        // Every colour uses the same uncoloured block entity ID.
+        chunk.find_block_entity_id([x, y, z], self.kind)
+    }
+
+    /// Validate both the type and the component before exposing a title
+    /// to a connected client. Rich text remains untouched and inaccessible.
+    pub(crate) fn menu_name(self, chunk: &ChunkData, pos: [i32; 3]) -> io::Result<Option<String>> {
+        let (_, fields) = self.locate(chunk, pos)?.ok_or_else(missing)?;
+        super::filled::label(fields)
+    }
+
+    /// A missing block entity is distinct from an empty container.
+    pub fn read(
+        self,
+        chunk: &ChunkData,
+        pos: [i32; 3],
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Vec<Option<Item>>> {
+        let (_, entity) = self.locate(chunk, pos)?.ok_or_else(missing)?;
+        read_contents(entity, self.capacity(), registry, self.is_shulker())
+    }
+
+    pub(crate) fn loot_grid(state: &BlockState) -> Option<Self> {
+        if *state.name() == BARREL {
+            Self::barrel(3).ok()
+        } else if *state.name() == DISPENSER {
+            Some(Self::DISPENSER)
+        } else {
+            Self::for_block(state, 0)
+                .filter(|grid| matches!(*grid, Self::SINGLE_CHEST | Self::CHEST_HALF))
+        }
+    }
+
+    fn deferred(self, chunk: &ChunkData, pos: [i32; 3]) -> io::Result<Option<(usize, ChestRoll)>> {
+        if !self.is_barrel()
+            && !matches!(
+                self,
+                Self::SINGLE_CHEST | Self::CHEST_HALF | Self::DISPENSER
+            )
+        {
+            return Ok(None);
+        }
+        let Some((index, fields)) = self.locate(chunk, pos)? else {
+            return Ok(None);
+        };
+        let Some(Tag::String(name)) = fields.get("LootTable") else {
+            return Ok(None);
+        };
+        let Some(table) = ChestTable::all().find(|t| *name == t.key()) else {
+            return Ok(None);
+        };
+        let seed = match fields.get("LootTableSeed") {
+            None => 0,
+            Some(&Tag::Long(seed)) => seed,
+            _ => return Err(invalid("invalid chest loot seed")),
+        };
+        // Compare the entire deferred record, including empty Items and
+        // components. No lock, refill data or unrelated fields may be lost.
+        let dispenser = table == ChestTable::JungleDispenser
+            || table.key().starts_with("minecraft:dispensers/");
+        let barrel = matches!(table, ChestTable::Template(t) if t.in_barrel());
+        if dispenser != (self == Self::DISPENSER)
+            || barrel != self.is_barrel()
+            || table.key().starts_with("minecraft:pots/")
+        {
+            return Err(invalid("loot table does not match container"));
+        }
+        let mut generated = if self == Self::DISPENSER {
+            crate::terrain::structure::TempleContainer {
+                pos,
+                id: DISPENSER,
+                loot_table: table.key(),
+                loot_seed: seed,
+            }
+            .to_nbt()
+        } else {
+            GeneratedChest {
+                pos,
+                loot_table: table.key(),
+                loot_seed: seed,
+            }
+            .to_nbt()
+        };
+        if self.is_barrel() {
+            generated.insert("id", Tag::String(BARREL.into()));
+        }
+        if generated != *fields {
+            return Err(invalid("unsupported loot chest data"));
+        }
+        Ok(Some((index, ChestRoll { table, seed })))
+    }
+
+    pub(crate) fn chest_roll(
+        self,
+        chunk: &ChunkData,
+        pos: [i32; 3],
+    ) -> io::Result<Option<ChestRoll>> {
+        Ok(self.deferred(chunk, pos)?.map(|(_, roll)| roll))
+    }
+
+    /// Stage removal without sampling any loot. A cancelled break discards
+    /// the edited chunk and leaves the world's random sequence untouched.
+    pub(crate) fn remove_loot(
+        self,
+        chunk: &mut ChunkData,
+        pos: [i32; 3],
+    ) -> io::Result<Option<ChestRoll>> {
+        let Some((index, roll)) = self.deferred(chunk, pos)? else {
+            return Ok(None);
+        };
+        let Some(Tag::List(entries)) = chunk.fields.get_mut("block_entities") else {
+            unreachable!()
+        };
+        entries.remove(index);
+        Ok(Some(roll))
+    }
+
+    /// Commit only the exact deferred chest whose seed produced these slots.
+    /// Even an empty roll consumes the table once.
+    pub(crate) fn unpack_loot(
+        self,
+        chunk: &mut ChunkData,
+        pos: [i32; 3],
+        roll: ChestRoll,
+        slots: &[Option<Item>],
+        registry: &RegistrySnapshot,
+    ) -> io::Result<bool> {
+        let Some((index, current)) = self.deferred(chunk, pos)? else {
+            return Ok(false);
+        };
+        if current != roll {
+            return Ok(false);
+        }
+        let items = self.encode_items(slots, registry)?;
+        let Some(Tag::List(entries)) = chunk.fields.get_mut("block_entities") else {
+            unreachable!()
+        };
+        let Tag::Compound(entity) = &mut entries[index] else {
+            unreachable!()
+        };
+        entity.remove("LootTable");
+        entity.remove("LootTableSeed");
+        entity.insert("Items", items);
+        Ok(true)
+    }
+
+    fn encode_items(self, slots: &[Option<Item>], registry: &RegistrySnapshot) -> io::Result<Tag> {
+        if slots.len() != self.capacity() {
+            return Err(invalid("container does not match its configured capacity"));
+        }
+        let mut items = Vec::new();
+        for (index, slot) in slots.iter().enumerate() {
+            if let Some(item) = slot {
+                if self.is_shulker() && item.is_shulker_box() {
+                    return Err(invalid("nested shulker box"));
+                }
+                validate(item, registry)?;
+                items.push(item.compound(Some(index)));
+            }
+        }
+        Ok(Tag::List(items))
+    }
+
+    /// Validate both inventories before changing any NBT. An out-of-range
+    /// slot prevents accidental truncation after a row-count change.
+    pub fn write(
+        self,
+        chunk: &mut ChunkData,
+        pos: [i32; 3],
+        slots: &[Option<Item>],
+        registry: &RegistrySnapshot,
+    ) -> io::Result<bool> {
+        if let Some((index, entity)) = self.locate(chunk, pos)? {
+            if read_contents(entity, self.capacity(), registry, self.is_shulker())? == slots {
+                return Ok(false);
+            }
+            let items = self.encode_items(slots, registry)?;
+            let Some(Tag::List(entries)) = chunk.fields.get_mut("block_entities") else {
+                unreachable!()
+            };
+            let Tag::Compound(entity) = &mut entries[index] else {
+                unreachable!()
+            };
+            self.store_items(entity, items);
+        } else {
+            let items = self.encode_items(slots, registry)?;
+            self.insert(chunk, pos, items, None);
+        }
+        Ok(true)
+    }
+
+    fn store_items(self, entity: &mut Compound, items: Tag) {
+        if self.is_shulker() && matches!(&items, Tag::List(list) if list.is_empty()) {
+            entity.remove("Items");
+        } else {
+            entity.insert("Items", items);
+        }
+    }
+
+    fn insert(self, chunk: &mut ChunkData, [x, y, z]: [i32; 3], items: Tag, name: Option<Tag>) {
+        let mut entity = Compound::new();
+        self.store_items(&mut entity, items);
+        if let Some(name) = name {
+            entity.insert("CustomName", name);
+        }
+        entity.insert("components", Tag::Compound(Compound::new()));
+        entity.insert("id", Tag::String(self.kind.into()));
+        entity.insert("x", Tag::Int(x));
+        entity.insert("y", Tag::Int(y));
+        entity.insert("z", Tag::Int(z));
+        entity.insert("keepPacked", Tag::Byte(0));
+        if chunk.fields.get("block_entities").is_none() {
+            chunk.fields.insert("block_entities", Tag::List(Vec::new()));
+        }
+        let Some(Tag::List(entries)) = chunk.fields.get_mut("block_entities") else {
+            unreachable!()
+        };
+        entries.push(Tag::Compound(entity));
+    }
+
+    /// The only field rewritten while a copied box is open is Items.
+    /// Require exact slot/component roundtrips and an unambiguous position.
+    pub(crate) fn accepts_copied_shulker(
+        self,
+        chunk: &ChunkData,
+        pos: [i32; 3],
+        registry: &RegistrySnapshot,
+    ) -> bool {
+        let Some((_, root)) = chunk.copied_record(pos, registry) else {
+            return false;
+        };
+        if !self.is_shulker() || self.menu_name(chunk, pos).is_err() {
+            return false;
+        }
+        let Ok(slots) = self.read(chunk, pos, registry) else {
+            return false;
+        };
+        match root.get("Items") {
+            None => slots.iter().all(Option::is_none),
+            Some(items) => self
+                .encode_items(&slots, registry)
+                .is_ok_and(|encoded| &encoded == items),
+        }
+    }
+
+    /// Install a nameable, empty inventory only where no saved entry exists.
+    /// Copper chest halves can change finish on joining an existing chest.
+    pub(crate) fn place_named(
+        self,
+        chunk: &mut ChunkData,
+        pos: [i32; 3],
+        held: Option<&Item>,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<()> {
+        if (self.kind != CHEST && !self.is_trapped() && !self.is_dispenser_menu() && !self.is_barrel())
+            || self.locate(chunk, pos)?.is_some()
+        {
+            return Err(invalid("unexpected or occupied storage block"));
+        }
+        let name = if let Some(item) = held {
+            let name = item.custom_name();
+            let [x, y, z] = pos;
+            let matches = chunk.block(x, y, z).is_some_and(|state| {
+                *state.name() == item.id.as_str()
+                    || self.is_half()
+                        && super::ChestPair::copper(&item.id)
+                        && super::ChestPair::copper(&state.name().to_string_lossy())
+            });
+            if !matches
+                || item
+                    .components()
+                    .iter()
+                    .any(|(key, _)| *key != Item::CONTAINER
+                        && (*key != crate::anvil::CUSTOM_NAME || name.is_none()))
+            {
+                return Err(invalid("unsupported storage item"));
+            }
+            menu::metadata(registry, item)?;
+            name.map(|s| Tag::String(s.into()))
+        } else {
+            None
+        };
+        self.insert(chunk, pos, Tag::List(Vec::new()), name);
+        Ok(())
+    }
+
+    pub(crate) fn remove_named(
+        self,
+        chunk: &mut ChunkData,
+        pos: [i32; 3],
+        registry: &RegistrySnapshot,
+    ) -> io::Result<(Vec<Option<Item>>, Option<String>)> {
+        if self.kind != CHEST && !self.is_trapped() && !self.is_dispenser_menu() && !self.is_barrel() {
+            return Err(invalid("expected a nameable storage block"));
+        }
+        let name = self.menu_name(chunk, pos)?;
+        Ok((self.take(chunk, pos, registry, true)?, name))
+    }
+
+    /// Placement never overwrites an existing record, even an empty one.
+    pub fn place_shulker(
+        self,
+        chunk: &mut ChunkData,
+        pos: [i32; 3],
+        slots: &[Option<Item>],
+        name: Option<&str>,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<()> {
+        if !self.is_shulker() || self.locate(chunk, pos)?.is_some() {
+            return Err(invalid("unexpected or occupied shulker box"));
+        }
+        let name = name.map(Into::into);
+        if name.as_ref().is_some_and(|n| !crate::anvil::valid_name(n)) {
+            return Err(invalid("invalid shulker box name"));
+        }
+        let items = self.encode_items(slots, registry)?;
+        self.insert(chunk, pos, items, name.map(Tag::String));
+        Ok(())
+    }
+
+    /// Remove the entity before replacing the block and hand the contents
+    /// to the caller. Refuse a destructive removal of custom block data.
+    pub fn remove(
+        self,
+        chunk: &mut ChunkData,
+        pos: [i32; 3],
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Vec<Option<Item>>> {
+        self.take(chunk, pos, registry, false)
+    }
+
+    /// Return the name along with the slots for copying onto the dropped
+    /// stack. The ordinary removal API cannot silently discard custom names.
+    pub fn remove_shulker(
+        self,
+        chunk: &mut ChunkData,
+        pos: [i32; 3],
+        registry: &RegistrySnapshot,
+    ) -> io::Result<(Vec<Option<Item>>, Option<String>)> {
+        if !self.is_shulker() {
+            return Err(invalid("expected a shulker box"));
+        }
+        let name = self.menu_name(chunk, pos)?;
+        Ok((self.take(chunk, pos, registry, true)?, name))
+    }
+
+    fn take(
+        self,
+        chunk: &mut ChunkData,
+        pos: [i32; 3],
+        registry: &RegistrySnapshot,
+        preserve_name: bool,
+    ) -> io::Result<Vec<Option<Item>>> {
+        let (index, entity) = self.locate(chunk, pos)?.ok_or_else(missing)?;
+        let contents = read_contents(entity, self.capacity(), registry, self.is_shulker())?;
+        if entity.iter().any(|(key, _)| {
+            if preserve_name && *key == "CustomName" {
+                return false;
+            }
+            !matches!(
+                key.to_string_lossy().as_str(),
+                "Items" | "id" | "x" | "y" | "z" | "keepPacked" | "components"
+            )
+        }) {
+            return Err(invalid(
+                "removing the container would discard custom block data",
+            ));
+        }
+        let Some(Tag::List(entries)) = chunk.fields.get_mut("block_entities") else {
+            unreachable!()
+        };
+        entries.remove(index);
+        Ok(contents)
+    }
+}
+
+impl ChunkData {
+    /// Publish a transient OPEN change without discarding the saved palette,
+    /// light data, or heightmaps. Both barrel states have identical geometry.
+    pub(crate) fn display_barrel(
+        &mut self,
+        pos: [i32; 3],
+        state: &BlockState,
+    ) -> Result<BlockState, super::ChunkError> {
+        let [x, y, z] = pos;
+        let old = self.at_mut(x, y, z)?.display_barrel(pos, state)?;
+        if old != *state {
+            self.block_revision = self.block_revision.wrapping_add(1);
+        }
+        Ok(old)
+    }
+
+    pub fn chest(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Vec<Option<Item>>> {
+        StorageGrid::SINGLE_CHEST.read(self, [x, y, z], registry)
+    }
+
+    pub fn set_chest(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        slots: &[Option<Item>],
+        registry: &RegistrySnapshot,
+    ) -> io::Result<bool> {
+        StorageGrid::SINGLE_CHEST.write(self, [x, y, z], slots, registry)
+    }
+
+    pub fn remove_chest(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Vec<Option<Item>>> {
+        StorageGrid::SINGLE_CHEST.remove(self, [x, y, z], registry)
+    }
+}

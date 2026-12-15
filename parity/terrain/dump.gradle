@@ -1,0 +1,15 @@
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaTerrainDump', JavaExec) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/terrain/TerrainDump.java').absolutePath
+                args project.rootProject.file('target/registry/terrain.bin').absolutePath
+                if (project.hasProperty('rustoliaTerrainTrace')) args 'trace'
+                timeout = java.time.Duration.ofSeconds(90)
+            }
+        }
+    }
+}

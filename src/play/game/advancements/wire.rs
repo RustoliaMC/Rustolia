@@ -1,0 +1,131 @@
+use super::*;
+
+const SELECT_TAB: u32 = 87;
+const UPDATE_ADVANCEMENTS: u32 = 133;
+pub(in crate::play::game) const SEEN: u32 = 51;
+
+impl Progress {
+    // AdvancementVisibilityEvaluator includes completed descendants' full ancestry
+    // and looks up two generations from unfinished nodes unless HIDE intervenes.
+    fn visibility(&self) -> HashSet<usize> {
+        let mut depth = vec![0_u8; self.tree.nodes.len()];
+        let mut visible = HashSet::new();
+        for (index, node) in self.tree.nodes.iter().enumerate() {
+            if !node.attached {
+                continue;
+            }
+            let done = self.completed.contains(&index);
+            depth[index] = match node.hidden {
+                None => 0,
+                Some(_) if done => 3,
+                Some(true) => 0,
+                Some(false) => node
+                    .parent_index
+                    .map_or(0, |parent| depth[parent].saturating_sub(1)),
+            };
+            if done || depth[index] != 0 {
+                visible.insert(index);
+            }
+        }
+        for (index, node) in self.tree.nodes.iter().enumerate().rev() {
+            if visible.contains(&index)
+                && let Some(parent) = node.parent_index
+            {
+                visible.insert(parent);
+            }
+        }
+        visible
+    }
+
+    fn flush(&mut self, conn: &mut Socket, show: bool) -> io::Result<()> {
+        if !self.layout_changed && self.pending.is_empty() {
+            return Ok(());
+        }
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        if std::mem::take(&mut self.layout_changed) {
+            let visible = self.visibility();
+            added.extend(visible.difference(&self.visible).copied());
+            removed.extend(self.visible.difference(&visible).copied());
+            self.pending.extend(added.iter().copied());
+            self.visible = visible;
+        }
+        self.pending.retain(|index| self.visible.contains(index));
+        let first = std::mem::take(&mut self.first);
+        if self.pending.is_empty() && added.is_empty() && removed.is_empty() {
+            return Ok(());
+        }
+        let nodes = &self.tree.nodes;
+        added.sort_unstable_by(|&a, &b| nodes[a].id.cmp(&nodes[b].id));
+        let mut body = vec![u8::from(first)];
+        put_varint(&mut body, added.len());
+        for i in added {
+            body.extend_from_slice(&nodes[i].wire);
+        }
+        put_varint(&mut body, removed.len());
+        for i in removed {
+            put_string(&mut body, &nodes[i].id);
+        }
+        put_varint(&mut body, self.pending.len());
+        for i in self.pending.drain() {
+            let node = &nodes[i];
+            put_string(&mut body, &node.id);
+            put_varint(&mut body, node.criteria.len());
+            let times = self.obtained.get(&i);
+            for (at, key) in node.criteria.iter().enumerate() {
+                put_string(&mut body, key);
+                if let Some(ms) = times.and_then(|times| times[at]) {
+                    body.push(1);
+                    body.extend_from_slice(&ms.to_be_bytes());
+                } else {
+                    body.push(0);
+                }
+            }
+        }
+        body.push(u8::from(show));
+        conn.send(UPDATE_ADVANCEMENTS, &body)
+    }
+}
+
+impl Player {
+    pub(in crate::play::game) fn flush_advancements(
+        &mut self,
+        session: &mut Session<'_>,
+        show: bool,
+    ) -> io::Result<()> {
+        if let Some(progress) = &mut self.advancements {
+            progress.flush(session.conn, show)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::play::game) fn seen_advancements(
+        &mut self,
+        session: &mut Session<'_>,
+        mut data: &[u8],
+    ) -> io::Result<()> {
+        let id = match varint(&mut data, 5)? {
+            0 => crate::protocol::read_string(&mut data, 32767)?,
+            1 => return end(data),
+            _ => return Err(invalid("invalid advancements screen action")),
+        };
+        end(data)?;
+        let Some(progress) = &mut self.advancements else {
+            return Ok(());
+        };
+        let Some(&index) = progress.tree.index.get(id) else {
+            return Ok(());
+        };
+        let node = &progress.tree.nodes[index];
+        let selected = (node.parent.is_none() && node.hidden.is_some()).then_some(index);
+        if progress.selected != selected {
+            progress.selected = selected;
+            let mut body = vec![u8::from(selected.is_some())];
+            if selected.is_some() {
+                put_string(&mut body, id);
+            }
+            session.conn.send(SELECT_TAB, &body)?;
+        }
+        Ok(())
+    }
+}

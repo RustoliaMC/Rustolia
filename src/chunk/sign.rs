@@ -1,0 +1,520 @@
+//! Plain ordinary and hanging signs. Unrecognized block entities and rich
+//! components stay opaque in ChunkData. Never resolve a command or event.
+use super::{ChunkData, Compound, Tag};
+use crate::player_data::DYE_COLORS;
+use crate::protocol::invalid;
+use std::io;
+
+pub const SIGN: &str = "minecraft:sign";
+pub const HANGING_SIGN: &str = "minecraft:hanging_sign";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sign {
+    pub front: SignText,
+    pub back: SignText,
+    pub waxed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignText {
+    pub lines: [String; 4],
+    pub filtered: Option<[String; 4]>,
+    pub color: String,
+    pub glowing: bool,
+}
+
+impl Default for SignText {
+    fn default() -> Self {
+        Self {
+            lines: Default::default(),
+            filtered: None,
+            color: "black".into(),
+            glowing: false,
+        }
+    }
+}
+
+fn flag(value: Option<&Tag>) -> io::Result<bool> {
+    match value {
+        None | Some(Tag::Byte(0)) => Ok(false),
+        Some(Tag::Byte(1)) => Ok(true),
+        _ => Err(invalid("invalid sign flag")),
+    }
+}
+
+fn read_lines(tag: &Tag) -> io::Result<[String; 4]> {
+    let Tag::List(entries) = tag else {
+        return Err(invalid("expected sign messages"));
+    };
+    let mut lines: [String; 4] = Default::default();
+    if entries.len() != lines.len() {
+        return Err(invalid("expected four sign messages"));
+    }
+    for (line, entry) in lines.iter_mut().zip(entries) {
+        let Tag::String(text) = entry else {
+            return Err(invalid("unsupported rich sign component"));
+        };
+        *line = String::from_utf16(text.as_utf16()).map_err(|_| invalid("invalid sign text"))?;
+    }
+    Ok(lines)
+}
+
+fn messages(lines: &[String; 4]) -> io::Result<Tag> {
+    let mut messages = Vec::with_capacity(4);
+    for text in lines {
+        // A failed modified UTF-8 write must never silently erase a line.
+        let limit = u16::MAX as usize;
+        if text.len() > limit
+            || text
+                .encode_utf16()
+                .map(|unit| match unit {
+                    1..=127 => 1,
+                    0 | 128..=2047 => 2,
+                    _ => 3,
+                })
+                .sum::<usize>()
+                > limit
+        {
+            return Err(invalid("sign message exceeds NBT string limit"));
+        }
+        messages.push(Tag::String(text.as_str().into()));
+    }
+    Ok(Tag::List(messages))
+}
+
+impl SignText {
+    pub fn has_message(&self) -> bool {
+        self.lines.iter().any(|line| !line.is_empty())
+    }
+
+    fn allowed(ch: char) -> bool {
+        ch >= ' ' && ch != '§' && ch != '\u{7f}'
+    }
+
+    pub(crate) fn filtered_line(raw: &str) -> String {
+        raw.chars().filter(|&ch| Self::allowed(ch)).collect()
+    }
+
+    /// For an unfiltered player, Paper keeps the raw line and a separate
+    /// StringUtil.filterText version. A changed SignChangeEvent line replaces both.
+    pub fn set_lines(&mut self, mut raw: [String; 4], edited: [String; 4]) {
+        for (line, replacement) in raw.iter_mut().zip(&edited) {
+            if line == replacement {
+                line.retain(Self::allowed);
+            } else {
+                line.clone_from(replacement);
+            }
+        }
+        self.filtered = (raw != edited).then_some(raw);
+        self.lines = edited;
+    }
+
+    fn read(tag: Option<&Tag>) -> io::Result<Self> {
+        let Some(tag) = tag else {
+            return Ok(Self::default());
+        };
+        let Tag::Compound(data) = tag else {
+            return Err(invalid("invalid sign side"));
+        };
+        if data.iter().any(|(key, _)| {
+            !(*key == "messages"
+                || *key == "filtered_messages"
+                || *key == "color"
+                || *key == "has_glowing_text")
+        }) {
+            return Err(invalid("unsupported sign side data"));
+        }
+        let lines = read_lines(
+            data.get("messages")
+                .ok_or_else(|| invalid("missing sign messages"))?,
+        )?;
+        let filtered = data
+            .get("filtered_messages")
+            .map(read_lines)
+            .transpose()?
+            .filter(|other| *other != lines);
+        let color = match data.get("color") {
+            None => "black",
+            Some(Tag::String(name)) => DYE_COLORS
+                .into_iter()
+                .find(|&dye| *name == dye)
+                .ok_or_else(|| invalid("unknown sign dye"))?,
+            _ => return Err(invalid("invalid sign color")),
+        };
+        Ok(Self {
+            lines,
+            filtered,
+            color: color.into(),
+            glowing: flag(data.get("has_glowing_text"))?,
+        })
+    }
+
+    fn encode(&self) -> io::Result<Tag> {
+        if !DYE_COLORS.contains(&self.color.as_str()) {
+            return Err(invalid("unknown sign dye"));
+        }
+        let mut fields = Compound::new();
+        fields.insert("has_glowing_text", Tag::Byte(self.glowing.into()));
+        fields.insert("color", Tag::String(self.color.as_str().into()));
+        fields.insert("messages", messages(&self.lines)?);
+        if let Some(filtered) = &self.filtered
+            && *filtered != self.lines
+        {
+            fields.insert("filtered_messages", messages(filtered)?);
+        }
+        Ok(Tag::Compound(fields))
+    }
+}
+
+impl Sign {
+    /// Standing and ordinary wall signs only.
+    pub fn is_sign(id: &str) -> bool {
+        Self::entity_id(id) == Some(SIGN)
+    }
+
+    pub fn is_hanging(id: &str) -> bool {
+        Self::entity_id(id) == Some(HANGING_SIGN)
+    }
+
+    /// BlockEntityTypes.SIGN and HANGING_SIGN each cover two blocks per wood.
+    pub fn entity_id(id: &str) -> Option<&'static str> {
+        let path = id.strip_prefix("minecraft:")?.strip_suffix("_sign")?;
+        let (base, kind) = match path.strip_suffix("_hanging") {
+            Some(base) => (base, HANGING_SIGN),
+            None => (path, SIGN),
+        };
+        match base.strip_suffix("_wall").unwrap_or(base) {
+            "oak" | "spruce" | "birch" | "acacia" | "cherry" | "jungle" | "dark_oak"
+            | "pale_oak" | "crimson" | "warped" | "mangrove" | "bamboo" | "poplar" => Some(kind),
+            _ => None,
+        }
+    }
+
+    pub fn side(&self, front: bool) -> &SignText {
+        if front { &self.front } else { &self.back }
+    }
+
+    pub fn side_mut(&mut self, front: bool) -> &mut SignText {
+        if front {
+            &mut self.front
+        } else {
+            &mut self.back
+        }
+    }
+
+    /// Only normal, unpacked signs are safe to expose as editable literals.
+    pub fn from_nbt(fields: &Compound) -> io::Result<Self> {
+        Self::from_nbt_for(fields, SIGN)
+    }
+
+    /// The caller supplies the entity type derived from the block palette.
+    pub fn from_nbt_for(fields: &Compound, kind: &str) -> io::Result<Self> {
+        if !matches!(kind, SIGN | HANGING_SIGN)
+            || !matches!(fields.get("id"), Some(Tag::String(id)) if *id == kind)
+            || ["x", "y", "z"]
+                .iter()
+                .any(|key| !matches!(fields.get(key), Some(Tag::Int(_))))
+            || fields.iter().any(|(key, value)| {
+                if *key == "components" {
+                    !matches!(value, Tag::Compound(data) if data.is_empty())
+                } else if *key == "keepPacked" || *key == "allow_op_features" {
+                    !matches!(value, Tag::Byte(0))
+                } else {
+                    !(*key == "id"
+                        || *key == "x"
+                        || *key == "y"
+                        || *key == "z"
+                        || *key == "front_text"
+                        || *key == "back_text"
+                        || *key == "is_waxed")
+                }
+            })
+        {
+            return Err(invalid("unsupported sign block entity"));
+        }
+        Ok(Self {
+            front: SignText::read(fields.get("front_text"))?,
+            back: SignText::read(fields.get("back_text"))?,
+            waxed: flag(fields.get("is_waxed"))?,
+        })
+    }
+
+    /// SignBlockEntity.getUpdateTag uses saveCustomOnly. Preserve the
+    /// pinned CompoundTag iteration order for the packet and chunk codecs.
+    pub fn update_tag(&self) -> io::Result<Compound> {
+        Ok([
+            ("front_text", self.front.encode()?),
+            ("is_waxed", Tag::Byte(self.waxed.into())),
+            ("back_text", self.back.encode()?),
+        ]
+        .into_iter()
+        .collect())
+    }
+
+    pub fn to_nbt(&self, pos: [i32; 3]) -> io::Result<Compound> {
+        self.to_nbt_for(pos, SIGN)
+    }
+
+    pub fn to_nbt_for(&self, [x, y, z]: [i32; 3], kind: &str) -> io::Result<Compound> {
+        if !matches!(kind, SIGN | HANGING_SIGN) {
+            return Err(invalid("unknown sign entity type"));
+        }
+        Ok([
+            ("z", Tag::Int(z)),
+            ("id", Tag::String(kind.into())),
+            ("y", Tag::Int(y)),
+            ("x", Tag::Int(x)),
+            ("front_text", self.front.encode()?),
+            ("keepPacked", Tag::Byte(0)),
+            ("is_waxed", Tag::Byte(self.waxed.into())),
+            ("components", Tag::Compound(Compound::new())),
+            ("back_text", self.back.encode()?),
+        ]
+        .into_iter()
+        .collect())
+    }
+}
+
+fn missing() -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, "missing sign block entity")
+}
+
+struct SignSlot {
+    kind: &'static str,
+    entry: Option<(usize, Sign)>,
+}
+
+impl ChunkData {
+    /// A copied editor requires both complete literal sides and an exact
+    /// entity family. Missing fields must never turn into writable defaults.
+    pub(crate) fn copied_sign(
+        &self,
+        pos: [i32; 3],
+        registry: &crate::registry::RegistrySnapshot,
+    ) -> Option<Sign> {
+        let (state, root) = self.copied_record(pos, registry)?;
+        let kind = Sign::entity_id(&state.name().to_string_lossy())?;
+        if matches!(state.clone().into_tag(), Tag::Compound(fields)
+            if fields.len() != 2 || fields.get("id").is_none())
+        {
+            return None;
+        }
+        let sign = Sign::from_nbt_for(root, kind).ok()?;
+        let known = sign.to_nbt_for(pos, kind).ok()?;
+        super::furnace::complete_record(root, &known).then_some(sign)
+    }
+
+    /// The owner already checked copied_sign on this exact snapshot. Only
+    /// replace the submitted side's messages, retaining dye, glow, the
+    /// other side, and any explicit false allow_op_features tag.
+    pub(crate) fn set_copied_sign_lines(
+        &mut self,
+        pos: [i32; 3],
+        front: bool,
+        side: &SignText,
+    ) -> io::Result<()> {
+        let (index, old) = self.find_sign(pos)?.entry.ok_or_else(missing)?;
+        if old.waxed {
+            return Err(invalid("waxed copied sign"));
+        }
+        let text = messages(&side.lines)?;
+        let filtered = side.filtered.as_ref().map(messages).transpose()?;
+        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+            return Err(missing());
+        };
+        let Tag::Compound(root) = &mut entries[index] else {
+            return Err(missing());
+        };
+        let key = if front { "front_text" } else { "back_text" };
+        let Some(Tag::Compound(fields)) = root.get_mut(key) else {
+            return Err(missing());
+        };
+        fields.insert("messages", text);
+        if let Some(filtered) = filtered {
+            fields.insert("filtered_messages", filtered);
+        } else {
+            fields.remove("filtered_messages");
+        }
+        self.advance_sign_revision();
+        Ok(())
+    }
+
+    fn find_sign(&self, pos @ [x, y, z]: [i32; 3]) -> io::Result<SignSlot> {
+        let kind = self
+            .block(x, y, z)
+            .and_then(|state| Sign::entity_id(&state.name().to_string_lossy()))
+            .ok_or_else(|| invalid("expected a sign block"))?;
+        let entry = self
+            .find_block_entity_id(pos, kind)?
+            .map(|(index, data)| Sign::from_nbt_for(data, kind).map(|sign| (index, sign)))
+            .transpose()?;
+        Ok(SignSlot { kind, entry })
+    }
+
+    pub fn sign(&self, x: i32, y: i32, z: i32) -> io::Result<Sign> {
+        Ok(self.find_sign([x, y, z])?.entry.ok_or_else(missing)?.1)
+    }
+
+    pub fn set_sign(&mut self, x: i32, y: i32, z: i32, sign: &Sign) -> io::Result<()> {
+        let pos = [x, y, z];
+        let SignSlot {
+            kind,
+            entry: previous,
+        } = self.find_sign(pos)?;
+        if previous.as_ref().is_some_and(|(_, old)| old == sign) {
+            return Ok(());
+        }
+        let next = Tag::Compound(sign.to_nbt_for(pos, kind)?);
+        if self.fields.get("block_entities").is_none() {
+            self.fields.insert("block_entities", Tag::List(Vec::new()));
+        }
+        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+            unreachable!()
+        };
+        if let Some((index, _)) = previous {
+            entries[index] = next;
+        } else {
+            entries.push(next);
+        }
+        Ok(())
+    }
+
+    pub fn remove_sign(&mut self, x: i32, y: i32, z: i32) -> io::Result<Sign> {
+        let (index, value) = self.find_sign([x, y, z])?.entry.ok_or_else(missing)?;
+        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+            unreachable!()
+        };
+        entries.remove(index);
+        Ok(value)
+    }
+
+    /// Text-only owner edits need a fresh client snapshot. Placement and
+    /// removal already advance the revision when set_block changes the palette.
+    pub(crate) fn advance_sign_revision(&mut self) {
+        self.block_revision = self.block_revision.wrapping_add(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunk::BlockState;
+    use crate::region::ChunkPos;
+
+    #[test]
+    fn sign_edits_filter_only_unchanged_event_lines() {
+        let raw = ["a\n§b\u{7f}🌲", "c\td", "ef", ""].map(String::from);
+        let mut edited = raw.clone();
+        edited[1] = "event§".into();
+        let mut sign = Sign::default();
+        sign.back.set_lines(raw, edited.clone());
+        assert_eq!(sign.back.lines, edited);
+        let filtered = sign.back.filtered.as_ref().unwrap();
+        assert_eq!(filtered[0], "ab🌲");
+        assert_eq!(filtered[1], "event§");
+        let clean = edited.map(|s| SignText::filtered_line(&s));
+        sign.back.set_lines(clean.clone(), clean);
+        assert!(sign.back.filtered.is_none());
+        sign.back.lines[0] = "🌲".repeat(10_923);
+        assert!(sign.update_tag().is_err());
+    }
+
+    #[test]
+    fn hanging_sign_entity_id_follows_the_palette_and_mismatches_are_opaque() {
+        let pos = [-2, 64, 1];
+        let mut chunk =
+            ChunkData::new_flat(ChunkPos::new(-1, 0), 4, 1, &[], "minecraft:plains").unwrap();
+        let mut sign = Sign::default();
+        sign.back.lines[0] = "Welcome".into();
+        sign.front.glowing = true;
+        for (block, kind) in [
+            ("minecraft:oak_sign", SIGN),
+            ("minecraft:pale_oak_wall_sign", SIGN),
+            ("minecraft:dark_oak_hanging_sign", HANGING_SIGN),
+            ("minecraft:oak_wall_hanging_sign", HANGING_SIGN),
+            ("minecraft:poplar_wall_hanging_sign", HANGING_SIGN),
+        ] {
+            assert_eq!(Sign::is_sign(block), kind == SIGN);
+            assert_eq!(Sign::is_hanging(block), kind == HANGING_SIGN);
+            chunk.set_block(-2, 64, 1, BlockState::new(block)).unwrap();
+            chunk.set_sign(-2, 64, 1, &sign).unwrap();
+            let stored = sign.to_nbt_for(pos, kind).unwrap();
+            assert_eq!(
+                chunk.block_entities().unwrap(),
+                [Tag::Compound(stored.clone())]
+            );
+            assert_eq!(Sign::from_nbt(&stored).is_ok(), kind == SIGN);
+            assert_eq!(chunk.sign(-2, 64, 1).unwrap(), sign);
+
+            let other = if kind == SIGN {
+                "minecraft:oak_hanging_sign"
+            } else {
+                "minecraft:oak_sign"
+            };
+            chunk.set_block(-2, 64, 1, BlockState::new(other)).unwrap();
+            assert!(chunk.sign(-2, 64, 1).is_err());
+            assert!(chunk.set_sign(-2, 64, 1, &Sign::default()).is_err());
+            assert!(chunk.remove_sign(-2, 64, 1).is_err());
+            assert_eq!(chunk.block_entities().unwrap(), [Tag::Compound(stored)]);
+            chunk.set_block(-2, 64, 1, BlockState::new(block)).unwrap();
+            assert_eq!(chunk.remove_sign(-2, 64, 1).unwrap(), sign);
+        }
+        assert!(sign.to_nbt_for(pos, "minecraft:barrel").is_err());
+    }
+
+    #[test]
+    fn sign_storage_preserves_opaque_entities_and_prior_snapshots() {
+        let pos = [-2, 64, 1];
+        let mut chunk =
+            ChunkData::new_flat(ChunkPos::new(-1, 0), 4, 1, &[], "minecraft:plains").unwrap();
+        let mut sign = Sign::default();
+        for block in [
+            "minecraft:sign",
+            "minecraft:oak_hanging_wall_sign",
+            "other:oak_sign",
+        ] {
+            chunk.set_block(-2, 64, 1, BlockState::new(block)).unwrap();
+            assert!(chunk.set_sign(-2, 64, 1, &sign).is_err());
+        }
+        chunk
+            .set_block(-2, 64, 1, BlockState::new("minecraft:poplar_wall_sign"))
+            .unwrap();
+        chunk.set_sign(-2, 64, 1, &sign).unwrap();
+        let previous = chunk.clone();
+        sign.front.lines[0] = "updated".into();
+        chunk.set_sign(-2, 64, 1, &sign).unwrap();
+        assert_eq!(chunk.block_revision(), previous.block_revision());
+        chunk.advance_sign_revision();
+        assert_eq!(chunk.block_revision(), previous.block_revision() + 1);
+        assert_eq!(previous.sign(-2, 64, 1).unwrap(), Sign::default());
+        assert_eq!(chunk.remove_sign(-2, 64, 1).unwrap(), sign);
+
+        let plain = sign.to_nbt(pos).unwrap();
+        let mut rich = plain.clone();
+        let Some(Tag::Compound(side)) = rich.get_mut("front_text") else {
+            unreachable!()
+        };
+        let Some(Tag::List(lines)) = side.get_mut("messages") else {
+            unreachable!()
+        };
+        lines[0] = Tag::Compound(
+            [("click_event", Tag::Compound(Compound::new()))]
+                .into_iter()
+                .collect(),
+        );
+        let mut custom = plain.clone();
+        custom.insert("PublicBukkitValues", Tag::Compound(Compound::new()));
+        let mut op = plain;
+        op.insert("allow_op_features", Tag::Byte(1));
+        for opaque in [rich, custom, op] {
+            chunk
+                .fields
+                .insert("block_entities", Tag::List(vec![Tag::Compound(opaque)]));
+            let before = chunk.fields.clone();
+            assert!(chunk.sign(-2, 64, 1).is_err());
+            assert!(chunk.set_sign(-2, 64, 1, &sign).is_err());
+            assert!(chunk.remove_sign(-2, 64, 1).is_err());
+            assert_eq!(chunk.fields, before);
+        }
+    }
+}

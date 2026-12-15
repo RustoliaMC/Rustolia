@@ -1,0 +1,15 @@
+// The Java side holds a real DirectoryLock while Rust inspects the fixture.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaLevelTrace', JavaExec) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/level/LevelTrace.java').absolutePath
+                args project.property('rustoliaTrace')
+                timeout = java.time.Duration.ofSeconds(90)
+            }
+        }
+    }
+}

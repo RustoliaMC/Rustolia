@@ -1,0 +1,549 @@
+//! /summon imports supported standalone entity data into a fresh identity.
+//! The command decides the type and position. In particular an explicit {}
+//! skips finalizeSpawn, including jockey, variant and equipment rolls.
+mod data;
+mod identity;
+mod objects;
+
+use super::*;
+use crate::nbt::{Compound, Tag};
+use crate::player_data::{Item, StandAppearance};
+use crate::thrown::{Kind as Projectile, Thrown};
+
+fn number(value: &Tag) -> io::Result<f64> {
+    let value = match *value {
+        Tag::Byte(n) => f64::from(n),
+        Tag::Short(n) => f64::from(n),
+        Tag::Int(n) => f64::from(n),
+        Tag::Long(n) => n as f64,
+        Tag::Float(bits) => f64::from(f32::from_bits(bits)),
+        Tag::Double(bits) => f64::from_bits(bits),
+        _ => return Err(invalid("expected numeric entity field")),
+    };
+    if !value.is_finite() {
+        return Err(invalid("non-finite entity field"));
+    }
+    Ok(value)
+}
+
+fn vector<const N: usize>(fields: &mut Compound, key: &str) -> io::Result<[f64; N]> {
+    let mut out = [0.; N];
+    if let Some(tag) = fields.remove(key) {
+        let Tag::List(values) = tag else {
+            return Err(invalid("expected an entity vector"));
+        };
+        if values.len() != N {
+            return Err(invalid("wrong entity vector length"));
+        }
+        for (n, value) in out.iter_mut().zip(&values) {
+            *n = number(value)?;
+        }
+    }
+    Ok(out)
+}
+
+fn flag(fields: &mut Compound, key: &str) -> io::Result<bool> {
+    match fields.remove(key) {
+        None | Some(Tag::Byte(0)) => Ok(false),
+        Some(Tag::Byte(1)) => Ok(true),
+        _ => Err(invalid("expected boolean entity flag")),
+    }
+}
+
+fn pose(pos: [f64; 3], fields: &mut Compound) -> io::Result<EntityPose> {
+    fields.remove("id");
+    fields.remove("Pos");
+    let [yaw, pitch] = vector(fields, "Rotation")?;
+    let mut pose = EntityPose {
+        pos,
+        motion: vector(fields, "Motion")?,
+        rotation: [yaw as f32 % 360., (pitch as f32).clamp(-90., 90.)],
+        grounded: flag(fields, "OnGround")?,
+    };
+    pose.validate()?;
+    pose.motion = pose.loaded_motion();
+    Ok(pose)
+}
+
+fn gear(fields: &mut Compound, registry: &RegistrySnapshot) -> io::Result<()> {
+    let Some(value) = fields.get_mut("equipment") else {
+        return Ok(());
+    };
+    let Tag::Compound(slots) = value else {
+        return Err(invalid("invalid summoned equipment"));
+    };
+    let mut canonical = Compound::new();
+    for (key, item) in slots.iter() {
+        let Tag::Compound(raw) = item else {
+            return Err(invalid("invalid summoned item"));
+        };
+        if !armor_stands::SLOTS
+            .iter()
+            .chain(["body", "saddle"].iter())
+            .any(|name| *key == *name)
+            || raw.iter().any(|(k, _)| {
+                !matches!(k.to_string_lossy().as_str(), "id" | "count" | "components")
+            })
+        {
+            return Err(invalid("unsupported summoned equipment"));
+        }
+        if raw.is_empty() {
+            continue;
+        }
+        let item = objects::item(raw.clone(), registry)?;
+        canonical.insert(key.clone(), item.compound(None));
+    }
+    if canonical.is_empty() {
+        fields.remove("equipment");
+    } else {
+        *slots = canonical;
+    }
+    Ok(())
+}
+
+impl Simulation {
+    pub(super) fn template_stand(
+        &self,
+        pose: EntityPose,
+        raw: &Compound,
+    ) -> io::Result<ArmorStand> {
+        // A template also stores generic entity fields, including the
+        // original position and motion. Import only the supported stand
+        // fields and use the same item and pose validation as /summon.
+        let mut fields = Compound::new();
+        for key in [
+            "Tags",
+            "Silent",
+            "Glowing",
+            "Invulnerable",
+            "Health",
+            "Fire",
+            "CustomName",
+            "equipment",
+            "Invisible",
+            "NoGravity",
+            "CustomNameVisible",
+            "Small",
+            "ShowArms",
+            "NoBasePlate",
+            "Marker",
+            "DisabledSlots",
+            "Pose",
+        ] {
+            if let Some(value) = raw.get(key) {
+                fields.insert(key, value.clone());
+            }
+        }
+        gear(&mut fields, &self.registry)?;
+        self.summon_stand(pose, fields)
+    }
+
+    fn summon_stand(&self, pose: EntityPose, fields: Compound) -> io::Result<ArmorStand> {
+        let mut stand = ArmorStand::new(self.allocate()?, pose)?;
+        self.load_stand(&mut stand, fields)?;
+        Ok(stand)
+    }
+
+    fn load_stand(&self, stand: &mut ArmorStand, mut fields: Compound) -> io::Result<()> {
+        stand.name = None;
+        stand.scoreboard_tags = crate::auxiliary::EntityTags::read(&fields);
+        stand.waypoint = crate::protocol::waypoint::Icon::load(&fields)?;
+        fields.remove("locator_bar_icon");
+        fields.remove("Tags");
+        stand.fire_ticks = 0;
+        stand.health = 20.;
+        stand.equipment = Default::default();
+        stand.silent = flag(&mut fields, "Silent")?;
+        stand.glowing = flag(&mut fields, "Glowing")?;
+        stand.invulnerable = flag(&mut fields, "Invulnerable")?;
+        if let Some(value) = fields.remove("Health") {
+            stand.health = number(&value)?.min(20.) as f32;
+            if stand.health <= 0.5 {
+                return Err(invalid("invalid armor stand health"));
+            }
+        }
+        if let Some(value) = fields.remove("Fire") {
+            stand.fire_ticks = (number(&value)? as i16).max(0);
+        }
+        if let Some(name) = fields.remove("CustomName") {
+            let Tag::String(name) = name else {
+                return Err(invalid("invalid armor stand name"));
+            };
+            if !crate::anvil::valid_name(&name) {
+                return Err(invalid("invalid armor stand name"));
+            }
+            stand.name = Some(name.to_string_lossy());
+        }
+        if let Some(Tag::Compound(mut equipment)) = fields.remove("equipment") {
+            for (slot, key) in Arc::make_mut(&mut stand.equipment)
+                .iter_mut()
+                .zip(armor_stands::SLOTS)
+            {
+                if let Some(Tag::Compound(item)) = equipment.remove(key) {
+                    *slot = Some(Item::parse(&item)?);
+                }
+            }
+            if !equipment.is_empty() {
+                return Err(invalid("invalid armor stand equipment slot"));
+            }
+        }
+        fields.insert("id", Tag::String(armor_stands::ID.into()));
+        stand.appearance = StandAppearance::parse(&fields, true)?;
+        stand.validate(&self.registry)
+    }
+
+    fn summon_mob(
+        &self,
+        mut kind: Kind,
+        mut pose: EntityPose,
+        fields: &Compound,
+        uuid: Option<[u8; 16]>,
+    ) -> io::Result<Mob> {
+        if !self.allowed(kind) {
+            return Err(invalid("hostile mob unavailable on peaceful difficulty"));
+        }
+        if let Some(Tag::Int(size @ (0 | 1 | 3))) = fields.get("Size") {
+            let n = *size as u8 + 1;
+            kind = match kind {
+                Kind::Slime(_) => Kind::Slime(n),
+                Kind::MagmaCube(_) => Kind::MagmaCube(n),
+                _ => return Err(invalid("unexpected cube size")),
+            };
+        }
+        if kind == Kind::Shulker {
+            pose.pos = [
+                pose.pos[0].floor() + 0.5,
+                pose.pos[1].floor(),
+                pose.pos[2].floor() + 0.5,
+            ];
+            pose.motion = [0.; 3];
+        }
+        let mut mob = Mob::new(self.allocate()?, kind, pose, kind == Kind::ElderGuardian)?;
+        if matches!(
+            kind,
+            Kind::Villager | Kind::ZombieVillager | Kind::WanderingTrader
+        ) {
+            mob.villager.set_dimension(self.dimension)?;
+        }
+        // Import user values only into retained fields. The normal living
+        // entity codec validates species-specific constraints and references.
+        if let Some(uuid) = uuid {
+            mob.uuid = uuid;
+        }
+        if fields.get("attributes").is_some() {
+            mob.attributes = crate::attributes::Attributes::load(fields, false)?;
+            if kind == Kind::Shulker && mob.attributes.take_covered()? {
+                mob.brain.covered = true;
+            }
+            mob.health = mob.health.min(mob.max_health());
+        }
+        let mut saved = mob.save();
+        for (key, value) in fields.iter() {
+            let key = key.to_string_lossy();
+            let tag = match key.as_str() {
+                "BatFlags" if kind == Kind::Bat => Tag::Byte(number(value)? as i8),
+                "ExplosionPower" if kind == Kind::Ghast => Tag::Byte(number(value)? as i8),
+                "CanPickUpLoot" | "GotFish" if kind == Kind::Dolphin => Tag::Byte((number(value)? != 0.).into()),
+                "Moistness" if kind == Kind::Dolphin => Tag::Int(number(value)? as i32),
+                "still_timeout" | "home_radius" if kind == Kind::HappyGhast => {
+                    Tag::Int(number(value)? as i32)
+                }
+                "home_pos" | "drop_chances" if kind == Kind::HappyGhast => value.clone(),
+                "Invul" if kind == Kind::Wither => Tag::Int(number(value)? as i32),
+                "Variant" if kind == Kind::Parrot => Tag::Int((number(value)? as i32).clamp(0, 4)),
+                "Owner" | "Sitting" if kind == Kind::Parrot => value.clone(),
+                "LastPoseTick" if kind.camel() => match value {
+                    Tag::Long(_) => value.clone(),
+                    _ => Tag::Long(number(value)? as i64),
+                },
+                "size" if matches!(kind, Kind::Phantom(_)) => {
+                    Tag::Int((number(value)? as i32).clamp(0, 64))
+                }
+                "anchor_pos" | "Paper.SpawningEntity" | "Paper.ShouldBurnInDay"
+                    if matches!(kind, Kind::Phantom(_)) =>
+                {
+                    value.clone()
+                }
+                "Health" => {
+                    Tag::Float((number(value)?.min(f64::from(mob.max_health())) as f32).to_bits())
+                }
+                "attributes" => continue, // already applied before Health
+                "locator_bar_icon" => value.clone(),
+                "Fire" | "Air" | "HurtTime" => Tag::Short(number(value)? as i16),
+                "Tags"
+                | "CustomName"
+                | "CustomNameVisible"
+                | "Johnny"
+                | "NoAI"
+                | "Silent"
+                | "Invulnerable"
+                | "NoGravity"
+                | "Glowing"
+                | "PersistenceRequired"
+                | "TicksFrozen"
+                | "PortalCooldown"
+                | "equipment"
+                | "active_effects"
+                | "AbsorptionAmount"
+                | "LeftHanded"
+                | "IsBaby"
+                | "Age"
+                | "AgeLocked"
+                | "ForcedAge"
+                | "InLove"
+                | "variant"
+                | "Color"
+                | "sheared"
+                | "Sheared"
+                | "Size"
+                | "EggLayTime"
+                | "IsChickenJockey"
+                | "PlayerCreated"
+                | "Variant"
+                | "FromBucket"
+                | "type"
+                | "PuffState"
+                | "Peek"
+                | "AttachFace"
+                | "DespawnDelay"
+                | "powered"
+                | "ignited"
+                | "Fuse"
+                | "ExplosionRadius" => value.clone(),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("unsupported summon field {key}"),
+                    ));
+                }
+            };
+            saved.insert(key.as_str(), tag);
+        }
+        let mut mob = Mob::load(mob.id, &saved)?;
+        mob.baby_speed = self.baby_zombie_movement_modifier;
+        if matches!(
+            kind,
+            Kind::Villager | Kind::ZombieVillager | Kind::WanderingTrader
+        ) {
+            mob.villager.set_dimension(self.dimension)?;
+        }
+        Ok(mob)
+    }
+
+    fn passenger(
+        &self,
+        pos: [f64; 3],
+        fields: &mut Compound,
+    ) -> io::Result<Option<(Mob, Option<[u8; 16]>)>> {
+        let Some(passengers) = fields.remove("Passengers") else {
+            return Ok(None);
+        };
+        let Tag::List(mut passengers) = passengers else {
+            return Err(invalid("invalid summon passengers"));
+        };
+        if passengers.is_empty() {
+            return Ok(None);
+        }
+        if passengers.len() != 1 {
+            return Err(invalid("only one resident passenger supported"));
+        }
+        let Some(Tag::Compound(mut data)) = passengers.pop() else {
+            return Err(invalid("invalid summon passenger"));
+        };
+        let Some(Tag::String(name)) = data.remove("id") else {
+            return Err(invalid("missing passenger type"));
+        };
+        let kind = Kind::from_id(&name.to_string_lossy())
+            .ok_or_else(|| invalid("unsupported passenger type"))?;
+        let pose = pose(pos, &mut data)?;
+        let uuid = identity::take(&mut data)?;
+        gear(&mut data, &self.registry)?;
+        let mob = self.summon_mob(kind, pose, &data, uuid)?;
+        Ok(Some((mob, uuid)))
+    }
+
+    fn summon_record(
+        &self,
+        chunks: &Chunks,
+        ground: Option<&ground::Ground>,
+        name: &str,
+        pose: EntityPose,
+        mut fields: Compound,
+    ) -> io::Result<i32> {
+        let uuid = identity::take(&mut fields)?;
+        let key = pose.chunk();
+        if matches!(name, "minecraft:item" | "minecraft:experience_orb") {
+            let drops = ground.ok_or_else(|| invalid("item simulation unavailable"))?;
+            return self.publish_summon(ground, uuid, None, || {
+                objects::ground(
+                    drops,
+                    chunks,
+                    name,
+                    pose,
+                    uuid.map_or_else(identity::fresh, Ok)?,
+                    fields,
+                )
+            });
+        }
+        if name == armor_stands::ID {
+            gear(&mut fields, &self.registry)?;
+            let mut actor = self.summon_stand(pose, fields)?;
+            if let Some(uuid) = uuid {
+                actor.uuid = uuid;
+            }
+            return self.publish_summon(ground, uuid, None, || {
+                let id = actor.id;
+                self.stands
+                    .lock()
+                    .unwrap()
+                    .entry(key)
+                    .or_default()
+                    .push(actor);
+                Ok(id)
+            });
+        }
+        if let Some(mut kind) = Projectile::command(name) {
+            if let Projectile::LargeFireball { incendiary, .. } = &mut kind {
+                *incendiary = self.clock.rules().mob_griefing;
+            }
+            let shot = Thrown::summon(
+                self.allocate()?,
+                uuid.map_or_else(identity::fresh, Ok)?,
+                kind,
+                pose,
+                fields,
+                self.potions.as_deref(),
+                &self.registry,
+            )?;
+            return self.publish_summon(ground, uuid, None, || {
+                let id = shot.id;
+                let mut groups = self.shots.lock().unwrap();
+                Arc::make_mut(groups.entry(key).or_default())
+                    .push(thrown::Flight::new(shot, [0; 16]));
+                Ok(id)
+            });
+        }
+        let mut passenger = self.passenger(pose.pos, &mut fields)?;
+        let explicit = passenger.as_ref().and_then(|(_, id)| *id);
+        if let Some(vehicle) = objects::vehicle(name) {
+            let mut boat = objects::boat(
+                self,
+                vehicle,
+                pose,
+                uuid.map_or_else(identity::fresh, Ok)?,
+                fields,
+            )?;
+            let id = boat.id;
+            if let Some((rider, _)) = passenger.as_mut() {
+                if vehicle != Boat::CART || rider.kind == Kind::Shulker {
+                    return Err(invalid("unsupported vehicle passenger"));
+                }
+                rider.pose.pos[1] += 0.1875;
+                rider.pose.motion = [0.; 3];
+                rider.pose.grounded = false;
+                rider.brain.cart = Some(id);
+                boat.set_occupant(rider);
+                if !self.approve_slime(rider, SlimeSpawnReason::Command, || {
+                    chunks[&key].chunk.read().unwrap().clone()
+                }) {
+                    return Err(invalid("passenger spawn cancelled"));
+                }
+            }
+            return self.publish_summon(ground, uuid, explicit, || {
+                let mut boats = self.boats.lock().unwrap();
+                if let Some((rider, _)) = passenger {
+                    let mut state = self.state.lock().unwrap();
+                    state.insert(rider);
+                    boats.entry(key).or_default().push(boat);
+                } else {
+                    boats.entry(key).or_default().push(boat);
+                }
+                Ok(id)
+            });
+        }
+        let kind = Kind::from_id(name)
+            .ok_or_else(|| invalid("unsupported summon data for this entity"))?;
+        gear(&mut fields, &self.registry)?;
+        let mut mob = self.summon_mob(kind, pose, &fields, uuid)?;
+        if let Some((rider, _)) = &mut passenger {
+            if !(mob.mount_jockey(rider) || mob.mount_command(rider)) || rider.pose.chunk() != key {
+                return Err(invalid("unsupported mob mount and rider"));
+            }
+        }
+        let id = mob.id;
+        if !self.approve_slime(&mob, SlimeSpawnReason::Command, || {
+            chunks[&key].chunk.read().unwrap().clone()
+        }) {
+            return Ok(id);
+        }
+        self.publish_summon(ground, uuid, explicit, || {
+            let mut state = self.state.lock().unwrap();
+            state.insert(mob);
+            if let Some((rider, _)) = passenger {
+                state.insert(rider);
+            }
+            Ok(id)
+        })
+    }
+}
+
+pub(crate) fn can_summon(name: &str) -> bool {
+    matches!(
+        name,
+        armor_stands::ID
+            | "minecraft:lightning_bolt"
+            | "minecraft:item"
+            | "minecraft:experience_orb"
+    ) || Kind::from_id(name).is_some()
+        || objects::vehicle(name).is_some()
+        || Projectile::command(name).is_some()
+}
+
+impl World {
+    pub(in crate::play) fn summon_command(
+        &self,
+        view: &View,
+        entity: &crate::commands::SummonEntity,
+        pos: [f64; 3],
+    ) -> io::Result<i32> {
+        if self.copied()
+            || !game::allowed(pos)
+            || !self
+                .dimension()
+                .build_range()
+                .contains(&(pos[1].floor() as i32))
+        {
+            return Err(invalid("summon position outside writable world"));
+        }
+        let name = entity.id.as_str();
+        if entity.data.is_none() && Kind::from_id(name).is_some() {
+            return self.summon(view, name, pos);
+        }
+        let mut data = entity.data.as_deref().cloned().unwrap_or_default();
+        if name == "minecraft:lightning_bolt" && data.is_empty() {
+            return self.summon_lightning(view, pos);
+        }
+        let pose = pose(pos, &mut data)?;
+        let key = pose.chunk();
+        if !visible(view.center, key) {
+            return Err(invalid("summon position outside loaded view"));
+        }
+        let live = self.live.clone();
+        let simulation = self.mobs.clone();
+        let ground = self.ground.clone();
+        let name = entity.id.clone();
+        self.call(view.center, move |chunks| {
+            if !live.owns(key)
+                || chunks
+                    .get(&key)
+                    .is_none_or(|c| !c.editable || c.copied || c.writing.strong_count() != 0)
+            {
+                return Err(invalid("summon position is not writable"));
+            }
+            let sim = simulation
+                .get()
+                .ok_or_else(|| invalid("mob simulation unavailable"))?;
+            sim.summon_record(chunks, ground.get(), &name, pose, data)
+        })?
+    }
+}

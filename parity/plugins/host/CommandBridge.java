@@ -1,0 +1,1205 @@
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.logging.Level;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import org.bukkit.command.CommandException;
+import org.bukkit.command.PluginCommand;
+import org.bukkit.command.SimpleCommandMap;
+import org.bukkit.entity.Player;
+import static java.lang.foreign.ValueLayout.*;
+import static org.mockito.Mockito.*;
+
+/** Commands and permissions stay in Java. The player owner performs each
+ * synchronous dispatch and returns plain response lines to the network thread. */
+final class CommandBridge {
+    private final ThreadLocal<Player> sender = new ThreadLocal<>();
+    private final ThreadLocal<MessageBudget> blockMessages = new ThreadLocal<>();
+
+    // Reserve one full decision line under rustolia_command_write's limits.
+    // Reject oversized messages before they can leave a partial line behind.
+    private static final class MessageBudget {
+        private int lines = 999;
+        private int bytes;
+
+        MessageBudget(int action, int length) {
+            bytes = 65536 - (action == 34 ? GrowthEvents.replyLimit(length) : 8192);
+        }
+
+        boolean accepts(int length) {
+            if (lines == 0 || length > 8192 || length > bytes) return false;
+            lines--;
+            bytes -= length;
+            return true;
+        }
+    }
+
+    private final LiveHost host;
+    private final SimpleCommandMap map;
+    private final PlayerLocations locations;
+    private final PlayerInventoryView inventory;
+    private final EnderInventory ender;
+    private final PlayerTags tags;
+    final PlayerPresentation presentation;
+    final PlayerDisconnects disconnects;
+    final PlayerOperators operators;
+    final PlayerChannels channels;
+    final PlayerResourcePacks packs;
+    private final MethodHandle read, write, playerState, sleepTicks, living, message;
+    final MemorySegment callback;
+
+    CommandBridge(LiveHost host, SimpleCommandMap map, SymbolLookup symbols, Arena arena)
+            throws ReflectiveOperationException {
+        this.host = host;
+        this.map = map;
+        locations = new PlayerLocations(symbols, host.worlds);
+        inventory = new PlayerInventoryView(symbols);
+        ender = new EnderInventory(symbols, arena);
+        tags = new PlayerTags(host, symbols);
+        presentation = new PlayerPresentation(host, symbols);
+        disconnects = new PlayerDisconnects(host, symbols);
+        operators = new PlayerOperators(host, symbols);
+        channels = new PlayerChannels(host, symbols);
+        packs = new PlayerResourcePacks(host, symbols);
+        var linker = Linker.nativeLinker();
+        living = linker.downcallHandle(symbols.findOrThrow("rustolia_live_player_living"),
+            FunctionDescriptor.of(JAVA_LONG, JAVA_INT, JAVA_INT));
+        message = linker.downcallHandle(symbols.findOrThrow("rustolia_live_player_message"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_INT));
+        read = linker.downcallHandle(symbols.findOrThrow("rustolia_command_read"),
+            FunctionDescriptor.of(JAVA_LONG, JAVA_INT));
+        playerState = linker.downcallHandle(symbols.findOrThrow("rustolia_live_player_state"),
+            FunctionDescriptor.of(JAVA_LONG, JAVA_INT));
+        sleepTicks = linker.downcallHandle(symbols.findOrThrow("rustolia_live_sleep_ticks"),
+            FunctionDescriptor.of(JAVA_LONG, JAVA_INT));
+        write = linker.downcallHandle(symbols.findOrThrow("rustolia_command_write"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT));
+        var signature = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
+        var method = MethodHandles.lookup().findVirtual(CommandBridge.class, "dispatch", signature.toMethodType());
+        callback = linker.upcallStub(method.bindTo(this), signature, arena);
+    }
+
+    private byte[] rawInput(int length) throws Throwable {
+        var bytes = ByteBuffer.allocate((length + 7) & ~7);
+        for (int i = 0; i < length; i += 8) bytes.putLong((long) read.invokeExact(i));
+        return bytes.array();
+    }
+
+    private String input(int length) throws Throwable {
+        return new String(rawInput(length), 0, length, StandardCharsets.UTF_8);
+    }
+
+    private void line(String text) throws Throwable {
+        var budget = blockMessages.get();
+        if (budget != null && text.length() > 8192) return;
+        var bytes = text.getBytes(StandardCharsets.UTF_8);
+        if (budget != null && !budget.accepts(bytes.length)) return;
+        for (int i = 0; i < bytes.length; i += 8) {
+            int count = Math.min(bytes.length - i, 8);
+            long word = 0;
+            for (int j = 0; j < count; ++j) word |= (bytes[i + j] & 255L) << (56 - 8 * j);
+            if ((int) write.invokeExact(word, count) != 0) {
+                throw new IllegalStateException("Plugin command output exceeded response limits");
+            }
+        }
+        if ((int) write.invokeExact(0L, 0) != 0) throw new IllegalStateException("Plugin command output rejected");
+    }
+
+    private long state(int id) throws Throwable {
+        long snapshot = (long) playerState.invokeExact(id);
+        if (snapshot == -1L) throw new IllegalStateException("No state for player " + id);
+        return snapshot;
+    }
+
+    private int living(int id, int field) throws Throwable {
+        long value = (long) living.invokeExact(id, field);
+        if (value == Long.MIN_VALUE) throw new IllegalStateException("No living state for player " + id);
+        return (int) value;
+    }
+
+    private void send(Player recipient, String text) throws Throwable {
+        if (!recipient.isOnline()) return;
+        if (text.indexOf('§') >= 0 || text.indexOf('\n') >= 0 || text.length() > 8192) {
+            recipient.sendRawMessage(text);
+            return;
+        }
+        if (sender.get() == recipient) {
+            if (text.getBytes(StandardCharsets.UTF_8).length <= 8192) line(text);
+            return;
+        }
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > 8192) return;
+        int id = recipient.getEntityId();
+        for (int offset = 0; offset < bytes.length; offset += 8) {
+            int size = Math.min(8, bytes.length - offset);
+            long word = 0;
+            for (int i = 0; i < size; i++)
+                word |= (bytes[offset + i] & 255L) << (56 - 8 * i);
+            if ((int) message.invokeExact(id, offset, word, size) != 1) return;
+        }
+        // Commit even the empty string. A closed or full inbox drops the line.
+        int ignored = (int) message.invokeExact(id, bytes.length, 0L, 0);
+    }
+
+    void attach(Player player) {
+        int id = player.getEntityId();
+        locations.attach(player);
+        tags.attach(player, id);
+        presentation.attach(player, id);
+        disconnects.attach(player, id);
+        inventory.attach(player, host);
+        when(player.getOpenInventory()).thenAnswer(call -> RecipeEvents.view(player));
+        var personal = ender.view(player, id);
+        when(player.getEnderChest()).thenReturn(personal);
+        when(player.getCanPickupItems()).thenReturn(true);
+        when(player.getGameMode()).thenAnswer(call -> org.bukkit.GameMode.getByValue((int) state(id) & 255));
+        when(player.isSneaking()).thenAnswer(call -> (state(id) & (2L << 8)) != 0);
+        when(player.isSprinting()).thenAnswer(call -> (state(id) & (8L << 8)) != 0);
+        when(player.isSwimming()).thenAnswer(call -> (state(id) & (16L << 8)) != 0);
+        when(player.isGliding()).thenAnswer(call -> (state(id) & (128L << 8)) != 0);
+        when(player.isInvisible()).thenAnswer(call -> (state(id) & (32L << 8)) != 0);
+        when(player.isGlowing()).thenAnswer(call -> (state(id) & (64L << 8)) != 0);
+        when(player.isRiptiding()).thenAnswer(call -> (living(id, 0) & 4) != 0);
+        when(player.isInsideVehicle()).thenAnswer(call -> (living(id, 0) & 256) != 0);
+        when(player.getArrowsInBody()).thenAnswer(call -> living(id, 1));
+        when(player.getBeeStingersInBody()).thenAnswer(call -> living(id, 2));
+        when(player.getAbsorptionAmount()).thenAnswer(call -> (double) Float.intBitsToFloat(living(id, 3)));
+        when(player.hasActiveItem()).thenAnswer(call -> (living(id, 0) & 1) != 0);
+        when(player.getActiveItemHand()).thenAnswer(call -> (living(id, 0) & 2) != 0
+            ? org.bukkit.inventory.EquipmentSlot.OFF_HAND : org.bukkit.inventory.EquipmentSlot.HAND);
+        when(player.isHandRaised()).thenCallRealMethod();
+        when(player.getHandRaised()).thenCallRealMethod();
+        when(player.getActiveItem()).thenAnswer(call -> {
+            int flags = living(id, 0);
+            if ((flags & 1) == 0) return org.bukkit.inventory.ItemStack.empty();
+            var held = (flags & 2) == 0 ? player.getInventory().getItemInMainHand()
+                : player.getInventory().getItemInOffHand();
+            return held == null ? org.bukkit.inventory.ItemStack.empty() : held.clone();
+        });
+        when(player.isSleeping()).thenAnswer(call -> ((state(id) >>> 24) & 255) == 2);
+        when(player.getSleepTicks()).thenAnswer(call -> Math.toIntExact((long) sleepTicks.invokeExact(id)));
+        when(player.getCurrentInput()).thenAnswer(call -> movement((int) (state(id) >>> 16) & 127));
+        when(player.isFlying()).thenAnswer(call -> (state(id) & (128L << 16)) != 0);
+        when(player.getAllowFlight()).thenAnswer(call -> switch (player.getGameMode()) {
+            case CREATIVE, SPECTATOR -> true;
+            default -> false;
+        });
+        when(player.getPose()).thenAnswer(call -> switch ((int) (state(id) >>> 24) & 255) {
+            case 0 -> org.bukkit.entity.Pose.STANDING;
+            case 1 -> org.bukkit.entity.Pose.FALL_FLYING;
+            case 2 -> org.bukkit.entity.Pose.SLEEPING;
+            case 3 -> org.bukkit.entity.Pose.SWIMMING;
+            case 4 -> org.bukkit.entity.Pose.SPIN_ATTACK;
+            case 5 -> org.bukkit.entity.Pose.SNEAKING;
+            default -> throw new IllegalStateException("Unsupported player pose");
+        });
+        when(player.getRemainingAir()).thenAnswer(call -> (int) (short) (state(id) >>> 32));
+        when(player.getFreezeTicks()).thenAnswer(call -> (int) (state(id) >>> 48));
+        org.mockito.stubbing.Answer<Void> messages = call -> {
+            var arguments = call.getRawArguments();
+            var content = arguments[arguments.length - 1];
+            if (content instanceof String[] texts) {
+                for (String text : texts) send(player, text);
+            } else {
+                send(player, (String) content);
+            }
+            return null;
+        };
+        doAnswer(messages).when(player).sendMessage(anyString());
+        doAnswer(messages).when(player).sendMessage(any(String[].class));
+        doAnswer(messages).when(player).sendMessage(nullable(java.util.UUID.class), anyString());
+        doAnswer(messages).when(player).sendMessage(nullable(java.util.UUID.class), any(String[].class));
+    }
+
+    boolean active() {
+        return sender.get() != null;
+    }
+
+    private static org.bukkit.Input movement(int bits) {
+        return new org.bukkit.craftbukkit.CraftInput(new net.minecraft.world.entity.player.Input(
+            (bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0,
+            (bits & 16) != 0, (bits & 32) != 0, (bits & 64) != 0));
+    }
+
+    private void control(Player player, int action, String input) throws Throwable {
+        sender.set(player);
+        if (action == 5) {
+            var event = new org.bukkit.event.player.PlayerCommandPreprocessEvent(player, input,
+                new java.util.LinkedHashSet<>(host.onlinePlayers()));
+            host.manager.callEvent(event);
+            line(event.isCancelled() || !event.getMessage().startsWith("/") ? "cancel" : event.getMessage());
+            return;
+        }
+        if (action == 8) {
+            host.manager.callEvent(new org.bukkit.event.player.PlayerInputEvent(player,
+                movement(Integer.parseInt(input))));
+            line("allow");
+            return;
+        }
+        if (action >= 9 && action <= 11) {
+            var enabled = Boolean.parseBoolean(input);
+            var event = switch (action) {
+                case 9 -> new org.bukkit.event.player.PlayerToggleSneakEvent(player, enabled);
+                case 10 -> new org.bukkit.event.player.PlayerToggleSprintEvent(player, enabled);
+                default -> new org.bukkit.event.player.PlayerToggleFlightEvent(player, enabled);
+            };
+            host.manager.callEvent(event);
+            line(event.isCancelled() ? "cancel" : "allow");
+            return;
+        }
+        var fields = input.split(" ");
+        int from = Integer.parseInt(fields[0]), to = Integer.parseInt(fields[1]);
+        if (action == 6) {
+            var event = new org.bukkit.event.player.PlayerItemHeldEvent(player, from, to);
+            host.manager.callEvent(event);
+            line(event.isCancelled() ? "cancel" : "allow");
+            return;
+        }
+        var cause = fields.length > 3 && Boolean.parseBoolean(fields[3])
+            ? org.bukkit.event.player.PlayerGameModeChangeEvent.Cause.DEFAULT_GAMEMODE
+            : Boolean.parseBoolean(fields[2])
+            ? org.bukkit.event.player.PlayerGameModeChangeEvent.Cause.GAMEMODE_SWITCHER
+            : org.bukkit.event.player.PlayerGameModeChangeEvent.Cause.COMMAND;
+        var event = new org.bukkit.event.player.PlayerGameModeChangeEvent(player,
+            org.bukkit.GameMode.getByValue(to), cause, null);
+        host.manager.callEvent(event);
+        if (event.isCancelled() && event.cancelMessage() != null) {
+            line("cancel " + PlainTextComponentSerializer.plainText().serialize(event.cancelMessage()));
+            return;
+        }
+        line(event.isCancelled() ? "cancel" : "allow");
+    }
+
+    private int dispatch(int id, int action, int length) {
+        if (!host.scheduler.enter()) return 0;
+        try {
+            if (action >= 234 && action <= 238) {
+                if (length < 0 || length > 256 * 1024) return 0;
+                line(channels.configure(id, action, rawInput(length), length) ? "allow" : "cancel");
+                return 1;
+            }
+            if (action == 117) {
+                if (id != -1 || length <= 16 || length > 1024) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 231) {
+                if (id != -1 || length < 102 || length > 256 + 2048 * 12) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action >= 112 && action <= 115) {
+                if (id != -1 || length < 101 || length > (action == 113 ? HopperEvents.MAX_BYTES : 265)) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 72 || action == 73) {
+                if (id != -1 || length != ConversionEvents.LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 150 && id == -1) {
+                if (length < 102 || length > 256 * 1024) return 0;
+                line(StandEvents.dispatch(host, null, rawInput(length), length));
+                return 1;
+            }
+            if (action == 90 && id == -1) {
+                int header = 10 + 2 * MobSnapshot.LENGTH;
+                if (length < header || length > header + 8 || (length - header) % 4 != 0) return 0;
+                line(AnimalEvents.ride(host, null, rawInput(length), length));
+                return 1;
+            }
+            if (action == 188 || action == 189 || action == 190) {
+                if (id != -1 || length <= 0 || length > HopperEvents.MAX_BYTES || action == 188 && length != 16)
+                    return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 186) {
+                if (id != -1 || length <= 32 || length > HopperEvents.MAX_BYTES) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 203) {
+                if (id != -1 || length != 5 + MobSnapshot.LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 196) {
+                if (id != -1 || length != 30 + MobSnapshot.LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 194 && id == -1) {
+                if (length <= 96 || length > HopperEvents.MAX_BYTES) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 193) {
+                if (id != -1 || length < 8 + MobSnapshot.LENGTH || length > 15 + 3 * (MobSnapshot.LENGTH + 13))
+                    return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 191) {
+                if (id != -1 || length != 14) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 251) {
+                if (id != -1 || length != EnvironmentEvents.DESTROY_LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 185 || action == 197) {
+                if (id != -1 || length < 16 || length > HopperEvents.MAX_BYTES) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 183 && id == -1) {
+                if (length <= 17 || length > 256 * 1024) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 182 && id == -1) {
+                if (length != 33) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 180) {
+                if (id != -1 || length != 6 + MobSnapshot.LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 174) {
+                if (id != -1 || length <= 85 || length > 256 * 1024) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 173) {
+                if (id != -1 || length != 96 && length != 176) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 119) {
+                if (id != -1 || length != 12 + MobSnapshot.LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 146) {
+                if (id < -1 || length < 6 + 2 * (Integer.BYTES + MobSnapshot.LENGTH)
+                    || length > HopperEvents.MAX_BYTES) return 0;
+                if (id == -1) {
+                    line(host.environment(action, rawInput(length), length));
+                    return 1;
+                }
+            }
+            if (action == 143) {
+                if (id < -1 || length != 87 && length != 103) return 0;
+                if (id == -1) {
+                    line(host.environment(action, rawInput(length), length));
+                    return 1;
+                }
+            }
+            if (action == 142 || action == 147) {
+                if (id < -1 || (action == 147 ? length != 34
+                    : !AnimalEvents.leashLength(length))) return 0;
+                if (id == -1) {
+                    line(host.environment(action, rawInput(length), length));
+                    return 1;
+                }
+            }
+            if (action == 151) {
+                if (id < -1 || length < 86 || length > 339) return 0;
+                if (id == -1) {
+                    line(host.environment(action, rawInput(length), length));
+                    return 1;
+                }
+            }
+            if (action == 164) {
+                if (id != -1 || !LaunchEvents.validLength(length)) return 0;
+                line(LaunchEvents.dispatch(host, null, rawInput(length), length, action));
+                return 1;
+            }
+            if (action == 168) {
+                if (id != -1 || length != 84 + MobSnapshot.LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 166) {
+                if (id != -1 || length != 5 + MobSnapshot.LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 161) {
+                if (id != -1 || length != 16 + MobSnapshot.LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 162) {
+                if (id < -1 || length < 15 || length > 256 * 1024) return 0;
+                if (id == -1) {
+                    line(host.environment(action, rawInput(length), length));
+                    return 1;
+                }
+            }
+            if (action == 169) {
+                if (id < -1 || length < 58 || length > 256 * 1024) return 0;
+                if (id == -1) {
+                    line(host.environment(action, rawInput(length), length));
+                    return 1;
+                }
+            }
+            if (action == 159) {
+                if (id < -1 || (id == -1 ? length != 13 && length != 17 + MobSnapshot.LENGTH : length != 29)) return 0;
+                if (id == -1) {
+                    line(host.environment(action, rawInput(length), length));
+                    return 1;
+                }
+            }
+            if (action == 172) {
+                if (id != -1 || length != 16) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 171) {
+                if (id < -1 || length < 21 || length > 256 * 1024) return 0;
+                if (id == -1) {
+                    line(host.environment(action, rawInput(length), length));
+                    return 1;
+                }
+            }
+            if (action == 145) {
+                if (id < -1 || length < 14 || length > 256 * 1024 || id != -1 && length != 14) return 0;
+                if (id == -1) {
+                    line(host.environment(action, rawInput(length), length));
+                    return 1;
+                }
+            }
+            if (action == 154) {
+                if (id < -1 || length < 118 || length > 256 * 1024) return 0;
+                if (id == -1) {
+                    line(host.environment(action, rawInput(length), length));
+                    return 1;
+                }
+            }
+            if (action == 140 && id == -1) {
+                if (length < 93 || length > 109) return 0;
+                line(AnimalEvents.horse(host, null, rawInput(length), length));
+                return 1;
+            }
+            if (action == 221) {
+                if (id != -1 || length < 60 || length > HopperEvents.MAX_BYTES) return 0;
+                line(CampfireEvents.dispatch(host, rawInput(length), length));
+                return 1;
+            }
+            if (action == 218) {
+                if (id != -1 || length < 6 + MobSnapshot.LENGTH || length > HopperEvents.MAX_BYTES) return 0;
+                line(MobSnapshot.resurrect(host, rawInput(length), length));
+                return 1;
+            }
+            if (action == 211) {
+                if (id != -1 || length < 82 || length > HopperEvents.MAX_BYTES) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 209) {
+                if (id != -1 || length <= 6 + MobSnapshot.LENGTH || length > HopperEvents.MAX_BYTES) return 0;
+                line(VillagerEvents.barter(host, rawInput(length), length));
+                return 1;
+            }
+            if (action == 157) {
+                if (id != -1 || length < 164 || length > 256 * 1024) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 153) {
+                if (id != -1 || length < 92 || length > 854) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 250) {
+                if (id != -1 || length < 18 + MobSnapshot.LENGTH || length > HopperEvents.MAX_BYTES) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 239) {
+                if (id != -1 || length < 12 + MobSnapshot.LENGTH || length > 8 + MobSnapshot.LENGTH + 4 * 65535
+                    || length % 4 != 0) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 230) {
+                if (id != -1 || length < 30 || length > HopperEvents.MAX_BYTES) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 152) {
+                if (id != -1 || length < 14 || length > 302 || (length - 14) % 12 != 0) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 148) {
+                if (id != -1 || length != 17 + MobSnapshot.LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 156) {
+                if (id != -1 || length < 95 || length > 89 + 6 * 257 || (length - 89) % 6 != 0) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 160) {
+                if (id != -1 || (length != 12 && length != 13)) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 155) {
+                if (id != -1 || length != 112 + MobSnapshot.LENGTH && length != 40 + MobSnapshot.LENGTH
+                    && length != 28 + MobSnapshot.LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 141) {
+                if (id != -1 || length != 13 + MobSnapshot.LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 109 || action == 111) {
+                if (id != -1 || length != 5 + MobSnapshot.LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 108) {
+                if (id != -1 || length != 2 * (6 + MobSnapshot.LENGTH)) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 104) {
+                if (id != -1 || length != Integer.BYTES + MobSnapshot.LENGTH + 3 * Double.BYTES) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 68 || action == 71) {
+                if (id != -1 || length != SlimeEvents.LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 86 && (id < 0 || length != 49)) return 0;
+            if (action == 88 && (id < 0 || length != 59)) return 0;
+            if (action >= 130 && action <= 132) {
+                if (id != -1 || !ArrowEvents.validLength(action, length)) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if ((action >= 124 && action <= 128) || action == 134) {
+                if (id != -1 || !LightningEvents.validLength(action, length)) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action >= 120 && action <= 123) {
+                if (id != -1 || !CreeperEvents.validLength(action, length)) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 87 || action == 99) {
+                int blocks = length - (action == 87 ? CrystalEvents.LENGTH + 1 + Float.BYTES : Integer.BYTES + MobSnapshot.LENGTH);
+                if (id != -1 || blocks < 0 || blocks > 2048 * 12 || blocks % 12 != 0) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 215) {
+                if (id != -1 || length < 14 + MobSnapshot.LENGTH || length > 112 + 2 * MobSnapshot.LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 95 || action == 214) {
+                if (id != -1 || length != CrystalEvents.LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 89) {
+                if (id != -1 || length != EnvironmentEvents.CHANGE_LENGTH) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 84) {
+                if (id != -1 || !ExplosionEvents.validLength(length)) return 0;
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 216) {
+                if (id != -1 || length != 26 && length != 34 || !host.scheduler.isGlobal()) return 0;
+                line(LiveWorldBorder.dispatch(host, rawInput(length), length));
+                return 1;
+            }
+            if (action == 213) {
+                if (id != -1 || length != 4 || !host.scheduler.isGlobal()) return 0;
+                line(WorldMetadata.changeWeather(host, rawInput(length)));
+                return 1;
+            }
+            if (action == 42) {
+                if (id != -1 || length != 2 * Long.BYTES || !host.scheduler.isGlobal()) return 0;
+                var data = ByteBuffer.wrap(rawInput(length));
+                line(host.blocks.nightSkip(host.manager, data.getLong(), data.getLong()));
+                return 1;
+            }
+            if (action == 33 && (id < -1 || length != EnvironmentEvents.LENGTH
+                && (id != -1 || length != EnvironmentEvents.LENGTH + 4 + MobSnapshot.LENGTH))) return 0;
+            if (action == 34 && !GrowthEvents.validLength(length)) return 0;
+            if (action == 78 && (id < -1 || !PortalCreation.validLength(length))) return 0;
+            if (action == 35 && (id < -1 || length != FireEvents.LENGTH)) return 0;
+            if (action == 36 && (id < 0 || length <= 0 || length > 8192)) return 0;
+            if (action == 37 && (id < 0 || length != BedEvents.LENGTH)) return 0;
+            if (action == 38 && (id < 0 || length != PlayerLocations.SET_SPAWN_LENGTH)) return 0;
+            if ((action == 39 || action == 43 || action == 139) && (id != -1 || length <= 0 || length > HopperEvents.MAX_BYTES)) return 0;
+            if (action == 40 && (id < 0 || length != 2 * Integer.BYTES)) return 0;
+            if (action == 41 && (id < 0 || length != 0)) return 0;
+            if ((action == 44 || action == 45) && (id < 0 || !SignEvents.validLength(length))) return 0;
+            if (action >= 46 && action <= 48 && (id < 0 || !LecternEvents.validLength(length))) return 0;
+            if (action == 149 && (id < 0 || length < 17 || length > HopperEvents.MAX_BYTES)) return 0;
+            if (action == 49 && (id < 0 || !InteractEvents.validLength(length))) return 0;
+            if (action == 50 && (id < 0 || !AnimalEvents.validLength(length))) return 0;
+            if (action == 54 && (id < 0 || length != 8)) return 0;
+            if (action == 58 && (id < 0 || length < 8 || length > 8 + 32767)) return 0;
+            if (action == 55 && (id < 0 || !LaunchEvents.validLength(length))) return 0;
+            if (action == 61 && (id < -1 || !CloudEvents.validLength(length))) return 0;
+            if (LaunchEvents.impact(action) && (id < -1 || !LaunchEvents.validLength(length))) return 0;
+            if (action == 64 && (id < -1 || (id < 0
+                ? length != EnvironmentEvents.MOB_CHANGE_LENGTH && length != FallingEvents.LENGTH
+                : length != EnvironmentEvents.CHANGE_LENGTH))) return 0;
+            if ((action == 79 || action == 80) && (id < 0 || length != 3)) return 0;
+            if (action == 81 && (id < 0 || length != PortalEvents.LENGTH + 1)) return 0;
+            if (action == 82 && (id < 0 || length != 1)) return 0;
+            if (action == 107 && (id < -1 || length <= 101 || length > 256 * 1024)) return 0;
+            if (action == 110 && (id < 0 || length != 5 + MobSnapshot.LENGTH)) return 0;
+            if (action == 105 && (id < 0 || length <= 41 || length > 256 * 1024)) return 0;
+            if (action == 93 && (id < 0 || length <= 20 || length > 256 * 1024)) return 0;
+            if ((action == 91 || action == 97 || action == 98) && (id < 0 || !BoatEvents.validLength(action, length))) return 0;
+            if (action == 90 && (id < 0 || length < 6 + MobSnapshot.LENGTH || length > 22 + MobSnapshot.LENGTH
+                || (length - 6 - MobSnapshot.LENGTH) % 4 != 0)) return 0;
+            if (action == 85 && (id < 0 || length < 35 || length > 256 * 1024)) return 0;
+            if (action == 83 && (id < 0 || length < 7 || length > 256 * 1024)) return 0;
+            if ((action == 74 || action == 75) && (id < 0 || length != PortalEvents.LENGTH)) return 0;
+            if ((action == 76 || action == 77) && (id < 0 || length != (action == 76 ? 5 : 3))) return 0;
+            if (action == 167 && (id < 0 || length != 109 && length != 109 + MobSnapshot.LENGTH
+                && length != 110 && length != 110 + MobSnapshot.LENGTH)) return 0;
+            if (action == 163 && (id < 0 || length != 4 + MobSnapshot.LENGTH)) return 0;
+            if (action == 70 && (id < 0 || length != EffectEvents.TICK_LENGTH)) return 0;
+            if (action == 65 && (id < 0 || !EffectEvents.validLength(length))) return 0;
+            if (id == -1 && (action == 78 || (action >= 31 && action <= 35) || action == 39 || action == 43 || action == 64 || action == 139)) {
+                line(host.environment(action, rawInput(length), length));
+                return 1;
+            }
+            var player = id < 0 ? null : host.onlinePlayers().stream()
+                .filter(p -> p.getEntityId() == id).findFirst().orElse(null);
+            if (action == 175 || action == 176) {
+                if (id < -1 || length <= 101 || length > 256 * 1024 || action == 176 && id != -1) return 0;
+                var shooter = player != null && host.ownsEntity(player) ? player : null;
+                if (shooter != null) sender.set(shooter);
+                line(RocketEvents.dispatch(host, shooter, action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 202) {
+                if (length < 25 || length > HopperEvents.MAX_BYTES || id < -1
+                    || id != -1 && (player == null || !host.ownsEntity(player))) return 0;
+                if (player != null) sender.set(player);
+                line(PlateEvents.geyser(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 198) {
+                if (length < 104 || length > HopperEvents.MAX_BYTES || id < -1
+                    || id != -1 && (player == null || !host.ownsEntity(player))) return 0;
+                if (player != null) sender.set(player);
+                line(DecorationEvents.dispatch(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 204) {
+                if (length < 13 || length > TntEvents.BLAST_HEADER + 2048 * 12
+                    || id != -1 && (player == null || !host.ownsEntity(player))) return 0;
+                if (player != null) sender.set(player);
+                line(TntEvents.dispatch(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 170 || action == 192 || action == 199 || action == 205 || action == 226) {
+                if (id < -1 || !LaunchEvents.validLength(length)) return 0;
+                var shooter = player != null && host.ownsEntity(player) ? player : null;
+                if (shooter != null) sender.set(shooter);
+                var data = rawInput(length);
+                int size = length - 1;
+                line(switch (data[size]) {
+                    case 0 -> LaunchEvents.dispatch(host, shooter, data, size, action);
+                    case 1 -> ArrowEvents.dispatch(host, null, action, data, size);
+                    case 2 -> FireballEvents.dispatch(host, null, action, data, size);
+                    case 3 -> RocketEvents.dispatch(host, shooter, action, data, size);
+                    default -> "cancel";
+                });
+                return 1;
+            }
+            if (action == 107 && (player == null || !host.ownsEntity(player))) {
+                line(RocketEvents.dispatch(host, null, action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 61 && (player == null || !host.ownsEntity(player))) {
+                line(CloudEvents.apply(host, null, rawInput(length), length));
+                return 1;
+            }
+            if (LaunchEvents.impact(action) && (player == null || !host.ownsEntity(player))) {
+                // The shooter can retire or move between the Rust and Java checks.
+                line(LaunchEvents.dispatch(host, null, rawInput(length), length, action));
+                return 1;
+            }
+            if (player == null) return 0;
+            // Chat shares only the bounded byte exchange. Never promote its
+            // connection worker to a command sender or a primary tick thread.
+            if (action == 4) {
+                for (var delivery : ChatEvents.dispatch(host, player, input(length))) {
+                    line(Integer.toString(delivery.recipient()));
+                    line(delivery.text());
+                }
+                return 1;
+            }
+            if (action == 206) {
+                if (!host.ownsEntity(player) || length < 5 + Integer.BYTES + MobSnapshot.LENGTH
+                    || length > HopperEvents.MAX_BYTES) return 0;
+                sender.set(player);
+                line(NameEvents.dispatch(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 229) {
+                if (!host.ownsEntity(player) || length <= 7 + MobSnapshot.LENGTH || length > HopperEvents.MAX_BYTES) return 0;
+                sender.set(player);
+                line(MobSnapshot.shear(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 228) {
+                if (!host.ownsEntity(player) || length != 18) return 0;
+                sender.set(player);
+                packs.status(player, rawInput(length));
+                line("allow");
+                return 1;
+            }
+            if (action == 224 || action == 225) {
+                if (!host.ownsEntity(player) || length < 6 || length > 256 * 1024) return 0;
+                sender.set(player);
+                line(channels.dispatch(player, action, rawInput(length), length) ? "allow" : "cancel");
+                return 1;
+            }
+            if (action == 222) {
+                if (!host.ownsEntity(player) || length < 6 || length > 2 * (5 + MobSnapshot.LENGTH)) return 0;
+                sender.set(player);
+                line(SpectatorEvents.dispatch(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 220) {
+                if (!host.ownsEntity(player) || length < 4 || length > HopperEvents.MAX_BYTES) return 0;
+                sender.set(player);
+                line(disconnects.dispatch(player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 217) {
+                if (!host.ownsEntity(player) || length != 1) return 0;
+                int hand = Byte.toUnsignedInt(rawInput(length)[0]);
+                if (hand > 2) return 0;
+                sender.set(player);
+                line(MobSnapshot.resurrect(host, player, hand));
+                return 1;
+            }
+            if (action == 212) {
+                if (!host.ownsEntity(player) || length <= 1 || length > HopperEvents.MAX_BYTES) return 0;
+                sender.set(player);
+                line(ItemChanges.editBook(host.manager, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 223) {
+                if (!host.ownsEntity(player) || length <= 29 || length > HopperEvents.MAX_BYTES) return 0;
+                sender.set(player);
+                line(InteractEvents.placement(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 210) {
+                if (!host.ownsEntity(player) || length <= 4 || length > HopperEvents.MAX_BYTES) return 0;
+                sender.set(player);
+                line(InteractEvents.stopUsing(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 207) {
+                if (!host.ownsEntity(player) || length <= 1 || length > HopperEvents.MAX_BYTES) return 0;
+                sender.set(player);
+                line(InteractEvents.air(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 208) {
+                if (!host.ownsEntity(player) || length != 12) return 0;
+                sender.set(player);
+                line(AnimalEvents.phantom(host, player, rawInput(length)));
+                return 1;
+            }
+            if (action == 194 || action == 195) {
+                if (!host.ownsEntity(player) || length <= (action == 194 ? 96 : 22)
+                    || length > HopperEvents.MAX_BYTES) return 0;
+                sender.set(player);
+                line(action == 194 ? CushionEvents.dispatch(host, player, rawInput(length), length)
+                    : PickEvents.dispatch(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 187) {
+                if (!host.ownsEntity(player) || length < 24 || length > HopperEvents.MAX_BYTES) return 0;
+                sender.set(player);
+                line(RepairEvents.anvil(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 183 || action == 184 || action == 219) {
+                if (!host.ownsEntity(player) || length <= (action == 183 ? 17 : 13)
+                    || length > 256 * 1024) return 0;
+                sender.set(player);
+                line(GardenEvents.dispatch(host, player, action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 182) {
+                if (!host.ownsEntity(player) || (length != 42 && length != 44)) return 0;
+                sender.set(player);
+                line(BeaconEvents.dispatch(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 179) {
+                if (!host.ownsEntity(player) || length <= 20 + MobSnapshot.LENGTH || length > 256 * 1024) return 0;
+                sender.set(player);
+                line(FishEvents.dispatch(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 133 || action == 135 || action == 136 || action == 138
+                || action == 177 || action == 178 || action == 181) {
+                // Arrow count resets run on the detached pre-respawn owner.
+                if (!ArrowEvents.validLength(action, length) || (action != 135 && !host.ownsEntity(player))) return 0;
+                sender.set(player);
+                line(ArrowEvents.dispatch(host, player, action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 29 || action == 30) {
+                if (length != 33) return 0;
+                // The player is detached during the first callback. Its
+                // original spawn chunk, not the entity, owns that call.
+                sender.set(player);
+                line(PlayerLocations.respawn(host, player, action == 30, rawInput(length)));
+                return 1;
+            }
+            if (action == 149 || action == 78 || (action >= 33 && action <= 38) || action == 40 || action == 41
+                || (action >= 44 && action <= 50) || (action >= 54 && action <= 58) || (action >= 60 && action <= 65)
+                || action == 67 || action == 69 || action == 70 || action == 163 || (action >= 74 && action <= 77) || (action >= 79 && action <= 83) || action == 85 || action == 86 || action == 88 || action == 90 || action == 91 || action == 93 || action == 97 || action == 98 || action == 105 || action == 110 || action == 118 || action == 165 || action == 167) {
+                // The decision follows any messages to this player. Block
+                // callbacks also verify ownership of their positions.
+                // A spawn reset instead belongs to the detached old point.
+                if (action != 38 && !host.ownsEntity(player)) return 0;
+                sender.set(player);
+                var data = rawInput(length);
+                String decision;
+                blockMessages.set(new MessageBudget(action, length));
+                try {
+                    decision = switch (action) {
+                        case 33 -> EnvironmentEvents.dispatch(host, player, data, length, true);
+                        case 34 -> GrowthEvents.dispatch(host, player, data, length);
+                        case 78 -> PortalCreation.dispatch(host, player, data, length);
+                        case 35 -> FireEvents.dispatch(host, player, data, length);
+                        case 36 -> ItemChanges.fillMap(host.manager, player, data, length);
+                        case 37 -> BedEvents.dispatch(host, player, data, length);
+                        case 38 -> PlayerLocations.setSpawn(host, player, data, length);
+                        case 44, 45 -> SignEvents.dispatch(host, player, data, length, action == 45);
+                        case 46, 47, 48 -> LecternEvents.dispatch(host, player, action, data, length);
+                        case 49 -> InteractEvents.dispatch(host, player, data, length);
+                        case 149 -> InteractEvents.shear(host, player, data, length);
+                        case 50 -> AnimalEvents.dispatch(host, player, data, length);
+                        case 167 -> FireballEvents.deflect(host, player, data, length);
+                        case 54 -> AttackEvents.dispatch(host, player, data, length);
+                        case 55, 56, 57, 60, 62, 63, 67, 69, 118, 165 -> LaunchEvents.dispatch(host, player, data, length, action);
+                        case 58 -> LaunchEvents.cooldown(host, player, data, length);
+                        case 61 -> CloudEvents.apply(host, player, data, length);
+                        case 64 -> EnvironmentEvents.change(host, player, ByteBuffer.wrap(data, 0, length));
+                        case 65 -> EffectEvents.dispatch(host, player, data, length);
+                        case 163 -> EffectEvents.appearance(host, player, data, length);
+                        case 70 -> EffectEvents.tick(host, player, data, length);
+                        case 74, 75 -> PortalEvents.contact(host, player, data, length, action == 75);
+                        case 79, 80 -> PortalEvents.transfer(host, player, data, length, action == 80);
+                        case 81 -> PortalEvents.endContact(host, player, data, length);
+                        case 82 -> PortalEvents.credits(host, player, data, length);
+                        case 76 -> RecipeEvents.recipe(host, player, data, length);
+                        case 77 -> RecipeEvents.settings(host, player, data, length);
+                        case 86, 88 -> CrystalEvents.dispatch(host, player, action, data, length);
+                        case 93 -> RecipeEvents.bundle(host, player, data, length);
+                        case 91, 97, 98 -> BoatEvents.dispatch(host, player, action, data, length);
+                        case 110 -> MobSnapshot.enderman(host, player, data, length);
+                        case 105 -> FrameEvents.dispatch(host, player, data, length);
+                        case 90 -> AnimalEvents.ride(host, player, data, length);
+                        case 85 -> EyeEvents.dispatch(host, player, data, length);
+                        case 83 -> RecipeEvents.slot(host, player, data, length);
+                        case 41 -> {
+                            if (!player.isSleeping() || player.getSleepTicks() != 100) yield "cancel";
+                            var event = new io.papermc.paper.event.player.PlayerDeepSleepEvent(player);
+                            host.manager.callEvent(event);
+                            yield event.isCancelled() ? "cancel" : "allow";
+                        }
+                        default -> {
+                            var levels = ByteBuffer.wrap(data);
+                            int old = levels.getInt(), current = levels.getInt();
+                            if (old < 0 || current < 0 || current == old || player.getLevel() != current) {
+                                throw new IllegalStateException("Invalid player level change");
+                            }
+                            org.bukkit.craftbukkit.event.CraftEventFactory.callPlayerLevelChangeEvent(player, old, current);
+                            yield "allow";
+                        }
+                    };
+                } finally {
+                    blockMessages.remove();
+                }
+                line(decision);
+                return 1;
+            }
+            if (!host.ownsEntity(player)) return 0;
+            if (action == 151) {
+                sender.set(player);
+                line(BoatEvents.movement(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 162) {
+                sender.set(player);
+                line(TrialEvents.vault(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 169) {
+                sender.set(player);
+                line(RaidEvents.dispatch(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 159) {
+                sender.set(player);
+                line(PlateEvents.bell(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 171) {
+                sender.set(player);
+                line(PlateEvents.game(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 145) {
+                sender.set(player);
+                line(PlateEvents.dispatch(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 154) {
+                sender.set(player);
+                line(VillagerEvents.trade(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 150) {
+                if (length < 102 || length > 256 * 1024) return 0;
+                sender.set(player);
+                line(StandEvents.dispatch(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 158) {
+                if (length < 4 || length > 8192) return 0;
+                sender.set(player);
+                line(AdvancementEvents.dispatch(player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 144) {
+                if (length < 11 || length > 1024) return 0;
+                sender.set(player);
+                line(StatisticEvents.increment(player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 31) {
+                sender.set(player);
+                line(CauldronEvents.dispatch(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 28) {
+                sender.set(player);
+                for (String result : DeathEvents.dispatch(host, player, rawInput(length), length)) line(result);
+                return 1;
+            }
+            if (action == 27) {
+                operators.begin(player);
+                try {
+                    operators.refresh(player);
+                    for (String key : input(length).split("\n")) {
+                        line(Boolean.toString(player.hasPermission(key)));
+                    }
+                    return 1;
+                } finally {
+                    operators.end();
+                }
+            }
+            if (action == 252) {
+                if (player == null || !host.ownsEntity(player) || length <= 72 || length > 1024) return 0;
+                sender.set(player);
+                line(GroundItemView.dispatchRose(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 26) {
+                sender.set(player);
+                line(GroundItemView.dispatchThrow(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 25) {
+                sender.set(player);
+                line(ItemPickup.dispatch(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 24) {
+                sender.set(player);
+                line(BlockDrops.dispatch(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action >= 21 && action <= 23) {
+                sender.set(player);
+                line(ExperienceEvents.dispatch((org.bukkit.craftbukkit.entity.CraftPlayer) player,
+                    action, rawInput(length), length));
+                return 1;
+            }
+            if ((action == 51 || action == 52 || action == 66) && (length <= 0 || length > 256 * 1024)) return 0;
+            if (action == 53 && length != 8 && length != 8 + MobSnapshot.LENGTH) return 0;
+            if (action == 227 && (length <= 10 || length > 10 + 32767 + MobSnapshot.LENGTH)) return 0;
+            if (action == 146) {
+                sender.set(player);
+                line(BreedEvents.dispatch(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 143) {
+                sender.set(player);
+                line(AnimalEvents.wolf(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 147) {
+                sender.set(player);
+                line(KnotEvents.dispatch(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 142) {
+                sender.set(player);
+                line(AnimalEvents.leash(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 140) {
+                if (length < 93 || length > 113) return 0;
+                sender.set(player);
+                line(AnimalEvents.horse(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 137) {
+                if (length < 87 || length > 256 * 1024) return 0;
+                sender.set(player);
+                line(FishingEvents.dispatch(host, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 129) {
+                if (!host.ownsEntity(player) || length != LightningEvents.LENGTH) return 0;
+                sender.set(player);
+                line(LightningEvents.dispatch(host, player, action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 116) {
+                if (!host.ownsEntity(player) || length != 101 && length != 181) return 0;
+                sender.set(player);
+                line(FireballEvents.dispatch(host, player, action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 102 || action == 103 || action == 106 || action == 107) {
+                if (!host.ownsEntity(player) || length <= 84 || length > 256 * 1024) return 0;
+                sender.set(player);
+                line(RocketEvents.dispatch(host, player, action, rawInput(length), length));
+                return 1;
+            }
+            if ((action >= 16 && action <= 20) || (action >= 51 && action <= 53) || action == 66 || action == 227) {
+                sender.set(player);
+                line(LifeEvents.dispatch(host, (org.bukkit.craftbukkit.entity.CraftPlayer) player,
+                    action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 12) {
+                sender.set(player);
+                line(ItemChanges.swap(host.manager, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 201) {
+                if ((length != 65 && length != 66) || !host.ownsEntity(player)) return 0;
+                sender.set(player);
+                line(PlayerLocations.dispatch(host, player, action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 200) {
+                if (length != 67 || !host.ownsEntity(player)) return 0;
+                sender.set(player);
+                line(PlayerLocations.post(host, player, rawInput(length)));
+                return 1;
+            }
+            if ((action >= 13 && action <= 15) || action == 59 || action == 96) {
+                if (length != 64 && (length != 65 || (action != 14 && action != 15 && action != 59))) return 0;
+                sender.set(player);
+                line(PlayerLocations.dispatch(host, player, action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 101) {
+                if (!host.ownsEntity(player) || (length != 4 && length != 5)) return 0;
+                String state = input(length);
+                if (!state.equals("true") && !state.equals("false")) return 0;
+                sender.set(player);
+                var event = new org.bukkit.event.entity.EntityToggleGlideEvent(player, Boolean.parseBoolean(state));
+                host.manager.callEvent(event);
+                line(event.isCancelled() ? "cancel" : "allow");
+                return 1;
+            }
+            if (action >= 5 && action <= 11) {
+                control(player, action, input(length));
+                return 1;
+            }
+            if (action == 0 || action == 1) {
+                for (var entry : map.getKnownCommands().entrySet()) {
+                    if (!(entry.getValue() instanceof PluginCommand command)
+                        || !command.getPlugin().isEnabled() || !command.testPermissionSilent(player)) continue;
+                    if (action == 0) line(entry.getKey());
+                    else if (entry.getKey().equals(command.getLabel())) {
+                        line(command.getUsage().replace("<command>", command.getLabel()));
+                    }
+                }
+                return 1;
+            }
+            String body = input(length);
+            String label = body.split(" ", 2)[0].toLowerCase(Locale.ROOT);
+            if (!(map.getCommand(label) instanceof PluginCommand command) || !command.getPlugin().isEnabled()) {
+                return 0;
+            }
+            sender.set(player);
+            try {
+                if (action == 2) {
+                    // PluginCommand.execute performs the real Bukkit permission
+                    // check and renders usage for an executor returning false.
+                    return map.dispatch(player, body) ? 1 : 0;
+                }
+                if (action == 3) {
+                    var values = map.tabComplete(player, body);
+                    if (values != null) for (var value : values) line(value);
+                    return 1;
+                }
+                return 0;
+            } catch (CommandException error) {
+                command.getPlugin().getLogger().log(Level.WARNING, "Plugin command failed", error);
+                if (action == 2) line("An internal error occurred while attempting to perform this command");
+                return 1;
+            }
+        } catch (Throwable ex) {
+            host.failure.compareAndSet(null, ex);
+            return -1;
+        } finally {
+            sender.remove();
+            host.scheduler.leave();
+        }
+    }
+}

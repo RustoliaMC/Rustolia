@@ -1,0 +1,507 @@
+use super::*;
+use crate::physics::{EPSILON, move_with_step};
+use crate::registry::CollisionBox;
+
+mod boots;
+mod flight;
+mod glide;
+mod riptide;
+mod steps;
+
+pub(super) fn obstacles(
+    view: &View,
+    registry: &RegistrySnapshot,
+    bounds: CollisionBox,
+) -> io::Result<Vec<CollisionBox>> {
+    let mut boxes = block_obstacles(view, registry, bounds)?;
+    view.lid_obstacles(bounds, &mut boxes);
+    Ok(boxes)
+}
+
+fn block_obstacles(
+    view: &View,
+    registry: &RegistrySnapshot,
+    bounds: CollisionBox,
+) -> io::Result<Vec<CollisionBox>> {
+    // Account for blocks whose shape extends past their own cell. Keep the
+    // immutable chunk snapshots alive for the whole query.
+    let min = bounds.min.map(|c| c.floor() as i32 - 1);
+    let max = bounds.max.map(|c| c.floor() as i32 + 1);
+    let mut boxes = Vec::new();
+    for cz in min[2] >> 4..=max[2] >> 4 {
+        for cx in min[0] >> 4..=max[0] >> 4 {
+            let chunk = view
+                .chunk(ChunkPos::new(cx, cz))
+                .ok_or_else(|| invalid("movement beyond the subscribed chunk set"))?;
+            for y in min[1].max(-64)..=max[1].min(319) {
+                for z in min[2].max(cz * 16)..=max[2].min(cz * 16 + 15) {
+                    for x in min[0].max(cx * 16)..=max[0].min(cx * 16 + 15) {
+                        let Some(state) = chunk.block(x, y, z) else {
+                            continue;
+                        };
+                        let metadata = registry
+                            .chunk_metadata(state)
+                            .ok_or_else(|| invalid("unknown block in collision check"))?;
+                        for local in &*metadata.collision {
+                            let target = local.translated([x as f64, y as f64, z as f64]);
+                            if target.intersects(&bounds) {
+                                boxes.push(target);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(boxes)
+}
+
+impl Player {
+    fn step_height(&self) -> f32 {
+        self.command_value(crate::attributes::Key::Step, f64::from(0.6f32)) as f32
+    }
+
+    pub(super) fn push_lids(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        let step = self.step_height();
+        let mut changed = false;
+        for (strip, delta) in session.slot.effects.shulker_pushes()? {
+            if self.waiting
+                || self.dead()
+                || self.ride.is_some()
+                || !self.client_load.ready()
+                || self.abilities.mode == GameMode::Spectator
+            {
+                continue;
+            }
+            let body = self.geometry().body(self.pose.pos);
+            if !body.intersects_entity(&strip) {
+                continue;
+            }
+            let mut query = body.swept(delta);
+            query.max[1] += f64::from(step);
+            let mut shapes = obstacles(&session.view, session.registry, query)?;
+            session
+                .world
+                .hull_obstacles(session.view.center, query, &mut shapes);
+            session
+                .world
+                .shulker_obstacles(session.view.center, query, &mut shapes);
+            session.world.border_obstacles(self.pose.pos,query,&mut shapes);
+            let shift = move_with_step(body, delta, &shapes, self.pose.grounded, step);
+            let next = std::array::from_fn(|i| self.pose.pos[i] + shift[i]);
+            if next != self.pose.pos && allowed(next) {
+                self.pose.pos = next;
+                changed = true;
+            }
+        }
+        let slot = session.slot;
+        let mut bounce = None;
+        slot.effects.piston_pushes(|sweep, budget| {
+            if self.waiting
+                || self.dead()
+                || self.ride.is_some()
+                || !self.client_load.ready()
+                || self.abilities.mode == GameMode::Spectator
+            {
+                return Ok(());
+            }
+            let body = self.geometry().body(self.pose.pos);
+            let mut velocity = bounce.unwrap_or([0.; 3]);
+            if sweep.bounce(body, &mut velocity) {
+                bounce = Some(velocity);
+            }
+            sweep.displace(body, self.pose.grounded, budget, |bounds, delta| {
+                let mut query = bounds.swept(delta);
+                query.max[1] += f64::from(step);
+                let mut shapes = block_obstacles(&session.view, session.registry, query)?;
+                session
+                    .view
+                    .piston_lid_obstacles(query, &mut shapes, sweep.movement);
+                session
+                    .world
+                    .hull_obstacles(session.view.center, query, &mut shapes);
+                session
+                    .world
+                    .shulker_obstacles(session.view.center, query, &mut shapes);
+                session.world.border_obstacles(self.pose.pos,query,&mut shapes);
+                let shift = move_with_step(bounds, delta, &shapes, self.pose.grounded, step);
+                let next = std::array::from_fn(|i| self.pose.pos[i] + shift[i]);
+                if !allowed(next) {
+                    return Ok(bounds);
+                }
+                if let Some(v) = &mut bounce {
+                    for axis in 0..3 {
+                        if delta[axis] != 0. && (shift[axis] - delta[axis]).abs() > EPSILON {
+                            v[axis] = 0.;
+                        }
+                    }
+                }
+                changed |= next != self.pose.pos;
+                self.pose.pos = next;
+                if delta[1] != 0. {
+                    self.pose.grounded = delta[1] < 0. && (shift[1] - delta[1]).abs() > EPSILON;
+                }
+                Ok(bounds.translated(shift))
+            })
+        })?;
+        if let Some(velocity) = bounce {
+            // Slime changes the tracked velocity. Both logical sides run
+            // piston movement, so no forced velocity packet to self.
+            session.tracked_motion(velocity, false)?;
+        }
+        if changed {
+            // The client simulates MoverType.SHULKER_BOX and PISTON too. Publishing
+            // the same displacement needs no teleport or velocity packet.
+            session.refresh(self)?;
+            self.confirm_pose(session.world);
+        }
+        Ok(())
+    }
+
+    pub(super) fn near_ground(&self, view: &View, registry: &RegistrySnapshot) -> io::Result<bool> {
+        let body = self.geometry().body(self.pose.pos);
+        let boxes = obstacles(view, registry, body.swept([0., -1., 0.]))?;
+        Ok(!boxes.is_empty() && !boxes.iter().any(|shape| shape.intersects(&body)))
+    }
+
+    /// Reject a requested pose that passes through a solid shape. Inputs
+    /// have already passed the finite coordinate and displacement checks.
+    pub(super) fn checked_movement(
+        &mut self,
+        id: u32,
+        data: &[u8],
+        view: &View,
+        registry: &RegistrySnapshot,
+        world: &World,
+    ) -> io::Result<bool> {
+        let old = self.pose;
+        if self.movement(id, data)? {
+            return Ok(true);
+        }
+        if self.pose.pos == old.pos || self.abilities.mode == GameMode::Spectator {
+            return Ok(false);
+        }
+        // Disabling the Elytra speed threshold never exempts movement
+        // from loaded-world boundaries or from the swept shape check.
+        if self.gliding() && view.chunk(self.pose.chunk()).is_none() {
+            self.pose = old;
+            self.begin_teleport(old.pos);
+            return Ok(true);
+        }
+        let body = self.geometry().body(old.pos);
+        let delta = std::array::from_fn(|i| self.pose.pos[i] - old.pos[i]);
+        let mut query = body.swept(delta);
+        let step = self.step_height();
+        query.max[1] += f64::from(step);
+        let mut shapes = obstacles(view, registry, query)?;
+        world.hull_obstacles(view.center, query, &mut shapes);
+        world.shulker_obstacles(view.center, query, &mut shapes);
+        world.border_obstacles(old.pos,query,&mut shapes);
+        let moved = move_with_step(body, delta, &shapes, old.grounded, step);
+        let final_box = body.translated(delta);
+        if (0..3).any(|i| (moved[i] - delta[i]).abs() > EPSILON)
+            && (shapes
+                .iter()
+                .any(|b| final_box.intersects(b) && !body.intersects(b))
+                || (moved[0] - delta[0]).abs() > EPSILON
+                || (moved[2] - delta[2]).abs() > EPSILON)
+        {
+            self.pose = old;
+            self.begin_teleport(old.pos);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+use crate::play::roster::{PlayerGeometry, Stance};
+
+impl Stance {
+    pub(in crate::play) fn eye(self) -> f64 {
+        f64::from(match self {
+            Self::Standing => 1.62_f32,
+            Self::Sleeping => 0.2,
+            Self::Crouching => 1.27,
+            Self::Swimming | Self::SpinAttack | Self::FallFlying => 0.4,
+        })
+    }
+
+    pub(in crate::play) fn body(self, [x, y, z]: [f64; 3]) -> CollisionBox {
+        self.scaled(1.).body([x, y, z])
+    }
+}
+
+impl Player {
+    pub(super) fn geometry(&self) -> PlayerGeometry {
+        self.motion.stance.scaled(self.attributes.scale())
+    }
+}
+
+impl PlayerGeometry {
+    pub(in crate::play) fn eye(self) -> f64 {
+        f64::from(self.stance.eye() as f32 * self.scale)
+    }
+
+    pub(in crate::play) fn dimensions(self) -> [f64; 2] {
+        // LivingEntity.SLEEPING_DIMENSIONS changes width as well as height.
+        let (width, height) = match self.stance {
+            Stance::Standing => (0.6_f32, 1.8_f32),
+            Stance::Sleeping => (0.2, 0.2),
+            Stance::Crouching => (0.6, 1.5),
+            Stance::Swimming | Stance::SpinAttack | Stance::FallFlying => (0.6, 0.6),
+        };
+        [width, height].map(|value| f64::from(value * self.scale))
+    }
+
+    pub(in crate::play) fn body(self, [x, y, z]: [f64; 3]) -> CollisionBox {
+        let [width, height] = self.dimensions();
+        let radius = width * 0.5;
+        CollisionBox {
+            min: [x - radius, y, z - radius],
+            max: [x + radius, y + height, z + radius],
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Movement {
+    pub input: u8,
+    pub shift: bool,
+    pub sprint: bool,
+    pub swimming: bool,
+    pub stance: Stance,
+    boots: boots::SoulSpeed,
+    steps: steps::Steps,
+    glide: glide::Glide,
+    spin: Option<riptide::Spin>,
+    pub liquid: Option<Liquid>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Liquid {
+    Water,
+    Lava(f64),
+}
+
+impl Movement {
+    pub(super) fn flags(&self, burning: bool) -> u8 {
+        u8::from(burning)
+            | (u8::from(self.shift) << 1)
+            | (u8::from(self.sprint) << 3)
+            | (u8::from(self.swimming) << 4)
+            | (u8::from(self.glide.active) << 7)
+    }
+    fn choose(&self, flying: bool, free: impl Fn(Stance) -> bool) -> Stance {
+        use Stance::*;
+        if !free(Swimming) {
+            return self.stance;
+        }
+        let desired = if self.swimming {
+            Swimming
+        } else if self.glide.active {
+            FallFlying
+        } else if self.spin.is_some() {
+            SpinAttack
+        } else if self.shift && !flying {
+            Crouching
+        } else {
+            Standing
+        };
+        if free(desired) {
+            desired
+        } else if free(Crouching) {
+            Crouching
+        } else {
+            Swimming
+        }
+    }
+}
+
+impl Player {
+    pub(super) fn input(&mut self, session: &mut Session<'_>, mut data: &[u8]) -> io::Result<()> {
+        let [raw] = read(&mut data)?;
+        end(data)?;
+        let bits = raw & 0x7f;
+        let changed = self.motion.input ^ bits;
+        if changed != 0 {
+            session.control(PlayerControl::Input(bits))?;
+            if changed & 32 != 0 {
+                let shift = bits & 32 != 0;
+                if !session
+                    .control(PlayerControl::ToggleSneak(shift))?
+                    .cancelled
+                    && self.client_load.ready()
+                {
+                    self.motion.shift = shift;
+                }
+            }
+            self.motion.input = bits;
+            self.resolve_stance(session)?;
+        }
+        if bits & 32 != 0 && session.world.parrots_stay() {
+            self.release_shoulders(session)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn player_command(
+        &mut self,
+        session: &mut Session<'_>,
+        mut data: &[u8],
+    ) -> io::Result<()> {
+        let _id = varint(&mut data, 5)?;
+        let action = varint(&mut data, 5)?;
+        let value = varint(&mut data, 5)? as i32;
+        end(data)?;
+        if !self.client_load.ready() {
+            return Ok(());
+        }
+        match action {
+            1 | 2 if self.life.sleeping.is_some() => (),
+            1 | 2 => {
+                let sprinting = action == 1;
+                if !session
+                    .control(PlayerControl::ToggleSprint(sprinting))?
+                    .cancelled
+                {
+                    self.motion.sprint = sprinting;
+                }
+            }
+            0 => self.leave_bed(session, beds::Wake::Normal)?,
+            3 => {
+                if let Some(ride) = &self.ride {
+                    ride.jump(session, value)?;
+                }
+            }
+            4 => (), // AbstractHorse.handleStopJump
+            5 => {
+                if let Some(entity) = self.ride.as_ref().and_then(|ride| ride.equine_id()) {
+                    self.open_horse(session, entity, true)?;
+                } else {
+                    self.open_ridden_boat(session)?;
+                }
+            }
+            6 => self.try_glide(session)?,
+            _ => return Err(invalid("unknown player command action")),
+        }
+        Ok(())
+    }
+
+    pub(super) fn resolve_stance(&mut self, session: &Session<'_>) -> io::Result<()> {
+        if self.sleeping_pos().is_some() {
+            self.motion.stance = Stance::Sleeping;
+            return Ok(());
+        }
+        let pos = self.pose.pos;
+        let scale = self.attributes.scale();
+        let obstacles = if self.abilities.mode == GameMode::Spectator {
+            Vec::new()
+        } else {
+            obstacles(&session.view, session.registry, Stance::Standing.scaled(scale).body(pos))?
+        };
+        self.motion.stance = self.motion.choose(self.abilities.flying, |stance| {
+            // Player.updatePlayerPose retains the swimming clearance gate,
+            // then accepts a passenger's desired pose directly.
+            if self.ride.is_some() && stance != Stance::Swimming {
+                return true;
+            }
+            let body = stance.scaled(scale).body(pos);
+            !obstacles.iter().any(|shape| shape.intersects(&body))
+        });
+        Ok(())
+    }
+
+    /// ServerPlayer rounds to the nearest centimetre after narrowing to a float.
+    pub(super) fn travel_exhaustion(
+        &mut self,
+        session: &mut Session<'_>,
+        old: Pose,
+        contact: &hazards::Contact,
+    ) -> io::Result<()> {
+        let [dx, dy, dz] = std::array::from_fn(|i| self.pose.pos[i] - old.pos[i]);
+        if self.ride.is_some() || (dx == 0. && dy == 0. && dz == 0.) {
+            return Ok(());
+        }
+        self.step_sounds(session, [dx, dy, dz], contact.water);
+        let (distance, scale, reason) = if contact.underwater || self.motion.swimming {
+            (
+                dx * dx + dy * dy + dz * dz,
+                0.01f32,
+                if self.motion.swimming {
+                    "SWIM"
+                } else {
+                    "WALK_UNDERWATER"
+                },
+            )
+        } else if contact.water {
+            (dx * dx + dz * dz, 0.01, "WALK_ON_WATER")
+        } else if attack::climbable(&session.view, self.pose.pos.map(|v| v.floor() as i32)) {
+            if dy > 0. {
+                self.stats.custom(
+                    session,
+                    "minecraft:climb_one_cm",
+                    (dy * 100.).round() as i32,
+                );
+            }
+            return Ok(());
+        } else if self.motion.sprint && self.pose.grounded {
+            (dx * dx + dz * dz, 0.1, "SPRINT")
+        } else if self.pose.grounded {
+            (
+                dx * dx + dz * dz,
+                0.,
+                if self.motion.shift { "CROUCH" } else { "WALK" },
+            )
+        } else {
+            if self.gliding() {
+                let cm = ((dx * dx + dy * dy + dz * dz).sqrt() as f32 * 100.).round() as i32;
+                self.stats.custom(session, "minecraft:aviate_one_cm", cm);
+            } else {
+                let cm = ((dx * dx + dz * dz).sqrt() as f32 * 100.).round() as i32;
+                if cm > 25 {
+                    self.stats.custom(session, "minecraft:fly_one_cm", cm);
+                }
+            }
+            return Ok(());
+        };
+        let cm = (distance.sqrt() as f32 * 100.).round();
+        if cm > 0. {
+            let key = match reason {
+                "SWIM" => "minecraft:swim_one_cm",
+                "WALK_UNDERWATER" => "minecraft:walk_under_water_one_cm",
+                "WALK_ON_WATER" => "minecraft:walk_on_water_one_cm",
+                "SPRINT" => "minecraft:sprint_one_cm",
+                "CROUCH" => "minecraft:crouch_one_cm",
+                _ => "minecraft:walk_one_cm",
+            };
+            self.stats.custom(session, key, cm as i32);
+            if self.vulnerable() && (scale > 0. || session.controls.is_some()) {
+                self.exhaust(session, reason, scale * cm * 0.01)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn posture_fits_under_ceilings_and_swimming_does_not_require_a_sneak_key() {
+        use Stance::*;
+        let mut input = Movement::default();
+        let free = |gap: f64| move |stance: Stance| stance.body([0.; 3]).max[1] <= gap;
+        assert_eq!(input.choose(false, free(2.)), Standing);
+        assert_eq!(input.choose(false, free(1.5)), Crouching);
+        assert_eq!(input.choose(false, free(1.)), Swimming);
+        assert_eq!(input.choose(false, free(0.)), Standing);
+        input.shift = true;
+        assert_eq!(input.choose(false, free(2.)), Crouching);
+        assert_eq!(input.choose(true, free(2.)), Standing);
+        input.swimming = true;
+        input.sprint = true;
+        assert_eq!(input.choose(false, free(2.)), Swimming);
+        assert_eq!(input.flags(true), 27);
+    }
+}

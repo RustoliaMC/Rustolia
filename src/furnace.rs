@@ -1,0 +1,475 @@
+//! Cooking block entities. Each owner ticks its own furnaces. Contextual fuel
+//! durations and speed multipliers come from the loaded vanilla server data.
+mod read;
+mod save;
+
+use crate::crafting::CraftingDisplay;
+use crate::menu;
+use crate::player_data::Item;
+use crate::protocol::invalid;
+use crate::random::RandomSource;
+use crate::registry::RegistrySnapshot;
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+
+pub const VANILLA_FURNACES: &str = "target/registry/furnace.json";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FurnaceKind {
+    Furnace,
+    BlastFurnace,
+    Smoker,
+}
+impl FurnaceKind {
+    pub fn from_block(name: &str) -> Option<Self> {
+        match name {
+            "minecraft:furnace" => Some(Self::Furnace),
+            "minecraft:blast_furnace" => Some(Self::BlastFurnace),
+            "minecraft:smoker" => Some(Self::Smoker),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Furnace => "minecraft:furnace",
+            Self::BlastFurnace => "minecraft:blast_furnace",
+            Self::Smoker => "minecraft:smoker",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Furnaces {
+    kinds: [KindData; 3],
+    displays: Vec<CraftingDisplay>,
+    display_index: HashMap<String, usize>,
+    unlocks: crate::crafting::RecipeUnlocks,
+}
+
+#[derive(Debug, Default)]
+struct KindData {
+    fuels: HashMap<String, Fuel>,
+    recipes: HashMap<String, Recipe>,
+    experience: HashMap<String, f32>,
+}
+
+#[derive(Debug)]
+pub struct Fuel {
+    pub ticks: i32,
+    pub speed: f32,
+    pub remainder: Option<Item>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Recipe {
+    pub id: String,
+    pub output: Item,
+    pub ticks: i32,
+    pub experience: f32,
+    limit: u8,
+}
+
+impl Furnaces {
+    pub fn unlocks(&self) -> &crate::crafting::RecipeUnlocks {
+        &self.unlocks
+    }
+
+    pub(crate) fn supports_placement(&self, kind: FurnaceKind, recipe: &str) -> bool {
+        self.display_index.contains_key(recipe)
+            && self.kinds[kind as usize].experience.contains_key(recipe)
+    }
+
+    /// In global RecipeManager order. Older exports have no client displays.
+    pub fn displays(&self) -> &[CraftingDisplay] {
+        &self.displays
+    }
+
+    pub fn display(&self, id: u32) -> Option<&CraftingDisplay> {
+        let index = self
+            .displays
+            .binary_search_by_key(&id, |entry| entry.id)
+            .ok()?;
+        Some(&self.displays[index])
+    }
+
+    pub fn displays_for(&self, recipe: &str) -> &[CraftingDisplay] {
+        self.display_index
+            .get(recipe)
+            .map_or(&[], |&index| std::slice::from_ref(&self.displays[index]))
+    }
+
+    pub fn fuel(&self, kind: FurnaceKind, item: &Item) -> Option<&Fuel> {
+        self.kinds[kind as usize].fuels.get(&item.id)
+    }
+    pub fn recipe(&self, kind: FurnaceKind, item: &Item) -> Option<&Recipe> {
+        self.kinds[kind as usize].recipes.get(&item.id)
+    }
+    pub fn recipe_count(&self, kind: FurnaceKind) -> usize {
+        self.kinds[kind as usize].experience.len()
+    }
+    pub fn fuel_count(&self, kind: FurnaceKind) -> usize {
+        self.kinds[kind as usize].fuels.len()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Furnace {
+    kind: FurnaceKind,
+    slots: [Option<Item>; 3],
+    lit_remaining: i32,
+    lit_total: i32,
+    cooking: i32,
+    cooking_total: i32,
+    speed: f32,
+    paper_speed: f64,
+    used: BTreeMap<String, i32>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Tick {
+    pub lit_changed: bool,
+    pub slots_changed: bool,
+    pub cooked: bool,
+    pub sleeping: bool,
+    /// Fuel remainders which did not fit in the fuel slot.
+    pub dropped: Vec<Item>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ResultAwards {
+    pub points: Vec<i32>,
+    pub recipes: Vec<String>,
+}
+
+pub(crate) fn stack_limit(item: &Item, registry: &RegistrySnapshot) -> io::Result<u8> {
+    let metadata = item.metadata(registry)
+        .ok_or_else(|| invalid("unknown furnace stack"))?;
+    if item.id == "minecraft:air"
+        || !metadata.enabled
+        || !(1..=metadata.max_stack_size).contains(&item.count)
+        || !menu::supported_with_registry(item, registry)
+        || (item.components().get("minecraft:damage").is_some()
+            && (metadata.max_damage == 0 || item.damage() > metadata.max_damage))
+    {
+        return Err(invalid("unsupported furnace stack"));
+    }
+    Ok(metadata.max_stack_size)
+}
+
+fn same(a: &Item, b: &Item) -> bool {
+    a.id == b.id && a.components() == b.components()
+}
+
+fn consume(slot: &mut Option<Item>) {
+    if let Some(item) = slot {
+        item.count -= 1;
+        if item.count == 0 {
+            *slot = None;
+        }
+    }
+}
+
+impl Furnace {
+    pub fn new(kind: FurnaceKind) -> Self {
+        Self {
+            kind,
+            slots: Default::default(),
+            lit_remaining: 0,
+            lit_total: 0,
+            cooking: 0,
+            cooking_total: 0,
+            speed: 1.,
+            paper_speed: 1.,
+            used: BTreeMap::new(),
+        }
+    }
+    pub fn kind(&self) -> FurnaceKind {
+        self.kind
+    }
+    pub fn slots(&self) -> &[Option<Item>; 3] {
+        &self.slots
+    }
+    /// ContainerData values in network index order.
+    pub fn data(&self) -> [i32; 4] {
+        [
+            self.lit_remaining,
+            self.lit_total,
+            self.cooking,
+            self.cooking_total,
+        ]
+    }
+    pub fn is_lit(&self) -> bool {
+        self.lit_remaining > 0
+    }
+    pub fn recipes_used(&self) -> &BTreeMap<String, i32> {
+        &self.used
+    }
+    pub fn cook_speed_multiplier(&self) -> f64 {
+        self.paper_speed
+    }
+    /// Set the Paper field directly. At zero Java's double-to-int conversion
+    /// makes the new cooking time Integer.MAX_VALUE.
+    pub fn set_cook_speed_multiplier(&mut self, speed: f64) -> io::Result<()> {
+        if !(0.0..=200.0).contains(&speed) {
+            return Err(invalid("invalid Paper cook speed multiplier"));
+        }
+        self.paper_speed = speed;
+        Ok(())
+    }
+    /// CraftFurnace.setCookSpeedMultiplier also refreshes the current total.
+    pub fn adjust_cook_speed(&mut self, speed: f64, tables: &Furnaces) -> io::Result<()> {
+        self.set_cook_speed_multiplier(speed)?;
+        self.cooking_total = self.slots[0]
+            .as_ref()
+            .and_then(|item| tables.recipe(self.kind, item))
+            .map_or(200, |recipe| self.total(recipe));
+        Ok(())
+    }
+    pub fn set_slots(
+        &mut self,
+        slots: &[Option<Item>],
+        tables: &Furnaces,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<bool> {
+        let slots: &[Option<Item>; 3] = slots
+            .try_into()
+            .map_err(|_| invalid("expected three furnace slots"))?;
+        if slots == &self.slots {
+            return Ok(false);
+        }
+        for item in slots.iter().flatten() {
+            stack_limit(item, registry)?;
+        }
+        if self.slots[0] != slots[0]
+            && !self.slots[0]
+                .as_ref()
+                .zip(slots[0].as_ref())
+                .is_some_and(|(a, b)| same(a, b))
+        {
+            self.cooking = 0;
+            self.cooking_total = slots[0]
+                .as_ref()
+                .and_then(|item| tables.recipe(self.kind, item))
+                .map_or(200, |recipe| self.total(recipe));
+        }
+        self.slots.clone_from(slots);
+        Ok(true)
+    }
+
+    /// ServerPlaceRecipe clears the input before writing its replacement.
+    /// This resets progress even when adding another copy of the same item.
+    pub fn set_recipe_slots(
+        &mut self,
+        slots: &[Option<Item>],
+        tables: &Furnaces,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<bool> {
+        if slots.len() != 3 || self.slots[1] != slots[1] || slots[2].is_some() {
+            return Err(invalid("invalid cooking placement slots"));
+        }
+        if !self.set_slots(slots, tables, registry)? {
+            return Ok(false);
+        }
+        self.cooking = 0;
+        self.adjust_cook_speed(self.paper_speed, tables)?;
+        Ok(true)
+    }
+
+    fn total(&self, recipe: &Recipe) -> i32 {
+        let base = if self.speed > 0. {
+            (recipe.ticks as f32 / self.speed).ceil() as i32
+        } else {
+            recipe.ticks
+        };
+        (f64::from(base) / self.paper_speed).ceil() as i32
+    }
+
+    fn can_burn(&self, recipe: &Recipe) -> bool {
+        self.slots[2].as_ref().is_none_or(|existing| {
+            same(existing, &recipe.output)
+                && u16::from(existing.count) + u16::from(recipe.output.count)
+                    <= u16::from(recipe.limit)
+        })
+    }
+
+    fn light(&mut self, recipe: &Recipe, fuel: Option<&Fuel>, update: &mut Tick) {
+        self.lit_remaining = fuel.map_or(0, |value| value.ticks);
+        self.lit_total = self.lit_remaining;
+        self.speed = fuel.map_or(1., |value| value.speed);
+        if self.cooking_total > 0 && self.cooking < self.cooking_total {
+            let ratio = self.cooking as f32 / self.cooking_total as f32;
+            self.cooking_total = self.total(recipe);
+            self.cooking = (ratio * self.cooking_total as f32).ceil() as i32;
+        }
+        if self.is_lit() {
+            consume(&mut self.slots[1]);
+            if let Some(remainder) = fuel.and_then(|value| value.remainder.as_ref()) {
+                if self.slots[1].is_none() {
+                    self.slots[1] = Some(remainder.clone());
+                } else {
+                    update.dropped.push(remainder.clone());
+                }
+            }
+            update.slots_changed = true;
+        }
+    }
+
+    fn cook(&mut self, recipe: &Recipe) {
+        self.cooking = 0;
+        self.cooking_total = self.total(recipe);
+        if let Some(output) = &mut self.slots[2] {
+            output.count += recipe.output.count;
+        } else {
+            self.slots[2] = Some(recipe.output.clone());
+        }
+        if self.slots[0]
+            .as_ref()
+            .is_some_and(|item| item.id == "minecraft:wet_sponge")
+            && self.slots[1]
+                .as_ref()
+                .is_some_and(|item| item.id == "minecraft:bucket")
+        {
+            self.slots[1] = Some(Item::new("water_bucket", 1).expect("valid water bucket"));
+        }
+        consume(&mut self.slots[0]);
+        let uses = self.used.entry(recipe.id.clone()).or_default();
+        *uses = uses.saturating_add(1);
+    }
+
+    /// AbstractFurnaceBlockEntity.serverTick with default event outcomes.
+    /// Canvas permits sleeping when unlit and cooled. Wake on slot changes.
+    pub fn tick(&mut self, tables: &Furnaces) -> Tick {
+        let mut update = Tick::default();
+        let was_lit = self.is_lit();
+        if was_lit {
+            self.lit_remaining -= 1;
+        }
+        if self.is_lit() || self.slots[1].is_some() && self.slots[0].is_some() {
+            if let Some(input) = &self.slots[0] {
+                if let Some(recipe) = tables.recipe(self.kind, input) {
+                    if self.can_burn(recipe) {
+                        if !self.is_lit() {
+                            let fuel = self.slots[1]
+                                .as_ref()
+                                .and_then(|item| tables.fuel(self.kind, item));
+                            self.light(recipe, fuel, &mut update);
+                        }
+                        if self.is_lit() {
+                            if self.cooking == 0 {
+                                self.cooking_total = self.total(recipe);
+                            }
+                            self.cooking = self.cooking.saturating_add(1);
+                            if self.cooking >= self.cooking_total {
+                                self.cook(recipe);
+                                update.cooked = true;
+                                update.slots_changed = true;
+                            }
+                        } else {
+                            self.cooking = 0;
+                        }
+                    } else {
+                        self.cooking = 0;
+                    }
+                }
+            } else {
+                self.cooking = 0;
+            }
+        } else if self.cooking > 0 {
+            self.cooking = (self.cooking - 2).clamp(0, self.cooking_total);
+        }
+        update.lit_changed = was_lit != self.is_lit();
+        update.sleeping = !self.is_lit() && self.cooking == 0;
+        update
+    }
+
+    /// AbstractFurnaceBlockEntity.awardUsedRecipesAndPopExperience. Even a
+    /// partial result take awards every recorded recipe once. A fractional
+    /// XP roll can produce no orbs without suppressing recipe discovery.
+    pub fn take_result_awards(
+        &mut self,
+        tables: &Furnaces,
+        random: &mut impl RandomSource,
+    ) -> ResultAwards {
+        let recipes = tables
+            .displays
+            .iter()
+            .filter(|entry| {
+                self.used.contains_key(&entry.recipe)
+                    && tables.kinds[self.kind as usize]
+                        .experience
+                        .contains_key(&entry.recipe)
+            })
+            .map(|entry| entry.recipe.clone())
+            .collect();
+        ResultAwards {
+            recipes,
+            points: self.take_experience_awards(tables, random),
+        }
+    }
+
+    /// Award all accrued experience on a player's result take or block break.
+    /// Hopper extraction leaves this ledger untouched.
+    pub fn take_experience(&mut self, tables: &Furnaces, random: &mut impl RandomSource) -> i32 {
+        self.take_experience_awards(tables, random)
+            .into_iter()
+            .fold(0, i32::saturating_add)
+    }
+
+    /// Java awards each distinct recipe separately before selecting orb
+    /// denominations. This affects grouping and Canvas's fast orbs.
+    pub fn take_experience_awards(
+        &mut self,
+        tables: &Furnaces,
+        random: &mut impl RandomSource,
+    ) -> Vec<i32> {
+        let mut xp = Vec::new();
+        let recipes = &tables.kinds[self.kind as usize].experience;
+        for (id, count) in std::mem::take(&mut self.used) {
+            if let Some(amount) = recipes.get(&id) {
+                let value = count as f32 * amount;
+                let mut earned = value.floor() as i32;
+                if value.fract() != 0. && random.next_float() < value.fract() {
+                    earned = earned.saturating_add(1);
+                }
+                if earned > 0 {
+                    xp.push(earned);
+                }
+            }
+        }
+        xp
+    }
+
+    /// Up, down and side access in protocol face order.
+    pub fn slots_for_face(face: u8) -> &'static [usize] {
+        match face {
+            0 => &[2, 1],
+            1 => &[0],
+            2..=5 => &[1],
+            _ => &[],
+        }
+    }
+    pub fn can_place(&self, slot: usize, item: &Item, tables: &Furnaces) -> bool {
+        match slot {
+            0 => true,
+            1 => {
+                tables.fuel(self.kind, item).is_some()
+                    || item.id == "minecraft:bucket"
+                        && self.slots[1]
+                            .as_ref()
+                            .is_none_or(|current| current.id != "minecraft:bucket")
+            }
+            _ => false,
+        }
+    }
+    pub fn can_take_through(&self, slot: usize, face: u8) -> bool {
+        Self::slots_for_face(face).contains(&slot)
+            && self.slots[slot].as_ref().is_some_and(|item| {
+                face != 0
+                    || slot != 1
+                    || matches!(
+                        item.id.as_str(),
+                        "minecraft:bucket" | "minecraft:water_bucket"
+                    )
+            })
+    }
+}

@@ -1,0 +1,111 @@
+//! Portal workers resolve destination terrain outside any region. Tasks
+//! carry no player connection or owner locks, and retain worlds only while
+//! running. Dropping an unstarted task returns its mob to the source.
+use super::{BuiltinDimension, Mounted, World};
+use crate::play::checkpoint::Checkpoints;
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+type Job = Box<dyn FnOnce(&World, &Arc<Checkpoints>) -> io::Result<()> + Send>;
+
+#[derive(Clone)]
+pub(in crate::play) struct Queue {
+    running: Arc<AtomicBool>,
+    destinations: Arc<[BuiltinDimension]>,
+    jobs: mpsc::SyncSender<(BuiltinDimension, Job)>,
+}
+
+impl Queue {
+    pub(in crate::play) fn mounted(&self, target: BuiltinDimension) -> bool {
+        self.destinations.contains(&target) && self.running.load(Ordering::Acquire)
+    }
+
+    pub(in crate::play) fn submit(
+        &self,
+        target: BuiltinDimension,
+        job: impl FnOnce(&World, &Arc<Checkpoints>) -> io::Result<()> + Send + 'static,
+    ) -> bool {
+        self.mounted(target) && self.jobs.try_send((target, Box::new(job))).is_ok()
+    }
+}
+
+pub(super) struct Worker {
+    running: Arc<AtomicBool>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Worker {
+    pub(super) fn start(
+        levels: &[Mounted],
+        checkpoints: &Arc<Checkpoints>,
+    ) -> io::Result<Option<Self>> {
+        let destinations: Vec<_> = levels
+            .iter()
+            .filter(|level| !level.world.copied())
+            .map(|level| (level.world.dimension(), Arc::downgrade(&level.world)))
+            .collect();
+        // A single generated dimension may still have linked gateways.
+        if destinations.is_empty() {
+            return Ok(None);
+        }
+        let (jobs, incoming) = mpsc::sync_channel::<(BuiltinDimension, Job)>(32);
+        let running = Arc::new(AtomicBool::new(true));
+        let active = running.clone();
+        let checkpoints = checkpoints.clone();
+        let enabled = destinations.iter().map(|(id, _)| *id).collect();
+        let handle = thread::Builder::new()
+            .name("mob-portals".into())
+            .spawn(move || {
+                while active.load(Ordering::Acquire) {
+                    match incoming.recv_timeout(Duration::from_millis(100)) {
+                        Ok((id, job)) => {
+                            if !active.load(Ordering::Acquire) {
+                                break;
+                            }
+                            if let Some(world) = destinations
+                                .iter()
+                                .find(|(key, _)| *key == id)
+                                .and_then(|(_, world)| Weak::upgrade(world))
+                                && let Err(error) = job(&world, &checkpoints)
+                            {
+                                eprintln!("Mob portal transfer to {} failed: {error}", id.id());
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            })?;
+        let queue = Queue {
+            running: running.clone(),
+            jobs,
+            destinations: enabled,
+        };
+        for level in levels {
+            level.world.bind_mob_portals(queue.clone());
+        }
+        Ok(Some(Self {
+            running,
+            thread: Mutex::new(Some(handle)),
+        }))
+    }
+
+    pub(super) fn stop(&self) -> io::Result<()> {
+        self.running.store(false, Ordering::Release);
+        if let Some(thread) = self.thread.lock().unwrap().take() {
+            thread
+                .join()
+                .map_err(|_| io::Error::other("mob portal worker failed"))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Release);
+    }
+}

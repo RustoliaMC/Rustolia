@@ -1,0 +1,1592 @@
+//! Local multiplayer server for the pinned protocol. Status and game sessions
+//! share one listener. Dedicated mode also loads the host's admission rules.
+mod admission;
+mod configure;
+pub use configure::{ConfigureEvent, ConfigureEvents};
+pub use admission::Admission;
+pub mod assets;
+mod autosave;
+use autosave::PearlSave;
+mod checkpoint;
+mod command_storage;
+mod dedicated;
+pub use dedicated::DedicatedWorld;
+mod diagnostics;
+mod dimensions;
+pub use events::{CureEffectEvent, CureEffectEvents};
+pub use events::{GolemEvent, GolemEvents, MobRegainEvent, MobRegainEvents};
+pub use events::{CopperSortEvent, CopperSortEvents};
+pub use events::{ShearEntityEvent, ShearEntityEvents};
+mod events;
+pub use crate::hopper::InventoryMoveReply;
+pub use events::{AdvancementDecision, AdvancementEvents, StatisticEvents, statistic_event_needed};
+pub use events::{ArmorStandEvent, ArmorStandEvents, BellEvent, BellEvents, StandCause, StandTarget};
+pub use events::{
+    ArrowEvent, ArrowEvents, ArrowPickupEvent, ArrowPickupEvents, SmallFireballEvent,
+    SmallFireballEvents, FireballPrimeEvents,
+};
+pub use events::{
+    BlockClick, BlockDropEvents, BlockDropReply, BlockEvent, BlockEvents, BlockExplodeEvent,
+    BlockExplodeEvents, BlockInteractEvent, BlockInteractEvents, BlockMultiPlaceEvent,
+    BlockMultiPlaceEvents, BlockPlacement, BlockUse, BoatPlaceEvent, BoatPlaceEvents, BottleImpact,
+    BreakEvents, BreakRewards, BucketEvent, BucketEvents, BucketReply, CauldronEvent,
+    CauldronEvents, CauldronSource, CloudApplyEvent, CloudApplyEvents, CloudProposal,
+    ConversionEvent, ConversionEvents, ConversionReason, ConversionStage, CrystalHitEvent,
+    CrystalHitEvents, CrystalPlaceEvent, CrystalPlaceEvents, DecayEvent, DecayEvents,
+    DragonEggFormEvent, DragonEggFormEvents, EggHatchEvent, EggHatchEvents, EntityChangeBlockEvent,
+    EntityChangeBlockEvents, EntityChangeSource, EntityExplodeEvent, EntityExplodeEvents,
+    FireAction, FireEvent, FireEvents, FireReply, FormEvent, FormEvents, GatewayEvent,
+    BlockDestroyEvent, BlockDestroyEvents, BlockDestroyReply,
+    GatewayEvents, GrowthChange, GrowthEvent, GrowthEvents, HarvestEvent, HarvestEvents, HitMob, InventoryMoveEvent,
+    InventoryMoveEvents, InventoryPickupEvent, InventoryPickupEvents, LecternEvent, LecternEvents,
+    InventoryPrepareEvent, InventoryPrepareEvents, InventorySearchEvent, InventorySearchEvents,
+    LecternInsertEvents, LoveEvent, LoveEvents, LoveReply, MapFilledEvents, MoveInventory,
+    PortalCreateEvent, PortalCreateEvents, PortalCreateReason, PotionHit, PotionSplashEvent,
+    PotionSplashEvents, PotionSplashReply, ProjectileHitEvents, RedstoneEvent, RedstoneEvents,
+    RideAction, RideEvent, RideEvents, SignChangeEvent, SignChangeEvents, SlimeSpawnEvent,
+    SlimeSpawnEvents, SlimeSpawnReason, SlimeSplitEvent, SlimeSplitEvents, TargetHitEvents,
+    XpBottleEvents,
+};
+pub use events::{BoatBlast, BoatDamageEvent, BoatDamageEvents, BoatHazard, BoatInventory};
+pub use events::{PickEvent, PickEvents, PickTarget};
+pub use events::{BreedEvent, BreedEvents, FertilizeEvent, FertilizeEvents};
+pub use events::{TurtleEvent, TurtleEvents, TurtleAction};
+pub use events::{BatEvent, BatEvents};
+pub use events::{PiglinBarterEvent, PiglinBarterEvents};
+pub use events::{PhantomEvent, PhantomEvents};
+pub use events::{CareerEvent, CareerEvents, VillagerItemEvent, VillagerItemEvents};
+pub use events::{
+    CreatureSpawnEvent, CreatureSpawnEvents, CreatureSpawnReason, SpellEvent, SpellEvents,
+    MobResurrectEvent, MobResurrectEvents,
+};
+pub use events::{CreeperAction, CreeperEvent, CreeperEvents};
+pub use events::{CreeperPrimeEvent, CreeperPrimeEvents};
+pub use events::{DispenseAction, DispenseEvent, DispenseEvents, DispenseReply};
+pub use events::{
+    EndermanAttackPlayerEvent, EndermanAttackPlayerEvents, EndermanEscapeEvent,
+    EndermanEscapeEvents,
+};
+pub use events::{EnterHiveEvent, EnterHiveEvents};
+pub use events::{EntityTeleportEvent, EntityTeleportEvents};
+pub use events::{MobPortalAction, MobPortalDecision, MobPortalEvent, MobPortalEvents, PortalActor};
+pub use events::{FangSpawnEvent, FangSpawnEvents};
+pub use events::{CompostEvent, CompostEvents};
+pub use events::{FireworkEvent, FireworkEvents};
+pub use events::{FishingAction, FishingEvent, FishingEvents};
+pub use events::{GameEvent, GameEvents, PlateEntity, PlateEvent, PlateEvents};
+pub use events::{GeyserEvent, GeyserEvents};
+pub use events::{TntAction, TntCause, TntEvent, TntEvents, TntSource};
+pub use events::{HorseEvent, HorseEvents};
+pub use events::{ItemFrameAction, ItemFrameEvent, ItemFrameEvents};
+pub use events::{CushionEvent, CushionEvents};
+pub use events::{NameEntityEvent, NameEntityEvents, NameEntityReply};
+pub use events::{DecorationEvent, DecorationEvents, DecorationTarget};
+pub use events::{KnotEvent, KnotEvents, LeashEvent, LeashEvents, LeashKnot};
+pub use events::{LightningAction, LightningEvent, LightningEvents, LightningSource};
+pub use events::{SkeletonTrapEvent, SkeletonTrapEvents};
+pub use events::{GroundDamageEvent, GroundDamageEvents};
+pub use events::{PigZombieAngerEvent, PigZombieAngerEvents};
+pub use events::{PistonBreakEvent, PistonBreakEvents, PistonEvent, PistonEvents};
+pub use events::{RaidAction, RaidEvent, RaidEvents, RaidStatus};
+pub use events::{SculkBloomEvent, SculkBloomEvents};
+pub use events::{ShearBlockEvent, ShearBlockEvents};
+pub use events::{ShulkerDuplicateEvent, ShulkerDuplicateEvents, ShulkerSnapshot};
+pub use events::{StructuresLocateEvent, StructuresLocateEvents, StructuresLocateReply};
+pub use events::{TradeEvent, TradeEvents, TradeReply};
+pub use events::{TrialSpawnEvent, TrialSpawnEvents, VaultEvent, VaultEvents};
+pub use events::{VehicleAction, VehicleEvent, VehicleEvents, VehicleSnapshot};
+pub use events::{VillageDefenseEvent, VillageDefenseEvents};
+pub use events::{WardenAngerEvent, WardenAngerEvents};
+pub use events::{BeaconEvent, BeaconEvents, BeaconAction};
+pub use events::{AnvilDamageEvent, AnvilDamageEvents};
+pub use events::{GrindstoneEvent, GrindstoneEvents};
+pub use events::{NoteEvent, NoteEvents};
+pub use crate::mobs::TargetReason;
+pub use events::{TargetEvent, TargetEvents};
+pub use events::{CrystalPrimeEvent, CrystalPrimeEvents};
+pub use events::{CrafterEvent, CrafterEvents};
+pub use events::{FlowerPotEvent, FlowerPotEvents};
+pub use events::{CampfireEvent, CampfireEvents, CampfireReply};
+pub use events::{FishBucketEvent, FishBucketEvents, PufferStateEvent, PufferStateEvents};
+pub use events::{WindContact, WindLaunchEvent, WindLaunchEvents, WindPrimeEvent, WindPrimeEvents};
+pub use events::{WitchAction, WitchEvent, WitchEvents};
+pub use events::{WolfEvent, WolfEvents, WolfSitEvents};
+mod game;
+pub use game::{
+    BedEnterResult, ChatEvents, CommandDamageActor, CommandDamageSource, ControlReply,
+    CreeperSource, EffectCause, FireworkSource,
+    LifeChange, PlayerControl, PlayerControls, PlayerDeath, PlayerHands, PluginCommand,
+    PluginCommands, RaidBar, RespawnSource, SpawnChangeCause, TeleportCause,
+};
+mod ids;
+mod limits;
+mod operators;
+pub(crate) use operators::parse_uuid;
+pub use operators::Operators;
+mod roster;
+pub use roster::{ClientFeedback, ConnectionInfo, ExperienceEdit, ViewerChange};
+mod time;
+pub use time::boss;
+pub use time::{ClockTimeSkipEvents, DifficultyEvents, GameRuleAccess, GameRuleEvents, WeatherCause, WeatherEvents};
+mod transport;
+mod world;
+pub(crate) use world::can_summon;
+/// Check a Bukkit permission on the logged-in player's current region owner.
+/// None indicates lookup failure. This must not grant the no-match fallback.
+pub type PlayerPermissions = Arc<dyn Fn(i32, &str) -> Option<bool> + Send + Sync>;
+/// Resolve a distinct callback for each mounted level at startup.
+pub type DimensionRuleEvents =
+    Arc<dyn Fn(crate::level::BuiltinDimension) -> GameRuleEvents + Send + Sync>;
+use roster::Roster;
+pub use roster::{
+    EnderSnapshot, PlayerControlState, PlayerDetails, PlayerEntities, PlayerEvent, PlayerEventKind,
+    PlayerEvents, PlayerLocation, PlayerSnapshot,
+};
+
+use crate::properties::{GameMode, ServerProperties};
+use crate::protocol::online::{AuthenticatedProfile as Profile, SessionVerifier};
+use crate::protocol::{
+    ConfigurationTasks, Connection, LoginSession, PreparedConfiguration, VERSION, invalid,
+    put_string, put_varint, varint,
+};
+use crate::region::ChunkPos;
+use crate::registry::RegistrySnapshot;
+use crate::scheduler::Executor;
+use crate::status::{StatusResponse, StatusService};
+use crate::tick::TickRate;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::num::NonZeroUsize;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use world::World;
+pub use world::border::{BorderEdit, BorderEvent, BorderEvents};
+pub use world::{ArrowSource, FireballHit, WorldAccess, import_player, migrate_ground};
+
+pub const MAX_PLAYERS: usize = 4;
+#[cfg(test)]
+const CENTER: ChunkPos = ChunkPos::new(2, 2);
+const SPAWN: [f64; 3] = [40.5, 64., 40.5];
+
+/// Local test policy. An installed session verifier always requires encryption.
+/// Both routes bind exclusively to the local IPv4 loopback address.
+#[derive(Clone)]
+pub struct PlaySettings {
+    pub verifier: Option<Arc<dyn SessionVerifier + Send + Sync>>,
+    /// None preserves the no-config lab's unrestricted command set.
+    pub operators: Option<Arc<Operators>>,
+    pub threshold: i32,
+    pub brand: String,
+    pub display_world_load_screen_for_cross_region_transfers: bool,
+    pub configuration_tasks: ConfigurationTasks,
+    /// Optional server settings directory for embedded hosts with an
+    /// isolated save. World patches and administrative files stay local.
+    pub config_root: Option<std::path::PathBuf>,
+    pub purpur_containers: crate::config::PurpurContainers,
+    pub disable_chest_cat_detection: bool,
+    pub hopper_settings: crate::hopper::Settings,
+    pub tnt_settings: crate::config::TntSettings,
+    pub chests_can_open_with_full_block_above: bool,
+    pub player_permissions: Option<PlayerPermissions>,
+    pub filter_velocity_packet: bool,
+    pub flush_location_while_knockback: bool,
+    pub strip_lore_from_entity_items: bool,
+    pub entity_broadcast_range_percentage: i32,
+    pub alternative_keepalive: bool,
+    pub alternative_player_list_tick: bool,
+    pub player_info_send_interval: i32,
+    pub disable_chat_reporting: bool,
+    pub disable_chat_verification_order: bool,
+    pub enforce_secure_profile: bool,
+    /// Minutes of inactivity allowed by the server. Zero disables timeouts.
+    pub max_world_size: i32,
+    pub player_idle_timeout: i32,
+    pub optimize_suffocation: bool,
+    pub combat: crate::config::Combat,
+    pub ranged_attack_mob_uncertainty_base_value: i32,
+    pub projectiles: crate::config::Projectiles,
+    pub villagers: crate::config::Villagers,
+    pub spawner: crate::config::Spawner,
+    pub sleeping: crate::config::Sleeping,
+    pub enchant_command: crate::config::EnchantCommand,
+    pub farming: crate::config::Farming,
+    pub cactus_check_survival_before_growth: bool,
+    pub disable_grass_light_checks: bool,
+    pub disable_criterion_trigger: bool,
+    pub disable_snow_light_checks: bool,
+    pub disable_locator_bar_in_all_worlds: bool,
+    pub waypoint_update_scale: f64,
+    pub region_bars: crate::config::RegionBars,
+    pub optimize_treasure_map_locating: bool,
+    pub fluid_post_processing_algorithm: crate::config::FluidPostProcessingMode,
+    pub visuals: crate::config::Visuals,
+    pub entity_collision_mode: crate::config::EntityCollisionMode,
+    pub vanilla_fixes: crate::config::VanillaFixes,
+    pub mc30391: bool,
+    pub mc136249: bool,
+    pub mc227337: bool,
+    pub mc245394: bool,
+    pub rate: TickRate,
+    pub overloaded_log_millis: i64,
+    pub blacklist_non_player_entities_from_entering_nether_portals: bool,
+    pub blacklist_non_player_entities_from_entering_end_portals: bool,
+    pub blacklist_non_player_entities_from_entering_gateway_portals: bool,
+    pub log_ender_pearl_rewrite_actions: bool,
+    /// Mirrors the pinned DEBUG_DEV_COMMANDS or IS_RUNNING_IN_IDE registration gate.
+    pub dev_commands: bool,
+    pub default_mode: GameMode,
+    pub difficulty: crate::properties::Difficulty,
+    pub force_mode: bool,
+    /// Use a separate, seed-locked overworld preview directory.
+    pub terrain_seed: Option<i64>,
+    pub drop_settings: crate::drops::DropSettings,
+    pub map_settings: crate::config::MapSettings,
+    pub portal_settings: crate::config::PortalSettings,
+    pub tracking: crate::config::TrackingRanges,
+    pub chunk_delivery: crate::config::ChunkDelivery,
+    pub statistics: Arc<crate::config::StatSettings>,
+    pub thunder_chance: i32,
+    pub skeleton_horse_chance: f64,
+    pub baby_zombie_movement_modifier: f64,
+    pub wandering_trader: crate::config::WanderingTrader,
+    pub hanging_tick_frequency: u32,
+    pub zombie_villager_infection_chance: Option<f64>,
+    pub zombie_aggressive_towards_villager: bool,
+    pub enable_zombie_pigmen_portal_spawns: bool,
+    pub nerf_pigmen_from_nether_portals: bool,
+    pub mob_spawn_range: i8,
+    pub monster_spawn_max_light_level: Option<u8>,
+    pub disable_creeper_lingering_effect: bool,
+    pub zombies_target_turtle_eggs: bool,
+    pub piglins_guard_chests: bool,
+    pub parrots_are_unaffected_by_player_movement: bool,
+    pub phantoms: crate::config::Phantoms,
+    pub orb_settings: crate::experience::OrbSettings,
+    pub loot: Option<Arc<crate::loot::LootTables>>,
+    pub trading: Option<Arc<crate::trading::Trading>>,
+    pub advancements: Option<Arc<crate::advancements::Advancements>>,
+    pub recipes: Option<Arc<crate::crafting::RecipeBook>>,
+    pub map_colors: Option<Arc<crate::maps::colors::Colors>>,
+    pub consumables: Option<Arc<crate::consumption::Consumables>>,
+    pub brewing: Option<Arc<crate::brewing::Brewing>>,
+    pub furnaces: Option<Arc<crate::furnace::Furnaces>>,
+    pub grindstones: Option<Arc<crate::grindstone::Grindstones>>,
+    pub smithing: Option<Arc<crate::smithing::Smithing>>,
+    pub stonecutters: Option<Arc<crate::stonecutter::Stonecutters>>,
+    pub anvils: Option<Arc<crate::anvil::Anvils>>,
+    pub enchanting: Option<Arc<crate::enchanting::Enchanting>>,
+    pub full_chiseled_bookshelves: bool,
+    pub chain_end_crystal_explosions: bool,
+    pub disable_signals: bool,
+    pub max_chained_neighbor_updates: i32,
+    pub redstone_events: Option<RedstoneEvents>,
+    pub fluids: Option<Arc<crate::fluids::Fluids>>,
+    pub targeting: Option<Arc<crate::targeting::Targeting>>,
+    pub armor: Option<Arc<crate::armor::Armor>>,
+    /// A false result vetoes the proposed change.
+    pub block_events: Option<BlockEvents>,
+    pub break_events: Option<BreakEvents>,
+    pub block_drop_events: Option<BlockDropEvents>,
+    pub block_multi_place_events: Option<BlockMultiPlaceEvents>,
+    pub bucket_events: Option<BucketEvents>,
+    pub beacon_events: Option<BeaconEvents>,
+    pub anvil_damage_events: Option<AnvilDamageEvents>,
+    pub grindstone_events: Option<GrindstoneEvents>,
+    pub note_events: Option<NoteEvents>,
+    pub target_events: Option<TargetEvents>,
+    pub crystal_prime_events: Option<CrystalPrimeEvents>,
+    pub crafter_events: Option<CrafterEvents>,
+    pub flower_pot_events: Option<FlowerPotEvents>,
+    pub campfire_events: Option<CampfireEvents>,
+    pub fish_bucket_events: Option<FishBucketEvents>,
+    pub puffer_state_events: Option<PufferStateEvents>,
+    pub sign_change_events: Option<SignChangeEvents>,
+    pub portal_create_events: Option<PortalCreateEvents>,
+    pub structures_locate_events: Option<StructuresLocateEvents>,
+    pub dragon_egg_form_events: Option<DragonEggFormEvents>,
+    pub conversion_events: Option<ConversionEvents>,
+    pub slime_split_events: Option<SlimeSplitEvents>,
+    pub slime_spawn_events: Option<SlimeSpawnEvents>,
+    pub creeper_events: Option<CreeperEvents>,
+    pub lectern_events: Option<LecternEvents>,
+    pub lectern_insert_events: Option<LecternInsertEvents>,
+    pub block_interact_events: Option<BlockInteractEvents>,
+    pub pick_events: Option<PickEvents>,
+    pub shear_block_events: Option<ShearBlockEvents>,
+    pub egg_hatch_events: Option<EggHatchEvents>,
+    /// Optional first callback for water bottles hitting a block. Its
+    /// water decision is applied before the regular splash callback,
+    /// whose potion decision then sees the changed terrain. Other impacts
+    /// and hosts without this hook retain the combined callback.
+    pub water_bottle_events: Option<PotionSplashEvents>,
+    pub potion_splash_events: Option<PotionSplashEvents>,
+    pub cloud_apply_events: Option<CloudApplyEvents>,
+    pub xp_bottle_events: Option<XpBottleEvents>,
+    pub fishing_events: Option<FishingEvents>,
+    pub advancement_events: Option<AdvancementEvents>,
+    pub statistic_events: Option<StatisticEvents>,
+    pub horse_events: Option<HorseEvents>,
+    pub leash_events: Option<LeashEvents>,
+    pub knot_events: Option<KnotEvents>,
+    pub armor_stand_events: Option<ArmorStandEvents>,
+    pub wolf_events: Option<WolfEvents>,
+    pub wolf_sit_events: Option<WolfSitEvents>,
+    pub piston_events: Option<PistonEvents>,
+    pub piston_break_events: Option<PistonBreakEvents>,
+    pub plate_events: Option<PlateEvents>,
+    pub game_events: Option<GameEvents>,
+    pub geyser_events: Option<GeyserEvents>,
+    pub tnt_events: Option<TntEvents>,
+    pub raid_events: Option<RaidEvents>,
+    pub trial_spawn_events: Option<TrialSpawnEvents>,
+    pub vault_events: Option<VaultEvents>,
+    pub sculk_bloom_events: Option<SculkBloomEvents>,
+    pub lightning_events: Option<LightningEvents>,
+    pub skeleton_trap_events: Option<SkeletonTrapEvents>,
+    pub ground_damage_events: Option<GroundDamageEvents>,
+    pub gateway_events: Option<GatewayEvents>,
+    pub projectile_hit_events: Option<ProjectileHitEvents>,
+    pub firework_events: Option<FireworkEvents>,
+    pub arrow_events: Option<ArrowEvents>,
+    pub wind_launch_events: Option<WindLaunchEvents>,
+    pub wind_prime_events: Option<WindPrimeEvents>,
+    pub arrow_pickup_events: Option<ArrowPickupEvents>,
+    pub small_fireball_events: Option<SmallFireballEvents>,
+    pub fireball_prime_events: Option<FireballPrimeEvents>,
+    pub bell_events: Option<BellEvents>,
+    pub target_hit_events: Option<TargetHitEvents>,
+    pub breed_events: Option<BreedEvents>,
+    pub fertilize_events: Option<FertilizeEvents>,
+    pub turtle_events: Option<TurtleEvents>,
+    pub bat_events: Option<BatEvents>,
+    pub piglin_barter_events: Option<PiglinBarterEvents>,
+    pub phantom_events: Option<PhantomEvents>,
+    pub career_events: Option<CareerEvents>,
+    pub village_defense_events: Option<VillageDefenseEvents>,
+    pub villager_item_events: Option<VillagerItemEvents>,
+    pub trade_events: Option<crate::play::TradeEvents>,
+    pub enter_hive_events: Option<EnterHiveEvents>,
+    pub regain_events: Option<MobRegainEvents>,
+    pub golem_events: Option<GolemEvents>,
+    pub copper_sort_events: Option<CopperSortEvents>,
+    pub shear_entity_events: Option<ShearEntityEvents>,
+    pub cure_effect_events: Option<CureEffectEvents>,
+    pub love_events: Option<LoveEvents>,
+    pub ride_events: Option<RideEvents>,
+    pub map_filled_events: Option<MapFilledEvents>,
+    pub cauldron_events: Option<CauldronEvents>,
+    pub decay_events: Option<DecayEvents>,
+    pub fire_events: Option<FireEvents>,
+    pub form_events: Option<FormEvents>,
+    pub block_destroy_events: Option<BlockDestroyEvents>,
+    pub block_explode_events: Option<BlockExplodeEvents>,
+    pub crystal_hit_events: Option<CrystalHitEvents>,
+    pub crystal_place_events: Option<CrystalPlaceEvents>,
+    pub boat_place_events: Option<BoatPlaceEvents>,
+    pub item_frame_events: Option<ItemFrameEvents>,
+    pub cushion_events: Option<CushionEvents>,
+    pub name_entity_events: Option<NameEntityEvents>,
+    pub decoration_events: Option<DecorationEvents>,
+    pub boat_damage_events: Option<BoatDamageEvents>,
+    pub vehicle_events: Option<VehicleEvents>,
+    pub entity_explode_events: Option<EntityExplodeEvents>,
+    pub entity_change_block_events: Option<EntityChangeBlockEvents>,
+    pub creature_spawn_events: Option<CreatureSpawnEvents>,
+    pub mob_resurrect_events: Option<MobResurrectEvents>,
+    pub mob_portal_events: Option<MobPortalEvents>,
+    pub spell_events: Option<SpellEvents>,
+    pub fang_spawn_events: Option<FangSpawnEvents>,
+    pub compost_events: Option<CompostEvents>,
+    pub enderman_attack_events: Option<EndermanAttackPlayerEvents>,
+    pub pig_zombie_anger_events: Option<PigZombieAngerEvents>,
+    pub warden_anger: Option<WardenAngerEvents>,
+    pub witch_events: Option<WitchEvents>,
+    pub enderman_escape_events: Option<EndermanEscapeEvents>,
+    pub creeper_prime_events: Option<CreeperPrimeEvents>,
+    pub entity_teleport_events: Option<EntityTeleportEvents>,
+    pub shulker_duplicate_events: Option<ShulkerDuplicateEvents>,
+    pub growth_events: Option<GrowthEvents>,
+    pub harvest_events: Option<HarvestEvents>,
+    pub dispense_events: Option<DispenseEvents>,
+    pub inventory_move_events: Option<InventoryMoveEvents>,
+    pub inventory_search_events: Option<InventorySearchEvents>,
+    pub inventory_prepare_events: Option<InventoryPrepareEvents>,
+    pub inventory_pickup_events: Option<InventoryPickupEvents>,
+    /// Join and quit are delivered on the current player region.
+    pub player_events: Option<PlayerEvents>,
+    pub plugin_commands: Option<PluginCommands>,
+    pub chat_events: Option<ChatEvents>,
+    pub game_rule_events: Option<GameRuleEvents>,
+    pub dimension_rule_events: Option<DimensionRuleEvents>,
+    pub difficulty_events: Option<DifficultyEvents>,
+    pub clock_time_skip_events: Option<ClockTimeSkipEvents>,
+    pub weather_events: Option<WeatherEvents>,
+    pub border_events: Option<BorderEvents>,
+    pub controls: Option<PlayerControls>,
+    pub configure_events: Option<ConfigureEvents>,
+    /// Publish read-only inventory, vitals and experience snapshots.
+    pub player_details: bool,
+    pub chat_spam_threshold_seconds: i32,
+    pub command_spam_threshold_seconds: i32,
+    pub autosave_players: bool,
+}
+impl Default for PlaySettings {
+    fn default() -> Self {
+        Self {
+            verifier: None,
+            operators: None,
+            threshold: 256,
+            brand: "Rustolia".into(),
+            display_world_load_screen_for_cross_region_transfers: true,
+            configuration_tasks: ConfigurationTasks::default(),
+            config_root: None,
+            purpur_containers: Default::default(),
+            disable_chest_cat_detection: false,
+            hopper_settings: Default::default(),
+            tnt_settings: Default::default(),
+            chests_can_open_with_full_block_above: false,
+            player_permissions: None,
+            filter_velocity_packet: false,
+            flush_location_while_knockback: false,
+            strip_lore_from_entity_items: false,
+            entity_broadcast_range_percentage: 100,
+            alternative_keepalive: false,
+            alternative_player_list_tick: false,
+            player_info_send_interval: 600,
+            disable_chat_reporting: false,
+            disable_chat_verification_order: false,
+            enforce_secure_profile: true,
+            max_world_size: 29_999_984,
+            player_idle_timeout: 0,
+            optimize_suffocation: false,
+            combat: Default::default(),
+            ranged_attack_mob_uncertainty_base_value: 14,
+            projectiles: Default::default(),
+            villagers: Default::default(),
+            spawner: Default::default(),
+            sleeping: Default::default(),
+            enchant_command: Default::default(),
+            farming: Default::default(),
+            cactus_check_survival_before_growth: false,
+            disable_grass_light_checks: false,
+            disable_criterion_trigger: false,
+            disable_snow_light_checks: false,
+            disable_locator_bar_in_all_worlds: false,
+            waypoint_update_scale: 4000.,
+            region_bars: Default::default(),
+            optimize_treasure_map_locating: false,
+            fluid_post_processing_algorithm: crate::config::FluidPostProcessingMode::Vanilla,
+            visuals: Default::default(),
+            entity_collision_mode: crate::config::EntityCollisionMode::Vanilla,
+            vanilla_fixes: Default::default(),
+            mc30391: false,
+            mc136249: false,
+            mc227337: false,
+            mc245394: false,
+            rate: TickRate::default(),
+            overloaded_log_millis: crate::tick::DEFAULT_OVERLOADED_LOG_MILLIS,
+            blacklist_non_player_entities_from_entering_nether_portals: false,
+            blacklist_non_player_entities_from_entering_end_portals: false,
+            blacklist_non_player_entities_from_entering_gateway_portals: false,
+            log_ender_pearl_rewrite_actions: true,
+            dev_commands: crate::commands::debug_commands(),
+            default_mode: GameMode::Creative,
+            difficulty: crate::properties::Difficulty::Easy,
+            force_mode: false,
+            terrain_seed: None,
+            loot: None,
+            trading: None,
+            advancements: None,
+            recipes: None,
+            map_colors: None,
+            consumables: None,
+            brewing: None,
+            furnaces: None,
+            grindstones: None,
+            smithing: None,
+            stonecutters: None,
+            anvils: None,
+            enchanting: None,
+            full_chiseled_bookshelves: false,
+            chain_end_crystal_explosions: false,
+            disable_signals: false,
+            max_chained_neighbor_updates: 1_000_000,
+            redstone_events: None,
+            fluids: None,
+            targeting: None,
+            armor: None,
+            drop_settings: Default::default(),
+            map_settings: Default::default(),
+            portal_settings: Default::default(),
+            tracking: Default::default(),
+            chunk_delivery: Default::default(),
+            statistics: Default::default(),
+            thunder_chance: 100_000,
+            skeleton_horse_chance: 0.01,
+            baby_zombie_movement_modifier: 0.5,
+            wandering_trader: Default::default(),
+            hanging_tick_frequency: 100,
+            zombie_villager_infection_chance: None,
+            zombie_aggressive_towards_villager: true,
+            enable_zombie_pigmen_portal_spawns: true,
+            nerf_pigmen_from_nether_portals: false,
+            mob_spawn_range: 8,
+            monster_spawn_max_light_level: None,
+            disable_creeper_lingering_effect: false,
+            zombies_target_turtle_eggs: true,
+            piglins_guard_chests: true,
+            parrots_are_unaffected_by_player_movement: false,
+            phantoms: Default::default(),
+            orb_settings: Default::default(),
+            block_events: None,
+            break_events: None,
+            block_drop_events: None,
+            block_multi_place_events: None,
+            bucket_events: None,
+            beacon_events: None,
+            anvil_damage_events: None,
+            grindstone_events: None,
+            note_events: None,
+            target_events: None,
+            crystal_prime_events: None,
+            crafter_events: None,
+            flower_pot_events: None,
+            campfire_events: None,
+            fish_bucket_events: None,
+            puffer_state_events: None,
+            sign_change_events: None,
+            portal_create_events: None,
+            structures_locate_events: None,
+            dragon_egg_form_events: None,
+            conversion_events: None,
+            slime_split_events: None,
+            slime_spawn_events: None,
+            creeper_events: None,
+            lectern_events: None,
+            lectern_insert_events: None,
+            block_interact_events: None,
+            pick_events: None,
+            shear_block_events: None,
+            egg_hatch_events: None,
+            water_bottle_events: None,
+            potion_splash_events: None,
+            cloud_apply_events: None,
+            xp_bottle_events: None,
+            fishing_events: None,
+            advancement_events: None,
+            statistic_events: None,
+            horse_events: None,
+            leash_events: None,
+            knot_events: None,
+            armor_stand_events: None,
+            wolf_events: None,
+            wolf_sit_events: None,
+            piston_events: None,
+            piston_break_events: None,
+            plate_events: None,
+            game_events: None,
+            geyser_events: None,
+            tnt_events: None,
+            raid_events: None,
+            trial_spawn_events: None,
+            vault_events: None,
+            sculk_bloom_events: None,
+            lightning_events: None,
+            skeleton_trap_events: None,
+            ground_damage_events: None,
+            gateway_events: None,
+            projectile_hit_events: None,
+            firework_events: None,
+            arrow_events: None,
+            wind_launch_events: None,
+            wind_prime_events: None,
+            arrow_pickup_events: None,
+            small_fireball_events: None,
+            fireball_prime_events: None,
+            bell_events: None,
+            target_hit_events: None,
+            breed_events: None,
+            fertilize_events: None,
+            turtle_events: None,
+            bat_events: None,
+            piglin_barter_events: None,
+            phantom_events: None,
+            career_events: None,
+            village_defense_events: None,
+            villager_item_events: None,
+            trade_events: None,
+            enter_hive_events: None,
+            regain_events: None,
+            golem_events: None,
+            copper_sort_events: None,
+            shear_entity_events: None,
+            cure_effect_events: None,
+            love_events: None,
+            ride_events: None,
+            map_filled_events: None,
+            cauldron_events: None,
+            decay_events: None,
+            fire_events: None,
+            form_events: None,
+            block_destroy_events: None,
+            block_explode_events: None,
+            crystal_hit_events: None,
+            crystal_place_events: None,
+            boat_place_events: None,
+            item_frame_events: None,
+            cushion_events: None,
+            name_entity_events: None,
+            decoration_events: None,
+            boat_damage_events: None,
+            vehicle_events: None,
+            entity_explode_events: None,
+            entity_change_block_events: None,
+            creature_spawn_events: None,
+            mob_resurrect_events: None,
+            mob_portal_events: None,
+            spell_events: None,
+            fang_spawn_events: None,
+            compost_events: None,
+            enderman_attack_events: None,
+            pig_zombie_anger_events: None,
+            warden_anger: None,
+            witch_events: None,
+            enderman_escape_events: None,
+            creeper_prime_events: None,
+            entity_teleport_events: None,
+            shulker_duplicate_events: None,
+            growth_events: None,
+            harvest_events: None,
+            dispense_events: None,
+            inventory_move_events: None,
+            inventory_search_events: None,
+            inventory_prepare_events: None,
+            inventory_pickup_events: None,
+            player_events: None,
+            plugin_commands: None,
+            chat_events: None,
+            game_rule_events: None,
+            dimension_rule_events: None,
+            difficulty_events: None,
+            clock_time_skip_events: None,
+            weather_events: None,
+            border_events: None,
+            controls: None,
+            configure_events: None,
+            player_details: false,
+            chat_spam_threshold_seconds: 10,
+            command_spam_threshold_seconds: 10,
+            autosave_players: true,
+        }
+    }
+}
+
+impl PlaySettings {
+    fn rule_events(&self, id: crate::level::BuiltinDimension) -> Option<GameRuleEvents> {
+        self.dimension_rule_events
+            .as_ref()
+            .map(|factory| factory(id))
+            .or_else(|| self.game_rule_events.clone())
+    }
+
+    pub fn from_config(
+        properties: &ServerProperties,
+        config: &crate::config::CanvasConfig,
+    ) -> io::Result<Self> {
+        Self::from_config_at(properties, config, Path::new("."))
+    }
+
+    /// Resolve optional configuration files relative to the server settings.
+    pub fn from_config_at(
+        properties: &ServerProperties,
+        config: &crate::config::CanvasConfig,
+        root: &Path,
+    ) -> io::Result<Self> {
+        let mut settings = Self {
+            configuration_tasks: ConfigurationTasks::load(properties, root)?,
+            operators: Some(Arc::new(Operators::empty(properties.op_permission_level))),
+            threshold: properties.network_compression_threshold,
+            purpur_containers: config.server.purpur_containers.clone(),
+            player_permissions: None,
+            default_mode: properties.game_mode,
+            difficulty: properties.difficulty,
+            force_mode: properties.force_gamemode,
+            terrain_seed: None,
+            loot: None,
+            trading: None,
+            advancements: None,
+            recipes: None,
+            map_colors: None,
+            consumables: None,
+            brewing: None,
+            furnaces: None,
+            grindstones: None,
+            smithing: None,
+            stonecutters: None,
+            anvils: None,
+            enchanting: None,
+            fluids: None,
+            targeting: None,
+            armor: None,
+            block_events: None,
+            break_events: None,
+            block_drop_events: None,
+            block_multi_place_events: None,
+            bucket_events: None,
+            beacon_events: None,
+            anvil_damage_events: None,
+            grindstone_events: None,
+            note_events: None,
+            target_events: None,
+            crystal_prime_events: None,
+            crafter_events: None,
+            flower_pot_events: None,
+            campfire_events: None,
+            fish_bucket_events: None,
+            puffer_state_events: None,
+            sign_change_events: None,
+            portal_create_events: None,
+            structures_locate_events: None,
+            dragon_egg_form_events: None,
+            conversion_events: None,
+            slime_split_events: None,
+            slime_spawn_events: None,
+            creeper_events: None,
+            lectern_events: None,
+            lectern_insert_events: None,
+            block_interact_events: None,
+            pick_events: None,
+            shear_block_events: None,
+            egg_hatch_events: None,
+            water_bottle_events: None,
+            potion_splash_events: None,
+            cloud_apply_events: None,
+            xp_bottle_events: None,
+            fishing_events: None,
+            advancement_events: None,
+            statistic_events: None,
+            horse_events: None,
+            leash_events: None,
+            knot_events: None,
+            armor_stand_events: None,
+            wolf_events: None,
+            wolf_sit_events: None,
+            piston_events: None,
+            piston_break_events: None,
+            plate_events: None,
+            game_events: None,
+            geyser_events: None,
+            tnt_events: None,
+            raid_events: None,
+            trial_spawn_events: None,
+            vault_events: None,
+            sculk_bloom_events: None,
+            lightning_events: None,
+            skeleton_trap_events: None,
+            ground_damage_events: None,
+            gateway_events: None,
+            projectile_hit_events: None,
+            firework_events: None,
+            arrow_events: None,
+            wind_launch_events: None,
+            wind_prime_events: None,
+            arrow_pickup_events: None,
+            small_fireball_events: None,
+            fireball_prime_events: None,
+            bell_events: None,
+            target_hit_events: None,
+            breed_events: None,
+            fertilize_events: None,
+            turtle_events: None,
+            bat_events: None,
+            piglin_barter_events: None,
+            phantom_events: None,
+            career_events: None,
+            village_defense_events: None,
+            villager_item_events: None,
+            trade_events: None,
+            enter_hive_events: None,
+            regain_events: None,
+            golem_events: None,
+            copper_sort_events: None,
+            shear_entity_events: None,
+            cure_effect_events: None,
+            love_events: None,
+            ride_events: None,
+            map_filled_events: None,
+            cauldron_events: None,
+            decay_events: None,
+            fire_events: None,
+            form_events: None,
+            block_destroy_events: None,
+            block_explode_events: None,
+            crystal_hit_events: None,
+            crystal_place_events: None,
+            boat_place_events: None,
+            item_frame_events: None,
+            cushion_events: None,
+            name_entity_events: None,
+            decoration_events: None,
+            boat_damage_events: None,
+            vehicle_events: None,
+            entity_explode_events: None,
+            entity_change_block_events: None,
+            creature_spawn_events: None,
+            mob_resurrect_events: None,
+            mob_portal_events: None,
+            spell_events: None,
+            fang_spawn_events: None,
+            compost_events: None,
+            enderman_attack_events: None,
+            pig_zombie_anger_events: None,
+            warden_anger: None,
+            witch_events: None,
+            enderman_escape_events: None,
+            creeper_prime_events: None,
+            entity_teleport_events: None,
+            shulker_duplicate_events: None,
+            growth_events: None,
+            harvest_events: None,
+            dispense_events: None,
+            inventory_move_events: None,
+            inventory_search_events: None,
+            inventory_prepare_events: None,
+            inventory_pickup_events: None,
+            player_events: None,
+            plugin_commands: None,
+            chat_events: None,
+            game_rule_events: None,
+            dimension_rule_events: None,
+            difficulty_events: None,
+            clock_time_skip_events: None,
+            weather_events: None,
+            border_events: None,
+            controls: None,
+            configure_events: None,
+            player_details: false,
+            chat_spam_threshold_seconds: properties.chat_spam_threshold_seconds,
+            command_spam_threshold_seconds: properties.command_spam_threshold_seconds,
+            autosave_players: config.server.autosave.autosave_players,
+            rate: TickRate::from_config(config.server.region_scheduler.default_tick_rate)
+                .map_err(io::Error::other)?,
+            overloaded_log_millis: config.server.region_scheduler.overloaded_log_millis,
+            blacklist_non_player_entities_from_entering_nether_portals: config
+                .server
+                .blacklist_non_player_entities_from_entering_nether_portals,
+            blacklist_non_player_entities_from_entering_end_portals: config
+                .server
+                .blacklist_non_player_entities_from_entering_end_portals,
+            blacklist_non_player_entities_from_entering_gateway_portals: config
+                .server
+                .blacklist_non_player_entities_from_entering_gateway_portals,
+            log_ender_pearl_rewrite_actions: config.server.logs.log_ender_pearl_rewrite_actions,
+            brand: config.server.server_mod_name.clone(),
+            display_world_load_screen_for_cross_region_transfers: config
+                .server
+                .display_world_load_screen_for_cross_region_transfers,
+            max_chained_neighbor_updates: properties.max_chained_neighbor_updates,
+            redstone_events: None,
+            enchant_command: config.server.enchant_command.clone(),
+            disable_locator_bar_in_all_worlds: config.server.disable_locator_bar_in_all_worlds,
+            optimize_treasure_map_locating: config
+                .server
+                .chunk_system
+                .optimize_treasure_map_locating,
+            fluid_post_processing_algorithm: config
+                .server
+                .chunk_system
+                .fluid_post_processing_algorithm,
+            vanilla_fixes: config.server.vanilla_fixes.clone(),
+            mc30391: config.server.vanilla_fixes.mc30391,
+            mc136249: config.server.vanilla_fixes.mc136249,
+            mc227337: config.server.vanilla_fixes.mc227337,
+            mc245394: config.server.vanilla_fixes.mc245394,
+            filter_velocity_packet: config.server.networking.filter_velocity_packet,
+            flush_location_while_knockback: config.server.networking.flush_location_while_knockback,
+            strip_lore_from_entity_items: config.server.networking.strip_lore_from_entity_items,
+            entity_broadcast_range_percentage: properties.entity_broadcast_range_percentage,
+            alternative_keepalive: config.server.networking.purpur_alternative_keepalive,
+            alternative_player_list_tick: config.server.networking.alternative_player_list_tick,
+            player_info_send_interval: config.server.networking.player_info_send_interval,
+            disable_chat_reporting: config.server.chat.disable_chat_reporting,
+            disable_chat_verification_order: config.server.chat.disable_chat_verification_order,
+            max_world_size: properties.max_world_size,
+            player_idle_timeout: properties.player_idle_timeout,
+            verifier: if properties.online_mode {
+                Some(Arc::new(
+                    crate::protocol::online::MinecraftSessionVerifier::new(
+                        properties.prevent_proxy_connections,
+                    ),
+                ))
+            } else {
+                None
+            },
+            ..Default::default()
+        };
+        settings.drop_settings.mc206922 = config.server.vanilla_fixes.mc206922;
+        settings.apply_world(&config.worlds);
+        Ok(settings)
+    }
+
+    pub fn apply_overworld_settings(
+        &mut self,
+        root: &Path,
+        directory: &Path,
+        name: &str,
+    ) -> io::Result<()> {
+        let level = self
+            .drop_settings
+            .for_level(root, directory, "minecraft:overworld", name)?;
+        self.drop_settings = level.drops;
+        self.map_settings = level.maps;
+        self.portal_settings = level.portals;
+        self.tracking = level.tracking;
+        self.thunder_chance = level.thunder_chance;
+        self.skeleton_horse_chance = level.skeleton_horse_chance;
+        self.baby_zombie_movement_modifier = level.baby_zombie_movement_modifier;
+        self.wandering_trader = level.wandering_trader;
+        self.hanging_tick_frequency = level.hanging_tick_frequency;
+        self.zombie_villager_infection_chance = level.zombie_villager_infection_chance;
+        self.zombie_aggressive_towards_villager = level.zombie_aggressive_towards_villager;
+        self.enable_zombie_pigmen_portal_spawns = level.enable_zombie_pigmen_portal_spawns;
+        self.nerf_pigmen_from_nether_portals = level.nerf_pigmen_from_nether_portals;
+        self.mob_spawn_range = level.mob_spawn_range;
+        self.monster_spawn_max_light_level = level.monster_spawn_max_light_level;
+        self.disable_chest_cat_detection = level.disable_chest_cat_detection;
+        self.hopper_settings = level.hoppers;
+        self.tnt_settings = level.tnt;
+        self.disable_creeper_lingering_effect = level.disable_creeper_lingering_effect;
+        self.zombies_target_turtle_eggs = level.zombies_target_turtle_eggs;
+        self.piglins_guard_chests = level.piglins_guard_chests;
+        self.parrots_are_unaffected_by_player_movement = level.parrots_are_unaffected_by_player_movement;
+        self.phantoms = level.phantoms;
+        Ok(())
+    }
+
+    /// Apply the effective Canvas world settings after resolving its patch.
+    pub fn apply_world(&mut self, world: &crate::config::WorldConfig) {
+        self.chests_can_open_with_full_block_above =
+            world.blocks.chests_can_open_with_full_block_above;
+        self.chain_end_crystal_explosions = world.chain_end_crystal_explosions;
+        self.full_chiseled_bookshelves = world
+            .blocks
+            .full_chiseled_book_shelves_count_as_valid_enchant_power_sources;
+        self.orb_settings.explosion_immune = world.entities.experience_orbs_immune_to_explosions;
+        self.orb_settings.fast_orbs = world.entities.fast_orbs;
+        self.orb_settings.fire_resistant = world.entities.experience_orbs_are_fire_resistant;
+        self.drop_settings.lightning_immune = world
+            .entities
+            .item_entities
+            .item_entities_immune_to_lightning;
+        self.drop_settings.explosion_immune = world
+            .entities
+            .item_entities
+            .item_entities_immune_to_explosions;
+        self.drop_settings.death_velocity_factor = world
+            .entities
+            .item_entities
+            .item_entity_velocity_on_death_factor;
+        self.drop_settings.always_wait_for_merge = world
+            .entities
+            .item_entities
+            .item_entities_wait_two_seconds_for_merge_check_always;
+        self.disable_signals = world.redstone.disable_signals;
+        self.optimize_suffocation = world.enable_suffocation_optimization;
+        self.combat = world.combat.clone();
+        self.ranged_attack_mob_uncertainty_base_value =
+            world.entities.ranged_attack_mob_uncertainty_base_value;
+        self.projectiles = world.entities.projectiles.clone();
+        self.villagers = world.entities.villagers.clone();
+        self.spawner = world.blocks.spawner.clone();
+        self.sleeping = world.sleeping.clone();
+        self.farming = world.farming.clone();
+        self.cactus_check_survival_before_growth = world.cactus_check_survival_before_growth;
+        self.disable_grass_light_checks = world.disable_grass_light_checks;
+        self.disable_criterion_trigger = world.disable_criterion_trigger;
+        self.disable_snow_light_checks = world.disable_snow_light_checks;
+        self.waypoint_update_scale = world.waypoint_update_scale;
+        self.region_bars = world.region_bars.clone();
+        self.visuals = world.visuals.clone();
+        self.entity_collision_mode = world.entities.entity_collision_mode;
+    }
+}
+
+#[must_use]
+pub struct LocalServer {
+    world: Arc<World>,
+    directory: std::path::PathBuf,
+    command_storage: command_storage::Storage,
+    time: time::Time,
+    roster: Roster,
+    admission: Option<Arc<Admission>>,
+    network: StatusService,
+    executors: Vec<Executor>,
+    worlds: Arc<dimensions::Worlds>,
+}
+
+impl LocalServer {
+    pub fn start(
+        directory: impl AsRef<Path>,
+        port: u16,
+        registry: Arc<RegistrySnapshot>,
+    ) -> io::Result<Self> {
+        Self::with_settings(directory, port, registry, PlaySettings::default())
+    }
+
+    pub fn with_settings(
+        directory: impl AsRef<Path>,
+        port: u16,
+        registry: Arc<RegistrySnapshot>,
+        settings: PlaySettings,
+    ) -> io::Result<Self> {
+        let properties = ServerProperties::from_bytes(
+            format!("max-players={MAX_PLAYERS}\nmotd=Rustolia | Local test world\n").as_bytes(),
+        )?;
+        Self::listen(
+            directory,
+            port,
+            registry,
+            settings,
+            &properties,
+            None,
+            None,
+            false,
+        )
+    }
+
+    /// Start a dedicated world. Its parent holds ops.json, whitelist.json and
+    /// banned-players.json. Never inherit the lab's unrestricted permissions.
+    pub fn with_properties(
+        world: DedicatedWorld<'_>,
+        registry: Arc<RegistrySnapshot>,
+        mut settings: PlaySettings,
+    ) -> io::Result<Self> {
+        let DedicatedWorld {
+            root,
+            properties,
+            directory,
+            seed,
+        } = world;
+        let port = properties.port()?;
+        settings.terrain_seed = seed;
+        if properties.online_mode != settings.verifier.is_some() {
+            return Err(invalid("session verifier does not match online-mode"));
+        }
+        settings.enforce_secure_profile = properties.enforce_secure_profile;
+        settings.operators = Some(Arc::new(Operators::load(
+            root,
+            properties.op_permission_level,
+        )?));
+        let admission = Arc::new(
+            Admission::load(root, properties.white_list)?
+                .with_enforcement(properties.enforce_whitelist),
+        );
+        settings.chunk_delivery =
+            crate::config::ChunkDelivery::load(settings.config_root.as_deref().unwrap_or(root))?;
+        settings.statistics = Arc::new(crate::config::StatSettings::load(
+            settings.config_root.as_deref().unwrap_or(root),
+        )?);
+        if !settings.statistics.disabled_advancements.is_empty()
+            && let Some(definitions) = &mut settings.advancements
+        {
+            Arc::make_mut(definitions).disable(&settings.statistics.disabled_advancements);
+        }
+        let shared_time = crate::config::time_affects_all_worlds(
+            settings.config_root.as_deref().unwrap_or(root),
+        )?;
+        Self::listen(
+            directory,
+            port,
+            registry,
+            settings,
+            properties,
+            Some(admission),
+            Some(root),
+            shared_time,
+        )
+    }
+
+    fn listen(
+        directory: impl AsRef<Path>,
+        port: u16,
+        registry: Arc<RegistrySnapshot>,
+        settings: PlaySettings,
+        properties: &ServerProperties,
+        admission: Option<Arc<Admission>>,
+        root: Option<&Path>,
+        shared_time: bool,
+    ) -> io::Result<Self> {
+        let dedicated = admission.is_some();
+        let max_players = usize::try_from(properties.max_players)
+            .map_err(|_| invalid("max-players must be nonnegative"))?;
+        if registry.protocol_version() != VERSION
+            || registry.data_version() != crate::chunk::DATA_VERSION as u32
+        {
+            return Err(invalid("registry version does not match the server"));
+        }
+        if !(1..=6).contains(&settings.purpur_containers.barrel_rows) {
+            return Err(invalid("barrel rows must be between one and six"));
+        }
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        let session = transport::Route::new(&settings)?;
+        let configuration =
+            PreparedConfiguration::new(&registry, &settings.brand, settings.threshold)?;
+        let (mut world, executor) = match settings.terrain_seed {
+            Some(seed) => {
+                let superflat = dedicated
+                    && matches!(properties.level_type.as_str(), "minecraft:flat" | "flat");
+                let generator = crate::generation::Generator::load(
+                    registry.clone(),
+                    if dedicated && !superflat {
+                        crate::generation::terrain_preset(&properties.level_type)?
+                    } else {
+                        crate::climate::BiomePreset::Overworld
+                    },
+                    seed,
+                )?;
+                if dedicated {
+                    let generator = if superflat {
+                        generator.request_superflat(&properties.generator_settings)
+                    } else {
+                        generator
+                    };
+                    World::dedicated_terrain(
+                        directory.as_ref(),
+                        &settings,
+                        generator,
+                        &registry,
+                        properties.generate_structures,
+                    )?
+                } else {
+                    World::terrain(directory.as_ref(), &settings, generator)?
+                }
+            }
+            None => World::configured(directory.as_ref(), &settings)?,
+        };
+        if dedicated && let Some(operators) = settings.operators.clone() {
+            world.protect_spawn(properties.spawn_protection, operators);
+        }
+        world.maps = Some(Arc::new(crate::maps::MapStore::open(directory.as_ref())?));
+        world.loom = Some(Arc::new(crate::loom::Patterns::load(&registry)?));
+        world.difficulty = Some(Arc::new(
+            crate::difficulty::SavedDifficulty::open_disposable(
+                directory.as_ref(),
+                world.difficulty(settings.difficulty),
+                properties.hardcore,
+            )?,
+        ));
+        world.shared_time = shared_time;
+        let time = time::Time::start(
+            directory.as_ref(),
+            &registry,
+            &world,
+            settings.rule_events(world.dimension()),
+        )?;
+        time.configure_weather(world.dimension(), settings.weather_events.clone());
+        time.configure_sleep(
+            settings.sleeping.clone(),
+            settings.clock_time_skip_events.clone(),
+        );
+        world.time = Some(time.clone());
+        let directory = directory.as_ref().canonicalize()?;
+        let mut roster = Roster::start(&world, &settings)?;
+        roster.admission = admission.clone();
+        let caps = settings.config_root.as_deref().or(root)
+            .map(crate::config::spawn_caps).transpose()?.unwrap_or((crate::config::DEFAULT_SPAWN_CAPS, crate::config::DEFAULT_SPAWN_TICKS));
+        let capacity = roster.configure_limit(max_players, root, caps);
+        roster.limits.init_idle(settings.player_idle_timeout);
+        let (worlds, executors) = dimensions::Worlds::open(
+            (world, executor),
+            &directory,
+            &registry,
+            &settings,
+            &roster,
+            dedicated.then_some(properties),
+        )?;
+        let service = worlds.primary().clone();
+        for mounted in &worlds.levels {
+            mounted.world.border.bind(&service, &mounted.world, settings.border_events.clone())?;
+        }
+        let destinations = worlds.clone();
+        let limits = roster.limits.clone();
+        let counts = roster.clone();
+        let status = StatusResponse::for_population(
+            properties,
+            capacity,
+            Some(Arc::new(move |limit| {
+                counts.status(if dedicated { limit } else { 0 })
+            })),
+            if dedicated { directory.parent() } else { None },
+            settings.disable_chat_reporting,
+        )?;
+        let players = roster.clone();
+        let rules = admission.clone();
+        let login = move |stream: TcpStream,handshake:crate::status::Handshake| {
+            let result = (|| {
+                let address = handshake.remote.ip().to_canonical();
+                let (mut conn, profile) = session.accept(stream)?;
+                let denied = || {
+                    rules.as_ref().and_then(|access| {
+                        let operator = settings
+                            .operators
+                            .as_ref()
+                            .and_then(|ops| ops.level(profile.id))
+                            .is_some();
+                        access.login_denial(profile.id, operator, address)
+                    })
+                };
+                if let Some(reason) = denied() {
+                    return disconnect(&mut conn, &reason);
+                }
+                // Reserve the UUID before reading the saved world. A second
+                // login must never race the final save of the old session.
+                let Some(_claim) = destinations.claim(profile.id) else {
+                    return disconnect(&mut conn, "World full or name already connected");
+                };
+                let saved = destinations.primary().players.load(profile.id)?;
+                let Some(destination) = destinations.for_player(saved.as_ref())? else {
+                    return disconnect(&mut conn, "Saved dimension is not available");
+                };
+                let world = &destination.world;
+                let settings = &destination.settings;
+                let Some(slot) = players.reserve_from(world,&profile,Some(handshake))? else {
+                    return disconnect(&mut conn, "World full or name already connected");
+                };
+                // A ban published between the first lookup and reserve could
+                // not kick this login. Once reserved it is visible by UUID.
+                if let Some(reason) = denied() {
+                    return disconnect(&mut conn, &reason);
+                }
+                let login = settings.configure_events.as_ref().map(|events| configure::Login {
+                    world, slot: &slot, profile: &profile, events,
+                });
+                let mut handler = |request| login.as_ref().unwrap().handle(request);
+                let client = if login.is_some() {
+                    configuration.configure_with_handler(
+                        &mut conn, &settings.configuration_tasks, Some(transport::Transport::socket),
+                        settings.alternative_keepalive, Some(&mut handler),
+                    )
+                } else {
+                    configuration.configure_client(
+                        &mut conn, &settings.configuration_tasks, Some(transport::Transport::socket),
+                        settings.alternative_keepalive,
+                    )
+                }?;
+                if let Some(info) = &client.info {
+                    slot.update_client_options(info);
+                }
+                game::run(
+                    client,
+                    &profile,
+                    destination,
+                    &registry,
+                    &slot,
+                    &destinations,
+                    saved,
+                )
+            })();
+            if let Err(error) = &result
+                && !matches!(
+                    error.kind(),
+                    io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::BrokenPipe
+                )
+            {
+                eprintln!("Local play session ended: {error}");
+            }
+            result
+        };
+        let network = if dedicated {
+            StatusService::with_sessions(listener, status, Arc::new(move || limits.capacity()), Arc::new(login),properties.accepts_transfers)?
+        } else {
+            StatusService::with_incoming(
+                listener,
+                status,
+                NonZeroUsize::new(MAX_PLAYERS + 3).unwrap(),
+                Arc::new(login),
+            )?
+        };
+        Ok(Self {
+            world: service,
+            directory,
+            command_storage: worlds.command_storage.clone(),
+            time,
+            roster,
+            admission,
+            network,
+            executors,
+            worlds,
+        })
+    }
+
+    pub fn world_access(&self) -> WorldAccess {
+        self.world.access()
+    }
+
+    pub fn player_entities(&self) -> PlayerEntities {
+        self.roster.entities()
+    }
+
+    pub fn game_rule_access(&self) -> GameRuleAccess {
+        self.time.access(&self.world)
+    }
+
+    /// Each level's rules are distinct. Bukkit edits and command events run
+    /// on the same server-wide global owner used by the plugin scheduler.
+    pub fn game_rule_access_for(
+        &self,
+        id: crate::level::BuiltinDimension,
+    ) -> Option<GameRuleAccess> {
+        Some(
+            self.worlds
+                .get(id)?
+                .world
+                .time
+                .as_ref()?
+                .access(&self.world),
+        )
+    }
+
+    pub fn game_rules(&self) -> crate::gamerules::GameRules {
+        self.time.rules()
+    }
+
+    pub fn players(&self) -> Vec<PlayerSnapshot> {
+        self.roster.snapshots()
+    }
+
+    pub fn has_admission(&self) -> bool {
+        self.admission.is_some()
+    }
+
+    pub fn max_players(&self) -> usize {
+        self.roster.limits.maximum()
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.network.address()
+    }
+
+    /// Synchronous operator checkpoint for the host thread. This is never
+    /// dispatched by a client command, plugin callback or scheduler worker.
+    /// Ticks continue. Each file is independently saved. A newer chunk
+    /// revision stays dirty for the next pass.
+    pub fn save_all(&self, flush: bool) -> io::Result<()> {
+        self.save_with_pearls(flush, PearlSave::All)
+    }
+
+    /// SaveAllCommand forces the global save interval but still checks
+    /// autosavePearls when selecting suspended pearls for persistence.
+    pub fn save_all_console(&self, flush: bool, autosave_pearls: bool) -> io::Result<()> {
+        self.save_with_pearls(flush, PearlSave::selected(autosave_pearls))
+    }
+
+    fn save_with_pearls(&self, flush: bool, pearls: PearlSave) -> io::Result<()> {
+        let _pause = self
+            .roster
+            .checkpoints
+            .pause(std::time::Duration::from_secs(10))?;
+        self.worlds
+            .save(&self.time, pearls)
+            .and(self.command_storage.save(&self.directory))?;
+        // Store writes already wait for their file syncs. Also commit the
+        // directory entries under the disposable root where supported.
+        if flush && cfg!(unix) {
+            self.worlds.flush_directories()?;
+        }
+        Ok(())
+    }
+
+    pub fn shutdown(self) -> io::Result<()> {
+        self.shutdown_with(|| {})
+    }
+
+    /// Give the plugin host a final synchronous shutdown context after all
+    /// region workers stop, while held worlds are still available for saving.
+    pub fn shutdown_with(self, after_workers: impl FnOnce()) -> io::Result<()> {
+        let mut result = self.network.shutdown();
+        result = result.and(self.worlds.stop_transfers());
+        // Gateway pairing can still be waiting on either region's owner.
+        for level in &self.worlds.levels {
+            result = result.and(level.world.finish_gateway_searches());
+            result = result.and(level.world.stop_forced_chunks());
+            result = result.and(level.world.stop_simulation());
+            result = result.and(level.world.stop_streaming());
+        }
+        for executor in self.executors {
+            result = result.and(
+                executor
+                    .shutdown()
+                    .map(|_| ())
+                    .map_err(|_| io::Error::other("world executor failed")),
+            );
+        }
+        after_workers();
+        result
+            .and(self.worlds.save(&self.time, PearlSave::All))
+            .and(self.command_storage.save(&self.directory))
+    }
+}
+
+fn disconnect(conn: &mut Connection<transport::Transport>, reason: &str) -> io::Result<()> {
+    let message = crate::nbt::write_network(&crate::nbt::Tag::String(reason.into()))
+        .map_err(io::Error::other)?;
+    conn.send(2, &message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configured_login_selects_verification_compression_brand_tick_rate_and_keepalive() {
+        let config = crate::config::CanvasConfig::from_yaml(
+            "server-mod-name: RustoliaTest
+logs:
+  log-ender-pearl-rewrite-actions: false
+vanilla-fixes:
+  mc30391: true
+region-scheduler:
+  default-tick-rate: 30
+  overloaded-log-millis: 37
+networking:
+  filter-velocity-packet: true
+  purpur-alternative-keepalive: true
+  alternative-player-list-tick: true
+  player-info-send-interval: 17
+chat:
+  disable-chat-reporting: true
+",
+            "blocks:
+  chests-can-open-with-full-block-above: true
+  spawner:
+    min-spawn-delay: 11
+    max-spawn-delay: 22
+    spawn-count: 2
+    max-nearby-entities: 3
+    required-player-range: 8
+    spawn-range: 2
+    disable-max-nearby-entities-check: true
+    spawned-entities-have-no-collision: true
+sleeping:
+  sleep-skipping-night: ''
+  sleeping-players-percent: '<count> of <total>'
+  sleep-not-possible: 'No skip'
+  sleep-ignores-nearby-mobs: true
+  rain-stops-after-sleep: false
+  thunder-stops-after-sleep: false
+farming:
+  farmland-always-moist: true
+  disable-farmland-trampling: true
+  disable-leaf-decay: true
+  crops-ignore-light-check: true
+  sugar-cane-bonemealable: true
+  nether-wart-bonemealable: true
+cactus-check-survival-before-growth: true
+disable-grass-light-checks: true
+disable-snow-light-checks: true
+redstone:
+  disable-signals: true
+combat:
+  remove-red-death-animation: true
+  restore-old-attack-delay-mechanics: true
+  critical-hit-multiplier: 1.75
+visuals:
+  particles:
+    disable-new-combat-particles: true
+entities:
+  entity-collision-mode: NO_COLLISIONS
+  item-entities:
+    item-entities-immune-to-explosions: true
+  experience-orbs-immune-to-explosions: true
+  projectiles:
+    max-projectile-chunk-loads-per-tick: 7
+    max-projectile-chunk-loads-per-projectile-before-removal: 9
+    load-chunks: [minecraft:egg]
+",
+        )
+        .unwrap();
+        let properties = ServerProperties::from_bytes(
+            b"network-compression-threshold=42\nmax-chained-neighbor-updates=17\n",
+        )
+        .unwrap();
+        let settings = PlaySettings::from_config(&properties, &config).unwrap();
+        assert!(settings.verifier.is_some());
+        assert!(settings.drop_settings.explosion_immune);
+        assert!(settings.orb_settings.explosion_immune);
+        assert_eq!(settings.threshold, 42);
+        assert_eq!(settings.brand, "RustoliaTest");
+        assert_eq!(settings.rate.tps(), 30.);
+        assert_eq!(settings.overloaded_log_millis, 37);
+        assert!(!settings.log_ender_pearl_rewrite_actions);
+        assert!(PlaySettings::default().log_ender_pearl_rewrite_actions);
+        assert!(settings.filter_velocity_packet);
+        assert!(settings.mc30391);
+        assert_eq!(settings.projectiles.max_projectile_chunk_loads_per_tick, 7);
+        assert_eq!(
+            settings
+                .projectiles
+                .max_projectile_chunk_loads_per_projectile_before_removal,
+            9
+        );
+        assert_eq!(settings.projectiles.load_chunks, ["minecraft:egg"]);
+        assert!(settings.combat.remove_red_death_animation);
+        assert!(settings.combat.restore_old_attack_delay_mechanics);
+        assert_eq!(settings.combat.critical_hit_multiplier, 1.75);
+        assert!(settings.visuals.particles.disable_new_combat_particles);
+        assert_eq!(
+            settings.entity_collision_mode,
+            crate::config::EntityCollisionMode::NoCollisions
+        );
+        assert!(settings.chests_can_open_with_full_block_above);
+        assert_eq!(settings.sleeping, config.worlds.sleeping);
+        assert_eq!(settings.spawner, config.worlds.blocks.spawner);
+        assert_eq!(settings.spawner.min_spawn_delay, 11);
+        assert!(settings.spawner.spawned_entities_have_no_collision);
+        assert!(settings.spawner.disable_max_nearby_entities_check);
+        assert_eq!(settings.farming, config.worlds.farming);
+        assert!(settings.farming.farmland_always_moist);
+        assert!(settings.farming.disable_farmland_trampling);
+        assert!(settings.farming.crops_ignore_light_check);
+        assert!(settings.farming.sugar_cane_bonemealable);
+        assert!(settings.farming.nether_wart_bonemealable);
+        assert!(settings.cactus_check_survival_before_growth);
+        assert!(settings.disable_grass_light_checks);
+        assert!(settings.disable_snow_light_checks);
+        assert!(settings.farming.disable_leaf_decay);
+        assert!(settings.disable_signals);
+        assert_eq!(settings.max_chained_neighbor_updates, 17);
+        assert!(settings.alternative_keepalive);
+        assert!(settings.alternative_player_list_tick);
+        assert_eq!(settings.player_info_send_interval, 17);
+        assert!(settings.disable_chat_reporting);
+        let status = StatusResponse::for_population(
+            &properties,
+            0,
+            None,
+            None,
+            settings.disable_chat_reporting,
+        )
+        .unwrap();
+        let json: serde_json::Value = serde_json::from_str(status.json().unwrap()).unwrap();
+        assert_eq!(json["preventsChatReports"], true);
+        assert_eq!(json["enforcesSecureChat"], false);
+        assert!(
+            !StatusResponse::from_properties(&properties)
+                .unwrap()
+                .json()
+                .unwrap()
+                .contains("preventsChatReports")
+        );
+        let offline = properties
+            .with_overrides([("online-mode", "false")])
+            .unwrap();
+        assert!(
+            PlaySettings::from_config(&offline, &config)
+                .unwrap()
+                .verifier
+                .is_none()
+        );
+    }
+}

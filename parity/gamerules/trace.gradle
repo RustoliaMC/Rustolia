@@ -1,0 +1,23 @@
+// Reuse the loopback client but run an independent game-rule scenario.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            def client = project.tasks.register('compileRustoliaRuleClient', JavaCompile) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                source project.rootProject.file('parity/play/LocalClient.java')
+                source project.rootProject.file('parity/gamerules/RuleClient.java')
+                destinationDirectory = project.layout.buildDirectory.dir('rustolia/rules')
+                options.release.set(25)
+            }
+            project.tasks.register('rustoliaRuleClient', JavaExec) {
+                dependsOn client
+                classpath = project.files(client) + project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = 'RuleClient'
+                args project.property('rustoliaPort'), project.property('rustoliaState'), project.property('rustoliaVisit')
+                timeout = java.time.Duration.ofSeconds(90)
+            }
+        }
+    }
+}

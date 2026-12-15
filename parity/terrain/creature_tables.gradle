@@ -1,0 +1,15 @@
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaCreatureTables', JavaExec) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/terrain/CreatureTables.java').absolutePath
+                args project.property('rustoliaTrace')
+                maxHeapSize = '1100m'
+                timeout = java.time.Duration.ofSeconds(100)
+            }
+        }
+    }
+}

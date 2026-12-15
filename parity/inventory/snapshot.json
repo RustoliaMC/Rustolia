@@ -1,0 +1,33 @@
+{
+  "canvas": "0cb80d2cc5bbbf1d3c9eb4cbd5052cc912f0437f",
+  "apiVersion": "26.3",
+  "mcVersion": "26.3",
+  "paperRef": "1f0289c0fb4ee09305f07053638e58b2a015975c",
+  "inputs_sha256": "84d672e5d71e39b8d6c06493ffd683c148e00114d2ac8e7cfe65ef37df76f097",
+  "files": 281,
+  "patches": 158,
+  "patch_targets": 870,
+  "java_files": 103,
+  "groups": {
+    "api": 41,
+    "build": 14,
+    "canvas": 68,
+    "minecraft/advancements": 46,
+    "minecraft/commands": 83,
+    "minecraft/core": 5,
+    "minecraft/gametest": 2,
+    "minecraft/network": 25,
+    "minecraft/server": 53,
+    "minecraft/stats": 1,
+    "minecraft/util": 6,
+    "minecraft/world": 36,
+    "minecraft/world/entity": 144,
+    "minecraft/world/level": 117,
+    "moonrise/concurrency": 24,
+    "paper/craftbukkit": 237,
+    "profiling": 16,
+    "regions": 61,
+    "resources": 8,
+    "tests": 6
+  }
+}

@@ -1,0 +1,565 @@
+//! Block, crystal, TNT and Creeper explosions after the owner has removed the source.
+//! The ray walk and drop aggregation adapt Pumpkin-MC/Pumpkin 417e282,
+//! crates/pumpkin-core/src/world/explosion.rs (Pumpkin contributors, GPL-3.0).
+//! Modified for Rustolia on 2026-12-14.
+//! Keep Canvas's float operations, shuffled list and callback ordering.
+use super::*;
+use crate::random::RandomSource;
+
+pub(super) mod containers;
+
+/// Respawn blocks and crystals use BLOCK. Creepers instead use MOB,
+/// whose block phase depends on mobGriefing and mobExplosionDropDecay.
+#[derive(Clone, Copy)]
+pub(in crate::play) enum BlastSource<'a> {
+    Pillar,
+    Tnt {
+        source: crate::play::TntSource,
+        used_portal: bool,
+        owner: Option<[u8; 16]>,
+        radius: f32,
+        fire: bool,
+        visual: bool,
+    },
+    Block {
+        prior: u32,
+        water: bool,
+    },
+    Fireball {
+        shot: &'a crate::play::FireballHit,
+        radius: f32,
+        fire: bool,
+        terrain: bool,
+        visual: bool,
+    },
+    Creeper {
+        entity: i32,
+        uuid: [u8; 16],
+        pose: crate::auxiliary::EntityPose,
+        health: f32,
+        powered: bool,
+        radius: f32,
+        fire: bool,
+        terrain: bool,
+        visual: bool,
+    },
+    Crystal {
+        entity: i32,
+        uuid: [u8; 16],
+        showing_base: bool,
+        attacker: i32,
+        radius: f32,
+        fire: bool,
+    },
+}
+
+impl BlastSource<'_> {
+    pub(in crate::play::world) fn wither(self) -> bool {
+        matches!(self, Self::Fireball { shot, .. } if shot.wither.is_some() || shot.spawn)
+    }
+
+    // Explosion.getIndirectSourceEntity follows a primed TNT or projectile
+    // owner. Damaging a crystal does not make the attacker its owner.
+    fn heart_breaker(self, sim: &mobs::Simulation) -> Option<[u8; 16]> {
+        let uuid = match self {
+            Self::Tnt { owner, .. } => owner?,
+            Self::Fireball { shot, .. } if shot.owner > 0 => shot.shooter,
+            _ => return None,
+        };
+        let player = sim.players.state(sim.players.current_id(uuid)?)?;
+        matches!(player.mode, GameMode::Survival | GameMode::Adventure).then_some(uuid)
+    }
+
+    pub(in crate::play) fn keeps_blocks(self) -> bool {
+        matches!(self, Self::Creeper { terrain: false, .. } | Self::Fireball { terrain: false, .. })
+    }
+
+    pub(in crate::play::world) fn power(self) -> f32 {
+        match self {
+            Self::Block { .. } | Self::Pillar => 5.,
+            Self::Tnt { radius, .. } | Self::Crystal { radius, .. }
+            | Self::Creeper { radius, .. } | Self::Fireball { radius, .. } => radius,
+        }
+    }
+
+    fn fire(self) -> bool {
+        matches!(self, Self::Block { .. } | Self::Tnt { fire: true, .. } | Self::Creeper { fire: true, .. }
+            | Self::Fireball { fire: true, .. } | Self::Crystal { fire: true, .. })
+    }
+
+    pub(in crate::play::world) fn prime_source(self, center: [f64; 3]) -> (crate::play::TntCause, Option<[u8; 16]>) {
+        use crate::play::TntCause;
+        match self {
+            Self::Pillar | Self::Block { .. } => (TntCause::Block(center.map(|n| n.floor() as i32)), None),
+            Self::Crystal { entity, uuid, showing_base, .. } =>
+                (TntCause::Crystal((entity, uuid, center, showing_base)), None),
+            Self::Creeper { entity, uuid, pose, health, powered, radius, .. } => (
+                TntCause::Creeper(crate::play::CreeperSource {
+                    id: entity, uuid, pose, health, powered, radius,
+                }),
+                Some(uuid),
+            ),
+            Self::Tnt { source, owner, .. } => (TntCause::Tnt(source), owner),
+            Self::Fireball { shot, .. } =>
+                (TntCause::Fireball(Box::new(shot.clone())), (shot.owner > 0).then_some(shot.shooter)),
+        }
+    }
+}
+
+struct Cell {
+    loss: f32,
+    destroyable: bool,
+    added: bool,
+}
+
+fn affected(
+    patch: &Patch<'_>,
+    center: [f64; 3],
+    source: BlastSource,
+    random: &mut impl RandomSource,
+) -> Vec<Pos> {
+    let mut cells = HashMap::new();
+    let mut positions = Vec::new();
+    let height = patch.sim.dimension.build_range();
+    for step in mobs::explosion_rays() {
+        let mut point = center;
+        let mut power = source.power() * (0.7 + random.next_float() * 0.6);
+        while power > 0. {
+            let pos @ [x, y, z] = point.map(|v| v.floor() as i32);
+            if !height.contains(&y) {
+                break;
+            }
+            let cached = cells.entry(pos).or_insert_with(|| {
+                let state = patch.terrain.get(&cell(pos))?.block(x, y, z)?;
+                if let BlastSource::Tnt { source: cart, .. } = source
+                    && cart.minecart && cart.fuse >= 0
+                    && [Some(state), patch.terrain.get(&cell(pos))?.block(x, y + 1, z)]
+                        .into_iter().flatten().any(|s| patch.registry.block_id(s)
+                            .and_then(|id| patch.registry.block_state(id))
+                            .is_some_and(|s| crate::redstone::rail::rail(&s.name)))
+                {
+                    // MinecartTNT returns zero resistance for both a rail
+                    // and the block beneath it, and preserves both.
+                    return Some(Cell { loss: 0.3 * 0.3, destroyable: false, added: false });
+                }
+                if matches!(source, BlastSource::Tnt { used_portal: true, .. })
+                    && *state.name() == "minecraft:nether_portal"
+                {
+                    return Some(Cell { loss: 0., destroyable: false, added: false });
+                }
+                let (mut loss, destroyable) = patch.registry.chunk_metadata(state)?.blast?;
+                if matches!(source, BlastSource::Fireball { shot, .. } if shot.wither == Some(true))
+                    && !patch.registry.is_air(state)
+                    && !patch.sim.wither_blocks.immune(&state.name().to_string_lossy()) {
+                    // Stored blast loss is (resistance + 0.3) * 0.3.
+                    loss = loss.min((0.8 + 0.3) * 0.3);
+                }
+                Some(Cell {
+                    loss,
+                    destroyable: destroyable && (source.fire() || !patch.registry.is_air(state)),
+                    added: false,
+                })
+            });
+            let Some(cached) = cached else {
+                break;
+            };
+            power -= cached.loss;
+            // A later ray can reach the same cell with greater power.
+            // Air participates in the shuffle for fire-producing blasts.
+            if power > 0. && cached.destroyable && !cached.added {
+                positions.push(pos);
+                cached.added = true;
+            }
+            power -= 0.22500001;
+            for axis in 0..3 {
+                point[axis] += step[axis];
+            }
+        }
+    }
+    for n in (2..=positions.len()).rev() {
+        positions.swap(n - 1, random.next_bounded(n as i32) as usize);
+    }
+    positions.reverse();
+    // KEEP bypasses interactWithBlocks (including the event's removal of
+    // air from the list). An incendiary prime can still ignite air.
+    if !source.keeps_blocks() {
+        positions.retain(|&pos| patch.block(pos).is_some_and(|b| !patch.registry.is_air(&b)));
+    }
+    positions
+}
+
+// As in Pumpkin's add_or_append_stack, the original pile keeps its
+// position. ItemEntity checks the full stack limit before the cap of 16.
+fn add_or_append_stack(drops: &mut Vec<(Pos, Item)>, mut stack: Item, pos: Pos, limit: u8) {
+    for (_, pile) in drops.iter_mut() {
+        if pile.id == stack.id
+            && pile.components() == stack.components()
+            && u16::from(pile.count) + u16::from(stack.count) <= u16::from(limit)
+        {
+            let moved = stack.count.min(limit.min(16).saturating_sub(pile.count));
+            pile.count += moved;
+            stack.count -= moved;
+        }
+        if stack.count == 0 {
+            return;
+        }
+    }
+    drops.push((pos, stack));
+}
+
+fn targets(
+    patch: &Patch<'_>,
+    center: [f64; 3],
+    source: BlastSource,
+    blocks: Vec<Pos>,
+    owner: &Arc<TickWorld>,
+) -> Option<(Vec<Pos>, f32)> {
+    let rules = patch.sim.clock.rules();
+    let decay = match source {
+        _ if source.keeps_blocks() => return Some((blocks, 1.)),
+        BlastSource::Creeper { .. } | BlastSource::Fireball { .. } => rules.mob_explosion_drop_decay,
+        BlastSource::Tnt { .. } => rules.tnt_explosion_drop_decay,
+        _ => rules.block_explosion_drop_decay,
+    };
+    let default = if decay && source.power() > 1. {
+        1. / source.power()
+    } else {
+        1.
+    };
+    let hooked = match source {
+        BlastSource::Pillar => false,
+        BlastSource::Block { .. } => patch.sim.block_explode_events.is_some(),
+        BlastSource::Crystal { .. } | BlastSource::Creeper { .. }
+        | BlastSource::Fireball { .. } | BlastSource::Tnt { .. } => {
+            patch.sim.entity_explode_events.is_some()
+        }
+    };
+    if !hooked {
+        return Some((blocks, default));
+    }
+    let origin = center.map(|n| n.floor() as i32);
+    let mut permitted: HashSet<_> = blocks.iter().copied().collect();
+    let chunks = blocks
+        .iter()
+        .copied()
+        .chain([origin])
+        .map(cell)
+        .filter_map(|key| patch.terrain.get(&key).map(|data| (key, data.clone())))
+        .collect();
+    let dimension = patch.sim.dimension;
+    let owner = owner.clone();
+    let (edited, fraction) = match source {
+        BlastSource::Pillar => return Some((blocks, default)),
+        BlastSource::Block { prior, .. } => {
+            let hook = patch.sim.block_explode_events.as_ref()?;
+            hook(crate::play::events::BlockExplodeEvent {
+                pos: origin,
+                prior,
+                dimension,
+                decay,
+                blocks,
+                chunks,
+                owner,
+            })
+        }
+        BlastSource::Crystal { .. } | BlastSource::Creeper { .. }
+        | BlastSource::Fireball { .. } | BlastSource::Tnt { .. } => {
+            let hook = patch.sim.entity_explode_events.as_ref()?;
+            let (entity, uuid, showing_base, attacker, creeper, tnt) = match source {
+                BlastSource::Crystal {
+                    entity, uuid,
+                    showing_base,
+                    attacker,
+                    ..
+                } => (entity, uuid, showing_base, attacker, None, None),
+                BlastSource::Creeper {
+                    entity, uuid,
+                    pose,
+                    health,
+                    powered,
+                    radius,
+                    ..
+                } => (entity, uuid, false, -1, Some((pose, health, powered, radius)), None),
+                BlastSource::Tnt { source, .. } =>
+                    (source.id, source.uuid, false, source.player, None, Some(source)),
+                BlastSource::Fireball { shot, .. } =>
+                    (shot.id, shot.uuid, false, shot.owner, None, None),
+                _ => unreachable!(),
+            };
+            hook(crate::play::events::EntityExplodeEvent {
+                fireball: match source {
+                    BlastSource::Fireball { shot, .. } => Some(shot.clone()),
+                    _ => None,
+                },
+                creeper,
+                tnt,
+                dragon: None,
+                radius: source.power(),
+                entity,
+                uuid,
+                showing_base,
+                attacker,
+                center,
+                dimension,
+                decay,
+                blocks,
+                chunks,
+                owner,
+            })
+        }
+    }?;
+    if !(0.0..=1.0).contains(&fraction) || edited.iter().any(|p| !permitted.remove(p)) {
+        return None;
+    }
+    Some((edited, fraction))
+}
+
+pub(in crate::play::world) fn detonate(
+    sim: &mobs::Simulation,
+    chunks: &mut Chunks,
+    ground: &ground::Ground,
+    flow: &liquid::Simulation,
+    origin: Pos,
+    prior: u32,
+    water: bool,
+) -> io::Result<()> {
+    explode(
+        sim,
+        chunks,
+        ground,
+        Some(flow),
+        origin.map(|n| f64::from(n) + 0.5),
+        BlastSource::Block { prior, water },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::play::world) fn crystal(
+    sim: &mobs::Simulation,
+    chunks: &mut Chunks,
+    ground: &ground::Ground,
+    flow: Option<&liquid::Simulation>,
+    center: [f64; 3],
+    crystal: &mobs::Crystal,
+    attacker: i32,
+    (radius, fire): (f32, bool),
+) -> io::Result<()> {
+    explode(
+        sim,
+        chunks,
+        ground,
+        flow,
+        center,
+        BlastSource::Crystal {
+            entity: crystal.id,
+            uuid: crystal.uuid,
+            showing_base: crystal.showing_base,
+            attacker,
+            radius,
+            fire,
+        },
+    )
+}
+
+pub(in crate::play::world) fn explode(
+    sim: &mobs::Simulation,
+    chunks: &mut Chunks,
+    ground: &ground::Ground,
+    flow: Option<&liquid::Simulation>,
+    center: [f64; 3],
+    source: BlastSource,
+) -> io::Result<()> {
+    let owner = sim
+        .owner
+        .upgrade()
+        .ok_or_else(|| invalid("explosion owner stopped"))?;
+    // ServerExplosion emits the game event before the ray walk, victim
+    // damage and any listener veto of the affected block list.
+    if let Some(circuit) = sim.circuit.upgrade()
+        && let Some(power) = circuit.get()
+    {
+        power.blast_event(chunks, sim, center, source);
+    }
+    let mut patch = Patch::new(sim, chunks, ground);
+    let mut random = reward_random()?;
+    // At a water-protected anchor the very first sample exhausts all
+    // 1352 rays. The entity hit and BlockExplodeEvent still occur.
+    let positions = if matches!(source, BlastSource::Block { water: true, .. }) {
+        Vec::new()
+    } else {
+        affected(&patch, center, source, &mut random)
+    };
+    // ServerExplosion.hurtEntities precedes EntityExplodeEvent. A veto
+    // suppresses block destruction and the visual, but preserves the hit.
+    let mut gust = sim.resolve_blast(chunks, &owner, ground, flow, center, source, positions.len())?;
+    // LivingEntity.createWitherRose runs during hurtEntities. Keep the ray
+    // walk above, but never publish a pre-rose terrain snapshot over it.
+    if source.wither() {
+        patch = Patch::new(sim, chunks, ground);
+    }
+    let result = targets(&patch, center, source, positions, &owner);
+    let mut delivery = source;
+    if let BlastSource::Creeper { visual, .. } | BlastSource::Tnt { visual, .. }
+        | BlastSource::Fireball { visual, .. } = &mut delivery
+    {
+        *visual = result.is_some();
+        if let Some((blocks, _)) = &result {
+            gust.count = blocks.len();
+        }
+        sim.players.damaging_blast(&gust, &owner, delivery);
+    }
+    let Some((blocks, fraction)) = result else {
+        return Ok(());
+    };
+    let rules = sim.clock.rules();
+    let drops_enabled = rules.block_drops;
+    let mut infestation = Vec::new();
+    let mut effects = Vec::new();
+    let mut drops = Vec::new();
+    let mut loot_random = reward_random()?;
+    for &pos in &blocks {
+        if source.keeps_blocks() {
+            break;
+        }
+        let Some(state) = patch.block(pos) else {
+            continue;
+        };
+        if patch.writing.contains(&cell(pos)) || *state.name() == "minecraft:moving_piston" {
+            continue;
+        }
+        let Some(meta) = patch.registry.chunk_metadata(&state) else { continue };
+        if meta.has_block_entity {
+            // A missing or unsupported inventory must remain intact. Only
+            // approved targets may resolve an unopened structure loot roll.
+            match containers::destroy(
+                &mut patch, chunks, pos, &state, BlockState::new("minecraft:air"),
+                Some((&mut loot_random, fraction)),
+            ) {
+                Ok(Some(removal)) => {
+                    if let Some(effect) = removal.effect {
+                        effects.push((pos, effect));
+                    }
+                    if drops_enabled {
+                        if *state.name() == crate::chunk::heart::ID
+                            && state.property("natural").is_some_and(|v| *v == "true")
+                            && let Some(uuid) = source.heart_breaker(sim)
+                        {
+                            let points = precipitation::with_level_random(|r| {
+                                Ok(r.next_int_inclusive(20, 24))
+                            })?;
+                            patch.batch.experience.push((
+                                pos.map(|n| f64::from(n) + 0.5),
+                                points,
+                                crate::experience::OrbOrigin::BlockBreak(Some(uuid)),
+                            ));
+                        }
+                        for (item, limit) in removal.loot {
+                            add_or_append_stack(&mut drops, item, pos, limit);
+                        }
+                    }
+                }
+                Ok(None) => (),
+                Err(error) if matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::NotFound) => (),
+                Err(error) => return Err(error),
+            }
+            continue;
+        }
+        if !patch.terrain[&cell(pos)].bed_space(pos) {
+            continue;
+        }
+        if *state.name() == mobs::tnt::ID {
+            // TntBlock.wasExploded shortens the fuse without the usual
+            // ignition sound. A cancelled prime leaves the block intact.
+            let primed = if rules.tnt_explodes {
+                let (cause, owner) = source.prime_source(center);
+                if sim.tnt_event(&patch.terrain[&cell(pos)], pos, crate::play::TntAction::Explosion(cause)).is_none() {
+                    continue;
+                }
+                Some(sim.new_tnt(pos, owner, true)?)
+            } else {
+                None
+            };
+            if patch.set(pos, BlockState::new("minecraft:air"))? {
+                patch.batch.notify_neighbors.push(patch.batch.edits.len() - 1);
+                patch.batch.tnt.extend(primed);
+            }
+            continue;
+        }
+        let partner = crate::chunk::Bed::from_half(pos, &state).and_then(|bed| {
+            let other = bed.partner(pos)?;
+            bed.matches(other, &patch.block(other)?).then_some(other)
+        });
+        if partner.is_some_and(|p| {
+            !patch.terrain[&cell(p)].bed_space(p) || patch.writing.contains(&cell(p))
+        }) {
+            continue;
+        }
+        let items = if drops_enabled {
+            let Some(items) = sim
+                .loot
+                .as_ref()
+                .and_then(|t| t.exploded(patch.registry, &state, &mut loot_random, fraction))
+            else {
+                continue;
+            };
+            if items
+                .iter()
+                .any(|i| crate::drops::stack_limit(i, patch.registry).is_err())
+            {
+                continue;
+            }
+            items
+        } else {
+            Vec::new()
+        };
+        if patch.set(pos, BlockState::new("minecraft:air"))? {
+            // spawnAfterBreak precedes explosion drop decay.
+            if drops_enabled && let Some(mob) = sim.stage_infestation(pos, &state)? {
+                infestation.push(mob);
+            }
+            if let Some(other) = partner {
+                patch.set(other, BlockState::new("minecraft:air"))?;
+            }
+            for item in items {
+                let limit = crate::drops::stack_limit(&item, patch.registry)?;
+                add_or_append_stack(&mut drops, item, pos, limit);
+            }
+        }
+    }
+    patch.drops.extend(
+        drops
+            .into_iter()
+            .map(|(p, i)| (ground::Source::Block(p), i)),
+    );
+    if source.fire() {
+        let origin = center.map(|n| n.floor() as i32);
+        for pos in blocks {
+            if random.next_bounded(3) == 0
+                && patch.block(pos).is_some_and(|b| patch.registry.is_air(&b))
+                && patch.block(offset(pos, 0)).is_some_and(|b| {
+                    patch
+                        .registry
+                        .chunk_metadata(&b)
+                        .is_some_and(|m| m.solid_render)
+                })
+            {
+                fire::explode(&mut patch, origin, pos)?;
+            }
+        }
+    }
+    let circuit = sim.circuit.upgrade();
+    patch.finish(chunks)?.publish(
+        sim,
+        chunks,
+        ground,
+        flow,
+        circuit.as_ref().and_then(|c| c.get()),
+    )?;
+    for (pos, effect) in effects {
+        effect.publish(sim, chunks, &owner, pos, Some(source))?;
+    }
+    for mob in infestation {
+        sim.release_silverfish(chunks, mob);
+    }
+    Ok(())
+}

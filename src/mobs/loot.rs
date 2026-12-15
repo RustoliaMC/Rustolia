@@ -1,0 +1,736 @@
+//! Pinned data/minecraft/loot_table/entities pools for the standalone
+//! mobs represented by Mob. Includes guaranteed saddle drops.
+use super::{Kind, Mob};
+use crate::player_data::Item;
+use crate::random::{RandomSource, XoroshiroRandomSource};
+use std::io;
+
+impl Mob {
+    /// The caller supplies player kill credit and checks the mob_drops rule.
+    /// Keep the table's pool order and skip empty stacks. The supplied RNG
+    /// also provides the animal XP roll, which Java takes from the mob.
+    pub(crate) fn death_drops(
+        &self,
+        rng: &mut XoroshiroRandomSource,
+        player_kill: bool,
+    ) -> io::Result<(Vec<Item>, i32)> {
+        self.loot_with_enchantment(rng, player_kill, 0)
+    }
+
+    pub(crate) fn loot_with_enchantment(
+        &self,
+        rng: &mut XoroshiroRandomSource,
+        player_kill: bool,
+        looting: u8,
+    ) -> io::Result<(Vec<Item>, i32)> {
+        self.roll_loot(rng, player_kill, looting, true)
+    }
+
+    /// LootCommand uses magic damage on a live entity. It invokes the
+    /// table directly, without custom death hooks, equipment rolls or XP.
+    pub(crate) fn command_loot(&self, rng: &mut XoroshiroRandomSource, player: bool, looting: u8)
+        -> io::Result<Vec<Item>>
+    {
+        self.roll_loot(rng, player, looting, false).map(|(items, _)| items)
+    }
+
+    fn roll_loot(
+        &self, rng: &mut XoroshiroRandomSource, player_kill: bool,
+        looting: u8, death: bool,
+    ) -> io::Result<(Vec<Item>, i32)> {
+        // LivingEntity.shouldDropLoot and shouldDropExperience both
+        // reject young farm animals, even with direct player kill credit.
+        if death && self.kind.farm_animal() && self.baby() {
+            if self.mouth_drop && let Some(item) = self.mouth.as_deref() {
+                return Ok((vec![item.clone()], 0));
+            }
+            return Ok((Vec::new(), if self.kind == Kind::Hoglin && player_kill { 3 } else { 0 }));
+        }
+        // The furnace_smelt modifier checks the entity's is_on_fire flag.
+        let food = |raw, cooked| if self.fire_ticks > 0 { cooked } else { raw };
+        let mut drops = Vec::new();
+        let mut add = |id: &str, count: i32| -> io::Result<()> {
+            if count > 0 {
+                drops.push(Item::new(id, count as u8)?);
+            }
+            Ok(())
+        };
+        match self.kind {
+            Kind::Fox | Kind::Panda => {
+                if self.kind == Kind::Panda {
+                    add("minecraft:bamboo", 1)?;
+                }
+                if death && let Some(item) = self.mouth.as_deref()
+                    && (self.mouth_drop || player_kill && rng.next_float() < 0.085 + f32::from(looting) * 0.01) {
+                    drops.push(item.clone());
+                }
+            }
+            Kind::Villager | Kind::WanderingTrader | Kind::Vex | Kind::Axolotl | Kind::Frog | Kind::Tadpole => {}
+            Kind::Turtle => {
+                let count = rng.next_bounded(3);
+                let bonus = if looting == 0 { 0 } else {
+                    (rng.next_float() * f32::from(looting)).round() as i32
+                };
+                add("minecraft:seagrass", count + bonus)?;
+                if death && self.damage_type == "minecraft:lightning_bolt" {
+                    add("minecraft:bowl", 1)?;
+                }
+            }
+            Kind::Nautilus => {
+                if player_kill && rng.next_float() < 0.05 + 0.01 * f32::from(looting) {
+                    add("minecraft:nautilus_shell", 1)?;
+                }
+            }
+            Kind::ZombieNautilus => {
+                if player_kill {
+                    let count = rng.next_bounded(4);
+                    let bonus = if looting == 0 { 0 } else {
+                        (rng.next_float() * f32::from(looting)).round() as i32
+                    };
+                    add("minecraft:rotten_flesh", count + bonus)?;
+                }
+            }
+            Kind::Dolphin => {
+                let count = rng.next_bounded(2);
+                let bonus = if looting == 0 { 0 } else {
+                    (rng.next_float() * f32::from(looting)).round() as i32
+                };
+                add(food("minecraft:cod", "minecraft:cooked_cod"), count + bonus)?;
+                if death && let Some(item) = self.mouth.as_deref()
+                    && item.enchantment("vanishing_curse") == 0
+                    && (self.mouth_drop || player_kill && rng.next_float() < 0.085 + f32::from(looting) * 0.01)
+                {
+                    drops.push(item.clone());
+                }
+            }
+            Kind::Squid | Kind::GlowSquid => {
+                let count = 1 + rng.next_bounded(3);
+                let bonus = if looting == 0 { 0 } else {
+                    (rng.next_float() * f32::from(looting)).round() as i32
+                };
+                let item = if self.kind == Kind::Squid {
+                    "minecraft:ink_sac"
+                } else {
+                    "minecraft:glow_ink_sac"
+                };
+                add(item, count + bonus)?;
+            }
+            Kind::Cod | Kind::Salmon | Kind::Pufferfish | Kind::TropicalFish => {
+                let item = match self.kind {
+                    Kind::Cod => food("minecraft:cod", "minecraft:cooked_cod"),
+                    Kind::Salmon => food("minecraft:salmon", "minecraft:cooked_salmon"),
+                    _ => self.kind.id(),
+                };
+                add(item, 1)?;
+                if rng.next_float() < 0.05 {
+                    add("minecraft:bone_meal", 1)?;
+                }
+            }
+            Kind::Allay | Kind::Wolf | Kind::Piglin | Kind::PiglinBrute if !death => {}
+            Kind::Allay => {
+                if let Some(item) = self.allay.held.as_deref()
+                    && item.enchantment("vanishing_curse") == 0
+                {
+                    drops.push(item.clone());
+                }
+                drops.extend(self.allay.cargo.as_deref().cloned());
+            }
+            Kind::Pillager => {
+                if self.captain() && self.brain.raid.is_none() {
+                    let mut bottle = Item::new("minecraft:ominous_bottle", 1)?;
+                    bottle.set_ominous_amplifier(rng.next_bounded(5) as u32)?;
+                    drops.push(bottle);
+                }
+                if death && player_kill
+                    && let Some(mut bow) = self.main_hand()
+                    && rng.next_float() < 0.085 + f32::from(looting) * 0.01
+                {
+                    let upper = rng.next_bounded(465 - 3);
+                    bow.set_damage((465 - rng.next_bounded(1 + upper)) as u32)?;
+                    drops.push(bow);
+                }
+            }
+            Kind::Vindicator | Kind::Evoker => {
+                if self.kind == Kind::Evoker {
+                    add("minecraft:totem_of_undying", 1)?;
+                }
+                if player_kill {
+                    let mut count = rng.next_int_inclusive(0, 1);
+                    if looting != 0 {
+                        count += (f32::from(looting) * rng.next_float()).round() as i32;
+                    }
+                    while count > 0 {
+                        add("minecraft:emerald", count.min(64))?;
+                        count -= 64;
+                    }
+                    if death && self.kind == Kind::Vindicator
+                        && rng.next_float() < 0.085 + f32::from(looting) * 0.01
+                        && let Some(mut axe) = self.main_hand()
+                    {
+                        let upper = rng.next_bounded(250 - 3);
+                        axe.set_damage((250 - rng.next_bounded(1 + upper)) as u32)?;
+                        drops.push(axe);
+                    }
+                }
+            }
+            Kind::Guardian | Kind::ElderGuardian => {
+                let elder = self.kind == Kind::ElderGuardian;
+                let extra = |r: &mut XoroshiroRandomSource| {
+                    if looting == 0 {
+                        0
+                    } else {
+                        (f32::from(looting) * r.next_float()).round() as i32
+                    }
+                };
+                let mut stacks = |name: &str, mut n: i32| -> io::Result<()> {
+                    while n > 0 {
+                        add(name, n.min(64))?;
+                        n -= 64;
+                    }
+                    Ok(())
+                };
+                let shards = rng.next_int_inclusive(0, 2) + extra(rng);
+                stacks("minecraft:prismarine_shard", shards)?;
+                let cod = if elder { 3 } else { 2 };
+                let choice = rng.next_bounded(cod + 3);
+                if choice < cod {
+                    stacks(
+                        food("minecraft:cod", "minecraft:cooked_cod"),
+                        1 + extra(rng),
+                    )?;
+                } else if choice < cod + 2 {
+                    stacks("minecraft:prismarine_crystals", 1 + extra(rng))?;
+                }
+                if elder && player_kill {
+                    stacks("minecraft:wet_sponge", 1)?;
+                }
+                if player_kill && rng.next_float() < 0.025 + 0.01 * f32::from(looting) {
+                    let fish = match rng.next_bounded(100) {
+                        0..=59 => food("minecraft:cod", "minecraft:cooked_cod"),
+                        60..=84 => food("minecraft:salmon", "minecraft:cooked_salmon"),
+                        85..=86 => "minecraft:tropical_fish",
+                        _ => "minecraft:pufferfish",
+                    };
+                    stacks(fish, 1)?;
+                }
+                if elder && rng.next_bounded(5) == 4 {
+                    stacks("minecraft:tide_armor_trim_smithing_template", 1)?;
+                }
+            }
+            Kind::Ravager => add("minecraft:saddle", 1)?,
+            Kind::Warden => add("minecraft:sculk_catalyst", 1)?,
+            Kind::SnowGolem => add("minecraft:snowball", rng.next_int_inclusive(0, 15))?,
+            Kind::CopperGolem => {
+                let mut count = rng.next_int_inclusive(1, 3);
+                if looting > 0 {
+                    count += (rng.next_float() * f32::from(looting)).round() as i32;
+                }
+                while count > 0 {
+                    add("minecraft:copper_ingot", count.min(64))?;
+                    count -= 64;
+                }
+                if death && let Some(item) = self.carried_item()
+                    && item.enchantment("minecraft:vanishing_curse") == 0
+                {
+                    drops.push(item.clone());
+                }
+            }
+            Kind::IronGolem => {
+                add("minecraft:poppy", rng.next_int_inclusive(0, 2))?;
+                add("minecraft:iron_ingot", rng.next_int_inclusive(3, 5))?;
+            }
+            Kind::Camel | Kind::HappyGhast => {} // VanillaEntityLoot: only equipped items.
+            Kind::SkeletonHorse | Kind::ZombieHorse | Kind::CamelHusk => {
+                let (id, count) = if self.kind == Kind::SkeletonHorse {
+                    ("minecraft:bone", rng.next_bounded(3))
+                } else {
+                    ("minecraft:rotten_flesh", 2 + rng.next_bounded(2))
+                };
+                let bonus = if looting == 0 { 0 } else {
+                    (rng.next_float() * f32::from(looting)).round() as i32
+                };
+                add(id, count + bonus)?;
+            }
+            Kind::Horse | Kind::Donkey | Kind::Mule | Kind::TraderLlama | Kind::Llama => {
+                let mut count = rng.next_int_inclusive(0, 2);
+                if looting > 0 {
+                    count += (f32::from(looting) * rng.next_float()).round() as i32;
+                }
+                while count > 0 {
+                    add("minecraft:leather", count.min(64))?;
+                    count -= 64;
+                }
+            }
+            Kind::Cow => {
+                add("minecraft:leather", rng.next_int_inclusive(0, 2))?;
+                add(
+                    food("minecraft:beef", "minecraft:cooked_beef"),
+                    rng.next_int_inclusive(1, 3),
+                )?;
+            }
+            Kind::Pig => add(
+                food("minecraft:porkchop", "minecraft:cooked_porkchop"),
+                rng.next_int_inclusive(1, 3),
+            )?,
+            Kind::Sheep => {
+                add(
+                    food("minecraft:mutton", "minecraft:cooked_mutton"),
+                    rng.next_int_inclusive(1, 2),
+                )?;
+                if !self.sheared {
+                    add(super::wool_item(self.wool_color), 1)?;
+                }
+            }
+            Kind::Chicken => {
+                add("minecraft:feather", rng.next_int_inclusive(0, 2))?;
+                add(food("minecraft:chicken", "minecraft:cooked_chicken"), 1)?;
+            }
+            Kind::Rabbit => {
+                let hide = rng.next_int_inclusive(0, 1);
+                let mut bonus = || if looting == 0 { 0 } else {
+                    (rng.next_float() * f32::from(looting)).round() as i32
+                };
+                add("minecraft:rabbit_hide", hide + bonus())?;
+                add(food("minecraft:rabbit", "minecraft:cooked_rabbit"), 1 + bonus())?;
+                let chance = if looting == 0 { 0.1 } else { 0.13 + 0.03 * f32::from(looting-1) };
+                if player_kill && rng.next_float() < chance {
+                    add("minecraft:rabbit_foot", 1)?;
+                }
+            }
+            Kind::Strider => add("minecraft:string", rng.next_int_inclusive(2, 5))?,
+            Kind::Bee | Kind::Bat => {}
+            Kind::Parrot => {
+                let count = rng.next_int_inclusive(1, 2);
+                let extra = if looting > 0 { (rng.next_float() * f32::from(looting)).round() as i32 } else { 0 };
+                add("minecraft:feather", count + extra)?;
+            }
+            Kind::Piglin | Kind::PiglinBrute => {
+                if let Some(state) = &self.nether {
+                    drops.extend(state.inventory.iter().cloned());
+                    drops.extend(state.offhand.iter().cloned());
+                }
+            }
+            Kind::Hoglin | Kind::Zoglin => {
+                let entries: &[(&str, i32, i32)] = if self.kind == Kind::Hoglin {
+                    &[(food("minecraft:porkchop", "minecraft:cooked_porkchop"), 2, 4),
+                      ("minecraft:leather", 0, 1)]
+                } else {
+                    &[("minecraft:rotten_flesh", 1, 3)]
+                };
+                for &(id, min, max) in entries {
+                    let count = rng.next_int_inclusive(min, max);
+                    let extra = if looting > 0 { (rng.next_float() * f32::from(looting)).round() as i32 } else { 0 };
+                    add(id, count + extra)?;
+                }
+            }
+            Kind::Wolf => {
+                if let Some(item) = &self.wolf.armor {
+                    drops.push(item.clone());
+                }
+            }
+            Kind::Cat => add("minecraft:string", rng.next_int_inclusive(0, 2))?,
+            Kind::Ocelot | Kind::Armadillo | Kind::Goat => {}
+            Kind::PolarBear => {
+                let id = if rng.next_bounded(4) < 3 {
+                    food("minecraft:cod", "minecraft:cooked_cod")
+                } else {
+                    food("minecraft:salmon", "minecraft:cooked_salmon")
+                };
+                let mut count = rng.next_int_inclusive(0, 2);
+                if looting != 0 {
+                    count += (f32::from(looting) * rng.next_float()).round() as i32;
+                }
+                while count > 0 {
+                    add(id, count.min(64))?;
+                    count -= 64;
+                }
+            }
+            Kind::Wither => add("minecraft:nether_star", 1)?,
+            Kind::WitherSkeleton => {
+                // entities/wither_skeleton. ItemStack.getCount clamps -1 to
+                // zero before EnchantedCountIncrease calls ItemStack.grow.
+                for (id, min, max) in [("minecraft:coal", -1, 1), ("minecraft:bone", 0, 2)] {
+                    let mut count = rng.next_int_inclusive(min, max).max(0);
+                    if looting != 0 {
+                        count += (f32::from(looting) * rng.next_float()).round() as i32;
+                    }
+                    while count > 0 {
+                        add(id, count.min(64))?;
+                        count -= 64;
+                    }
+                }
+                let skull_chance = if looting == 0 {
+                    0.025
+                } else {
+                    0.035 + 0.01 * f32::from(looting - 1)
+                };
+                if player_kill && rng.next_float() < skull_chance {
+                    add("minecraft:wither_skeleton_skull", 1)?;
+                }
+                // Mob.dropCustomDeathLoot: standard equipment chance and
+                // nested damage roll for a 131-durability stone sword.
+                if player_kill && rng.next_float() < 0.085 + 0.01 * f32::from(looting) {
+                    let mut sword = Kind::wither_sword();
+                    let upper = rng.next_bounded(131 - 3);
+                    sword.set_damage((131 - rng.next_bounded(1 + upper)) as u32)?;
+                    drops.push(sword);
+                }
+            }
+            Kind::Ghast | Kind::Creeper => {
+                if self.kind == Kind::Ghast {
+                    let mut tears = rng.next_int_inclusive(0, 1);
+                    if looting != 0 {
+                        tears += (f32::from(looting) * rng.next_float()).round() as i32;
+                    }
+                    while tears > 0 {
+                        add("minecraft:ghast_tear", tears.min(64))?;
+                        tears -= 64;
+                    }
+                }
+                let mut count = rng.next_int_inclusive(0, 2);
+                if looting != 0 {
+                    count += (f32::from(looting) * rng.next_float()).round() as i32;
+                }
+                while count > 0 {
+                    add("minecraft:gunpowder", count.min(64))?;
+                    count -= 64;
+                }
+                if death && self.kind == Kind::Ghast && player_kill && self.brain.ghast.killed_by_fireball {
+                    add("minecraft:music_disc_tears", 1)?;
+                }
+            }
+            Kind::Breeze => {
+                if player_kill {
+                    let mut count = rng.next_int_inclusive(1, 2);
+                    if looting > 0 {
+                        count += (f32::from(looting) * (1. + rng.next_float())).round() as i32;
+                    }
+                    while count > 0 {
+                        add("minecraft:breeze_rod", count.min(64))?;
+                        count -= 64;
+                    }
+                }
+            }
+            Kind::Blaze | Kind::Phantom(_) => {
+                // Both pools gate all draws on killed_by_player.
+                // EnchantedCountIncrease only draws when a killer has Looting.
+                if player_kill {
+                    let mut count = rng.next_int_inclusive(0, 1);
+                    if looting != 0 {
+                        count += (f32::from(looting) * rng.next_float()).round() as i32;
+                    }
+                    while count > 0 {
+                        let item = if self.kind == Kind::Blaze {
+                            "minecraft:blaze_rod"
+                        } else {
+                            "minecraft:phantom_membrane"
+                        };
+                        add(item, count.min(64))?;
+                        count -= 64;
+                    }
+                }
+            }
+            Kind::Enderman => {
+                let mut count = rng.next_int_inclusive(0, 1);
+                if looting != 0 {
+                    count += (f32::from(looting) * rng.next_float()).round() as i32;
+                }
+                while count > 0 {
+                    add("minecraft:ender_pearl", count.min(16))?;
+                    count -= 16;
+                }
+                // Enderman.dropCustomDeathLoot uses a silk-touch tool.
+                // The supported holdable states each yield their own item.
+                if death && let Some(block) = &self.carried_block {
+                    add(&block.name().to_string_lossy(), 1)?;
+                }
+            }
+            Kind::Shulker => {
+                if rng.next_float() < 0.5 {
+                    add("minecraft:shulker_shell", 1)?;
+                }
+            }
+            Kind::Spider | Kind::CaveSpider => {
+                let eye = player_kill.then_some(("minecraft:spider_eye", -1, 1));
+                for (id, min, max) in std::iter::once(("minecraft:string", 0, 2)).chain(eye) {
+                    let mut count = rng.next_int_inclusive(min, max);
+                    if looting != 0 {
+                        count += (f32::from(looting) * rng.next_float()).round() as i32;
+                    }
+                    while count > 0 {
+                        add(id, count.min(64))?;
+                        count -= 64;
+                    }
+                }
+            }
+            Kind::MagmaCube(size) => {
+                if death && let Some(variant) = self.brain.eaten_by_frog {
+                    add(match variant {
+                        "minecraft:warm" => "minecraft:pearlescent_froglight",
+                        "minecraft:cold" => "minecraft:verdant_froglight",
+                        _ => "minecraft:ochre_froglight",
+                    }, 1)?;
+                }
+                // The ordinary pool excludes tiny cubes. Only frogs use the
+                // alternate froglight entries.
+                if size >= 2 {
+                    let mut count = rng.next_int_inclusive(-2, 1).max(0);
+                    if looting != 0 {
+                        count += (f32::from(looting) * rng.next_float()).round() as i32;
+                    }
+                    while count > 0 {
+                        add("minecraft:magma_cream", count.min(64))?;
+                        count -= 64;
+                    }
+                }
+            }
+            Kind::Slime(1) if death && self.brain.eaten_by_frog.is_some() => add("minecraft:slime_ball", 1)?,
+            Kind::Slime(1) => add("minecraft:slime_ball", rng.next_int_inclusive(0, 2))?,
+            Kind::Creaking | Kind::Endermite | Kind::Silverfish | Kind::Slime(_) => {}
+            Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched => {
+                let mut amount = |max| {
+                    let mut count = rng.next_int_inclusive(0, max);
+                    if looting > 0 {
+                        count += (f32::from(looting) * rng.next_float()).round() as i32;
+                    }
+                    count
+                };
+                for id in ["minecraft:arrow", "minecraft:bone"] {
+                    let mut count = amount(2);
+                    while count > 0 {
+                        add(id, count.min(64))?;
+                        count -= 64;
+                    }
+                }
+                if matches!(self.kind, Kind::Stray | Kind::Bogged | Kind::Parched) && player_kill && amount(1) > 0 {
+                    // The loot table sets a base potion on a tipped arrow.
+                    // Fired arrows use custom effects instead.
+                    use crate::nbt::{Compound, Tag};
+                    let mut potion = Compound::new();
+                    let id = if self.kind == Kind::Parched {
+                        "minecraft:weakness"
+                    } else if self.kind == Kind::Bogged {
+                        "minecraft:poison"
+                    } else {
+                        "minecraft:slowness"
+                    };
+                    potion.insert("potion", Tag::String(id.into()));
+                    let mut components = Compound::new();
+                    components.insert(crate::brewing::CONTENTS, Tag::Compound(potion));
+                    let mut fields = Compound::new();
+                    fields.insert("id", Tag::String("minecraft:tipped_arrow".into()));
+                    fields.insert("components", Tag::Compound(components));
+                    drops.push(Item::parse(&fields)?);
+                }
+            }
+            Kind::Witch => {
+                // The stick entry has weight two. LootPool selects a fresh
+                // entry on each roll, then applies that entry's set_count.
+                const POOL: [&str; 7] = [
+                    "minecraft:glowstone_dust",
+                    "minecraft:sugar",
+                    "minecraft:spider_eye",
+                    "minecraft:glass_bottle",
+                    "minecraft:gunpowder",
+                    "minecraft:stick",
+                    "minecraft:stick",
+                ];
+                for _ in 0..rng.next_int_inclusive(1, 3) {
+                    let item = POOL[rng.next_bounded(7) as usize];
+                    add(item, rng.next_int_inclusive(0, 2))?;
+                }
+                add("minecraft:redstone", rng.next_int_inclusive(4, 8))?;
+                if death && player_kill
+                    && let Some(potion) = self.carried_item()
+                    && rng.next_float() < 0.085 + f32::from(looting) * 0.01
+                {
+                    drops.push(potion.clone());
+                }
+            }
+            Kind::ZombifiedPiglin => {
+                for id in ["minecraft:rotten_flesh", "minecraft:gold_nugget"] {
+                    let mut n = rng.next_int_inclusive(0, 1);
+                    if looting > 0 {
+                        n += (rng.next_float() * f32::from(looting)).round() as i32;
+                    }
+                    while n > 0 {
+                        add(id, n.min(64))?;
+                        n -= 64;
+                    }
+                }
+                let chance = if looting == 0 {
+                    0.025
+                } else {
+                    0.035 + f32::from(looting - 1) * 0.01
+                };
+                if player_kill && rng.next_float() < chance {
+                    add("minecraft:gold_ingot", 1)?;
+                }
+                if death && player_kill
+                    && rng.next_float() < 0.085 + f32::from(looting) * 0.01
+                    && let Some(mut item) = self.main_hand()
+                {
+                    let inner = rng.next_bounded(32 - 3);
+                    item.set_damage((32 - rng.next_bounded(1 + inner)) as u32)?;
+                    drops.push(item);
+                }
+            }
+            Kind::Zombie | Kind::ZombieVillager | Kind::Drowned | Kind::Husk => {
+                let mut flesh = rng.next_int_inclusive(0, 2);
+                if looting > 0 {
+                    flesh += (f32::from(looting) * rng.next_float()).round() as i32;
+                }
+                while flesh > 0 {
+                    add("minecraft:rotten_flesh", flesh.min(64))?;
+                    flesh -= 64;
+                }
+                if self.kind == Kind::Drowned {
+                    if player_kill && rng.next_float() < 0.11 + 0.02 * f32::from(looting) {
+                        add("minecraft:copper_ingot", 1)?;
+                    }
+                    if death && self.gear.shell {
+                        add("minecraft:nautilus_shell", 1)?;
+                    }
+                } else if player_kill && rng.next_float() < 0.025 + 0.01 * f32::from(looting) {
+                    let rare = [
+                        "minecraft:iron_ingot",
+                        "minecraft:carrot",
+                        food("minecraft:potato", "minecraft:baked_potato"),
+                    ];
+                    add(rare[rng.next_bounded(3) as usize], 1)?;
+                }
+            }
+        }
+        if !death {
+            return Ok((drops, 0));
+        }
+        if self.kind.horse_family() || self.kind.nautilus() || self.kind == Kind::HappyGhast {
+            if let Some(armor) = &self.horse.armor
+                && (self.kind != Kind::HappyGhast || self.horse.armor_drop
+                    || player_kill && rng.next_float() < 0.085 + f32::from(looting) * 0.01)
+                && armor.enchantment("vanishing_curse") == 0
+            {
+                drops.push(armor.clone());
+            }
+            if self.horse.chested {
+                drops.push(Item::new("minecraft:chest", 1)?);
+                drops.extend(self.horse.slots.iter().flatten().cloned());
+            }
+        }
+        if let Some(item) = &self.saddle {
+            drops.push(item.clone());
+        }
+        if self.captain() {
+            drops.push(Item::ominous_banner());
+        }
+        if !player_kill {
+            return Ok((drops, 0));
+        }
+        if let Some(hands) = &self.protectors {
+            for item in hands.iter().flatten() {
+                if item.enchantment("minecraft:vanishing_curse") == 0
+                    && rng.next_float() < 0.085 + f32::from(looting) * 0.01
+                {
+                    drops.push(item.clone());
+                }
+            }
+        }
+        let equipment = if self.kind.rolls_gear() || matches!(self.kind, Kind::Piglin | Kind::PiglinBrute) {
+            self.gear_loot(rng, looting, &mut drops)?
+        } else {
+            0
+        };
+        Ok((drops, self.experience_reward(rng, equipment)))
+    }
+
+    // SculkCatalystListener invokes getExperienceReward independently of the
+    // player kill timer and mob_drops. Do not generate a second set of loot.
+    pub(crate) fn catalyst_reward(&self, rng: &mut impl RandomSource) -> i32 {
+        if self.baby() && !self.baby_zombie && !self.kind.nether() {
+            return 0;
+        }
+        let equipment = if self.kind.rolls_gear() || matches!(self.kind, Kind::Piglin | Kind::PiglinBrute) {
+            self.gear_experience(rng)
+        } else {
+            0
+        };
+        self.experience_reward(rng, equipment)
+    }
+
+    fn experience_reward(&self, rng: &mut impl RandomSource, equipment: i32) -> i32 {
+        // Animal.getBaseExperienceReward and Monster's unequipped reward.
+        let xp = match self.kind {
+            Kind::Phantom(_) => 5,
+            Kind::Piglin => 5 + equipment,
+            Kind::PiglinBrute => 20 + equipment,
+            Kind::Hoglin if self.baby() => 3,
+            Kind::Hoglin | Kind::Zoglin => 5,
+            Kind::Villager | Kind::WanderingTrader | Kind::IronGolem | Kind::SnowGolem
+            | Kind::CopperGolem
+            | Kind::Allay | Kind::Tadpole | Kind::Bat => 0,
+            Kind::Cod | Kind::Salmon | Kind::TropicalFish | Kind::Pufferfish
+            | Kind::Squid | Kind::GlowSquid | Kind::Axolotl | Kind::Dolphin | Kind::Turtle
+            | Kind::Nautilus | Kind::ZombieNautilus => 1 + rng.next_bounded(3),
+            _ if self.kind.rolls_gear() => 5 + equipment,
+            Kind::Witch if self.carried_item().is_some() => 6 + rng.next_bounded(3),
+            Kind::Zombie
+            | Kind::ZombieVillager
+            | Kind::Drowned
+            | Kind::Husk
+            | Kind::Witch
+            | Kind::Creeper
+            | Kind::Spider
+            | Kind::CaveSpider
+            | Kind::Skeleton
+            | Kind::Stray
+            | Kind::Bogged
+            | Kind::Parched
+            | Kind::Shulker
+            | Kind::Enderman
+            | Kind::Silverfish => 5,
+            Kind::Guardian | Kind::ElderGuardian | Kind::Blaze | Kind::Breeze | Kind::Evoker => 10,
+            Kind::Pillager if self.main_hand().is_none() => 5,
+            Kind::Pillager | Kind::ZombifiedPiglin | Kind::WitherSkeleton | Kind::Vindicator => {
+                5 + 1 + rng.next_bounded(3)
+            } // equipped main hand
+            Kind::Chicken if self.chicken_jockey => 10,
+            Kind::Ravager => 20,
+            Kind::Warden | Kind::Ghast => 5,
+            Kind::Creaking => 0,
+            Kind::Wither => 50,
+            Kind::Endermite => 3,
+            Kind::Vex => 3 + 1 + rng.next_bounded(3),
+            Kind::Slime(size) | Kind::MagmaCube(size) => i32::from(size),
+            Kind::Horse
+            | Kind::ZombieHorse
+            | Kind::SkeletonHorse
+            | Kind::Parrot
+            | Kind::Rabbit
+            | Kind::Fox
+            | Kind::Panda
+            | Kind::PolarBear
+            | Kind::Ocelot
+            | Kind::Armadillo
+            | Kind::Goat
+            | Kind::Camel
+            | Kind::CamelHusk
+            | Kind::HappyGhast
+            | Kind::TraderLlama
+            | Kind::Llama
+            | Kind::Mule
+            | Kind::Donkey
+            | Kind::Cow
+            | Kind::Pig
+            | Kind::Sheep
+            | Kind::Chicken
+            | Kind::Cat
+            | Kind::Frog
+            | Kind::Bee
+            | Kind::Wolf
+            | Kind::Strider => 1 + rng.next_bounded(3),
+        };
+        // Zombie.getBaseExperienceReward scales only the base reward:
+        // floor(5 * 2.5) = 12, then Mob adds the ordinary equipment bonus.
+        if self.baby_zombie { xp + 7 } else { xp }
+    }
+}

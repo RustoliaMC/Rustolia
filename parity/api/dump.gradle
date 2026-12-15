@@ -1,0 +1,17 @@
+// Read the actual API artifact. No server classes or API dependencies are loaded.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-api') {
+        project.pluginManager.withPlugin('java') {
+            def archive = project.tasks.named('jar', Jar)
+            project.tasks.register('rustoliaApiDump', JavaExec) {
+                dependsOn archive
+                classpath = project.files()
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/api/ApiDump.java').absolutePath
+                args archive.get().archiveFile.get().asFile.absolutePath,
+                     project.rootProject.file('target/api').absolutePath
+                timeout = java.time.Duration.ofSeconds(60)
+            }
+        }
+    }
+}

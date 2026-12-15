@@ -1,0 +1,206 @@
+//! Live region identities are never retargeted to a successor when a
+//! region retires. A copied snapshot leaves the dispatcher unlocked before
+//! a plugin enumerates regions, calls the scheduler or runs a callback.
+use super::*;
+use std::sync::atomic::Ordering;
+
+impl Batch {
+    pub(super) fn shutdown_owner(&self) -> Option<RegionId> {
+        let (owner, region) = self.shutdown_region?;
+        (owner == thread::current().id()).then_some(region)
+    }
+}
+
+impl TickWorld {
+    pub fn in_shutdown_region(&self) -> bool {
+        self.lock().shutdown_owner().is_some()
+    }
+
+    /// Run on the shutdown caller, never a worker. The region is stable
+    /// after executor join and the callback may re-enter the normal read
+    /// APIs, so release the dispatcher mutex before invoking it.
+    pub fn with_shutdown_region(&self, region: RegionId, visit: impl FnOnce()) -> bool {
+        struct Reset<'a>(&'a TickWorld);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.lock().shutdown_region = None;
+            }
+        }
+
+        {
+            let mut batch = self.lock();
+            if !batch.stopped || batch.shutdown_region.is_some()
+                || !batch.shutdown_ticks.as_ref().is_some_and(|ticks| ticks.contains_key(&region))
+            {
+                return false;
+            }
+            batch.shutdown_region = Some((thread::current().id(), region));
+        }
+        let _reset = Reset(self);
+        visit();
+        true
+    }
+
+    pub fn tick_rate(&self) -> TickRate {
+        self.lock().world.rate
+    }
+
+    pub fn tick_updates(&self) -> u64 {
+        self.tick_updates.load(Ordering::Acquire)
+    }
+
+    pub fn request_tick_update(&self) {
+        self.tick_updates.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn enable_region_reports(&self) {
+        self.extended_reports.store(true, Ordering::Relaxed);
+    }
+
+    /// Only an actual claim supplies the implicit getLocalRegionizedData target.
+    pub fn local_data_owner(&self) -> Option<RegionId> {
+        let thread = thread::current().id();
+        let batch = self.lock();
+        if batch.shutdown_ticks.is_some() {
+            return batch.shutdown_owner();
+        }
+        batch.world.in_flight.iter().find_map(|(&id, claim)| {
+            (claim.thread == thread).then_some(id)
+        })
+    }
+
+    /// Explicit region data lookups may originate on any thread. Check the
+    /// identity and subscribe to changes under the same lock as migration.
+    /// If there are no records the host can skip allocating an upcall.
+    pub fn track_region_data(&self, target: Option<RegionId>) -> Option<bool> {
+        let mut batch = self.lock();
+        if let Some(id) = target {
+            if batch.world.regions.state(id) == RegionState::Dead {
+                return None;
+            }
+            batch.world.migration.track(id);
+        }
+        Some(batch.world.migration.pending())
+    }
+
+    pub fn take_region_migrations(&self) -> Vec<RegionMigration> {
+        self.lock().world.migration.take()
+    }
+
+    pub(crate) fn save_ticket(&self, id: RegionId) -> Option<std::sync::mpsc::Receiver<()>> {
+        let mut batch = self.lock();
+        if batch.stopped || batch.world.regions.state(id) == RegionState::Dead {
+            return None;
+        }
+        let entry = batch.world.save_tickets.entry(id);
+        let std::collections::hash_map::Entry::Vacant(entry) = entry else { return None };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        entry.insert(sender);
+        Some(receiver)
+    }
+
+    pub fn region_ids(&self) -> Vec<RegionId> {
+        self.lock().world.regions.region_ids().collect()
+    }
+
+    pub fn region_chunks(&self, id: RegionId) -> Vec<ChunkPos> {
+        self.lock().world.regions.chunks(id).collect()
+    }
+
+    pub fn section_dimensions(&self) -> (u32, i32) {
+        let batch = self.lock();
+        let regions = &batch.world.regions;
+        (regions.section_shift(), regions.empty_section_create_radius())
+    }
+
+    pub fn dead_section_fraction(&self, id: RegionId) -> Option<f64> {
+        self.lock().world.regions.dead_section_fraction(id)
+    }
+
+    pub fn region_tick_number(&self, id: RegionId) -> Option<i64> {
+        let timings = {
+            let batch = self.lock();
+            if let Some(ticks) = &batch.shutdown_ticks {
+                return ticks.get(&id).copied();
+            }
+            if let Some(tick) = batch.world.current_tick(id) {
+                return Some(tick);
+            }
+            batch.world.in_flight.get(&id)?.timings.clone()
+        };
+        Some(timings.lock().ok()?.current_tick())
+    }
+
+    /// Action senders can be posted from any thread. They stay bound to
+    /// the original owner, including while its handle is off the queue.
+    pub fn region_control(&self, id: RegionId) -> Option<TickSender> {
+        let batch = self.lock();
+        if batch.stopped {
+            return None;
+        }
+        let world = &batch.world;
+        if let Some(claim) = world.in_flight.get(&id) {
+            return Some(claim.control.clone());
+        }
+        Some(world.handles.get(&id)?.state.sender())
+    }
+
+    /// Canvas restricts the two handle queries to their own tick thread.
+    pub fn owned_tick_flags(&self, id: Option<RegionId>) -> Option<(bool, bool)> {
+        let control = if let Some(id) = id {
+            let batch = self.lock();
+            let claim = batch.world.in_flight.get(&id)?;
+            if claim.thread != thread::current().id() {
+                return None;
+            }
+            claim.control.clone()
+        } else {
+            if !self.owns_global() {
+                return None;
+            }
+            self.global_control()?
+        };
+        Some((!control.is_frozen(), control.is_sprinting()))
+    }
+
+    pub fn region_report(&self, id: RegionId, seconds: i32) -> Option<RegionMetrics> {
+        if !matches!(seconds, 5 | 15 | 60 | 300 | 900) {
+            return None;
+        }
+        self.report_for_owner(|_| Some(id), seconds)
+    }
+
+    pub(super) fn report_for_owner(
+        &self,
+        owner: impl FnOnce(&Regionizer) -> Option<RegionId>,
+        seconds: i32,
+    ) -> Option<RegionMetrics> {
+        let (timings, players, sprinting, rate) = {
+            let batch = self.batch.lock().ok()?;
+            if batch.stopped {
+                return None;
+            }
+            let world = &batch.world;
+            let id = owner(&world.regions)?;
+            if let Some(active) = world.in_flight.get(&id) {
+                (
+                    active.timings.clone(),
+                    active.players + active.entities.players,
+                    active.control.is_sprinting(),
+                    world.rate,
+                )
+            } else {
+                let handle = world.handles.get(&id)?;
+                (
+                    handle.timings.clone(),
+                    handle.entities.players,
+                    handle.state.is_sprinting(),
+                    world.rate,
+                )
+            }
+        };
+        timings.lock().ok()?.window_report(
+            nanos(self.epoch), rate, players, sprinting, i64::from(seconds) * 1_000_000_000,
+        )
+    }
+}

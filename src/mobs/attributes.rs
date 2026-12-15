@@ -1,0 +1,260 @@
+//! Living entity defaults and the transient modifiers of the active mob.
+//! Gear bonuses are recorded separately from base attack damage so that
+//! setting or resetting the base leaves the currently held weapon intact.
+use super::{Kind, Mob};
+use crate::attributes::{Key, Native};
+
+impl Mob {
+    pub(super) fn inherent_armor(&self) -> i32 {
+        match self.kind {
+            Kind::Zombie
+            | Kind::ZombieVillager
+            | Kind::Drowned
+            | Kind::Husk
+            | Kind::ZombifiedPiglin => 2,
+            Kind::Wither => 4,
+            Kind::MagmaCube(size) => 3 * i32::from(size),
+            Kind::Rabbit if self.rabbit.variant == 99 => 8,
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn native_attribute(&self, key: Key) -> Option<Native> {
+        let mut native = match key {
+            Key::MaxHealth => Native::new(f64::from(self.base_health())),
+            Key::Follow => Native::new(self.kind.follow_range()),
+            Key::Reinforcement if self.kind.zombie() => Native::new(0.),
+            Key::Tempt if self.kind == Kind::HappyGhast => Native::new(16.),
+            Key::Camera if self.kind == Kind::HappyGhast => Native::new(8.),
+            Key::FlyingSpeed if self.kind == Kind::HappyGhast => Native::new(0.05),
+            Key::Tempt
+                if self.kind.farm_animal() || matches!(self.kind, Kind::Tadpole | Kind::Parrot) =>
+            {
+                Native::new(10.)
+            }
+            Key::FlyingSpeed if self.kind == Kind::Ghast => Native::new(0.06),
+            Key::FlyingSpeed => Native::new(f64::from(match self.kind {
+                Kind::Allay => 0.1f32,
+                Kind::Parrot => 0.4f32,
+                Kind::Bee | Kind::Wither => 0.6f32,
+                _ => return None,
+            })),
+            Key::SafeFall => Native::new(if self.kind.horse_family() {
+                6.
+            } else if self.kind == Kind::Fox {
+                5.
+            } else {
+                3.
+            }),
+            Key::FallDamage => Native::new(if self.kind.horse_family() { 0.5 } else { 1. }),
+            Key::Step => Native::new(f64::from(self.default_step())),
+            Key::Knockback => Native::new(match self.kind {
+                Kind::Ravager | Kind::Warden => 1.5,
+                Kind::Hoglin | Kind::Zoglin => 1.,
+                _ => 0.,
+            }),
+            Key::Jump => Native::new(if self.kind.horse_family() {
+                self.horse.jump
+            } else {
+                f64::from(0.42f32)
+            }),
+            Key::Armor | Key::Toughness | Key::Resistance => {
+                let (defense, toughness, resistance) = self.horse.defense();
+                let defense = if self.wolf.armor.is_some() {
+                    11
+                } else {
+                    defense
+                };
+                let (base, body) = match key {
+                    Key::Armor => (f64::from(self.inherent_armor()), f64::from(defense)),
+                    Key::Toughness => (0., f64::from(toughness)),
+                    _ => (self.inherent_resistance(), f64::from(resistance)),
+                };
+                let mut n = Native::new(base);
+                if key == Key::Armor && self.brain.covered {
+                    n.add("minecraft:covered", 20., 0)
+                }
+                if defense > 0 && (key != Key::Resistance || resistance != 0.) {
+                    n.add("minecraft:armor.body", body, 0)
+                }
+                n.equipment(key, self.gear.stats());
+                n
+            }
+            Key::MovementSpeed => {
+                let base = if let Some(ravager) = &self.ravager {
+                    ravager.speed
+                } else if self.panda.as_ref().is_some_and(|p| p.variant() == 1) {
+                    f64::from(0.07f32)
+                } else if self.kind.horse_family() {
+                    self.horse.speed
+                } else {
+                    self.kind.speed()
+                };
+                let mut n = Native::new(base);
+                if self.kind == Kind::Enderman && self.brain.prey.is_some() {
+                    n.add("minecraft:attacking", f64::from(0.15f32), 0);
+                }
+                if self.witch_drinking() {
+                    n.add("minecraft:drinking", -0.25, 0)
+                }
+                if self.baby_zombie {
+                    n.add("minecraft:baby", self.baby_speed, 1)
+                } else if self.kind == Kind::Piglin && self.baby() {
+                    n.add("minecraft:baby", f64::from(0.2f32), 1)
+                } else if self.kind == Kind::ZombifiedPiglin && self.brain.piglin.anger_end > 0 {
+                    n.add("minecraft:attacking", 0.05, 0)
+                }
+                if self.brain.frost_speed != 0. {
+                    n.add(
+                        "minecraft:powder_snow",
+                        f64::from(self.brain.frost_speed),
+                        0,
+                    )
+                }
+                if self.kind == Kind::Strider && self.brain.cold {
+                    n.add("minecraft:suffocating", f64::from(-0.34f32), 1)
+                }
+                n
+            }
+            Key::AttackDamage => {
+                if !self.kind.hostile()
+                    && !matches!(
+                        self.kind,
+                        Kind::Ocelot
+                            | Kind::PolarBear
+                            | Kind::Goat
+                            | Kind::Rabbit
+                            | Kind::Fox
+                            | Kind::Panda
+                            | Kind::Wolf
+                            | Kind::Dolphin
+                            | Kind::Nautilus
+                            | Kind::ZombieNautilus
+                            | Kind::Frog
+                            | Kind::IronGolem
+                            | Kind::Axolotl
+                            | Kind::Bee
+                    )
+                {
+                    return None;
+                }
+                let (base, bonus) = match self.kind {
+                    Kind::Goat => (if self.baby() { 1. } else { 2. }, 0.),
+                    Kind::WitherSkeleton => (4., 4.),
+                    Kind::Vex => (4., 5.),
+                    Kind::Vindicator => (5., 8.),
+                    Kind::ZombifiedPiglin => (5., if self.brain.piglin.spear { 0. } else { 3. }),
+                    Kind::PiglinBrute => (7., 6.),
+                    _ => (
+                        self.kind.melee_default(),
+                        self.gear.damage_bonus().unwrap_or(0.),
+                    ),
+                };
+                let mut n = Native::new(base);
+                if self.kind == Kind::Rabbit && self.rabbit.variant == 99 {
+                    n.add("minecraft:evil", 5., 0);
+                }
+                if bonus != 0. {
+                    n.add("minecraft:base_attack_damage", bonus, 0)
+                }
+                n
+            }
+            _ => Native::new(key.common_base()?),
+        };
+        native.effect(key, &self.effects);
+        Some(native)
+    }
+
+    pub(super) fn custom_value(&self, key: Key) -> Option<f64> {
+        if !self.attributes.has(key) {
+            return None;
+        }
+        Some(self.attributes.value(key, &self.native_attribute(key)?))
+    }
+
+    pub(super) fn default_step(&self) -> f32 {
+        if self.kind == Kind::Creaking { return 1.0625 }
+        if self.kind.camel() {
+            1.5
+        } else if matches!(
+            self.kind,
+            Kind::Enderman
+                | Kind::IronGolem
+                | Kind::CopperGolem
+                | Kind::Ravager
+                | Kind::Drowned
+                | Kind::Warden
+                | Kind::Axolotl
+                | Kind::Frog
+                | Kind::Turtle
+        ) || self.kind.horse_family()
+        {
+            1.
+        } else {
+            0.6
+        }
+    }
+
+    pub(super) fn inherent_resistance(&self) -> f64 {
+        match self.kind {
+            Kind::IronGolem | Kind::Warden | Kind::Shulker => 1.,
+            Kind::Ravager => 0.75,
+            Kind::Nautilus | Kind::ZombieNautilus => f64::from(0.3f32),
+            Kind::Hoglin | Kind::Zoglin => f64::from(0.6f32),
+            _ => 0.,
+        }
+    }
+
+    pub(crate) fn explosion_multiplier(&self) -> f64 {
+        1. - self.custom_value(Key::Explosion).unwrap_or(0.)
+    }
+
+    pub(crate) fn follow_range(&self) -> f64 {
+        self.custom_value(Key::Follow)
+            .unwrap_or_else(|| self.kind.follow_range())
+    }
+
+    pub(crate) fn tempt_range(&self) -> f64 {
+        self.custom_value(Key::Tempt).unwrap_or(if self.kind == Kind::HappyGhast { 16. } else { 10. })
+    }
+
+    pub(crate) fn ignite(&mut self, ticks: i32) {
+        let multiplier = self.custom_value(Key::Burning).unwrap_or(1.);
+        self.fire_ticks = self
+            .fire_ticks
+            .max(crate::attributes::Attributes::ignite_ticks(multiplier, ticks) as i16);
+    }
+
+    pub(super) fn custom_melee(&self) -> Option<f32> {
+        let base = match self.custom_value(Key::AttackDamage) {
+            Some(damage) => damage as f32,
+            None if self.kind == Kind::Goat && self.baby() =>
+                (1. + self.effects.attack_damage_modifier()).max(0.) as f32,
+            None => return None,
+        };
+        Some(if matches!(self.kind, Kind::MagmaCube(_)) {
+            base + 2.
+        } else {
+            base
+        })
+    }
+
+    pub(crate) fn melee_damage(&self) -> f32 {
+        self.custom_melee()
+            .unwrap_or_else(|| self.kind.melee_damage(&self.effects))
+    }
+
+    pub(crate) fn attack_knockback(&self) -> Option<f64> {
+        self.custom_value(Key::Knockback)
+    }
+
+    pub(crate) fn attribute_packet(
+        &self,
+        registry: &crate::registry::RegistrySnapshot,
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        self.attributes.packet(self.id, registry, |key| {
+            self.native_attribute(key)
+                .unwrap_or_else(|| Native::new(0.))
+        })
+    }
+}

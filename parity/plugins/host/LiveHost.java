@@ -1,0 +1,355 @@
+import io.papermc.paper.event.player.PlayerClientLoadedWorldEvent;
+import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
+import net.kyori.adventure.text.Component;
+import org.bukkit.entity.Player;
+import org.bukkit.event.block.BlockRedstoneEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static java.lang.foreign.ValueLayout.*;
+
+/** Shared synchronous FFM session for the fixture and opt-in local host.
+ * Joining Rust workers before the arena closes is part of the ABI. */
+abstract class LiveHost {
+    private final Thread host = Thread.currentThread();
+    private final ThreadLocal<Boolean> inEvent = ThreadLocal.withInitial(() -> false);
+    final PaperPluginManagerImpl manager;
+    final AtomicReference<Throwable> failure = new AtomicReference<>();
+    private final MethodHandle run, callbackWorld;
+    final MethodHandle breakRewards;
+    private final MemorySegment client, edit, tasks, lifecycle, finish, buckets, signals;
+    final RustScheduler scheduler;
+    final RustWorld blocks;
+    final MountedWorlds worlds;
+    final CommandBridge commands;
+
+    LiveHost(Arena arena, Path library, PaperPluginManagerImpl manager, org.bukkit.command.SimpleCommandMap map)
+            throws ReflectiveOperationException {
+        this.manager = manager;
+        var linker = Linker.nativeLinker();
+        var symbols = SymbolLookup.libraryLookup(library, arena);
+        callbackWorld = linker.downcallHandle(symbols.findOrThrow("rustolia_live_callback_dimension"),
+            FunctionDescriptor.of(JAVA_INT));
+        breakRewards = linker.downcallHandle(symbols.findOrThrow("rustolia_live_break_rewards"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
+        scheduler = RustScheduler.live(arena, symbols);
+        blocks = scheduler.blocks;
+        worlds = scheduler.worlds;
+        if (map != null) worlds.bindRules(new RuleBridge(this, symbols, arena));
+        commands = map == null ? null : new CommandBridge(this, map, symbols, arena);
+        tasks = scheduler.liveTasks();
+        run = linker.downcallHandle(symbols.findOrThrow("rustolia_live_run_debug"),
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS,
+                ADDRESS, ADDRESS, JAVA_INT));
+        var play = FunctionDescriptor.of(JAVA_INT, JAVA_INT);
+        var event = FunctionDescriptor.of(JAVA_INT,
+            JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, // ASCII profile name, UUID
+            JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, // position, old and new block IDs
+            JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT); // support, hand, item ID and count
+        var player = FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG,
+            JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
+        var bucket = FunctionDescriptor.of(JAVA_LONG, JAVA_INT, // player
+            JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, // changed and clicked blocks
+            JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT); // face, hand, held and result item IDs
+        var stopped = FunctionDescriptor.of(JAVA_INT);
+        var lookup = MethodHandles.lookup();
+        finish = linker.upcallStub(lookup.findVirtual(LiveHost.class, "finishSession", stopped.toMethodType()).bindTo(this),
+            stopped, arena);
+        lifecycle = linker.upcallStub(lookup.findVirtual(LiveHost.class, "player", player.toMethodType()).bindTo(this),
+            player, arena);
+        client = linker.upcallStub(lookup.findVirtual(LiveHost.class, "visit", play.toMethodType()).bindTo(this),
+            play, arena);
+        edit = linker.upcallStub(lookup.findVirtual(LiveHost.class, "dispatch", event.toMethodType()).bindTo(this),
+            event, arena);
+        buckets = map == null ? MemorySegment.NULL : linker.upcallStub(
+            lookup.findVirtual(LiveHost.class, "bucket", bucket.toMethodType()).bindTo(this), bucket, arena);
+        var signal = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
+        signals = map == null ? MemorySegment.NULL : linker.upcallStub(
+            lookup.findVirtual(LiveHost.class, "signal", signal.toMethodType()).bindTo(this), signal, arena);
+    }
+
+    boolean isPrimaryThread() {
+        return Thread.currentThread() == host || inEvent.get() || GrowthEvents.active() || FireEvents.active() || PortalCreation.active()
+            || AnimalEvents.current.get() != null || LaunchEvents.current.get() != null || CloudEvents.current.get() != null
+            || scheduler.isDispatching() || scheduler.isGlobal() || PlayerTeleports.completing()
+            || (commands != null && commands.active());
+    }
+
+    // The native frame binds this callback to its scheduler. Use that
+    // world even when the same coordinates are active on several levels.
+    static RustWorld captured(LiveHost host) {
+        if (host.callbackWorld == null) return host.blocks;
+        try {
+            var level = host.worlds.level((int) host.callbackWorld.invokeExact());
+            if (level == null) throw new IllegalStateException("No mounted block callback");
+            return level;
+        } catch (Throwable error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    boolean owns(int x, int z) {
+        return scheduler.owns(x, z);
+    }
+
+    boolean owns(org.bukkit.World world, int x, int z) {
+        return world == blocks.world ? owns(x, z) : worlds.owns(world, x, z);
+    }
+
+    abstract boolean ownsEntity(org.bukkit.entity.Entity entity);
+    enum Lifecycle { QUIT, JOIN, LOADED, LOAD_TIMEOUT }
+
+    abstract void onPlayer(String name, UUID uuid, int id, int x, int z, Lifecycle event);
+    void onPlayerSave(int id, boolean quit) {}
+    abstract List<Player> onlinePlayers();
+    abstract void onServer(int port) throws Exception;
+    void onStopped() {}
+    abstract int onEdit(long nameHi, long nameLo, long uuidHi, long uuidLo,
+                        int x, int y, int z, int old, int next,
+                        int ax, int ay, int az, int hand, int item, int count) throws Throwable;
+
+    static String playerName(long hi, long lo) {
+        var bytes = ByteBuffer.allocate(16).putLong(hi).putLong(lo).array();
+        return new String(bytes, StandardCharsets.US_ASCII).replace("\0", "");
+    }
+
+    final void notifyPlayer(Player player, Lifecycle event) {
+        switch (event) {
+            case JOIN -> manager.callEvent(new PlayerJoinEvent(player, (Component) null));
+            case QUIT -> {
+                if (commands != null) commands.disconnects.quit(player);
+                else manager.callEvent(new PlayerQuitEvent(player, (Component) null, PlayerQuitEvent.QuitReason.DISCONNECTED));
+            }
+            case LOADED, LOAD_TIMEOUT -> manager.callEvent(new PlayerClientLoadedWorldEvent(player, event == Lifecycle.LOAD_TIMEOUT));
+        }
+    }
+
+    private int player(long nameHi, long nameLo, long uuidHi, long uuidLo, int id, int x, int z, int kind) {
+        if (!scheduler.enter()) return 0;
+        try {
+            // UUID lookup binds this login to its native entity handle before
+            // the first ownership check, including during the join callback.
+            var uuid = new UUID(uuidHi, uuidLo);
+            if (Thread.currentThread() == host || !owns(worlds.player(id), x, z)
+                || scheduler.findEntity(uuid) != id || !scheduler.ownsEntity(id)) {
+                throw new IllegalStateException("Unexpected player lifecycle owner");
+            }
+            inEvent.set(true);
+            if (kind == 4 || kind == 5) {
+                onPlayerSave(id, kind == 5);
+                return 0;
+            }
+            var event = switch (kind) {
+                case 0 -> Lifecycle.QUIT;
+                case 1 -> Lifecycle.JOIN;
+                case 2 -> Lifecycle.LOADED;
+                case 3 -> Lifecycle.LOAD_TIMEOUT;
+                default -> throw new IllegalArgumentException("Unknown player lifecycle event " + kind);
+            };
+            onPlayer(playerName(nameHi, nameLo), uuid, id, x, z, event);
+            return 0;
+        } catch (Throwable ex) {
+            failure.compareAndSet(null, ex);
+            return -1;
+        } finally {
+            inEvent.remove();
+            scheduler.leave();
+        }
+    }
+
+    private int finishSession() {
+        try {
+            onStopped();
+            return 0;
+        } catch (Throwable ex) {
+            failure.compareAndSet(null, ex);
+            return -1;
+        }
+    }
+
+    private int visit(int port) {
+        try {
+            onServer(port);
+            return 0;
+        } catch (Throwable ex) {
+            failure.compareAndSet(null, ex);
+            return -1;
+        }
+    }
+
+    private int dispatch(long nameHi, long nameLo, long uuidHi, long uuidLo,
+                         int x, int y, int z, int old, int next,
+                         int ax, int ay, int az, int hand, int item, int count) {
+        if (!scheduler.enter()) return 1;
+        try {
+            int id = scheduler.findEntity(new UUID(uuidHi, uuidLo));
+            if (Thread.currentThread() == host || id < 0 || !scheduler.ownsEntity(id)
+                || !owns(worlds.player(id), x >> 4, z >> 4)) {
+                throw new IllegalStateException("Unexpected live region owner");
+            }
+            inEvent.set(true);
+            return onEdit(nameHi, nameLo, uuidHi, uuidLo, x, y, z, old, next, ax, ay, az, hand, item, count);
+        } catch (Throwable ex) {
+            failure.compareAndSet(null, ex);
+            return -1;
+        } finally {
+            inEvent.remove();
+            scheduler.leave();
+        }
+    }
+
+    private long bucket(int id, int x, int y, int z, int ax, int ay, int az,
+                        int face, int hand, int held, int result) {
+        if (!scheduler.enter()) return -1;
+        try {
+            var player = onlinePlayers().stream().filter(p -> p.getEntityId() == id).findFirst().orElse(null);
+            if (player == null || !ownsEntity(player)) return -1;
+            var world = player.getWorld();
+            if (!owns(world, x >> 4, z >> 4) || !owns(world, ax >> 4, az >> 4)) return -1;
+            inEvent.set(true);
+            var target = world.getBlockAt(x, y, z);
+            var clicked = x == ax && y == ay && z == az ? target : world.getBlockAt(ax, ay, az);
+            return BucketEvents.dispatch(manager, player, target, clicked, face, hand, held, result);
+        } catch (Throwable ex) {
+            failure.compareAndSet(null, ex);
+            return -1;
+        } finally {
+            inEvent.remove();
+            scheduler.leave();
+        }
+    }
+
+    // The command exchange carries these owner callbacks without a sender.
+    String environment(int action, byte[] data, int length) {
+        inEvent.set(true);
+        try {
+            return switch (action) {
+                case 117 -> StructureEvents.locate(this, data, length);
+                case 112, 113, 114, 115, 231 -> FireballEvents.dispatch(this, null, action, data, length);
+                case 72, 73 -> ConversionEvents.dispatch(this, data, length, action == 73);
+                case 174 -> WitchEvents.dispatch(this, data, length);
+                case 180 -> FishEvents.dispatch(this, null, data, length);
+                case 182 -> BeaconEvents.dispatch(this, null, data, length);
+                case 183 -> GardenEvents.dispatch(this, null, action, data, length);
+                case 185 -> PortalEvents.mob(this, data, length);
+                case 186 -> CrafterEvents.dispatch(this, data, length);
+                case 188 -> RepairEvents.grindstone(this, data, length);
+                case 189 -> HopperEvents.prepare(this, data, length);
+                case 190 -> HopperEvents.search(this, data, length);
+                case 191 -> EnvironmentEvents.note(this, data);
+                case 251 -> EnvironmentEvents.destroy(this, data, length);
+                case 193 -> TargetEvents.dispatch(this, data, length);
+                case 194 -> CushionEvents.dispatch(this, null, data, length);
+                case 196 -> AnimalEvents.turtle(this, data, length);
+                case 203 -> AnimalEvents.bat(this, data, length);
+                case 197 -> PortalActors.dispatch(this, data, length);
+                case 173 -> WardenEvents.anger(this, data, length);
+                case 119 -> MobSnapshot.anger(this, data, length);
+                case 111 -> MobSnapshot.enderman(this, null, data, length);
+                case 109 -> ConversionEvents.spawn(this, data, length);
+                case 168 -> FangEvents.spawn(this, data, length);
+                case 166 -> ConversionEvents.spell(this, data, length);
+                case 161 -> TrialEvents.spawn(this, data, length);
+                case 162 -> TrialEvents.vault(this, null, data, length);
+                case 151 -> BoatEvents.movement(this, null, data, length);
+                case 215 -> BoatEvents.blast(this, data, length);
+                case 152 -> PistonEvents.dispatch(this, data, length);
+                case 230 -> PistonEvents.breaking(this, data, length);
+                case 239 -> LightningEvents.trap(this, data, length);
+                case 250 -> HopperEvents.copperSort(this, data, length);
+                case 171 -> PlateEvents.game(this, null, data, length);
+                case 172 -> PlateEvents.bloom(this, data, length);
+                case 145 -> PlateEvents.dispatch(this, null, data, length);
+                case 169 -> RaidEvents.dispatch(this, null, data, length);
+                case 159 -> PlateEvents.bell(this, null, data, length);
+                case 141 -> MobSnapshot.regain(this, data, length);
+                case 160 -> ConversionEvents.defense(this, data, length);
+                case 155 -> MobSnapshot.construct(this, data, length);
+                case 156 -> EffectEvents.cure(this, data, length);
+                case 147 -> KnotEvents.dispatch(this, null, data, length);
+                case 142 -> AnimalEvents.leash(this, null, data, length);
+                case 143 -> AnimalEvents.wolf(this, null, data, length);
+                case 157 -> VillagerEvents.item(this, data, length);
+                case 153 -> VillagerEvents.career(this, data, length);
+                case 154 -> VillagerEvents.trade(this, null, data, length);
+                case 148 -> AnimalEvents.enterHive(this, data, length);
+                case 146 -> BreedEvents.dispatch(this, null, data, length);
+                case 108 -> ConversionEvents.duplicate(this, data, length);
+                case 104 -> MobSnapshot.teleport(this, data, length);
+                case 68, 71 -> SlimeEvents.dispatch(this, data, length, action == 68);
+                case 31 -> CauldronEvents.dispatch(this, null, data, length);
+                case 32, 33 -> EnvironmentEvents.dispatch(this, null, data, length, action == 33);
+                case 34 -> GrowthEvents.dispatch(this, null, data, length);
+                case 78 -> PortalCreation.dispatch(this, null, data, length);
+                case 87, 214 -> CrystalEvents.dispatch(this, null, action, data, length);
+                case 95 -> CrystalEvents.dispatch(this, null, action, data, length);
+                case 89 -> EnvironmentEvents.egg(this, ByteBuffer.wrap(data, 0, length));
+                case 84 -> ExplosionEvents.dispatch(this, data, length);
+                case 130, 131, 132 -> ArrowEvents.dispatch(this, null, action, data, length);
+                case 124, 125, 126, 127, 128, 134 -> LightningEvents.dispatch(this, null, action, data, length);
+                case 120, 121, 122, 123 -> CreeperEvents.dispatch(this, action, data, length);
+                case 99 -> ExplosionEvents.dragon(this, data, length);
+                case 35 -> FireEvents.dispatch(this, data, length);
+                case 39 -> HopperEvents.dispatch(this, data, length);
+                case 139 -> HopperEvents.dispense(this, data, length);
+                case 211 -> GroundItemView.contact(this, data, length);
+                case 43 -> HopperEvents.pickup(this, data, length);
+                case 64 -> length == FallingEvents.LENGTH ? FallingEvents.change(this, data, length)
+                    : EnvironmentEvents.change(this, data, length);
+                default -> throw new IllegalArgumentException("Unknown environment event " + action);
+            };
+        } finally {
+            inEvent.remove();
+        }
+    }
+
+    private int signal(int x, int y, int z, int old, int proposed) {
+        if (!scheduler.enter()) return old;
+        try {
+            var world = captured(this).world;
+            if (Thread.currentThread() == host || !owns(world, x >> 4, z >> 4)) {
+                throw new IllegalStateException("Unexpected redstone owner");
+            }
+            inEvent.set(true);
+            var event = new BlockRedstoneEvent(world.getBlockAt(x, y, z), old, proposed);
+            manager.callEvent(event);
+            return event.getNewCurrent();
+        } catch (Throwable ex) {
+            failure.compareAndSet(null, ex);
+            return old;
+        } finally {
+            inEvent.remove();
+            scheduler.leave();
+        }
+    }
+
+    final void runSession() throws Throwable {
+        MemorySegment command = commands == null ? MemorySegment.NULL : commands.callback;
+        MemorySegment rules = blocks.rules == null ? MemorySegment.NULL : blocks.rules.callback;
+        MemorySegment difficulty = blocks.rules == null ? MemorySegment.NULL : blocks.rules.difficultyCallback;
+        int status = (int) run.invokeExact(client, edit, tasks, lifecycle, finish, command, rules, buckets, signals,
+            difficulty, (net.minecraft.SharedConstants.DEBUG_DEV_COMMANDS
+                || net.minecraft.SharedConstants.IS_RUNNING_IN_IDE) ? 1 : 0);
+        try {
+            scheduler.release();
+        } catch (Throwable error) {
+            if (failure.get() == null) throw error;
+            if (failure.get() != error) failure.get().addSuppressed(error);
+        }
+        if (failure.get() != null) throw failure.get();
+        if (status != 0 || owns(2, 2)) throw new IllegalStateException("Live server did not retire cleanly");
+    }
+}

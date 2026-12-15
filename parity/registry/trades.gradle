@@ -1,0 +1,22 @@
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            def root = project.rootProject
+            def compiler = project.tasks.register('compileRustoliaTradesDump', JavaCompile) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                source root.file('parity/registry/RegistryDump.java'), root.file('parity/registry/VillagerTradesDump.java')
+                destinationDirectory = project.layout.buildDirectory.dir('rustolia/trades')
+                options.release.set(25)
+            }
+            project.tasks.register('rustoliaTradesDump', JavaExec) {
+                dependsOn compiler
+                classpath = project.files(compiler) + compiler.get().classpath
+                workingDir = temporaryDir
+                mainClass = 'VillagerTradesDump'
+                args root.file('target/registry/villager-trades.tsv').absolutePath
+                timeout = java.time.Duration.ofSeconds(180)
+            }
+        }
+    }
+}

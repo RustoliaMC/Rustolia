@@ -1,0 +1,529 @@
+//! Paper's hopper event sees the staged inventories, including a temporary
+//! transfer count. Block reads still use the owner's captured chunks.
+use super::{Frame, live_access};
+use crate::commands::Dispatch;
+use rustolia::chunk_wire::ChunkIds;
+use rustolia::menu;
+use rustolia::play::{
+    InventoryMoveEvent, InventoryMoveEvents, InventoryMoveReply, InventoryPickupEvent,
+    InventoryPickupEvents, InventoryPrepareEvents, InventorySearchEvents, MoveInventory,
+};
+use rustolia::region::ChunkPos;
+use rustolia::registry::RegistrySnapshot;
+use std::sync::Arc;
+
+pub(super) fn provider(callback: Dispatch) -> InventoryMoveEvents {
+    Arc::new(move |event| dispatch(event, callback).unwrap_or(InventoryMoveReply::Cancel))
+}
+
+pub(super) fn prepare_provider(callback: Dispatch) -> InventoryPrepareEvents {
+    Arc::new(move |event| {
+        let attempt = || {
+            let live = live_access()?;
+            let frame = Frame::in_world(
+                &live,
+                live.world_index(&event.owner)?,
+                &event.owner,
+                event.chunks,
+            )?;
+            let mut input = vec![u8::from(event.push)];
+            encode_inventory(&mut input, &frame, &live, &event.source)?;
+            encode_inventory(&mut input, &frame, &live, &event.destination)?;
+            frame.event_reply(&live.players, callback, -1, 189, input)?.parse::<u64>().ok()
+        };
+        // A malformed mask cannot authorize a transfer.
+        attempt().unwrap_or(u64::MAX)
+    })
+}
+
+pub(super) fn search_provider(callback: Dispatch) -> InventorySearchEvents {
+    Arc::new(move |event| {
+        let attempt = || {
+            let live = live_access()?;
+            let frame = Frame::in_world(
+                &live,
+                live.world_index(&event.owner)?,
+                &event.owner,
+                event.chunks,
+            )?;
+            let mut input = vec![u8::from(event.destination)];
+            for pos in [event.hopper, event.search] {
+                if !frame.captures(pos) {
+                    return None;
+                }
+                for coordinate in pos {
+                    input.extend(coordinate.to_be_bytes());
+                }
+            }
+            input.push(u8::from(event.inventory.is_some()));
+            if let Some(inventory) = &event.inventory {
+                encode_inventory(&mut input, &frame, &live, inventory)?;
+            }
+            frame.event_reply(&live.players, callback, -1, 190, input)
+        };
+        attempt().is_some_and(|reply| reply == "allow")
+    })
+}
+
+pub(super) fn dispense(callback: Dispatch) -> rustolia::play::DispenseEvents {
+    use rustolia::play::{DispenseAction, DispenseReply};
+    Arc::new(move |event| {
+        let attempt = || {
+            let live = live_access()?;
+            let frame = Frame::local(&live, &event.owner, event.chunk)?;
+            let at = match &event.action {
+                DispenseAction::CanBuild { pos, .. } | DispenseAction::PreSpawn { pos, .. } => *pos,
+                _ => event.pos,
+            };
+            if !frame.captures(at)
+                || !event
+                    .owner
+                    .owns(ChunkPos::new(event.pos[0] >> 4, event.pos[2] >> 4))
+            {
+                return None;
+            }
+            let mut data = Vec::new();
+            for coord in at {
+                data.extend(coord.to_be_bytes());
+            }
+            let filled_bucket = |item: &rustolia::player_data::Item| {
+                matches!(
+                    item.id.as_str(),
+                    "minecraft:water_bucket"
+                        | "minecraft:lava_bucket"
+                        | "minecraft:powder_snow_bucket"
+                )
+            };
+            let mut target = None;
+            let mut place = false;
+            let proposal = match event.action {
+                DispenseAction::Failed => {
+                    data.push(0);
+                    None
+                }
+                DispenseAction::Pre { slot, item } if slot < 9 => {
+                    data.extend([1, slot as u8]);
+                    menu::write_stack(&mut data, &live.registry, Some(&item)).ok()?;
+                    None
+                }
+                DispenseAction::CanBuild {
+                    pos,
+                    state,
+                    buildable,
+                } => {
+                    let distance = pos
+                        .into_iter()
+                        .zip(event.pos)
+                        .map(|(a, b)| u64::from(a.abs_diff(b)))
+                        .sum::<u64>();
+                    if distance != 1 {
+                        return None;
+                    }
+                    data.extend([4, u8::from(buildable)]);
+                    data.extend(live.registry.block_id(&state)?.to_be_bytes());
+                    None
+                }
+                DispenseAction::Target { item, pos } if item.count == 1 => {
+                    if !event.owner.owns(ChunkPos::new(pos[0] >> 4, pos[2] >> 4)) {
+                        return None;
+                    }
+                    data.push(3);
+                    for v in pos {
+                        data.extend(v.to_be_bytes());
+                    }
+                    menu::write_stack(&mut data, &live.registry, Some(&item)).ok()?;
+                    target = Some(pos);
+                    Some(item)
+                }
+                DispenseAction::Equip { item, target } if item.count == 1 => {
+                    data.push(9);
+                    menu::write_stack(&mut data, &live.registry, Some(&item)).ok()?;
+                    match target {
+                        rustolia::play::PlateEntity::Player(id)
+                            if live.players.owns_entity(id)
+                                && i32::from(super::dimensions::code(live.players.dimension(id)?))
+                                    == frame.dimension() =>
+                        {
+                            data.push(0);
+                            data.extend(id.to_be_bytes());
+                        }
+                        rustolia::play::PlateEntity::Mob(id, mob)
+                            if event.owner.owns(mob.pose.chunk()) =>
+                        {
+                            data.push(1);
+                            data.extend(id.to_be_bytes());
+                            super::write_mob(&live, &mut data, mob.uuid, mob.kind, mob.pose, mob.health)?;
+                        }
+                        _ => return None,
+                    }
+                    None
+                }
+                DispenseAction::EquipStand { item, stand } if item.count == 1 => {
+                    if !matches!(&*stand, rustolia::play::PickTarget::Stand { pose, .. }
+                        if event.owner.owns(pose.chunk()))
+                    {
+                        return None;
+                    }
+                    data.push(9);
+                    menu::write_stack(&mut data, &live.registry, Some(&item)).ok()?;
+                    data.push(2);
+                    super::picking::stand(&mut data, &live, *stand)?;
+                    None
+                }
+                DispenseAction::PreSpawn { pos, kind } => {
+                    let distance = pos
+                        .into_iter()
+                        .zip(event.pos)
+                        .map(|(a, b)| u64::from(a.abs_diff(b)))
+                        .sum::<u64>();
+                    if distance != 1 {
+                        return None;
+                    }
+                    data.push(7);
+                    data.extend(live.registry.id("minecraft:entity_type", kind)?.to_be_bytes());
+                    None
+                }
+                DispenseAction::ArmorStand { entity, uuid, pose, appearance, name } => {
+                    if entity <= 0 || !event.owner.owns(pose.chunk()) || !appearance.valid() {
+                        return None;
+                    }
+                    data.push(8);
+                    super::entity_pose(&mut data, (entity, uuid, pose));
+                    super::stands::write_appearance(&mut data, &appearance);
+                    if let Some(name) = name {
+                        data.extend(u16::try_from(name.len()).ok()?.to_be_bytes());
+                        data.extend(name.as_bytes());
+                    }
+                    None
+                }
+                DispenseAction::Launch { item, entity, uuid, pose } if item.count == 1 => {
+                    if entity <= 0 || !event.owner.owns(pose.chunk()) {
+                        return None;
+                    }
+                    data.push(6);
+                    super::entity_pose(&mut data, (entity, uuid, pose));
+                    // Reuse the automated launch snapshot. New shots have
+                    // age zero, no hatch count and no entity shooter.
+                    data.extend([0; 6]);
+                    menu::write_stack(&mut data, &live.registry, Some(&item)).ok()?;
+                    if item.id == "minecraft:wind_charge" {
+                        data.push(0);
+                    }
+                    None
+                }
+                DispenseAction::PlaceVehicle { item, position } if item.count == 1 => {
+                    data.push(5);
+                    for axis in position {
+                        data.extend(axis.to_be_bytes());
+                    }
+                    menu::write_stack(&mut data, &live.registry, Some(&item)).ok()?;
+                    place = true;
+                    Some(item)
+                }
+                DispenseAction::Dispense { item, velocity } if item.count == 1 => {
+                    data.push(2);
+                    for v in velocity {
+                        data.extend(v.to_be_bytes());
+                    }
+                    menu::write_stack(&mut data, &live.registry, Some(&item)).ok()?;
+                    Some(item)
+                }
+                _ => return None,
+            };
+            let reply = frame.event_reply(&live.players, callback, -1, 139, data)?;
+            if reply == "allow" {
+                return Some(DispenseReply::Allow);
+            }
+            if place || target.is_some() && proposal.as_ref().is_some_and(|i| i.id == "minecraft:tnt") {
+                let mut fields = reply.strip_prefix("place ")?.split_ascii_whitespace();
+                let mut velocity = [0.0_f64; 3];
+                for value in &mut velocity {
+                    *value = fields.next()?.parse().ok()?;
+                    if !value.is_finite() {
+                        return None;
+                    }
+                }
+                return fields.next().is_none().then_some(DispenseReply::Replace {
+                    item: proposal?,
+                    velocity,
+                });
+            }
+            if let Some(pos) = target {
+                let mut item = Some(proposal.filter(filled_bucket)?);
+                live.apply_item(&mut item, reply.strip_prefix("target ")?.parse().ok()?)?;
+                let item = item.filter(|item| item.count == 1 && filled_bucket(item))?;
+                return Some(DispenseReply::Replace {
+                    item,
+                    velocity: pos.map(f64::from),
+                });
+            }
+            let mut fields = reply.strip_prefix("dispense ")?.split(' ');
+            let mut item = Some(proposal?);
+            live.apply_item(&mut item, fields.next()?.parse().ok()?)?;
+            let item = item.filter(|i| i.count == 1)?;
+            let mut velocity = [0f64; 3];
+            for v in &mut velocity {
+                *v = fields.next()?.parse().ok()?;
+                if !v.is_finite() || v.abs() > 16. {
+                    return None;
+                }
+            }
+            fields
+                .next()
+                .is_none()
+                .then_some(DispenseReply::Replace { item, velocity })
+        };
+        attempt().unwrap_or(DispenseReply::Cancel)
+    })
+}
+
+pub(super) fn pickup_provider(callback: Dispatch) -> InventoryPickupEvents {
+    Arc::new(move |event| pickup(event, callback).is_some_and(|reply| reply == "allow"))
+}
+
+fn pickup(event: InventoryPickupEvent, callback: Dispatch) -> Option<String> {
+    let live = live_access()?;
+    let frame = Frame::in_world(
+        &live,
+        live.world_index(&event.owner)?,
+        &event.owner,
+        event.chunks,
+    )?;
+    frame.chunk(event.item.chunk())?;
+    if event.item.is_removed()
+        || event.inventory.slots.len() != 5
+        || event.inventory.partner.is_some()
+    {
+        return None;
+    }
+    let mut input = Vec::new();
+    encode_inventory(&mut input, &frame, &live, &event.inventory)?;
+    super::drops::encode(&mut input, &event.item, &live.registry)?;
+    frame.event_reply(&live.players, callback, -1, 43, input)
+}
+
+fn encode_inventory(
+    input: &mut Vec<u8>,
+    frame: &Frame,
+    live: &super::LiveAccess,
+    inventory: &MoveInventory,
+) -> Option<()> {
+    let registry = &live.registry;
+    if inventory.slots.len() > 54 {
+        return None;
+    }
+    if inventory.slots.is_empty() {
+        let [x, y, z] = inventory.pos;
+        let chunk = frame.chunk(ChunkPos::new(x >> 4, z >> 4))?;
+        let state = chunk.block(x, y, z)?;
+        if *state.name() != "minecraft:composter" || *state.property("level")? != "7" {
+            return None;
+        }
+    }
+    input.push(inventory.slots.len() as u8);
+    if let Some(boat) = &inventory.vehicle {
+        let capacity = if boat.kind == "minecraft:hopper_minecart" {
+            5
+        } else {
+            27
+        };
+        if inventory.slots.len() != capacity
+            || inventory.partner.is_some()
+            || boat.passengers.len() > 1
+            || boat.pose.pos.map(|v| v.floor() as i32) != inventory.pos
+            || !frame.captures(inventory.pos)
+        {
+            return None;
+        }
+        // Discriminator 2 carries the moving inventory at this position.
+        input.extend([2, boat.passengers.len() as u8]);
+        input.extend(boat.id.to_be_bytes());
+        super::write_mob(live, input, boat.uuid, boat.kind, boat.pose, 0.)?;
+        for id in &boat.passengers {
+            input.extend(id.to_be_bytes());
+        }
+        return encode_slots(input, registry, &inventory.slots);
+    }
+    input.push(u8::from(inventory.partner.is_some()));
+    for pos in std::iter::once(inventory.pos).chain(inventory.partner) {
+        if !frame.captures(pos) {
+            return None;
+        }
+        for axis in pos {
+            input.extend(axis.to_be_bytes());
+        }
+    }
+    if inventory.slots.len() == 1 {
+        let [x, y, z] = inventory.pos;
+        let chunk = frame.chunk(ChunkPos::new(x >> 4, z >> 4))?;
+        if *chunk.block(x, y, z)?.name() == "minecraft:composter" {
+            return encode_slots(input, registry, &inventory.slots);
+        }
+        if *chunk.block(x, y, z)?.name() == "minecraft:jukebox" {
+            let playing = chunk.jukebox_playing(inventory.pos, registry).ok()?;
+            input.push(u8::from(playing));
+            return encode_slots(input, registry, &inventory.slots);
+        }
+        let pot = chunk.pot(inventory.pos, registry).ok()?;
+        // The move listener sees the staged slot, even when it differs
+        // from the still-published block entity.
+        return encode_pot(input, registry, &pot, &inventory.slots[0]);
+    }
+    if inventory.slots.len() == 6 {
+        let [x, y, z] = inventory.pos;
+        let chunk = frame.chunk(ChunkPos::new(x >> 4, z >> 4))?;
+        let shelf = chunk.shelf(x, y, z, registry).ok()?;
+        // The candidate inventory can be staged. The last accessed slot
+        // still belongs to the snapshot before this move.
+        return encode_shelf(input, registry, &inventory.slots, shelf.last);
+    }
+    if inventory.slots.len() == 9 {
+        let [x, y, z] = inventory.pos;
+        let chunk = frame.chunk(ChunkPos::new(x >> 4, z >> 4))?;
+        if *chunk.block(x, y, z)?.name() == "minecraft:crafter" {
+            let crafter = chunk.crafter(inventory.pos, registry).ok()?;
+            return encode_crafter(input, registry, &crafter, &inventory.slots);
+        }
+    }
+    encode_slots(input, registry, &inventory.slots)
+}
+
+pub(super) fn encode_crafter(
+    input: &mut Vec<u8>,
+    registry: &RegistrySnapshot,
+    crafter: &rustolia::chunk::Crafter,
+    slots: &[Option<rustolia::player_data::Item>],
+) -> Option<()> {
+    let mut mask = u16::from(crafter.triggered) << 9;
+    for (index, disabled) in crafter.disabled.iter().enumerate() {
+        mask |= u16::from(*disabled) << index;
+    }
+    input.extend(mask.to_be_bytes());
+    input.extend(crafter.ticks.to_be_bytes());
+    encode_slots(input, registry, slots)
+}
+
+pub(super) fn encode_pot(
+    input: &mut Vec<u8>,
+    registry: &RegistrySnapshot,
+    pot: &rustolia::chunk::Pot,
+    item: &Option<rustolia::player_data::Item>,
+) -> Option<()> {
+    for side in &pot.sides {
+        let material = side
+            .as_ref()
+            .map_or("minecraft:brick", |item| item.id.as_str());
+        input.extend(registry.id("minecraft:item", material)?.to_be_bytes());
+    }
+    encode_slots(input, registry, std::slice::from_ref(item))
+}
+
+pub(super) fn encode_shelf(
+    input: &mut Vec<u8>,
+    registry: &RegistrySnapshot,
+    slots: &[Option<rustolia::player_data::Item>],
+    last: i32,
+) -> Option<()> {
+    if slots.len() != 6 || !(-1..=5).contains(&last) {
+        return None;
+    }
+    input.extend(last.to_be_bytes());
+    encode_slots(input, registry, slots)
+}
+
+pub(super) fn encode_slots(
+    input: &mut Vec<u8>,
+    registry: &RegistrySnapshot,
+    slots: &[Option<rustolia::player_data::Item>],
+) -> Option<()> {
+    for stack in slots {
+        menu::write_stack(input, registry, stack.as_ref()).ok()?;
+        if input.len() > 256 * 1024 {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn dispatch(event: InventoryMoveEvent, callback: Dispatch) -> Option<InventoryMoveReply> {
+    let live = live_access()?;
+    let frame = Frame::in_world(
+        &live,
+        live.world_index(&event.owner)?,
+        &event.owner,
+        event.chunks,
+    )?;
+    let [x, y, z] = event.source.pos;
+    let crafting = event.push
+        && event.source.vehicle.is_none()
+        && event.source.slots.len() == 9
+        && *frame.chunk(ChunkPos::new(x >> 4, z >> 4))?.block(x, y, z)?.name() == "minecraft:crafter";
+    if crafting {
+        // The output and its remainders do not occupy an input slot.
+        if event.slot != 0 || event.item.count == 0 {
+            return None;
+        }
+    } else {
+        let source = event.source.slots.get(event.slot)?.as_ref()?;
+        // DropperBlock passes a copy of one item while retaining the
+        // original stack in the slot.
+        let dropper = event.push && event.source.slots.len() == 9;
+        if event.item.count == 0
+            || event.item.count > source.count
+            || source.id != event.item.id
+            || source.components() != event.item.components()
+            || dropper && event.item.count != 1
+            || !dropper && source.count != event.item.count
+        {
+            return None;
+        }
+    }
+    let mut input = vec![u8::from(event.push), u8::try_from(event.slot).ok()?];
+    for inventory in [&event.source, &event.destination] {
+        encode_inventory(&mut input, &frame, &live, inventory)?;
+    }
+    if crafting {
+        menu::write_stack(&mut input, &live.registry, Some(&event.item)).ok()?;
+        if input.len() > 256 * 1024 {
+            return None;
+        }
+    }
+    let reply = frame.event_reply(&live.players, callback, -1, 39, input)?;
+    let plain = |encoded: &str| {
+        if !encoded.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let mut stack = None;
+        live.apply_item(&mut stack, encoded.parse().ok()?)?;
+        stack.filter(|item| crafting || item.count == event.item.count)
+    };
+    let mut fields = reply.split(' ');
+    let result = match fields.next()? {
+        "skip" => InventoryMoveReply::SkipRemaining,
+        "allow" => InventoryMoveReply::Allow,
+        "replace" => InventoryMoveReply::Replace(plain(fields.next()?)?),
+        "eject" if crafting => InventoryMoveReply::Mirror {
+            source: plain(fields.next()?)?,
+            replacement: None,
+            cancelled: true,
+        },
+        "mirror" if !crafting && !event.item.has_components() => {
+            let source = plain(fields.next()?)?;
+            let replacement = match fields.next()? {
+                "0" => None,
+                encoded => Some(plain(encoded)?),
+            };
+            let cancelled = fields.next()?.parse::<bool>().ok()?;
+            if cancelled && replacement.is_some() {
+                return None;
+            }
+            InventoryMoveReply::Mirror {
+                source,
+                replacement,
+                cancelled,
+            }
+        }
+        _ => return None,
+    };
+    fields.next().is_none().then_some(result)
+}

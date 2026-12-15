@@ -1,0 +1,451 @@
+use super::*;
+use crate::experience::OrbOrigin;
+use std::sync::atomic::AtomicUsize;
+
+#[derive(Default)]
+pub(in crate::play::world) struct Runtime {
+    pub(super) actor: Mutex<Option<Actor>>,
+    pub(super) ritual: ritual::Ritual,
+    viewers: AtomicUsize,
+}
+
+pub(in crate::play) struct DragonTicket {
+    _window: Arc<Window>,
+    runtime: Arc<Runtime>,
+}
+
+impl Drop for DragonTicket {
+    fn drop(&mut self) {
+        self.runtime.viewers.fetch_sub(1, Ordering::Release);
+    }
+}
+
+impl World {
+    pub(in crate::play::world) fn dragon_waypoint(&self) -> Option<(Dragon, crate::protocol::waypoint::Icon)> {
+        let guard = self.dragon.actor.lock().unwrap();
+        let actor = guard.as_ref().filter(|a| a.body.health > 0. && a.waypoint.revision != 0)?;
+        Some((actor.body, actor.waypoint.clone()))
+    }
+
+    pub(in crate::play::world) fn edit_dragon_waypoint(
+        &self, target: crate::commands::data::Candidate, edit: crate::commands::view::IconEdit,
+    ) -> io::Result<bool> {
+        let runtime = self.dragon.clone();
+        self.call(CENTER, move |_| {
+            let mut guard = runtime.actor.lock().unwrap();
+            let Some(actor) = guard.as_mut().filter(|a|
+                a.body.id == target.id && a.body.uuid == target.uuid && a.body.health > 0.)
+            else { return false };
+            actor.waypoint.apply(&edit);
+            true
+        })
+    }
+
+    pub(in crate::play) fn dragon(&self) -> Option<Dragon> {
+        self.dragon.actor.lock().unwrap().as_ref().map(|a| a.body)
+    }
+
+    pub(in crate::play) fn refresh_dragon_ticket(
+        &self,
+        ticket: &mut Option<DragonTicket>,
+        feet: Point,
+    ) -> io::Result<()> {
+        if self.dimension() != BuiltinDimension::End
+            || self.copied()
+            || !feet.into_iter().all(f64::is_finite)
+            || distance(feet, [0., 128., 0.]) > 192. * 192.
+        {
+            *ticket = None;
+            return Ok(());
+        }
+        if self.dragon.ritual.pending() {
+            self.drive_ritual()?;
+        }
+        if ticket
+            .as_ref()
+            .is_some_and(|t| Arc::ptr_eq(&t.runtime, &self.dragon))
+        {
+            if self.dragon().is_none() && !self.dragon.ritual.active() {
+                *ticket = None;
+            }
+            return Ok(());
+        }
+        *ticket = None;
+        let mut guard = self.dragon_fight.lock().unwrap();
+        let Some(fight) = guard.as_mut().filter(|f| {
+            (!f.killed || self.dragon.ritual.active()) && !f.needs_scan && f.location.is_some()
+        }) else {
+            return Ok(());
+        };
+        let window = self.window(CENTER, None)?;
+        if !fight.killed && self.dragon().is_none() {
+            let actor = Actor::load(self, fight)?;
+            fight.write(self, Some(actor.record()?))?;
+            *self.dragon.actor.lock().unwrap() = Some(actor);
+        }
+        self.dragon.viewers.fetch_add(1, Ordering::Release);
+        *ticket = Some(DragonTicket {
+            _window: window,
+            runtime: self.dragon.clone(),
+        });
+        Ok(())
+    }
+
+    pub(in crate::play::world) fn save_dragon(&self) -> io::Result<()> {
+        let mut guard = self.dragon_fight.lock().unwrap();
+        if let Some(fight) = guard
+            .as_mut()
+            .filter(|f| f.killed && self.dragon.ritual.active())
+        {
+            return fight.write(self, None);
+        }
+        if let Some(fight) = guard.as_mut().filter(|f| !f.killed) {
+            let snapshot = self
+                .dragon
+                .actor
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(Actor::record)
+                .transpose()?;
+            if snapshot.is_some() {
+                fight.write(self, snapshot)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::play::world) fn animate_dragon(
+        &self, target:crate::commands::data::Candidate, action:crate::commands::view::Animation,
+    )->io::Result<bool>{
+        use crate::commands::view::Animation;
+        let runtime=self.dragon.clone();
+        self.call(CENTER,move |_|{
+            let mut guard=runtime.actor.lock().unwrap();
+            let Some(actor)=guard.as_mut().filter(|a|a.body.id==target.id&&a.body.uuid==target.uuid&&a.body.health>0.) else{return false};
+            let dragon=&mut actor.body;
+            match action{
+                Animation::Rotate(turn)=>dragon.pose.rotation=turn.rotation(dragon.pose.pos,dragon.pose.rotation),
+                Animation::Swing(swing)=>dragon.command_swing.start(dragon.ticks,swing,swing.duration)
+            }
+            true
+        })
+    }
+
+    pub(in crate::play::world) fn command_dragon(
+        &self, target: crate::commands::data::Candidate,
+        source: Arc<crate::play::game::command::mailbox::harm::Hit>,
+    ) -> io::Result<Option<bool>> {
+        let runtime = self.dragon.clone();
+        let result = self.call(CENTER, move |_| {
+            let mut guard = runtime.actor.lock().unwrap();
+            let dragon = guard.as_mut().filter(|a| a.body.id == target.id && a.body.uuid == target.uuid && a.body.health > 0.)?;
+            if source.kill {
+                // The command skips the normal death sequence and XP pulses.
+                dragon.body.health = 0.;
+                dragon.body.death_ticks = 200;
+                return Some((true, true));
+            }
+            if dragon.body.phase == 9 || source.amount * 0.25 + source.amount.min(1.) < 0.01 {
+                return Some((false, false));
+            }
+            let player = source.cause_player();
+            if player.is_some() || crate::armor::tags::is_explosion(source.kind) {
+                dragon.hurt(target.id, source.amount, player.map_or(0, |t| t.actor.id), player.map(|t| t.actor.uuid));
+            }
+            Some((true, false))
+        })?;
+        if matches!(result, Some((_, true))) { self.finish_end_fight()?; }
+        Ok(result.map(|(accepted, _)| accepted))
+    }
+
+    pub(in crate::play) fn hit_dragon(
+        &self,
+        id: i32,
+        damage: f32,
+        attacker: i32,
+        validate: impl FnOnce(&Dragon) -> bool + Send + 'static,
+    ) -> io::Result<Option<(Dragon, Option<f32>)>> {
+        if !damage.is_finite() || damage < 0. || self.dragon().is_none() {
+            return Ok(None);
+        }
+        let runtime = self.dragon.clone();
+        let residents = self.mobs.clone();
+        let owner = self.live.clone();
+        self.call(CENTER, move |_| {
+            let sim = residents.get()?;
+            let credit = sim.players.shot_player(attacker, &owner)?;
+            let before = runtime.actor.lock().unwrap().as_ref()?.body;
+            if !(before.id..=before.id + 8).contains(&id)
+                || before.health <= 0.
+                || !validate(&before)
+            {
+                return None;
+            }
+            let mut guard = runtime.actor.lock().unwrap();
+            let actor = guard.as_mut().filter(|a| a.body.uuid == before.uuid)?;
+            let applied = actor.hurt(id, damage, attacker, Some(credit));
+            Some((actor.body, applied))
+        })
+    }
+
+    /// The connection thread can acquire the distant gateway and commit
+    /// terrain. Ticking remains at 200 until this publication is accepted.
+    pub(in crate::play) fn finish_end_fight(&self) -> io::Result<()> {
+        let mut guard = self.dragon_fight.lock().unwrap();
+        let Some(fight) = guard.as_mut().filter(|f| !f.killed) else {
+            return Ok(());
+        };
+        let (Some(pos), Some(body)) = (
+            fight.location,
+            self.dragon()
+                .filter(|d| d.health == 0. && d.death_ticks == 200),
+        ) else {
+            return Ok(());
+        };
+        let Some(doc) = fight.document.as_ref() else {
+            return Ok(());
+        };
+        let Some(Tag::Compound(record)) = doc.get(ENTITY) else {
+            return Ok(());
+        };
+        if EntityRecord::read(record)?.uuid != body.uuid {
+            return Ok(());
+        }
+        self.save_final_pose(fight)?;
+        if !self.activate_podium(
+            pos,
+            fight.gateways.last().copied(),
+            !fight.previously_killed,
+        )? {
+            return Ok(());
+        }
+        let mut complete = fight.clone();
+        complete.gateways.pop();
+        complete.previously_killed = true;
+        complete.killed = true;
+        complete.write(self, None)?;
+        *fight = complete;
+        *self.dragon.actor.lock().unwrap() = None;
+        self.dragon.ritual.arm(pos, None);
+        Ok(())
+    }
+
+    fn save_final_pose(&self, fight: &mut Fight) -> io::Result<()> {
+        let snapshot = self
+            .dragon
+            .actor
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .record()?;
+        fight.write(self, Some(snapshot))
+    }
+}
+
+impl Runtime {
+    pub(in crate::play::world) fn active_dragon(&self) -> Option<Dragon> {
+        self.actor.lock().unwrap().as_ref().map(|a| a.body)
+    }
+
+    pub(in crate::play::world) fn tick(
+        &self,
+        chunks: &mut Chunks,
+        live: &TickWorld,
+        sim: &mobs::Simulation,
+        ground: &ground::Ground,
+        flow: Option<&liquid::Simulation>,
+    ) -> io::Result<()> {
+        if self.viewers.load(Ordering::Acquire) == 0
+            || !live.owns(CENTER)
+            || !chunks.contains_key(&CENTER)
+        {
+            return Ok(());
+        }
+        let sample = {
+            let mut guard = self.actor.lock().unwrap();
+            let Some(actor) = guard.as_mut() else {
+                drop(guard);
+                self.ritual.tick(chunks, sim);
+                return Ok(());
+            };
+            (actor.body.health > 0. && actor.random.next_bounded(10) == 0)
+                .then_some(actor.body.pose.pos)
+        };
+        let update = sample.map(|p| sim.nearest_crystal(p, 32.));
+        let targets = sim.players.mob_targets();
+        let crystals = sim.alive_crystals();
+        let rules = sim.clock.rules();
+        let mut guard = self.actor.lock().unwrap();
+        let Some(actor) = guard.as_mut() else {
+            return Ok(());
+        };
+        if actor.body.death_ticks >= 200 {
+            return Ok(());
+        }
+        actor.body.ticks = actor.body.ticks.wrapping_add(1);
+        actor.invulnerable = (actor.invulnerable - 1).max(0);
+        if actor.body.health > 0. {
+            let before = actor.body;
+            let shot = actor.fly(&targets, crystals, update, |p| {
+                sim.dragon_sight(chunks, before.pose.pos, p)
+            });
+            let snapshot = actor.body;
+            let walls = actor.walls.clone();
+            let flame = snapshot.phase == 5 && actor.phase_ticks == 10;
+            let contacts = actor.invulnerable <= 10;
+            drop(guard);
+            if let Some(target) = shot {
+                sim.dragon_fireball(chunks, live, &before, target)?;
+            }
+            if flame {
+                sim.dragon_flame(chunks, live, &before)?;
+            }
+            if contacts {
+                sim.dragon_contacts(&snapshot, live);
+            }
+            // No actor lock across the event bridge, loot, or block callbacks.
+            let in_wall = walls.check(chunks, sim, ground, flow, &snapshot, |lo, hi| {
+                let mut guard = self.actor.lock().unwrap();
+                let actor = guard.as_mut().filter(|a| a.body.id == snapshot.id)?;
+                Some(std::array::from_fn(|i| {
+                    lo[i] + actor.random.next_bounded(hi[i] - lo[i] + 1)
+                }))
+            })?;
+            if let Some(actor) = self
+                .actor
+                .lock()
+                .unwrap()
+                .as_mut()
+                .filter(|a| a.body.id == snapshot.id)
+            {
+                actor.in_wall = in_wall;
+            }
+            return Ok(());
+        }
+        let before = actor.body.pose.pos;
+        actor.body.death_ticks += 1;
+        let t = actor.body.death_ticks;
+        if t == 1 && !rules.mob_drops {
+            actor.xp = 0;
+        }
+        let xp = actor.xp as f32;
+        actor.body.pose.pos[1] += f64::from(0.1_f32);
+        for part in &mut actor.body.parts {
+            part[1] += f64::from(0.1_f32);
+        }
+        let after = actor.body.pose.pos;
+        let source = actor.body.uuid;
+        let credit = actor.credit;
+        let origin = credit.map_or(OrbOrigin::EnvironmentalDeath(source), |trigger| {
+            OrbOrigin::MobDeath { source, trigger }
+        });
+        drop(guard);
+        if t == 1 {
+            if let Some(killer) = credit {
+                sim.players.credit_mob(killer, "minecraft:ender_dragon");
+            }
+            sim.players.dragon_death(before, rules.global_sound_events);
+        }
+        if xp > 0. && t > 150 && t % 5 == 0 {
+            let mut awards = vec![(before, (xp * 0.08) as i32, origin)];
+            if t == 200 {
+                awards.push((after, (xp * 0.2) as i32, origin));
+            }
+            ground.award_many(chunks, &awards)?;
+        }
+        Ok(())
+    }
+}
+
+impl Actor {
+    fn hurt(&mut self, id: i32, raw: f32, player: i32, credit: Option<[u8; 16]>) -> Option<f32> {
+        let damage = if matches!(id - self.body.id, 1 | 2) {
+            raw
+        } else {
+            raw * 0.25 + raw.min(1.)
+        };
+        if self.body.phase == 9 || damage < 0.01 {
+            return None;
+        }
+        let applied = if self.invulnerable > 10 {
+            if damage <= self.last_hurt {
+                return Some(0.);
+            }
+            damage - self.last_hurt
+        } else {
+            self.invulnerable = 20;
+            self.body.attacker = (player > 0).then_some(player);
+            self.body.crystal = None;
+            self.body.hurts = self.body.hurts.wrapping_add(1);
+            damage
+        };
+        if credit.is_some() {
+            self.credit = credit;
+        }
+        self.last_hurt = damage;
+        let previous = self.body.health;
+        self.body.health = (previous - applied).max(0.);
+        if matches!(self.body.phase, 5..=7) {
+            self.sitting_damage += previous - self.body.health;
+            if self.sitting_damage > 50. {
+                self.sitting_damage = 0.;
+                self.change(4);
+            }
+        } else if self.body.health == 0. {
+            self.body.health = 1.;
+            self.change(9);
+        }
+        Some(previous - self.body.health)
+    }
+}
+
+impl mobs::Simulation {
+    /// Called after releasing the crystal and explosion guards. Obtain roster
+    /// and crystal snapshots before taking the fight actor lock.
+    pub(in crate::play::world) fn dragon_crystal_destroyed(&self, id: i32, attacker: i32) {
+        let Some(runtime) = self.dragon.upgrade() else {
+            return;
+        };
+        if runtime.ritual.destroyed(id) {
+            return;
+        }
+        if runtime.viewers.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let players = self.players.mob_targets();
+        let owners = self.players.shot_owners();
+        let crystals = self.alive_crystals();
+        let mut guard = runtime.actor.lock().unwrap();
+        let Some(actor) = guard.as_mut().filter(|a| a.body.health > 0.) else {
+            return;
+        };
+        let lost = actor.nearest.filter(|(crystal, _)| *crystal == id);
+        let player = players
+            .iter()
+            .find(|p| p.id == attacker)
+            .copied()
+            .or_else(|| {
+                let (_, pos) = lost?;
+                nearest(&players, pos.map(f64::floor), 64., f64::INFINITY)
+            });
+        if lost.is_some() {
+            actor.nearest = None;
+            let cause = player.map_or(attacker, |p| p.id);
+            let credit = owners
+                .iter()
+                .find_map(|(uuid, n)| (*n == cause).then_some(*uuid));
+            let prior = actor.body.hurts;
+            actor.hurt(actor.body.id + 1, 10., cause, credit);
+            if prior != actor.body.hurts {
+                actor.body.crystal = Some(id);
+            }
+        }
+        if actor.body.phase == 0
+            && let Some(target) = player.filter(|p| p.vulnerable)
+        {
+            actor.strafe(target, crystals);
+        }
+    }
+}

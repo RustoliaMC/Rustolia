@@ -1,0 +1,381 @@
+//! Canvas plans a spread away from region ticks and schedules one command
+//! teleport on each selected entity. No player or region lock spans a search.
+use super::{Roster, Session, World, allowed, mailbox, team, time};
+use crate::chunk::ChunkData;
+use crate::commands::Spread;
+use crate::nbt::Tag;
+use crate::random::{RandomSource, XoroshiroRandomSource};
+use crate::region::ChunkPos;
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+use team::{Arg, Reply, failure};
+
+type Target = (usize, mpsc::SyncSender<mailbox::Request>);
+type Point = [f64; 2];
+
+struct Plan {
+    request: Spread,
+    targets: Vec<Target>,
+    groups: usize,
+    height: i32,
+}
+
+pub(super) fn player(session: &mut Session<'_>, request: Spread) -> io::Result<()> {
+    let plan = match Plan::prepare(
+        session.world,
+        session.time,
+        &session.slot.roster,
+        Some(session.slot.id),
+        request,
+    ) {
+        Ok(plan) => plan,
+        Err(reply) => return session.command_reply(reply),
+    };
+    let Some(mounted) = session
+        .worlds
+        .and_then(|worlds| worlds.get(session.world.dimension()))
+    else {
+        return session.command_reply(failure("Spread dimension is not mounted"));
+    };
+    let world = mounted.world.clone();
+    session.defer_lookup(move |active| plan.run(&world, active))
+}
+
+pub(in crate::play) fn console(
+    world: &World,
+    time: &time::Time,
+    roster: &Roster,
+    request: Spread,
+) -> io::Result<String> {
+    if world.live.on_tick_owner() {
+        return Err(io::Error::other("cannot spread players on a tick owner"));
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    match Plan::prepare(world, time, roster, None, request) {
+        Ok(plan) => plan.run(world, &|| Instant::now() < deadline),
+        Err(reply) => reply,
+    }
+    .console()
+}
+
+impl Plan {
+    fn prepare(
+        world: &World,
+        time: &time::Time,
+        roster: &Roster,
+        sender: Option<i32>,
+        request: Spread,
+    ) -> Result<Self, Reply> {
+        let selected = roster.command_targets(sender, &request.target);
+        if selected.is_empty() {
+            return Err(mailbox::missing_entity());
+        }
+        let bounds = world.dimension().build_range();
+        let height = request.height.unwrap_or(bounds.end);
+        if height < bounds.start {
+            return Err(team::argument_error(
+                "commands.spreadplayers.failed.invalid.height",
+                vec![Tag::Int(height), Tag::Int(bounds.start)],
+                format!(
+                    "Invalid maxHeight {height}; expected higher than world minimum {}",
+                    bounds.start
+                ),
+            ));
+        }
+
+        // The Canvas teleport pass assigns a separate position to each
+        // unteamed player. Count those positions when allocating as well.
+        let mut groups = 0;
+        let mut next = || {
+            let n = groups;
+            groups += 1;
+            n
+        };
+        let teams = time.teams();
+        let mut by_team = HashMap::new();
+        let mut targets = Vec::with_capacity(selected.len());
+        for (name, inbox) in selected {
+            let group = if request.teams
+                && let Some(team) = teams.by_member(&name)
+            {
+                *by_team.entry(team.name.as_str()).or_insert_with(&mut next)
+            } else {
+                next()
+            };
+            targets.push((group, inbox));
+        }
+        Ok(Self {
+            request,
+            targets,
+            groups,
+            height: height.min(bounds.end),
+        })
+    }
+
+    fn run(self, world: &World, active: &dyn Fn() -> bool) -> Reply {
+        let mut terrain = match Terrain::new(world, self.height) {
+            Ok(terrain) => terrain,
+            Err(error) => return failure(error.to_string()),
+        };
+        let mut random = XoroshiroRandomSource::new(getrandom::u64().unwrap_or_default() as i64);
+        let low = self
+            .request
+            .center
+            .map(|n| f64::from(n - self.request.range));
+        let high = self
+            .request
+            .center
+            .map(|n| f64::from(n + self.request.range));
+        let mut roll =
+            || std::array::from_fn(|i| low[i] + random.next_double() * (high[i] - low[i]));
+        let mut points: Vec<Point> = (0..self.groups).map(|_| roll()).collect();
+        let mut landings = vec![[0.; 3]; self.groups];
+        let mut closest = 0.;
+        for iteration in 1..=10_000 {
+            if !active() {
+                return failure("Spread interrupted");
+            }
+            let mut moved = false;
+            closest = f64::from(f32::MAX);
+            // The Java pass updates the points in place, in selection order.
+            for i in 0..points.len() {
+                if !active() {
+                    return failure("Spread interrupted");
+                }
+                let mut p = points[i];
+                let mut push = [0.; 2];
+                let mut count = 0;
+                for (j, other) in points.iter().enumerate() {
+                    if i == j {
+                        continue;
+                    }
+                    let dist = distance(p, *other);
+                    closest = closest.min(dist);
+                    if dist < f64::from(self.request.distance) {
+                        count += 1;
+                        push[0] += other[0] - p[0];
+                        push[1] += other[1] - p[1];
+                    }
+                }
+                if count > 0 {
+                    let avg = push.map(|value| value / f64::from(count));
+                    let length = distance(avg, [0.; 2]);
+                    p = if length > 0. {
+                        std::array::from_fn(|i| p[i] - avg[i] / length)
+                    } else {
+                        roll()
+                    };
+                    moved = true;
+                }
+                let bounded = std::array::from_fn(|i| p[i].clamp(low[i], high[i]));
+                moved |= p != bounded;
+                points[i] = bounded;
+            }
+            if moved {
+                continue;
+            }
+            for (point, landing) in points.iter_mut().zip(&mut landings) {
+                if !active() {
+                    return failure("Spread interrupted");
+                }
+                match terrain.destination(*point) {
+                    Ok(Some(pos)) => *landing = pos,
+                    Ok(None) => {
+                        *point = roll();
+                        moved = true;
+                    }
+                    Err(error) => return failure(error.to_string()),
+                }
+            }
+            if !moved && iteration < 10_000 {
+                if !active() {
+                    return failure("Spread interrupted");
+                }
+                return self.send(world, &points, &landings);
+            }
+        }
+        let closest = if closest == f64::from(f32::MAX) {
+            0.
+        } else {
+            closest
+        };
+        let [x, z] = self.request.center;
+        let (noun, plural) = if self.request.teams {
+            ("team(s)", "teams")
+        } else {
+            ("entity/entities", "entities")
+        };
+        failure(format!(
+            "Could not spread {} {noun} around {x:?}, {z:?} (too many {plural} for space - try using spread of at most {closest:.2})",
+            self.groups
+        ))
+    }
+
+    fn send(&self, world: &World, points: &[Point], landings: &[[f64; 3]]) -> Reply {
+        let nearest: Vec<f64> = points
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| {
+                points
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != i)
+                    .map(|(_, other)| distance(p, *other))
+                    .fold(f64::MAX, f64::min)
+            })
+            .collect();
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut total = 0.;
+        let mut sent = 0;
+        for (group, inbox) in &self.targets {
+            let pos = landings[*group];
+            let command = mailbox::Request::Spread {
+                level: world.dimension(),
+                pos,
+                until,
+            };
+            if inbox.try_send(command).is_ok() {
+                total += nearest[*group];
+                sent += 1;
+            }
+        }
+        if sent == 0 {
+            return mailbox::missing_entity();
+        }
+        if sent != self.targets.len() {
+            return failure(format!(
+                "Queued {sent} of {} spread teleports",
+                self.targets.len()
+            ));
+        }
+        let average = if sent < 2 { 0. } else { total / sent as f64 };
+        let distance = if average.is_finite() {
+            format!("{average:.2}")
+        } else {
+            "Infinity".to_owned()
+        };
+        let (key, text) = if self.request.teams {
+            (
+                "commands.spreadplayers.success.teams",
+                "Spread %s team(s) around %s, %s with an average distance of %s block(s) apart",
+            )
+        } else {
+            (
+                "commands.spreadplayers.success.entities",
+                "Spread %s entity/entities around %s, %s with an average distance of %s block(s) apart",
+            )
+        };
+        let [x, z] = self
+            .request
+            .center
+            .map(|n| Arg(Tag::Float(n.to_bits()), format!("{n:?}")));
+        team::translated(
+            key,
+            text,
+            [
+                Arg(Tag::Int(self.groups as i32), self.groups.to_string()),
+                x,
+                z,
+                Arg(team::string(&distance), distance),
+            ],
+        )
+    }
+}
+
+fn distance(a: Point, b: Point) -> f64 {
+    let dx = a[0] - b[0];
+    let dz = a[1] - b[1];
+    (dx * dx + dz * dz).sqrt()
+}
+
+pub(super) fn inside(world: &World, pos: [f64; 3]) -> bool {
+    let now = world.time.as_ref().map_or(0, |time| time.game_time());
+    let border = world.border_at(now);
+    let half = border.size * 0.5;
+    allowed(pos)
+        && (pos[0] - border.center_x).abs() + 0.3 <= half
+        && (pos[2] - border.center_z).abs() + 0.3 <= half
+}
+
+struct Terrain<'a> {
+    world: &'a World,
+    support: HashSet<u32>,
+    height: i32,
+    chunks: HashMap<ChunkPos, Option<Arc<ChunkData>>>,
+}
+
+impl<'a> Terrain<'a> {
+    fn new(world: &'a World, height: i32) -> io::Result<Self> {
+        let support = world
+            .registry
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Block registry unavailable"))?
+            .tag_ids("minecraft:block", "minecraft:entities_can_teleport_to")?
+            .ok_or_else(|| io::Error::other("Teleport support tag unavailable"))?
+            .into_iter()
+            .collect();
+        Ok(Self {
+            world,
+            support,
+            height,
+            chunks: HashMap::new(),
+        })
+    }
+
+    fn destination(&mut self, [x, z]: Point) -> io::Result<Option<[f64; 3]>> {
+        let (x, z) = (x.floor() + 0.5, z.floor() + 0.5);
+        if !inside(self.world, [x, 0., z]) {
+            return Ok(None);
+        }
+        let key = ChunkPos::new((x as i32) >> 4, (z as i32) >> 4);
+        if !self.chunks.contains_key(&key) {
+            // Do not keep tickets or an unbounded set of generated chunks
+            // alive during retries. Multiple columns can share a snapshot.
+            if self.chunks.len() == 32 {
+                self.chunks.clear();
+            }
+            self.chunks.insert(key, self.world.spread_chunk(key)?);
+        }
+        let Some(chunk) = self.chunks[&key].as_ref() else {
+            return Ok(None);
+        };
+        let registry = self.world.registry.as_ref().unwrap();
+        let bounds = self.world.dimension().build_range();
+        let mut air = 0;
+        for y in (bounds.start..=self.height + 1).rev() {
+            if y >= bounds.end {
+                air += 1;
+                continue;
+            }
+            let Some(block) = chunk.block(x as i32, y, z as i32) else {
+                air += 1;
+                continue;
+            };
+            if *block.name() == "minecraft:air" {
+                air += 1;
+                continue;
+            }
+            let Some(meta) = registry.chunk_metadata(block) else {
+                return Ok(None);
+            };
+            if meta.is_air {
+                air += 1;
+                continue;
+            }
+            // Position.getSpawnY stops at the first surface with two air
+            // cells above it, even when that surface turns out to be unsafe.
+            if y < self.height && air >= 2 {
+                let name = block.name().to_string_lossy();
+                let safe = !matches!(name.as_str(), "minecraft:water" | "minecraft:lava")
+                    && registry
+                        .id("minecraft:block", &name)
+                        .is_some_and(|id| self.support.contains(&id));
+                return Ok(safe.then_some([x, f64::from(y) + 1.5, z]));
+            }
+            air = 0;
+        }
+        Ok(None)
+    }
+}

@@ -1,0 +1,14 @@
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaReadTerrain', JavaExec) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/generation/ReadTerrain.java').absolutePath
+                args project.property('rustoliaRegionRoot')
+                timeout = java.time.Duration.ofSeconds(90)
+            }
+        }
+    }
+}

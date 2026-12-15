@@ -1,0 +1,573 @@
+//! Modern Canvas chunk compounds. The caller owns file and compression I/O.
+//! Parsing moves palette data out of NBT, retaining unrelated fields and key
+//! order. No registry, block simulation, DataFixer or lighting engine is run.
+
+mod banner;
+pub use banner::{BANNER, Banner};
+mod bed;
+pub(crate) use bed::Bed;
+mod block_entity;
+mod command;
+mod bookshelf;
+mod wooden_shelf;
+pub use wooden_shelf::WoodenShelf;
+pub(crate) mod pot;
+pub use pot::Pot;
+mod brewing;
+mod campfire;
+pub use campfire::Campfire;
+pub(crate) mod catalyst;
+pub(crate) mod heart;
+mod chest;
+mod chest_pair;
+mod filled;
+mod furnace;
+mod gateway;
+mod hive;
+pub(crate) use hive::{Hive, Occupant};
+pub mod hopper;
+mod jukebox;
+mod lectern;
+mod palette;
+mod piston;
+pub(crate) use piston::MovingPiston;
+mod post;
+mod section;
+mod shrieker;
+mod sulfur;
+pub(crate) mod statue;
+mod music;
+pub(crate) use music::{DAYLIGHT, skull};
+mod crafter;
+pub use crafter::Crafter;
+pub(crate) use crafter::CRAFTER;
+mod beacon;
+pub use beacon::Beacon;
+pub(crate) use beacon::BEACON;
+mod conduit;
+pub(crate) mod brush;
+pub(crate) use conduit::CONDUIT;
+mod sign;
+mod spawner;
+mod spawns;
+pub(crate) mod trial;
+pub(crate) mod vault;
+mod volume;
+pub use bookshelf::{SHELF, Shelf};
+pub use chest::{CHEST_SLOTS, StorageGrid};
+pub use chest_pair::ChestPair;
+pub use hopper::{HOPPER, Hopper};
+pub(crate) use jukebox::{JUKEBOX, Jukebox};
+pub use lectern::{LECTERN, Lectern};
+pub use section::{BlockState, ChunkSection};
+pub use sign::{HANGING_SIGN, SIGN, Sign, SignText};
+pub(crate) use spawner::Spawner;
+
+use crate::holder::ChunkStatus;
+use crate::nbt::{Compound, NbtString, Tag};
+use crate::region::ChunkPos;
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// SharedConstants.getCurrentVersion().dataVersion() for the pinned Canvas build.
+pub const DATA_VERSION: i32 = 5023;
+
+const HEIGHTMAPS: [&str; 6] = [
+    "WORLD_SURFACE_WG",
+    "WORLD_SURFACE",
+    "OCEAN_FLOOR_WG",
+    "OCEAN_FLOOR",
+    "MOTION_BLOCKING",
+    "MOTION_BLOCKING_NO_LEAVES",
+];
+
+/// Moonrise SaveUtil.STARLIGHT_LIGHT_VERSION.
+const LIGHT_VERSION: i32 = 11;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChunkError {
+    InvalidField(&'static str),
+    DuplicateSection(i8),
+    MissingSection(i32),
+    MissingPalette(&'static str),
+    PaletteSize {
+        field: &'static str,
+        count: usize,
+    },
+    DataLength {
+        field: &'static str,
+        expected: usize,
+        actual: usize,
+    },
+    PaletteIndex {
+        field: &'static str,
+        index: usize,
+        value: usize,
+    },
+    OutsideChunk,
+    InvalidHeight,
+}
+
+impl fmt::Display for ChunkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidField(field) => write!(f, "missing or invalid chunk field {field}"),
+            Self::DuplicateSection(y) => write!(f, "duplicate chunk section at Y={y}"),
+            Self::MissingSection(y) => write!(f, "no stored chunk section at Y={y}"),
+            Self::MissingPalette(name) => write!(f, "section lacks {name}"),
+            Self::PaletteSize { field, count } => write!(f, "invalid {field} palette size {count}"),
+            Self::DataLength {
+                field,
+                expected,
+                actual,
+            } => write!(f, "{field} needs {expected} entries, got {actual}"),
+            Self::PaletteIndex {
+                field,
+                index,
+                value,
+            } => write!(
+                f,
+                "{field} at index {index} references absent palette entry {value}"
+            ),
+            Self::OutsideChunk => f.write_str("coordinates belong to another chunk"),
+            Self::InvalidHeight => {
+                f.write_str("invalid build height, section range or heightmap value")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ChunkError {}
+
+fn field_string<'a>(fields: &'a Compound, name: &'static str) -> Result<&'a NbtString, ChunkError> {
+    match fields.get(name) {
+        Some(Tag::String(value)) => Ok(value),
+        _ => Err(ChunkError::InvalidField(name)),
+    }
+}
+
+fn field_int(fields: &Compound, name: &'static str) -> Result<i32, ChunkError> {
+    match fields.get(name) {
+        Some(&Tag::Int(value)) => Ok(value),
+        _ => Err(ChunkError::InvalidField(name)),
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ChunkData {
+    fields: Compound,
+    version: i32,
+    pos: ChunkPos,
+    min_y: i32,
+    status: NbtString,
+    sections: Vec<ChunkSection>,
+    by_y: BTreeMap<i8, usize>,
+    invalidated: bool,
+    block_revision: u64,
+}
+
+impl ChunkData {
+    /// Parse the current named-palette layout without upgrading the file's
+    /// data version or resolving names against a potentially different registry.
+    pub fn from_nbt(mut fields: Compound) -> Result<Self, ChunkError> {
+        let version = field_int(&fields, "DataVersion")?;
+        let pos = ChunkPos::new(field_int(&fields, "xPos")?, field_int(&fields, "zPos")?);
+        let min_y = field_int(&fields, "yPos")?;
+        let status = field_string(&fields, "Status")?.clone();
+        if let Some(tag) = fields.get("Heightmaps") {
+            let Tag::Compound(maps) = tag else {
+                return Err(ChunkError::InvalidField("Heightmaps"));
+            };
+            for name in HEIGHTMAPS {
+                if let Some(value) = maps.get(name)
+                    && !matches!(value, Tag::LongArray(_))
+                {
+                    return Err(ChunkError::InvalidField("Heightmaps.*"));
+                }
+            }
+        }
+
+        let raw = match fields.get_mut("sections") {
+            None => Vec::new(),
+            Some(Tag::List(tags)) => std::mem::take(tags),
+            _ => return Err(ChunkError::InvalidField("sections")),
+        };
+        if raw.len() > 256 {
+            return Err(ChunkError::InvalidField("sections"));
+        }
+        let mut sections = Vec::with_capacity(raw.len());
+        let mut by_y = BTreeMap::new();
+        for value in raw {
+            let Tag::Compound(data) = value else {
+                return Err(ChunkError::InvalidField("sections[]"));
+            };
+            let section = ChunkSection::from_nbt(data)?;
+            if by_y.insert(section.y(), sections.len()).is_some() {
+                return Err(ChunkError::DuplicateSection(section.y()));
+            }
+            sections.push(section);
+        }
+        Ok(Self {
+            fields,
+            version,
+            pos,
+            min_y,
+            status,
+            sections,
+            by_y,
+            invalidated: false,
+            block_revision: 0,
+        })
+    }
+
+    /// Build a disposable flat or void chunk. Layers are (thickness, state)
+    /// from the bottom up. Remaining space is air. Light and height data are
+    /// deliberately absent until a world computes them.
+    pub fn new_flat(
+        pos: ChunkPos,
+        min_section_y: i32,
+        section_count: u16,
+        layers: &[(u16, BlockState)],
+        biome: &str,
+    ) -> Result<Self, ChunkError> {
+        if section_count == 0
+            || !(-128..=127).contains(&min_section_y)
+            || min_section_y + i32::from(section_count) > 128
+        {
+            return Err(ChunkError::InvalidHeight);
+        }
+        let height = usize::from(section_count) * 16;
+        let mut rows = Vec::with_capacity(height);
+        for (thickness, state) in layers {
+            let end = rows.len() + usize::from(*thickness);
+            if end > height {
+                return Err(ChunkError::InvalidHeight);
+            }
+            rows.resize(end, state);
+        }
+        let air = BlockState::new("minecraft:air");
+        rows.resize(height, &air);
+        let fields = [
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("xPos", Tag::Int(pos.x)),
+            ("yPos", Tag::Int(min_section_y)),
+            ("zPos", Tag::Int(pos.z)),
+            ("LastUpdate", Tag::Long(0)),
+            ("InhabitedTime", Tag::Long(0)),
+            ("Status", Tag::String("minecraft:full".into())),
+            ("sections", Tag::List(Vec::new())),
+            ("block_entities", Tag::List(Vec::new())),
+            ("block_ticks", Tag::List(Vec::new())),
+            ("fluid_ticks", Tag::List(Vec::new())),
+            ("PostProcessing", Tag::List(Vec::new())),
+            ("structures", Tag::Compound(Compound::new())),
+        ]
+        .into_iter()
+        .collect();
+        let mut result = Self::from_nbt(fields)?;
+        for (index, section_rows) in rows.as_chunks::<16>().0.iter().enumerate() {
+            let y = (min_section_y + index as i32) as i8;
+            result.by_y.insert(y, index);
+            result
+                .sections
+                .push(ChunkSection::flat(y, section_rows, biome));
+        }
+        Ok(result)
+    }
+
+    pub fn into_nbt(mut self) -> Compound {
+        if !self.sections.is_empty() {
+            let sections = self
+                .sections
+                .into_iter()
+                .map(|s| Tag::Compound(s.into_nbt()))
+                .collect();
+            self.fields.insert("sections", Tag::List(sections));
+        }
+        self.fields
+    }
+
+    pub fn to_nbt(&self) -> Compound {
+        self.clone().into_nbt()
+    }
+
+    pub fn data_version(&self) -> i32 {
+        self.version
+    }
+    pub fn pos(&self) -> ChunkPos {
+        self.pos
+    }
+    pub fn min_section_y(&self) -> i32 {
+        self.min_y
+    }
+    pub fn status(&self) -> &NbtString {
+        &self.status
+    }
+
+    pub fn stage(&self) -> Option<ChunkStatus> {
+        use ChunkStatus::*;
+        let name = self.status.to_string_lossy();
+        Some(match name.strip_prefix("minecraft:").unwrap_or(&name) {
+            "empty" => Empty,
+            "structure_starts" => StructureStarts,
+            "structure_references" => StructureReferences,
+            "biomes" => Biomes,
+            "terrain" => Terrain,
+            "features" => Features,
+            "initialize_light" => InitializeLight,
+            "light" => Light,
+            "spawn" => Spawn,
+            "full" => Full,
+            _ => return None,
+        })
+    }
+
+    /// Includes light-only sections and preserves the source list order.
+    pub fn sections(&self) -> &[ChunkSection] {
+        &self.sections
+    }
+
+    pub fn section(&self, section_y: i32) -> Option<&ChunkSection> {
+        let index = self.by_y.get(&i8::try_from(section_y).ok()?)?;
+        self.sections.get(*index)
+    }
+
+    fn contains(&self, x: i32, z: i32) -> bool {
+        self.pos == ChunkPos::new(x >> 4, z >> 4)
+    }
+
+    fn at(&self, x: i32, y: i32, z: i32) -> Option<&ChunkSection> {
+        if !self.contains(x, z) {
+            return None;
+        }
+        self.section(y >> 4)
+    }
+
+    fn at_mut(&mut self, x: i32, y: i32, z: i32) -> Result<&mut ChunkSection, ChunkError> {
+        if !self.contains(x, z) {
+            return Err(ChunkError::OutsideChunk);
+        }
+        let index = i8::try_from(y >> 4)
+            .ok()
+            .and_then(|key| self.by_y.get(&key))
+            .ok_or(ChunkError::MissingSection(y >> 4))?;
+        Ok(&mut self.sections[*index])
+    }
+
+    /// All accessors use absolute block coordinates. An absent section or
+    /// absent palette is distinguishable from a stored air block.
+    pub fn block(&self, x: i32, y: i32, z: i32) -> Option<&BlockState> {
+        self.at(x, y, z)?.block(x, y, z)
+    }
+
+    pub fn biome(&self, x: i32, y: i32, z: i32) -> Option<&NbtString> {
+        self.at(x, y, z)?.biome(x, y, z)
+    }
+
+    pub fn block_light(&self, x: i32, y: i32, z: i32) -> Option<u8> {
+        self.at(x, y, z)?.light("BlockLight", x, y, z)
+    }
+
+    pub fn sky_light(&self, x: i32, y: i32, z: i32) -> Option<u8> {
+        self.at(x, y, z)?.light("SkyLight", x, y, z)
+    }
+
+    pub(crate) fn block_revision(&self) -> u64 {
+        self.block_revision
+    }
+
+    /// Supply a complete pair of packed nibble arrays at an absolute
+    /// section Y. A missing channel clears the former layer. An explicit
+    /// zero-filled channel is distinct from a missing one. Manual edits
+    /// cannot by themselves mark the whole chunk as correctly lit.
+    pub fn set_section_light(
+        &mut self,
+        section_y: i32,
+        block: Option<Vec<u8>>,
+        sky: Option<Vec<u8>>,
+    ) -> Result<bool, ChunkError> {
+        let y = i8::try_from(section_y).map_err(|_| ChunkError::InvalidHeight)?;
+        for (field, data) in [("BlockLight", &block), ("SkyLight", &sky)] {
+            if let Some(bytes) = data
+                && bytes.len() != 2048
+            {
+                return Err(ChunkError::DataLength {
+                    field,
+                    expected: 2048,
+                    actual: bytes.len(),
+                });
+            }
+        }
+        let index = match self.by_y.get(&y) {
+            Some(&index) => index,
+            None if block.is_none() && sky.is_none() => return Ok(false),
+            None => {
+                let index = self.sections.len();
+                self.sections.push(ChunkSection::light_only(y));
+                self.by_y.insert(y, index);
+                index
+            }
+        };
+        let changed = self.sections[index].set_light(block, sky);
+        if changed {
+            self.fields.remove("isLightOn");
+            self.fields.remove("starlight.light_version");
+            self.invalidated = false;
+        }
+        Ok(changed)
+    }
+
+    pub(crate) fn mark_lit(&mut self) -> bool {
+        // SerializableChunkData.write sets isLightOn to false deliberately.
+        // Canvas checks for presence and a matching version. Vanilla will
+        // relight a Starlight chunk instead of trusting its sparse layers.
+        let changed = self.fields.get("isLightOn") != Some(&Tag::Byte(0))
+            || self.fields.get("starlight.light_version") != Some(&Tag::Int(LIGHT_VERSION));
+        if changed {
+            self.fields.insert("isLightOn", Tag::Byte(0));
+            self.fields
+                .insert("starlight.light_version", Tag::Int(LIGHT_VERSION));
+        }
+        self.invalidated = false;
+        changed
+    }
+
+    pub fn stored_heightmap(&self, name: &str) -> Option<&[i64]> {
+        let Tag::Compound(maps) = self.fields.get("Heightmaps")? else {
+            return None;
+        };
+        match maps.get(name)? {
+            Tag::LongArray(words) => Some(words),
+            _ => None,
+        }
+    }
+
+    /// Java SavedTick records, relative to the save's current game time.
+    pub fn block_ticks(&self) -> Result<&[Tag], ChunkError> {
+        match self.fields.get("block_ticks") {
+            None => Ok(&[]),
+            Some(Tag::List(entries)) => Ok(entries),
+            _ => Err(ChunkError::InvalidField("block_ticks")),
+        }
+    }
+
+    pub(crate) fn set_block_ticks(&mut self, entries: Vec<Tag>) {
+        self.fields.insert("block_ticks", Tag::List(entries));
+    }
+
+    /// The caller has checked the field and duplicates through block_ticks.
+    pub(crate) fn push_block_tick(&mut self, entry: Tag) {
+        match self.fields.get_mut("block_ticks") {
+            Some(Tag::List(entries)) => entries.push(entry),
+            None => self.set_block_ticks(vec![entry]),
+            _ => unreachable!("validated block_ticks"),
+        }
+    }
+
+    /// Java SavedTick records, relative to the save's current game time.
+    pub fn fluid_ticks(&self) -> Result<&[Tag], ChunkError> {
+        match self.fields.get("fluid_ticks") {
+            None => Ok(&[]),
+            Some(Tag::List(entries)) => Ok(entries),
+            _ => Err(ChunkError::InvalidField("fluid_ticks")),
+        }
+    }
+
+    pub(crate) fn set_fluid_ticks(&mut self, entries: Vec<Tag>) {
+        self.fields.insert("fluid_ticks", Tag::List(entries));
+    }
+
+    pub fn block_entities(&self) -> Result<&[Tag], ChunkError> {
+        match self.fields.get("block_entities") {
+            None => Ok(&[]),
+            Some(Tag::List(items)) => Ok(items),
+            _ => Err(ChunkError::InvalidField("block_entities")),
+        }
+    }
+
+    /// Raw block edits invalidate this chunk's built-in heightmaps and
+    /// light arrays. Block entities and adjacent chunks are outside this API.
+    pub fn set_block(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        state: BlockState,
+    ) -> Result<BlockState, ChunkError> {
+        let old = self.at_mut(x, y, z)?.replace_block(x, y, z, &state)?;
+        if old == state {
+            return Ok(old);
+        }
+        self.block_revision = self.block_revision.wrapping_add(1);
+        if !self.invalidated {
+            if let Some(Tag::Compound(maps)) = self.fields.get_mut("Heightmaps") {
+                for name in HEIGHTMAPS {
+                    maps.remove(name);
+                }
+            }
+            self.fields.remove("isLightOn");
+            self.fields.remove("starlight.light_version");
+            for section in &mut self.sections {
+                section.invalidate_light();
+            }
+            self.invalidated = true;
+        }
+        Ok(old)
+    }
+
+    /// Biome entries cover four blocks along each axis.
+    pub fn set_biome(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        biome: impl Into<NbtString>,
+    ) -> Result<NbtString, ChunkError> {
+        self.at_mut(x, y, z)?.replace_biome(x, y, z, &biome.into())
+    }
+
+    /// First available absolute Y at the given column. The dimension's total
+    /// build height determines the bit width and cannot be inferred from sparse
+    /// sections or light-only sections.
+    pub fn heightmap(
+        &self,
+        name: &str,
+        x: i32,
+        z: i32,
+        height: u32,
+    ) -> Result<Option<i32>, ChunkError> {
+        if !self.contains(x, z) {
+            return Err(ChunkError::OutsideChunk);
+        }
+        if height == 0 {
+            return Err(ChunkError::InvalidHeight);
+        }
+        let Some(Tag::Compound(maps)) = self.fields.get("Heightmaps") else {
+            return Ok(None);
+        };
+        let Some(tag) = maps.get(name) else {
+            return Ok(None);
+        };
+        let Tag::LongArray(words) = tag else {
+            return Err(ChunkError::InvalidField("Heightmaps.*"));
+        };
+        let bits = u32::BITS - height.leading_zeros();
+        let expected = palette::word_count(bits, 256);
+        if words.len() != expected {
+            return Err(ChunkError::DataLength {
+                field: "Heightmaps.*",
+                expected,
+                actual: words.len(),
+            });
+        }
+        let index = ((z & 15) * 16 + (x & 15)) as usize;
+        let offset = palette::read(words, bits, index);
+        if offset > height as usize {
+            return Err(ChunkError::InvalidHeight);
+        }
+        let absolute = i64::from(self.min_y) * 16 + offset as i64;
+        Ok(Some(
+            i32::try_from(absolute).map_err(|_| ChunkError::InvalidHeight)?,
+        ))
+    }
+}

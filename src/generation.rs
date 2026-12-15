@@ -1,0 +1,1163 @@
+//! Join seeded density, aquifers, biome resolution and material rules with
+//! section palettes, decoration, buried treasure and optional surface
+//! structures. Other structures, additional features and blending are pending.
+pub mod brute;
+pub(crate) mod dimension;
+mod flat;
+pub(crate) use flat::{PROFILE_LIMIT, is_superflat};
+pub(crate) mod locate;
+mod place;
+
+use crate::chunk::{ChunkData, DATA_VERSION};
+use crate::climate::{BiomePreset, Climate, VANILLA_CLIMATE};
+use crate::region::ChunkPos;
+use crate::registry::RegistrySnapshot;
+use crate::terrain::structure::{
+    AncientCityCatalog, BastionCatalog, CampCatalog, CityCatalog, FortressCatalog, FossilCatalog,
+    MansionCatalog, OutpostCatalog, RuinCatalog, StructureCatalog, StructureProfile,
+    TemplateCatalog, TempleCatalog, TrailRuinsCatalog, TrialChamberCatalog, VANILLA_ANCIENT_CITIES,
+    VANILLA_BASTIONS, VANILLA_CAMPS, VANILLA_CITIES, VANILLA_FORTRESSES, VANILLA_FOSSILS,
+    VANILLA_MANSIONS, VANILLA_OUTPOSTS, VANILLA_RUINS, VANILLA_STRUCTURES, VANILLA_TEMPLATES,
+    VANILLA_TEMPLES, VANILLA_TRAIL_RUINS, VANILLA_TRIAL_CHAMBERS, VANILLA_VILLAGES, VillageCatalog,
+};
+use crate::terrain::{BaseBlock, SurfaceSampler, Terrain, VANILLA_TERRAIN};
+use crate::terrain::{
+    CarvedVolume, DecoratedVolume, OreDecorator, TerrainDecorator, VANILLA_AQUATIC,
+    VANILLA_CAVERNS, VANILLA_DECORATIONS, VANILLA_END_FEATURES, VANILLA_FROST,
+    VANILLA_MONSTER_ROOMS, VANILLA_NETHER_FEATURES, VANILLA_NETHER_PATCHES, VANILLA_ORES,
+    VANILLA_STALKS, VANILLA_VEGETATION, VANILLA_WOODLANDS,
+};
+use std::collections::VecDeque;
+use std::io;
+use std::sync::{Arc, Mutex, OnceLock};
+
+// A 5x5 view needs a 9x9 window of carved chunks for ore placement.
+// Share immutable inputs between overlapping requests and evict the least
+// recently accessed volumes. Never hold this lock during terrain generation.
+type Carve = Arc<OnceLock<io::Result<Arc<CarvedVolume>>>>;
+#[derive(Default)]
+struct Cache(Mutex<VecDeque<(ChunkPos, Carve)>>);
+
+impl Cache {
+    // A biome probe must neither reserve a slot nor wait for a terrain job.
+    fn ready(&self, pos: ChunkPos) -> Option<Arc<CarvedVolume>> {
+        let cache = self.0.lock().expect("terrain cache");
+        let (_, slot) = cache.iter().find(|(key, _)| *key == pos)?;
+        slot.get()?.as_ref().ok().cloned()
+    }
+
+    fn slot(&self, pos: ChunkPos) -> Carve {
+        let mut cache = self.0.lock().expect("terrain cache");
+        let entry = if let Some(index) = cache.iter().position(|(key, _)| *key == pos) {
+            cache.remove(index).unwrap().1
+        } else {
+            if cache.len() >= 128 {
+                cache.pop_front();
+            }
+            Arc::new(OnceLock::new())
+        };
+        cache.push_back((pos, entry.clone()));
+        entry
+    }
+}
+
+pub(crate) const MARKER: &[u8] = b"Rustolia disposable terrain world v1\n";
+
+/// Resolve a dedicated server's noise-based Overworld preset. Superflat
+/// uses a fixed biome and explicit layers instead.
+pub fn terrain_preset(level_type: &str) -> io::Result<BiomePreset> {
+    match level_type {
+        "minecraft:normal" | "normal" | "default" => Ok(BiomePreset::Overworld),
+        "minecraft:amplified" | "amplified" => Ok(BiomePreset::Amplified),
+        "minecraft:large_biomes" | "large_biomes" | "largebiomes" => Ok(BiomePreset::LargeBiomes),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unsupported terrain level-type, expected normal, amplified or large_biomes",
+        )),
+    }
+}
+
+// The marker uses one canonical spelling per preset, independent of any
+// aliases accepted in server.properties. Old Overworld saves are unchanged.
+fn saved_preset(bytes: &[u8], requested: BiomePreset) -> io::Result<BiomePreset> {
+    let saved = match bytes.split(|b| *b == b' ').next() {
+        Some(b"overworld") => BiomePreset::Overworld,
+        Some(b"amplified") => BiomePreset::Amplified,
+        Some(b"large_biomes") => BiomePreset::LargeBiomes,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unsupported preset in terrain.seed",
+            ));
+        }
+    };
+    if requested != BiomePreset::Overworld && requested != saved {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "level-type conflicts with terrain.seed",
+        ));
+    }
+    Ok(saved)
+}
+
+/// Snapshot and Gradle source launcher for fresh terrain previews.
+pub const LATEST_SNAPSHOT: &str = VANILLA_STRUCTURES;
+pub const LATEST_SCRIPT: &str = "parity/terrain/structures.gradle";
+pub const LATEST_TASK: &str = ":canvas-server:rustoliaStructureDump";
+
+/// Additional generator inputs after the base registry. Each tuple contains
+/// a local snapshot path, the source launcher and the matching Gradle task.
+pub const LATEST_INPUTS: &[(&str, &str, &str)] = &[
+    (
+        VANILLA_CLIMATE,
+        "parity/climate/dump.gradle",
+        ":canvas-server:rustoliaClimateDump",
+    ),
+    (
+        VANILLA_TERRAIN,
+        "parity/terrain/dump.gradle",
+        ":canvas-server:rustoliaTerrainDump",
+    ),
+    (
+        VANILLA_CAVERNS,
+        "parity/terrain/caverns.gradle",
+        ":canvas-server:rustoliaCavernDump",
+    ),
+    (LATEST_SNAPSHOT, LATEST_SCRIPT, LATEST_TASK),
+];
+
+enum Decoration {
+    None,
+    Ores(OreDecorator),
+    Features(TerrainDecorator),
+    Structures(TerrainDecorator, Box<StructureCatalog>),
+}
+
+// Preview markers pin both the placement profile and the seed. New profiles
+// can be added without changing the output of existing disposable worlds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Carved,
+    Ores,
+    Springs,
+    Vegetation,
+    Woodlands,
+    Frost,
+    Caverns,
+    Treasure,
+    SwampHuts,
+    Temples,
+    Templates,
+    Ruins,
+    Fossils,
+    Aquatic,
+    Stalks,
+    NetherPatches,
+    NetherFeatures,
+    NetherTerrain,
+    EndFeatures,
+    EndCities,
+    Fortresses,
+    Bastions,
+    MonsterRooms,
+    Villages,
+    TrialChambers,
+    CavernsAndRooms,
+    BiomeFeatures,
+    SwampHutsAndRooms,
+}
+
+impl Stage {
+    const LATEST: Self = Self::Treasure;
+    const ROOM_STAGES: &[Self] = &[
+        Self::MonsterRooms,
+        Self::Villages,
+        Self::TrialChambers,
+        Self::CavernsAndRooms,
+        Self::BiomeFeatures,
+        Self::SwampHutsAndRooms,
+    ];
+    // Only stages that can persist a hut may consume its pending mob pair.
+    const HUT_STAGES: &[Self] = &[
+        Self::SwampHuts,
+        Self::SwampHutsAndRooms,
+        Self::Temples,
+        Self::Templates,
+        Self::Ruins,
+        Self::Fossils,
+        Self::Aquatic,
+        Self::Stalks,
+        Self::NetherPatches,
+        Self::NetherFeatures,
+        Self::EndFeatures,
+        Self::EndCities,
+        Self::Fortresses,
+        Self::Bastions,
+        Self::MonsterRooms,
+        Self::Villages,
+        Self::TrialChambers,
+    ];
+
+    fn includes_fossils(self) -> bool {
+        matches!(
+            self,
+            Self::Fossils
+                | Self::Aquatic
+                | Self::Stalks
+                | Self::NetherPatches
+                | Self::NetherFeatures
+                | Self::EndFeatures
+                | Self::EndCities
+                | Self::Fortresses
+                | Self::Bastions
+                | Self::MonsterRooms
+                | Self::Villages
+                | Self::TrialChambers
+        )
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Carved => "carved",
+            Self::Ores => "ores",
+            Self::Springs => "springs",
+            Self::Vegetation => "vegetation",
+            Self::Woodlands => "woodlands",
+            Self::Frost => "frost",
+            Self::Caverns => "caverns",
+            Self::Treasure => "treasure",
+            Self::SwampHuts => "swamp_huts",
+            Self::Temples => "temples",
+            Self::Templates => "templates",
+            Self::Ruins => "ruins",
+            Self::Fossils => "fossils",
+            Self::Aquatic => "aquatic",
+            Self::Stalks => "stalks",
+            Self::NetherPatches => "nether_patches",
+            Self::NetherFeatures => "nether_features",
+            Self::NetherTerrain => "nether_terrain",
+            Self::EndFeatures => "end_features",
+            Self::EndCities => "end_cities",
+            Self::Fortresses => "fortresses",
+            Self::Bastions => "bastions",
+            Self::MonsterRooms => "monster_rooms",
+            Self::Villages => "villages",
+            Self::TrialChambers => "trial_chambers",
+            Self::CavernsAndRooms => "caverns_and_rooms",
+            Self::BiomeFeatures => "biome_features",
+            Self::SwampHutsAndRooms => "swamp_huts_and_rooms",
+        }
+    }
+
+    fn metadata(self, seed: i64) -> String {
+        self.header("overworld", seed)
+    }
+
+    fn header(self, preset: &str, seed: i64) -> String {
+        format!("{preset} {} v1 {DATA_VERSION} {seed}\n", self.name())
+    }
+
+    fn metadata_for(self, preset: BiomePreset, seed: i64) -> String {
+        match preset {
+            BiomePreset::Overworld => self.metadata(seed),
+            BiomePreset::Amplified => self.header("amplified", seed),
+            BiomePreset::LargeBiomes => self.header("large_biomes", seed),
+            BiomePreset::Nether => self.header("nether", seed),
+            BiomePreset::End => self.header("end", seed),
+        }
+    }
+
+    fn resume(bytes: &[u8], seed: i64) -> io::Result<Self> {
+        let preset = saved_preset(bytes, BiomePreset::Overworld)?;
+        [
+            Self::Carved,
+            Self::Ores,
+            Self::Springs,
+            Self::Vegetation,
+            Self::Woodlands,
+            Self::Frost,
+            Self::Caverns,
+            Self::CavernsAndRooms,
+            Self::BiomeFeatures,
+            Self::Treasure,
+        ]
+        .into_iter()
+        .chain(Self::HUT_STAGES.iter().copied())
+        .find(|stage| stage.metadata_for(preset, seed).as_bytes() == bytes)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "terrain preview seed or generator version mismatch",
+            )
+        })
+    }
+}
+
+pub(crate) fn overworld_has_huts(marker: &crate::nbt::NbtString) -> bool {
+    *marker == "superflat"
+        || Stage::HUT_STAGES
+            .iter()
+            .any(|stage| *marker == stage.name())
+}
+
+pub(crate) fn overworld_has_rooms(marker: &crate::nbt::NbtString) -> bool {
+    Stage::ROOM_STAGES
+        .iter()
+        .any(|stage| *marker == stage.name())
+}
+
+/// Recover a saved terrain preview's seed before constructing its generator.
+/// Require the same canonical profile and version as a locked preview resume.
+pub fn preview_seed(bytes: &[u8]) -> io::Result<i64> {
+    preview_seed_for(bytes, BiomePreset::Overworld)
+}
+
+/// A specific alternate preset must agree with the one used to generate
+/// the save. The default launcher restores any supported Overworld variant.
+pub fn preview_seed_for(bytes: &[u8], requested: BiomePreset) -> io::Result<i64> {
+    let seed = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|line| line.strip_suffix('\n'))
+        .and_then(|line| line.rsplit_once(' '))
+        .and_then(|(_, seed)| seed.parse().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid terrain.seed"))?;
+    saved_preset(bytes, requested)?;
+    if is_superflat(bytes) {
+        flat::Settings::decode(bytes, seed)?;
+        return Ok(seed);
+    }
+    Stage::resume(bytes, seed)?;
+    Ok(seed)
+}
+
+pub struct Generator {
+    registry: Arc<RegistrySnapshot>,
+    sampler: SurfaceSampler,
+    climate: Arc<Climate>,
+    seed: i64,
+    preset: BiomePreset,
+    materials: [u32; 6],
+    stage: Stage,
+    decoration: Decoration,
+    cache: Cache,
+    strongholds: OnceLock<Vec<ChunkPos>>,
+    flat: Option<flat::Flat>,
+    requested_flat: Option<Box<serde_json::Map<String, serde_json::Value>>>,
+}
+
+impl Generator {
+    pub fn load(
+        registry: Arc<RegistrySnapshot>,
+        preset: BiomePreset,
+        seed: i64,
+    ) -> io::Result<Self> {
+        let terrain = Terrain::load(VANILLA_TERRAIN)?;
+        let climate = Climate::load(VANILLA_CLIMATE, &registry)?;
+        use BaseBlock::*;
+        let mut materials = [0; 6];
+        for block in [Air, Stone, Netherrack, Water, Lava, EndStone] {
+            materials[block as usize] =
+                registry.default_block_state(block.name()).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "missing terrain material")
+                })?;
+        }
+        let sampler = SurfaceSampler::new(terrain.sampler(preset, seed), &registry)?;
+        Ok(Self {
+            registry,
+            climate: Arc::new(climate),
+            seed,
+            preset,
+            materials,
+            sampler,
+            stage: Stage::Carved,
+            decoration: Decoration::None,
+            cache: Cache::default(),
+            strongholds: OnceLock::new(),
+            flat: None,
+            requested_flat: None,
+        })
+    }
+
+    fn with_stage(mut self, stage: Stage) -> io::Result<Self> {
+        let (registry, preset, seed) = (&self.registry, self.preset, self.seed);
+        let features = || {
+            if Stage::ROOM_STAGES.contains(&stage) {
+                if self.flat.is_some() {
+                    return TerrainDecorator::load_superflat(VANILLA_MONSTER_ROOMS, registry, seed);
+                }
+                let mut rooms = TerrainDecorator::load_monster_rooms(
+                    VANILLA_MONSTER_ROOMS,
+                    registry,
+                    preset,
+                    seed,
+                )?;
+                if matches!(stage, Stage::CavernsAndRooms | Stage::SwampHutsAndRooms) {
+                    rooms.retain_caverns_and_rooms();
+                }
+                Ok(rooms)
+            } else if matches!(
+                stage,
+                Stage::EndFeatures | Stage::EndCities | Stage::Fortresses | Stage::Bastions
+            ) {
+                TerrainDecorator::load_end_features(VANILLA_END_FEATURES, registry, preset, seed)
+            } else if matches!(stage, Stage::NetherFeatures | Stage::NetherTerrain) {
+                TerrainDecorator::load_nether_features(
+                    VANILLA_NETHER_FEATURES,
+                    registry,
+                    preset,
+                    seed,
+                )
+            } else if stage == Stage::NetherPatches {
+                TerrainDecorator::load_nether_patches(
+                    VANILLA_NETHER_PATCHES,
+                    registry,
+                    preset,
+                    seed,
+                )
+            } else if stage == Stage::Stalks {
+                TerrainDecorator::load_stalks(VANILLA_STALKS, registry, preset, seed)
+            } else if stage == Stage::Aquatic {
+                TerrainDecorator::load_aquatic(VANILLA_AQUATIC, registry, preset, seed)
+            } else {
+                TerrainDecorator::load_caverns(VANILLA_CAVERNS, registry, preset, seed)
+            }
+        };
+        self.strongholds.take();
+        self.decoration = match stage {
+            Stage::Carved => Decoration::None,
+            Stage::Ores => {
+                Decoration::Ores(OreDecorator::load(VANILLA_ORES, registry, preset, seed)?)
+            }
+            Stage::Springs => Decoration::Features(TerrainDecorator::load(
+                VANILLA_DECORATIONS,
+                registry,
+                preset,
+                seed,
+            )?),
+            Stage::Vegetation => Decoration::Features(TerrainDecorator::load_vegetation(
+                VANILLA_VEGETATION,
+                registry,
+                preset,
+                seed,
+            )?),
+            Stage::Caverns
+            | Stage::CavernsAndRooms
+            | Stage::BiomeFeatures
+            | Stage::NetherTerrain => {
+                let mut decorator = features()?;
+                // Sculk veins and patches are biome features even when
+                // generate-structures disables the city jigsaws.
+                if matches!(stage, Stage::CavernsAndRooms | Stage::BiomeFeatures)
+                    && !matches!(preset, BiomePreset::End | BiomePreset::Nether)
+                {
+                    AncientCityCatalog::load(VANILLA_ANCIENT_CITIES, registry)?
+                        .install_sculk(&mut decorator, registry)?;
+                }
+                Decoration::Features(decorator)
+            }
+            Stage::EndFeatures if preset == BiomePreset::End => Decoration::Features(features()?),
+            Stage::EndCities | Stage::Fortresses | Stage::Bastions | Stage::MonsterRooms
+                if preset == BiomePreset::End =>
+            {
+                Decoration::Structures(
+                    features()?,
+                    Box::new(
+                        StructureCatalog::load(VANILLA_STRUCTURES, registry)?
+                            .with_end_cities(CityCatalog::load(VANILLA_CITIES, registry)?),
+                    ),
+                )
+            }
+            stage if stage.includes_fossils() && preset == BiomePreset::Nether => {
+                let mut structures = StructureCatalog::load(VANILLA_STRUCTURES, registry)?
+                    .with_fossils(FossilCatalog::load(VANILLA_FOSSILS, registry)?);
+                if matches!(
+                    stage,
+                    Stage::Fortresses | Stage::Bastions | Stage::MonsterRooms
+                ) {
+                    structures = structures
+                        .with_fortresses(FortressCatalog::load(VANILLA_FORTRESSES, registry)?);
+                }
+                if matches!(stage, Stage::Bastions | Stage::MonsterRooms) {
+                    structures = structures
+                        .with_templates(TemplateCatalog::load(VANILLA_TEMPLATES, registry)?)
+                        .with_bastions(BastionCatalog::load(VANILLA_BASTIONS, registry)?);
+                }
+                Decoration::Structures(features()?, Box::new(structures))
+            }
+            Stage::Temples
+            | Stage::Templates
+            | Stage::Ruins
+            | Stage::Fossils
+            | Stage::Aquatic
+            | Stage::Stalks
+            | Stage::NetherPatches
+            | Stage::NetherFeatures
+            | Stage::EndFeatures
+            | Stage::EndCities
+            | Stage::Fortresses
+            | Stage::Bastions
+            | Stage::MonsterRooms
+            | Stage::Villages
+            | Stage::TrialChambers => {
+                let mut structures = StructureCatalog::load(VANILLA_STRUCTURES, registry)?
+                    .with_temples(TempleCatalog::load(VANILLA_TEMPLES, registry)?);
+                if stage != Stage::Temples {
+                    structures = structures
+                        .with_templates(TemplateCatalog::load(VANILLA_TEMPLATES, registry)?);
+                }
+                if stage == Stage::Ruins || stage.includes_fossils() {
+                    structures = structures.with_ruins(RuinCatalog::load(VANILLA_RUINS, registry)?);
+                }
+                if stage == Stage::TrialChambers {
+                    structures = structures.with_trial_chambers(TrialChamberCatalog::load(
+                        VANILLA_TRIAL_CHAMBERS,
+                        registry,
+                    )?);
+                }
+                if matches!(stage, Stage::Villages | Stage::TrialChambers) {
+                    structures =
+                        structures.with_villages(VillageCatalog::load(VANILLA_VILLAGES, registry)?);
+                }
+                let mut decorator = features()?;
+                if stage == Stage::TrialChambers {
+                    let cities = AncientCityCatalog::load(VANILLA_ANCIENT_CITIES, registry)?;
+                    cities.install_sculk(&mut decorator, registry)?;
+                    structures = structures
+                        .with_outposts(OutpostCatalog::load(VANILLA_OUTPOSTS, registry)?)
+                        .with_camps(CampCatalog::load(VANILLA_CAMPS, registry)?)
+                        .with_ancient_cities(cities)
+                        .with_trail_ruins(TrailRuinsCatalog::load(VANILLA_TRAIL_RUINS, registry)?)
+                        .with_monuments(registry)?
+                        .with_mineshafts(registry)?
+                        .with_mansions(MansionCatalog::load(VANILLA_MANSIONS, registry)?);
+                }
+                Decoration::Structures(decorator, Box::new(structures))
+            }
+            Stage::Treasure | Stage::SwampHuts | Stage::SwampHutsAndRooms => {
+                Decoration::Structures(
+                    features()?,
+                    Box::new(StructureCatalog::load(VANILLA_STRUCTURES, registry)?),
+                )
+            }
+            Stage::Frost => Decoration::Features(TerrainDecorator::load_frost(
+                VANILLA_FROST,
+                registry,
+                preset,
+                seed,
+            )?),
+            Stage::Woodlands => Decoration::Features(TerrainDecorator::load_woodlands(
+                VANILLA_WOODLANDS,
+                registry,
+                preset,
+                seed,
+            )?),
+        };
+        // Nether fossil density changes the material, surface and carve
+        // inputs. A generator can change stages after populating the cache.
+        if preset == BiomePreset::Nether
+            && self.stage.includes_fossils() != stage.includes_fossils()
+        {
+            self.cache = Cache::default();
+        }
+        self.stage = stage;
+        Ok(self)
+    }
+
+    pub fn with_ores(self) -> io::Result<Self> {
+        self.with_stage(Stage::Ores)
+    }
+
+    pub fn with_decorations(self) -> io::Result<Self> {
+        self.with_stage(Stage::Springs)
+    }
+
+    pub fn with_vegetation(self) -> io::Result<Self> {
+        self.with_stage(Stage::Vegetation)
+    }
+
+    pub fn with_woodlands(self) -> io::Result<Self> {
+        self.with_stage(Stage::Woodlands)
+    }
+
+    pub fn with_frost(self) -> io::Result<Self> {
+        self.with_stage(Stage::Frost)
+    }
+
+    pub fn with_caverns(self) -> io::Result<Self> {
+        self.with_stage(Stage::Caverns)
+    }
+
+    /// Add biome-checked treasure starts, their pieces and deferred loot
+    /// chests at the underground structures step of the caverns profile.
+    pub fn with_treasure(self) -> io::Result<Self> {
+        self.with_stage(Stage::Treasure)
+    }
+
+    /// Add swamp hut pieces and save the witch and cat requests with
+    /// their source chunk for activation when it loads.
+    pub fn with_swamp_huts(self) -> io::Result<Self> {
+        self.with_stage(Stage::SwampHuts)
+    }
+
+    /// Include jungle temples and multi-chunk desert pyramids alongside
+    /// the swamp hut profile. Container loot is still deferred.
+    pub fn with_temples(self) -> io::Result<Self> {
+        self.with_stage(Stage::Temples)
+    }
+
+    /// Include igloos and ocean and beached shipwrecks with the temple
+    /// profile. Igloo inhabitants are saved as pending spawn requests.
+    pub fn with_templates(self) -> io::Result<Self> {
+        self.with_stage(Stage::Templates)
+    }
+
+    /// Include ocean ruin clusters with the optional template profile.
+    /// Archaeology and chest loot are deferred, as are drowned spawns.
+    pub fn with_ruins(self) -> io::Result<Self> {
+        self.with_stage(Stage::Ruins)
+    }
+
+    /// Include Nether fossil terrain adjustment, bone templates and dried
+    /// ghasts. Other dimensions retain the ocean ruin feature profile.
+    pub fn with_fossils(self) -> io::Result<Self> {
+        self.with_stage(Stage::Fossils)
+    }
+
+    /// Include kelp, seagrass, sea pickles and coral in the fossil profile.
+    pub fn with_aquatic(self) -> io::Result<Self> {
+        self.with_stage(Stage::Aquatic)
+    }
+
+    /// Include sugar cane, cactus, cactus flowers and bamboo with podzol.
+    pub fn with_stalks(self) -> io::Result<Self> {
+        self.with_stage(Stage::Stalks)
+    }
+
+    /// Add Nether replacement blobs, glowstone, forest plants and fire.
+    pub fn with_nether_patches(self) -> io::Result<Self> {
+        self.with_stage(Stage::NetherPatches)
+    }
+
+    /// Include the remaining Nether placements, including basalt formations,
+    /// lava deltas, huge fungi and both vine patches.
+    pub fn with_nether_features(self) -> io::Result<Self> {
+        self.with_stage(Stage::NetherFeatures)
+    }
+
+    /// Add End islands, chorus, return gateways, the platform and seeded spikes.
+    pub fn with_end_features(self) -> io::Result<Self> {
+        self.with_stage(Stage::EndFeatures)
+    }
+
+    /// Include End city templates, chest data, shulkers and elytra frame requests.
+    pub fn with_end_cities(self) -> io::Result<Self> {
+        self.with_stage(Stage::EndCities)
+    }
+
+    /// Include Nether fortress pieces, supports, spawner data and loot tables.
+    pub fn with_fortresses(self) -> io::Result<Self> {
+        self.with_stage(Stage::Fortresses)
+    }
+
+    /// Include rigid bastion jigsaw layouts and the other Nether complexes.
+    pub fn with_bastions(self) -> io::Result<Self> {
+        self.with_stage(Stage::Bastions)
+    }
+
+    /// Add ordinary and deep Overworld dungeons with deferred loot and spawner data.
+    pub fn with_monster_rooms(self) -> io::Result<Self> {
+        self.with_stage(Stage::MonsterRooms)
+    }
+
+    /// Add the village pools, adaptation, deferred residents and loot used
+    /// by fresh dedicated Overworlds with structure generation enabled.
+    pub fn with_villages(self) -> io::Result<Self> {
+        if matches!(self.preset, BiomePreset::Nether | BiomePreset::End) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "villages require an Overworld preset",
+            ));
+        }
+        self.with_stage(Stage::Villages)
+    }
+
+    /// Include the underground jigsaw pools of the trial chambers.
+    pub fn with_trial_chambers(self) -> io::Result<Self> {
+        if matches!(self.preset, BiomePreset::Nether | BiomePreset::End) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "trial chambers require an Overworld preset",
+            ));
+        }
+        self.with_stage(Stage::TrialChambers)
+    }
+
+    /// Select the current profile when creating a fresh terrain preview.
+    pub fn with_latest(self) -> io::Result<Self> {
+        self.with_stage(Stage::LATEST)
+    }
+
+    /// ChunkGenerator.applyBiomeDecoration still runs the complete list
+    /// of placed biome features when structure starts have been disabled.
+    pub(crate) fn fresh_preview(mut self, generate_structures: bool) -> io::Result<Self> {
+        if let Some(input) = self.requested_flat.take() {
+            return self.fresh_superflat(&input, generate_structures);
+        }
+        if generate_structures {
+            self.with_trial_chambers()
+        } else {
+            self.with_stage(Stage::BiomeFeatures)
+        }
+    }
+
+    pub(crate) fn resume_preview(mut self, bytes: &[u8]) -> io::Result<Self> {
+        let preset = saved_preset(bytes, self.preset)?;
+        let requested_flat = self.requested_flat.take().is_some();
+        if is_superflat(bytes) {
+            return self.resume_superflat(bytes);
+        }
+        if requested_flat {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "flat level-type conflicts with existing terrain",
+            ));
+        }
+        let stage = Stage::resume(bytes, self.seed)?;
+        if preset == self.preset {
+            self.with_stage(stage)
+        } else {
+            // The terrain launcher supplies no alternate preset. Rebuild all
+            // preset-specific samplers before generating any more chunks.
+            Self::load(self.registry, preset, self.seed)?.with_stage(stage)
+        }
+    }
+
+    pub(crate) fn preview_metadata(&self) -> String {
+        if let Some(flat) = &self.flat {
+            return flat.marker.clone();
+        }
+        self.stage.metadata_for(self.preset, self.seed)
+    }
+
+    /// Only the original Overworld preview predates the saved spawn record.
+    pub(crate) fn allows_legacy_spawn(&self) -> bool {
+        self.preset == BiomePreset::Overworld
+            && !matches!(
+                self.stage,
+                Stage::CavernsAndRooms
+                    | Stage::BiomeFeatures
+                    | Stage::SwampHutsAndRooms
+                    | Stage::Villages
+                    | Stage::TrialChambers
+            )
+    }
+
+    pub(crate) fn stage(&self) -> &'static str {
+        if self.flat.is_some() {
+            return "superflat";
+        }
+        self.stage.name()
+    }
+
+    pub fn dimension(&self) -> crate::level::BuiltinDimension {
+        use crate::level::BuiltinDimension::*;
+        match self.preset {
+            BiomePreset::Overworld | BiomePreset::LargeBiomes | BiomePreset::Amplified => Overworld,
+            BiomePreset::Nether => Nether,
+            BiomePreset::End => End,
+        }
+    }
+
+    pub fn seed(&self) -> i64 {
+        self.seed
+    }
+
+    /// NoiseBasedChunkGenerator.getOrigin runs independently of the switch
+    /// that enables structures. Both use the same exported spawn targets.
+    pub(crate) fn spawn_origin(&self) -> io::Result<ChunkPos> {
+        if self.flat.is_some() {
+            return Ok(ChunkPos::new(0, 0));
+        }
+        let fallback;
+        let catalog = match &self.decoration {
+            Decoration::Structures(_, structures) => structures.as_ref(),
+            _ => {
+                fallback = StructureCatalog::load(VANILLA_STRUCTURES, &self.registry)?;
+                &fallback
+            }
+        };
+        Ok(catalog.plan(&self.climate, self.preset, self.seed).origin())
+    }
+
+    /// Stronghold starts in relocated ring order. The starting biome check
+    /// is at ChunkPos.getWorldPosition(), independently of the ring search.
+    pub fn ring_positions(&self) -> &[ChunkPos] {
+        if self.dimension() != crate::level::BuiltinDimension::Overworld {
+            return &[];
+        }
+        let Decoration::Structures(_, catalog) = &self.decoration else {
+            return &[];
+        };
+        self.strongholds.get_or_init(|| {
+            const SET: &str = "minecraft:strongholds";
+            let plan = catalog.plan(&self.climate, self.preset, self.seed);
+            let Some(stronghold) = plan.set(SET).and_then(|set| {
+                set.entries
+                    .iter()
+                    .find(|s| s.name == "minecraft:stronghold")
+            }) else {
+                return Vec::new();
+            };
+            let sampler = self.biome_sampler();
+            let mut resolver = sampler.resolver();
+            plan.ring_positions(SET)
+                .unwrap_or_default()
+                .iter()
+                .copied()
+                .filter(|p| stronghold.accepts_biome(resolver.biome_quart([p.x * 4, 0, p.z * 4])))
+                .collect()
+        })
+    }
+
+    /// ChunkGenerator ranks the chunk centres but returns the placement's
+    /// locate offset. The search radius only applies to random-spread sets.
+    pub(crate) fn nearest_stronghold(
+        &self,
+        [x, y, z]: [i32; 3],
+        border: crate::level::BorderState,
+    ) -> Option<[i32; 3]> {
+        let half = border.size * 0.5;
+        let chosen = self
+            .ring_positions()
+            .iter()
+            .copied()
+            .filter(|pos| {
+                // Paper WorldBorder.isChunkInBounds tests the far corner.
+                (border.center_x - half..border.center_x + half)
+                    .contains(&f64::from(pos.x * 16 + 15))
+                    && (border.center_z - half..border.center_z + half)
+                        .contains(&f64::from(pos.z * 16 + 15))
+            })
+            .min_by_key(|pos| {
+                i64::from(pos.x * 16 + 8 - x).pow(2)
+                    + i64::from(32 - y).pow(2)
+                    + i64::from(pos.z * 16 + 8 - z).pow(2)
+            })?;
+        let Decoration::Structures(_, catalog) = &self.decoration else {
+            return None;
+        };
+        Some(
+            catalog
+                .plan(&self.climate, self.preset, self.seed)
+                .set("minecraft:strongholds")?
+                .locate_pos(chosen),
+        )
+    }
+
+    pub(crate) fn has_structures(&self) -> bool {
+        matches!(self.decoration, Decoration::Structures(..))
+    }
+
+    pub(crate) fn locate_structure(
+        &self,
+        targets: &[&'static str],
+        origin: [i32; 3],
+        border: crate::level::BorderState,
+        optimize: bool,
+        radius: i32,
+    ) -> io::Result<Option<(&'static str, [i32; 3])>> {
+        self.locate_available(targets, origin, border, optimize, radius, |_, _, _| true)
+    }
+
+    pub(crate) fn locate_available(
+        &self,
+        targets: &[&'static str],
+        origin: [i32; 3],
+        border: crate::level::BorderState,
+        optimize: bool,
+        radius: i32,
+        include: impl FnMut(&'static str, ChunkPos, i32) -> bool,
+    ) -> io::Result<Option<(&'static str, [i32; 3])>> {
+        const STRONGHOLD: &str = "minecraft:stronghold";
+        let ring = if targets.contains(&STRONGHOLD) {
+            self.nearest_stronghold(origin, border)
+                .map(|pos| (STRONGHOLD, pos))
+        } else {
+            None
+        };
+        if targets == [STRONGHOLD] {
+            return Ok(ring);
+        }
+        let Decoration::Structures(_, catalog) = &self.decoration else {
+            return Ok(None);
+        };
+        let spread = catalog
+            .plan(&self.climate, self.preset, self.seed)
+            .locate_spread(
+                self.sampler.inner(),
+                targets,
+                origin,
+                Stage::HUT_STAGES.contains(&self.stage),
+                (if optimize { radius } else { 0 })..=radius,
+                include,
+            )?;
+        // A listener can mix concentric rings with random-spread sets.
+        // Java keeps the ring when both locate offsets are equally far.
+        let distance = |pos: [i32; 3]| {
+            pos.into_iter()
+                .zip(origin)
+                .map(|(p, o)| (f64::from(p) - f64::from(o)).powi(2))
+                .sum::<f64>()
+        };
+        Ok(match (ring, spread) {
+            (Some(a), Some(b)) if distance(a.1) <= distance(b.1) => Some(a),
+            (ring, spread) => spread.or(ring),
+        })
+    }
+
+    /// The intermediate volume before ore and surface rules are applied.
+    pub fn generate_density(&self, pos: ChunkPos) -> io::Result<ChunkData> {
+        Self::validate(pos)?;
+        if let Some(flat) = &self.flat {
+            let volume = flat.carve();
+            return ChunkData::from_noise(
+                pos,
+                -4,
+                &volume.cells.states,
+                &volume.cells.updates,
+                &volume.biomes,
+                &self.registry,
+            )
+            .map_err(io::Error::other);
+        }
+        let (min_y, _, biomes) = self.biomes(pos);
+        let cells = self.sampler.inner().base_chunk(pos.x, pos.z);
+        let states = cells
+            .iter()
+            .map(|cell| self.materials[cell.block as usize])
+            .collect::<Vec<_>>();
+        let updates = cells
+            .iter()
+            .map(|cell| cell.schedule_fluid_update)
+            .collect::<Vec<_>>();
+        ChunkData::from_noise(pos, min_y, &states, &updates, &biomes, &self.registry)
+            .map_err(io::Error::other)
+    }
+
+    pub fn generate(&self, pos: ChunkPos) -> io::Result<ChunkData> {
+        Self::validate(pos)?;
+        let load = |x, z| {
+            let key = ChunkPos::new(x, z);
+            self.cache
+                .slot(key)
+                .get_or_init(|| self.carve(key).map(Arc::new))
+                .as_ref()
+                .map(Arc::clone)
+                .map_err(|e| io::Error::new(e.kind(), e.to_string()))
+        };
+        let decorate = |volume| {
+            (
+                DecoratedVolume {
+                    volume,
+                    fluid_ticks: Vec::new(),
+                    gateways: Vec::new(),
+                    room_entities: Vec::new(),
+                    crystals: Vec::new(),
+                    block_ticks: Vec::new(),
+                    post_processing: Vec::new(),
+                },
+                Vec::new(),
+            )
+        };
+        let mut generated = None;
+        let (decorated, nests) = match &self.decoration {
+            Decoration::Structures(features, structures) => {
+                let mut plan = structures.plan(&self.climate, self.preset, self.seed);
+                // Reuse the same relocated, biome-checked candidates as eyes
+                // and locate commands across the parallel generation workers.
+                plan.strongholds = self.ring_positions();
+                let profile = if matches!(self.stage, Stage::Bastions | Stage::MonsterRooms)
+                    && self.preset == BiomePreset::Nether
+                {
+                    StructureProfile::Bastions
+                } else if self.stage == Stage::Fortresses && self.preset == BiomePreset::Nether {
+                    StructureProfile::Fortresses
+                } else if matches!(
+                    self.stage,
+                    Stage::EndCities | Stage::Fortresses | Stage::Bastions | Stage::MonsterRooms
+                ) && self.preset == BiomePreset::End
+                {
+                    StructureProfile::EndCities
+                } else if self.stage.includes_fossils() {
+                    StructureProfile::Fossils
+                } else if self.stage == Stage::Ruins {
+                    StructureProfile::Ruins
+                } else if self.stage == Stage::Templates {
+                    StructureProfile::Templates
+                } else if self.stage == Stage::Temples {
+                    StructureProfile::Temples
+                } else if matches!(self.stage, Stage::SwampHuts | Stage::SwampHutsAndRooms) {
+                    StructureProfile::SwampHuts
+                } else {
+                    StructureProfile::Treasure
+                };
+                let (volume, nests, pieces) = features.decorate_structure_target(
+                    pos,
+                    load,
+                    &plan,
+                    self.sampler.inner(),
+                    &self.registry,
+                    profile,
+                )?;
+                generated = Some(pieces);
+                (volume, nests)
+            }
+            Decoration::Features(features) if self.stage == Stage::BiomeFeatures => {
+                features.decorate_biome_target(pos, load, &self.registry, self.sampler.inner())?
+            }
+            Decoration::Features(features) => {
+                features.decorate_woodland_target(pos.x, pos.z, load)?
+            }
+            Decoration::Ores(ores) => decorate(ores.decorate_target(pos.x, pos.z, load)?),
+            Decoration::None => decorate(self.carve(pos)?),
+        };
+        ChunkData::from_decorated(
+            pos,
+            self.sampler.settings().min_y >> 4,
+            &decorated,
+            &nests,
+            generated.as_ref(),
+            &self.registry,
+            self.stage(),
+        )
+        .map_err(io::Error::other)
+    }
+
+    fn validate(pos: ChunkPos) -> io::Result<()> {
+        if pos.x.unsigned_abs() > 1_875_002 || pos.z.unsigned_abs() > 1_875_002 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "chunk outside world bounds",
+            ));
+        }
+        Ok(())
+    }
+
+    fn carve(&self, pos: ChunkPos) -> io::Result<CarvedVolume> {
+        if let Some(flat) = &self.flat {
+            return Ok(flat.carve());
+        }
+        let (_, climate, biomes) = self.biomes(pos);
+        let cells = if matches!(self.stage, Stage::Villages | Stage::TrialChambers)
+            && let Decoration::Structures(_, catalog) = &self.decoration
+        {
+            let plan = catalog.plan(&self.climate, self.preset, self.seed);
+            let beard = plan.pool_beardifier(self.sampler.inner(), pos)?;
+            self.sampler
+                .carved_chunk_with_beardifier(pos.x, pos.z, &climate, &biomes, &beard)?
+        } else if self.stage.includes_fossils()
+            && self.preset == BiomePreset::Nether
+            && let Decoration::Structures(_, catalog) = &self.decoration
+        {
+            let plan = catalog.plan(&self.climate, self.preset, self.seed);
+            let beard = plan.fossil_beardifier(self.sampler.inner(), pos)?;
+            self.sampler
+                .carved_chunk_with_beardifier(pos.x, pos.z, &climate, &biomes, &beard)?
+        } else {
+            self.sampler.carved_chunk(pos.x, pos.z, &climate, &biomes)?
+        };
+        Ok(CarvedVolume { cells, biomes })
+    }
+
+    /// Resolve a block's source biome without loading or generating terrain.
+    /// On a cache miss keep fill_chunk's sampling order, since the previous
+    /// climate search result breaks ties between equally close biomes.
+    pub(crate) fn generated_biome(&self, [x, y, z]: [i32; 3]) -> io::Result<&str> {
+        let pos = ChunkPos::new(x >> 4, z >> 4);
+        let section = ((y >> 4) - (self.sampler.settings().min_y >> 4)) as usize;
+        let cell = (((y & 12) << 2) | (z & 12) | ((x & 12) >> 2)) as usize;
+        let sample = |palette: &[[u32; 64]]| palette.get(section).map(|row| row[cell]);
+        let id = match self.cache.ready(pos) {
+            Some(volume) => sample(&volume.biomes),
+            None => sample(&self.biomes(pos).2),
+        };
+        id.and_then(|id| self.registry.name("minecraft:worldgen/biome", id))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing generated biome"))
+    }
+
+    fn biomes(&self, pos: ChunkPos) -> (i32, crate::climate::ClimateSampler<'_>, Vec<[u32; 64]>) {
+        let dimension = self.dimension();
+        let min_y = dimension.min_section();
+        let count = usize::from(dimension.sections());
+        let mut biomes = vec![[0u32; 64]; count];
+        let climate = self.biome_sampler();
+        climate
+            .resolver()
+            .fill_chunk(pos.x, pos.z, min_y, &mut biomes);
+        (min_y, climate, biomes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resume_only_exact_seed_and_stage_markers() {
+        for (stage, name) in [
+            (Stage::Carved, "carved"),
+            (Stage::Ores, "ores"),
+            (Stage::Springs, "springs"),
+            (Stage::Vegetation, "vegetation"),
+            (Stage::Woodlands, "woodlands"),
+            (Stage::Frost, "frost"),
+            (Stage::Caverns, "caverns"),
+            (Stage::Treasure, "treasure"),
+            (Stage::SwampHuts, "swamp_huts"),
+            (Stage::Temples, "temples"),
+            (Stage::Templates, "templates"),
+            (Stage::Ruins, "ruins"),
+            (Stage::Fossils, "fossils"),
+            (Stage::Aquatic, "aquatic"),
+            (Stage::Stalks, "stalks"),
+            (Stage::NetherPatches, "nether_patches"),
+            (Stage::NetherFeatures, "nether_features"),
+            (Stage::EndFeatures, "end_features"),
+            (Stage::EndCities, "end_cities"),
+            (Stage::Fortresses, "fortresses"),
+            (Stage::Bastions, "bastions"),
+            (Stage::MonsterRooms, "monster_rooms"),
+            (Stage::CavernsAndRooms, "caverns_and_rooms"),
+            (Stage::SwampHutsAndRooms, "swamp_huts_and_rooms"),
+        ] {
+            let spec = format!("overworld {name} v1 {DATA_VERSION} -42\n");
+            assert_eq!(stage.metadata(-42), spec);
+            assert_eq!(Stage::resume(spec.as_bytes(), -42).unwrap(), stage);
+            assert!(Stage::resume(spec.as_bytes(), 42).is_err());
+            for mismatch in [
+                spec.replace("v1", "v0"),
+                spec.replace("overworld", "nether"),
+                spec.trim_end().to_owned(),
+                format!("{spec}extra"),
+            ] {
+                assert!(Stage::resume(mismatch.as_bytes(), -42).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_terrain_requests_share_a_bounded_set_of_inputs() {
+        let cache = Cache::default();
+        let slot = |x| cache.slot(ChunkPos::new(x, 0));
+        let first = slot(0);
+        let second = slot(1);
+        for x in 2..128 {
+            slot(x);
+        }
+        assert!(Arc::ptr_eq(&first, &slot(0)));
+        slot(128);
+        assert!(!Arc::ptr_eq(&second, &slot(1)));
+        assert!(Arc::ptr_eq(&first, &slot(0)));
+        assert_eq!(cache.0.lock().unwrap().len(), 128);
+    }
+}

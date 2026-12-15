@@ -1,0 +1,143 @@
+//! Shared Structure.onTopOfChunkCenter checks and single-chunk piece helpers.
+use super::super::{BaseBlock, SurfaceChunk, TerrainSampler, read::invalid};
+use super::*;
+use crate::nbt::{Compound, Tag};
+use crate::registry::RegistrySnapshot;
+use std::io;
+
+impl StructurePlan<'_> {
+    pub(super) fn center_entry(
+        &self,
+        terrain: &TerrainSampler,
+        chunk: ChunkPos,
+        key: &str,
+        name: &str,
+        opaque: fn(BaseBlock) -> bool,
+    ) -> io::Result<Option<&StructureEntry>> {
+        let Some(set) = self.center_set(terrain, chunk, key)? else {
+            return Ok(None);
+        };
+        let [entry] = set.entries.as_slice() else {
+            return Err(invalid("unsupported structure selection"));
+        };
+        if entry.name != name {
+            return Err(invalid("unsupported surface structure"));
+        }
+        Ok(self
+            .center_valid(terrain, chunk, entry, opaque)
+            .then_some(entry))
+    }
+
+    pub(super) fn center_set(
+        &self,
+        terrain: &TerrainSampler,
+        chunk: ChunkPos,
+        key: &str,
+    ) -> io::Result<Option<&StructureSet>> {
+        if !self.uses(terrain)
+            || chunk.x.unsigned_abs() > super::super::MAX_CARVED_CHUNK
+            || chunk.z.unsigned_abs() > super::super::MAX_CARVED_CHUNK
+        {
+            return Err(invalid("incompatible terrain sampler or source chunk"));
+        }
+        let Some(set) = self.set(key) else {
+            return Ok(None);
+        };
+        let shape = terrain.settings();
+        if shape.min_y != -64 || shape.height != 384 {
+            return Err(invalid("unsupported surface structure settings"));
+        }
+        Ok(self.matches(set, chunk).then_some(set))
+    }
+
+    pub(super) fn center_valid(
+        &self,
+        terrain: &TerrainSampler,
+        chunk: ChunkPos,
+        entry: &StructureEntry,
+        opaque: fn(BaseBlock) -> bool,
+    ) -> bool {
+        let (qx, qz) = ((chunk.x << 2) + 2, (chunk.z << 2) + 2);
+        let mut biomes = self.sampler.resolver();
+        let mut valid = |qy| entry.accepts_biome(biomes.biome_quart([qx, qy, qz]));
+        if !(-17..=79).any(&mut valid) {
+            return false;
+        }
+        let height = terrain.base_height(qx << 2, qz << 2, opaque) - 1;
+        valid(height >> 2)
+    }
+}
+
+pub(super) struct Level<'a> {
+    pub(super) registry: &'a RegistrySnapshot,
+    cells: &'a mut SurfaceChunk,
+    air: u32,
+}
+
+impl<'a> Level<'a> {
+    pub(super) fn new(
+        cells: &'a mut SurfaceChunk,
+        registry: &'a RegistrySnapshot,
+    ) -> io::Result<Self> {
+        if cells.states.len() != 256 * 384
+            || cells.updates.len() != cells.states.len()
+            || cells
+                .states
+                .iter()
+                .any(|&id| id as usize >= registry.block_states().len())
+        {
+            return Err(invalid("invalid overworld structure volume"));
+        }
+        Ok(Self {
+            registry,
+            cells,
+            air: registry
+                .default_block_state("minecraft:air")
+                .ok_or_else(|| invalid("missing air"))?,
+        })
+    }
+
+    fn index([x, y, z]: [i32; 3]) -> Option<usize> {
+        (-64..320)
+            .contains(&y)
+            .then(|| ((x & 15) + (z & 15) * 16) as usize * 384 + (y + 64) as usize)
+    }
+
+    pub(super) fn get(&self, pos: [i32; 3]) -> u32 {
+        Self::index(pos).map_or(self.air, |i| self.cells.states[i])
+    }
+
+    pub(super) fn set(&mut self, pos: [i32; 3], state: u32) {
+        if let Some(i) = Self::index(pos) {
+            self.cells.states[i] = state;
+            self.cells.updates[i] = false;
+        }
+    }
+
+    pub(super) fn replaceable(&self, pos: [i32; 3]) -> bool {
+        let state = self.get(pos);
+        self.registry.block_metadata(state).unwrap().is_air
+            || matches!(
+                self.name(state),
+                "minecraft:water"
+                    | "minecraft:lava"
+                    | "minecraft:glow_lichen"
+                    | "minecraft:seagrass"
+                    | "minecraft:tall_seagrass"
+            )
+    }
+
+    pub(super) fn name(&self, state: u32) -> &str {
+        &self.registry.block_state(state).unwrap().name
+    }
+}
+
+pub(super) fn start_nbt(source: ChunkPos, name: &str, piece: Compound) -> Compound {
+    let mut start = Compound::new();
+    start.insert("Children", Tag::List(vec![Tag::Compound(piece)]));
+    start.insert("ChunkZ", Tag::Int(source.z));
+    start.insert("id", Tag::String(name.into()));
+    start.insert("ChunkX", Tag::Int(source.x));
+    start.insert("references", Tag::Int(0));
+    start
+}

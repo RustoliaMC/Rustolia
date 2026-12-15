@@ -1,0 +1,292 @@
+import com.destroystokyo.paper.ClientOption;
+import io.papermc.paper.connection.PlayerGameConnection;
+import java.io.ByteArrayOutputStream;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import net.kyori.adventure.text.Component;
+import net.minecraft.resources.Identifier;
+import org.bukkit.NamespacedKey;
+import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.entity.Player;
+import org.bukkit.event.player.PlayerKickEvent;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.messaging.StandardMessenger;
+
+import static java.lang.foreign.ValueLayout.*;
+import static org.mockito.Mockito.*;
+
+/** The StandardMessenger owns listener registrations. Each play connection
+ * separately tracks the client subscriptions and outstanding cookie requests. */
+final class PlayerChannels {
+    private static final int MESSAGE = 0, REQUEST = 1, STORE = 2;
+    private static final byte[] EMPTY = new byte[0];
+    private final LiveHost host;
+    final StandardMessenger messenger = new StandardMessenger();
+    final PlayerConnections connections;
+    private final org.bukkit.craftbukkit.CraftServerLinks serverLinks =
+        new org.bukkit.craftbukkit.CraftServerLinks(net.minecraft.server.ServerLinks.EMPTY);
+    private boolean defaultsLoaded;
+    private final MethodHandle send;
+    private final ConcurrentHashMap<Integer, Session> sessions = new ConcurrentHashMap<>();
+
+    PlayerChannels(LiveHost host, SymbolLookup symbols) {
+        this.host = host;
+        connections = new PlayerConnections(host, symbols);
+        send = Linker.nativeLinker().downcallHandle(symbols.findOrThrow("rustolia_live_custom_payload"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_INT));
+    }
+
+    void bind(org.bukkit.Server server) {
+        when(server.getMessenger()).thenReturn(messenger);
+        when(server.getServerLinks()).thenReturn(serverLinks);
+        doAnswer(c -> {
+            Plugin plugin = c.getArgument(0);
+            String channel = c.getArgument(1);
+            byte[] data = c.getArgument(2);
+            StandardMessenger.validatePluginMessage(messenger, plugin, channel, data);
+            for (var player : host.onlinePlayers()) player.sendPluginMessage(plugin, channel, data);
+            return null;
+        }).when(server).sendPluginMessage(nullable(Plugin.class), nullable(String.class), nullable(byte[].class));
+        when(server.getListeningPluginChannels()).thenAnswer(c -> {
+            var result = new HashSet<String>();
+            for (var player : host.onlinePlayers()) result.addAll(player.getListeningPluginChannels());
+            return result;
+        });
+    }
+
+    boolean send(int id, int mode, String key, byte[] value) {
+        var name = key.getBytes(StandardCharsets.UTF_8);
+        if (name.length > 32767 * 3) return false;
+        var bytes = ByteBuffer.allocate(4 + name.length + value.length + 7);
+        bytes.putInt(name.length).put(name).put(value);
+        int size = bytes.position();
+        try {
+            for (int i = 0; i < size; i += 8) {
+                int count = Math.min(8, size - i);
+                if ((int) send.invokeExact(id, mode, i, bytes.getLong(i), count) != 1) return false;
+            }
+            return (int) send.invokeExact(id, mode, size, 0L, 0) == 1;
+        } catch (Throwable e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    void advertise(int id) {
+        var channels = messenger.getIncomingChannels();
+        if (channels.isEmpty()) return;
+        var data = new ByteArrayOutputStream();
+        for (String name : channels) {
+            data.writeBytes(name.getBytes(StandardCharsets.UTF_8));
+            data.write(0);
+        }
+        send(id, MESSAGE, "minecraft:register", data.toByteArray());
+    }
+
+    final class Session {
+        volatile ConfiguringPlayer configuring;
+        final int id;
+        final Set<String> channels = ConcurrentHashMap.newKeySet();
+        final Map<String, ArrayDeque<CompletableFuture<byte[]>>> requests = new HashMap<>();
+        boolean closed;
+
+        Session(int id) { this.id = id; }
+
+        synchronized CompletableFuture<byte[]> request(NamespacedKey key) {
+            if (key == null) throw new IllegalArgumentException("Cookie key cannot be null");
+            String name = key.toString();
+            if (closed || !send(id, REQUEST, name, EMPTY))
+                throw new IllegalStateException("Cannot request a cookie at this time");
+            var future = new CompletableFuture<byte[]>();
+            requests.computeIfAbsent(name, ignored -> new ArrayDeque<>()).addLast(future);
+            return future;
+        }
+
+        void store(NamespacedKey key, byte[] value) {
+            if (key == null) throw new IllegalArgumentException("Cookie key cannot be null");
+            if (value == null) throw new IllegalArgumentException("Cookie value cannot be null");
+            if (value.length > 5120) throw new IllegalArgumentException("Cookie value too large, must be smaller than 5120 bytes");
+            if (!send(id, STORE, key.toString(), value))
+                throw new IllegalStateException("Cannot store a cookie at this time");
+        }
+
+        boolean response(String key, byte[] value) {
+            CompletableFuture<byte[]> next;
+            synchronized (this) {
+                var waiting = requests.get(key);
+                if (waiting == null) return false;
+                next = waiting.removeFirst();
+                if (waiting.isEmpty()) requests.remove(key);
+            }
+            // A completion stage can synchronously request the same key.
+            next.complete(value);
+            return true;
+        }
+
+        void close() {
+            if (configuring != null) configuring.finish();
+            var outstanding = new ArrayDeque<CompletableFuture<byte[]>>();
+            synchronized (this) {
+                closed = true;
+                requests.values().forEach(outstanding::addAll);
+                requests.clear();
+            }
+            channels.clear();
+            for (var request : outstanding) request.cancel(false);
+        }
+    }
+
+    boolean configure(int id, int action, byte[] bytes, int length) {
+        if (action == 234) {
+            var session = new Session(id);
+            var connection = new ConfiguringPlayer(this, session, ByteBuffer.wrap(bytes, 0, length));
+            session.configuring = connection;
+            var previous = sessions.put(id, session);
+            if (previous != null) previous.close();
+            host.manager.callEvent(new io.papermc.paper.event.connection.configuration.PlayerConnectionInitialConfigureEvent(connection));
+            return true;
+        }
+        var session = sessions.get(id);
+        if (action == 238) {
+            if (session != null && session.configuring != null && sessions.remove(id, session)) session.close();
+            return true;
+        }
+        if (session == null || session.configuring == null) return false;
+        var connection = session.configuring;
+        if (action == 235) {
+            synchronized (serverLinks) {
+                if (!defaultsLoaded) {
+                    defaultsLoaded = true;
+                    var bug = org.bukkit.ServerLinks.Type.REPORT_BUG;
+                    if (length > 0 && serverLinks.getLink(bug) == null) {
+                        try {
+                            serverLinks.addLink(bug, java.net.URI.create(new String(bytes, 0, length, StandardCharsets.UTF_8)));
+                        } catch (IllegalArgumentException ignored) {}
+                    }
+                }
+            }
+            var links = serverLinks.copy();
+            host.manager.callEvent(new org.bukkit.event.player.PlayerLinksSendEvent(connection, links));
+            if (!links.getLinks().isEmpty() && connection.isConnected()) connection.sendLinks(links);
+            return true;
+        }
+        return incoming(session, connection, connection, action == 237, bytes, length);
+    }
+
+    void detach(int id) {
+        var session = sessions.remove(id);
+        if (session != null) session.close();
+    }
+
+    void attach(CraftPlayer player, int id) {
+        var session = sessions.computeIfAbsent(id, Session::new);
+        if (session.configuring != null) {
+            session.configuring.finish();
+            session.configuring = null;
+        }
+        doAnswer(c -> {
+            send(id, 3, "", ConfiguringPlayer.links(c.getArgument(0)));
+            return null;
+        }).when(player).sendLinks(nullable(org.bukkit.ServerLinks.class));
+        when(player.channels()).thenReturn(session.channels);
+        doCallRealMethod().when(player).addChannel(anyString());
+        doCallRealMethod().when(player).removeChannel(anyString());
+        doAnswer(c -> { advertise(id); return null; }).when(player).sendSupportedChannels();
+        when(player.getListeningPluginChannels()).thenAnswer(c -> Set.copyOf(session.channels));
+        doAnswer(c -> {
+            Plugin source = c.getArgument(0);
+            String name = c.getArgument(1);
+            byte[] value = c.getArgument(2);
+            StandardMessenger.validatePluginMessage(messenger, source, name, value);
+            if (session.channels.contains(name)) {
+                var channel = Identifier.parse(StandardMessenger.validateAndCorrectChannel(name));
+                send(id, MESSAGE, channel.toString(), value);
+            }
+            return null;
+        }).when(player).sendPluginMessage(nullable(Plugin.class), nullable(String.class), nullable(byte[].class));
+        doAnswer(c -> session.request(c.getArgument(0))).when(player).retrieveCookie(nullable(NamespacedKey.class));
+        doAnswer(c -> {
+            session.store(c.getArgument(0), c.getArgument(1));
+            return null;
+        }).when(player).storeCookie(nullable(NamespacedKey.class), nullable(byte[].class));
+        var connection = RustWorld.adapter(PlayerGameConnection.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getPlayer" -> player;
+            case "sendLinks" -> { player.sendLinks((org.bukkit.ServerLinks) args[0]); yield null; }
+            case "sendReportDetails" -> {
+                @SuppressWarnings("unchecked") var details = (Map<String, String>) args[0];
+                send(id, 4, "", ConfiguringPlayer.details(details));
+                yield null;
+            }
+            case "getAddress" -> player.getSocketAddress();
+            case "getClientAddress" -> player.getAddress();
+            case "getVirtualHost" -> player.getVirtualHost();
+            case "getHAProxyAddress" -> player.getHAProxyAddress();
+            case "isConnected" -> player.isConnected();
+            case "isTransferred" -> player.isTransferred();
+            case "getClientBrandName" -> player.getClientBrandName();
+            case "getClientOption" -> player.getClientOption((ClientOption<?>) args[0]);
+            case "getListeningPluginChannels" -> player.getListeningPluginChannels();
+            case "sendPluginMessage" -> {
+                player.sendPluginMessage((Plugin) args[0], (String) args[1], (byte[]) args[2]);
+                yield null;
+            }
+            case "retrieveCookie" -> player.retrieveCookie((NamespacedKey) args[0]);
+            case "storeCookie" -> { player.storeCookie((NamespacedKey) args[0], (byte[]) args[1]); yield null; }
+            case "transfer" -> { player.transfer((String) args[0], (int) args[1]); yield null; }
+            case "disconnect" -> { player.kick((Component) args[0], PlayerKickEvent.Cause.UNKNOWN); yield null; }
+            default -> throw new UnsupportedOperationException(method.toString());
+        });
+        when(player.getConnection()).thenReturn(connection);
+    }
+
+    boolean dispatch(Player player, int action, byte[] bytes, int length) {
+        var session = sessions.get(player.getEntityId());
+        if (session == null || !(player instanceof CraftPlayer craft)) return false;
+        return incoming(session, craft, player.getConnection(), action == 225, bytes, length);
+    }
+
+    private boolean incoming(Session session, io.papermc.paper.connection.PluginMessageBridgeImpl craft,
+                             io.papermc.paper.connection.PlayerCommonConnection connection, boolean cookie,
+                             byte[] bytes, int length) {
+        var input = ByteBuffer.wrap(bytes, 0, length);
+        int size = input.getInt();
+        if (size < 1 || size > input.remaining() - 1) return false;
+        var key = new String(bytes, 4, size, StandardCharsets.UTF_8);
+        input.position(4 + size);
+        int present = Byte.toUnsignedInt(input.get());
+        if (present > 1 || present == 0 && input.hasRemaining()) return false;
+        byte[] data = new byte[input.remaining()];
+        input.get(data);
+        if (cookie) return data.length <= 5120 && session.response(key, present == 1 ? data : null);
+        if (present == 0 || data.length > 32767) return false;
+        try {
+            boolean register = key.equals("minecraft:register");
+            if (register || key.equals("minecraft:unregister")) {
+                for (int start = 0, end = 0; end <= data.length; end++) {
+                    if (end < data.length && data[end] != 0) continue;
+                    if (end > start) {
+                        var name = new String(data, start, end - start, StandardCharsets.US_ASCII);
+                        if (register) craft.addChannel(name);
+                        else craft.removeChannel(name);
+                    }
+                    start = end + 1;
+                }
+            } else {
+                messenger.dispatchIncomingMessage(connection, key, data);
+            }
+            return true;
+        } catch (RuntimeException invalid) {
+            return false;
+        }
+    }
+}

@@ -1,0 +1,180 @@
+//! Only the owning region advances a brewing stand. A committed slot
+//! change wakes a sleeping stand, retaining its in-flight ingredient.
+use super::*;
+use crate::brewing::{Brewing, BrewingStand, STAND};
+use crate::nbt::Tag;
+
+pub(super) struct Brewers {
+    pub(super) tables: Arc<Brewing>,
+    dirty: Arc<Dirty>,
+}
+
+#[derive(Default)]
+pub(super) struct Stands {
+    pub(super) current: bool,
+    active: Vec<([i32; 3], BrewingStand)>,
+}
+
+impl Stands {
+    fn refresh(
+        &mut self,
+        chunk: &ChunkData,
+        registry: &RegistrySnapshot,
+        copied: Option<&Brewing>,
+    ) -> io::Result<()> {
+        let previous: HashMap<_, _> = self.active.drain(..).collect();
+        let entities = match chunk.block_entities() {
+            Ok(entries) => entries,
+            Err(_) if copied.is_some() => &[],
+            Err(error) => return Err(io::Error::other(error)),
+        };
+        for tag in entities {
+            let Tag::Compound(fields) = tag else {
+                continue;
+            };
+            if !matches!(fields.get("id"),Some(Tag::String(id)) if *id==STAND) {
+                continue;
+            }
+            let (Some(&Tag::Int(x)), Some(&Tag::Int(y)), Some(&Tag::Int(z))) =
+                (fields.get("x"), fields.get("y"), fields.get("z"))
+            else {
+                if copied.is_some() {
+                    continue;
+                }
+                return Err(invalid("stand lacks coordinates"));
+            };
+            let pos = [x, y, z];
+            let mut stand = if let Some(tables) = copied {
+                let Some(stand) = chunk.copied_brewing_stand(pos, registry, tables) else {
+                    continue;
+                };
+                stand
+            } else {
+                chunk.brewing_stand(x, y, z, registry)?
+            };
+            if let Some(old) = previous.get(&pos) {
+                stand.retain_ingredient(old);
+            }
+            self.active.push((pos, stand));
+        }
+        self.current = true;
+        Ok(())
+    }
+}
+
+impl Brewers {
+    pub(super) fn tick(
+        &self,
+        chunks: &mut Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+    ) -> io::Result<()> {
+        let mut drops = Vec::new();
+        for (&key, loaded) in &mut *chunks {
+            if !loaded.editable
+                || (loaded.stands.current && loaded.stands.active.is_empty())
+                || loaded.writing.strong_count() != 0
+                || !live.tick_readiness(key).is_some_and(|c| {
+                    matches!(
+                        c.status,
+                        FullChunkStatus::BlockTicking | FullChunkStatus::EntityTicking
+                    )
+                })
+            {
+                continue;
+            }
+            if !loaded.stands.current {
+                loaded.stands.refresh(
+                    &loaded.chunk.read().unwrap(),
+                    &ground.registry,
+                    loaded.copied.then_some(self.tables.as_ref()),
+                )?;
+            }
+            let mut changed = false;
+            let mut index = 0;
+            while index < loaded.stands.active.len() {
+                let (pos, stand) = &mut loaded.stands.active[index];
+                let pos = *pos;
+                let [x, y, z] = pos;
+                let fuel = stand.slots()[4].as_ref().map(|item| item.count);
+                let step = stand.tick(&self.tables);
+                let consumed = fuel != stand.slots()[4].as_ref().map(|item| item.count);
+                let mut published = loaded.chunk.write().unwrap();
+                let old = published
+                    .block(x, y, z)
+                    .ok_or_else(|| invalid("missing brewing stand"))?;
+                let mut update = None;
+                let bottles = stand.bottles();
+                // Java's bare default state already has all three flags false.
+                if !loaded.copied || old.properties().is_some() || bottles.contains(&true) {
+                    for (i, present) in bottles.into_iter().enumerate() {
+                        let key = ["has_bottle_0", "has_bottle_1", "has_bottle_2"][i];
+                        let value = if present { "true" } else { "false" };
+                        if old.property(key).is_none_or(|v| *v != value) {
+                            update = Some(
+                                update
+                                    .unwrap_or_else(|| old.clone())
+                                    .with_property(key, value),
+                            );
+                        }
+                    }
+                }
+                if step.changed || update.is_some() {
+                    let data = Arc::make_mut(&mut published);
+                    if step.changed {
+                        data.set_brewing_stand(x, y, z, stand, &ground.registry)?;
+                    }
+                    let transition = if let Some(state) = update {
+                        let previous = if loaded.copied {
+                            data.set_copied_machine_state(pos, &state)?
+                        } else {
+                            data.set_block(x, y, z, state.clone())
+                                .map_err(io::Error::other)?
+                        };
+                        Some((previous, state))
+                    } else {
+                        None
+                    };
+                    changed = true;
+                    drop(published);
+                    if let Some((previous, state)) = transition {
+                        loaded.publish(pos, &previous, &state);
+                    }
+                } else {
+                    drop(published);
+                }
+                if consumed || step.completed {
+                    loaded.container_changed(pos);
+                }
+                if !step.dropped.is_empty() {
+                    drops.push((pos, step.dropped));
+                }
+                if step.sleeping {
+                    loaded.stands.active.remove(index);
+                } else {
+                    index += 1;
+                }
+            }
+            if changed {
+                self.dirty.mark(key, loaded);
+            }
+        }
+        for (pos, items) in drops {
+            ground.publish(ground.prepare(chunks, ground::Source::Block(pos), items)?);
+        }
+        Ok(())
+    }
+}
+
+impl World {
+    pub(in crate::play) fn install_brewing(&self, tables: Arc<Brewing>) {
+        let _ = self.brewing.set(Brewers {
+            tables,
+            dirty: self.dirty.clone(),
+        });
+    }
+
+    pub(in crate::play) fn brewing(&self) -> Option<&Arc<Brewing>> {
+        self.brewing.get().map(|stands| &stands.tables)
+    }
+}

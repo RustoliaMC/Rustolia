@@ -1,0 +1,335 @@
+//! Imported roots share the ordinary owner index for the lifetime of a
+//! copied world. A chunk ticket can cycle without loading an entity twice.
+//! Only startup and explicit checkpoints do I/O. Unsupported roots, riders
+//! and inactive chunks remain in their original entity records.
+use super::*;
+use crate::auxiliary::{EntityChunk, EntityLimits, EntityRecord};
+use crate::level;
+use crate::nbt::Compound;
+use crate::storage::{Compression, PairJournal, RegionChunk, RegionFile, RegionPos};
+use openssl::sha::sha256;
+use std::collections::BTreeSet;
+use std::fs;
+
+mod checkpoint;
+mod migration;
+pub use migration::migrate_ground;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+
+// Each store scans one copied dimension. Refuse larger
+// copies instead of partially populating the index or silently truncating it.
+const MAX_REGIONS: usize = 1024;
+const MAX_CHUNKS: usize = 65_536;
+const MAX_ENTITIES: usize = 262_144;
+const MAX_ACTIVE: usize = 16_384;
+const MAX_ROOT_BYTES: usize = 64 * 1024;
+const MAX_CHUNK_BYTES: usize = 8 * 1024 * 1024;
+const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+type Uuid = [u8; 16];
+type Digest = [u8; 32];
+
+// The disk digest covers even unrecognized tags. Managed hashes instead
+// use the typed entity's projection to avoid normalizing untouched records.
+struct Slot {
+    disk: Digest,
+    size: usize,
+    managed: BTreeMap<Uuid, Digest>,
+    order: Vec<Uuid>,
+}
+
+pub(super) struct Copied {
+    journal: PairJournal,
+    blocked: HashSet<ChunkPos>,
+    protected: HashSet<Uuid>,
+    slots: Mutex<BTreeMap<ChunkPos, Slot>>,
+}
+
+fn regions(dir: &Path) -> io::Result<BTreeSet<(i32, i32)>> {
+    let mut result = BTreeSet::new();
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(result),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.ends_with(".mca") {
+            continue;
+        }
+        let parse = || {
+            let (x, z) = name
+                .strip_prefix("r.")?
+                .strip_suffix(".mca")?
+                .split_once('.')?;
+            Some(RegionPos {
+                x: x.parse().ok()?,
+                z: z.parse().ok()?,
+            })
+        };
+        let pos = parse().ok_or_else(|| invalid("unexpected copied entity region name"))?;
+        if name != pos.name()
+            || !entry.file_type()?.is_file()
+            || RegionPos::from(ChunkPos::new(pos.x << 5, pos.z << 5)) != pos
+        {
+            return Err(invalid("invalid copied entity region path"));
+        }
+        result.insert((pos.x, pos.z));
+        if result.len() > MAX_REGIONS {
+            return Err(invalid("copied entity region limit exceeded"));
+        }
+    }
+    Ok(result)
+}
+
+fn open_region(dir: &Path, pos: RegionPos) -> io::Result<Option<RegionFile>> {
+    match level::open_regular(&dir.join(pos.name()), false) {
+        Ok(_) => RegionFile::open(dir, pos).map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn writable_terrain(
+    file: Option<&mut RegionFile>,
+    pos: ChunkPos,
+    dimension: level::BuiltinDimension,
+) -> io::Result<bool> {
+    let Some(file) = file else { return Ok(false) };
+    if file.entry(pos)?.is_none_or(|e| e.external) {
+        return Ok(false);
+    }
+    let chunk = file
+        .read_chunk(pos)?
+        .ok_or_else(|| invalid("missing copied terrain"))?;
+    Ok(Save::validate_dimension(&chunk, true, dimension).is_ok())
+}
+
+fn decode(bytes: &[u8]) -> io::Result<Compound> {
+    let limits = nbt::Limits {
+        max_bytes: 32 * 1024 * 1024,
+        max_depth: 64,
+        max_tags: 250_000,
+    };
+    nbt::read_file(bytes, limits).map_err(io::Error::other)
+}
+
+fn encode(root: &Compound) -> io::Result<Vec<u8>> {
+    let bytes = nbt::write_file(root).map_err(io::Error::other)?;
+    if bytes.len() > MAX_ROOT_BYTES {
+        return Err(invalid("copied ground entity size limit exceeded"));
+    }
+    Ok(bytes)
+}
+
+fn orb_origin(value: &Tag) -> bool {
+    let Tag::Compound(data) = value else {
+        return false;
+    };
+    data.iter().all(
+        |(name, value)| match (name.to_string_lossy().as_str(), value) {
+            ("source" | "trigger", Tag::IntArray(uuid)) => uuid.len() == 4,
+            ("reason", Tag::String(reason)) => matches!(
+                reason.to_string_lossy().as_str(),
+                "PLAYER_DEATH"
+                    | "ENTITY_DEATH"
+                    | "FURNACE"
+                    | "BREED"
+                    | "VILLAGER_TRADE"
+                    | "FISHING"
+                    | "BLOCK_BREAK"
+                    | "CUSTOM"
+                    | "EXP_BOTTLE"
+                    | "GRINDSTONE"
+                    | "UNKNOWN"
+            ),
+            _ => false,
+        },
+    )
+}
+
+fn standalone(entity: &EntityRecord, root: &Compound) -> bool {
+    // An unsupported root can hold data that must survive a pickup, merge
+    // or despawn. Leave it entirely in the file, including plugin metadata.
+    let state = &entity.state;
+    if !entity.passengers.is_empty()
+        || !entity.persist
+        || !entity.visible_by_default
+        || state.persistent_invisibility
+        || state.invulnerable
+        || state.glowing
+        || state.silent
+        || state.custom_name_visible
+        // Burning orbs have a ticking Fire short. Burning item entities
+        // still require ItemStack damage-resistance component handling.
+        || (state.fire_ticks > 0 && entity.id != "minecraft:experience_orb")
+        || state.ticks_frozen > 0
+        || !state.tags.is_empty()
+        || entity.freeze_locked
+    {
+        return false;
+    }
+    root.iter()
+        .all(|(name, value)| match name.to_string_lossy().as_str() {
+            "id"
+            | "UUID"
+            | "Pos"
+            | "Motion"
+            | "Rotation"
+            | "OnGround"
+            | "fall_distance"
+            | "Fire"
+            | "Air"
+            | "Invulnerable"
+            | "PortalCooldown"
+            | "invulnerable_time"
+            | "WorldUUIDLeast"
+            | "WorldUUIDMost"
+            | "Bukkit.updateLevel"
+            | "Bukkit.persist"
+            | "Bukkit.visibleByDefault"
+            | "Bukkit.invisible"
+            | "Bukkit.MaxAirSupply"
+            | "Spigot.ticksLived"
+            | "NoGravity"
+            | "CustomNameVisible"
+            | "Silent"
+            | "Glowing"
+            | "TicksFrozen"
+            | "Tags"
+            | "Paper.OriginWorld"
+            | "Paper.Origin"
+            | "Paper.SpawnReason"
+            | "Paper.FromMobSpawner"
+            | "Paper.FromNetherPortal"
+            | "Paper.FreezeLock"
+            | "Health"
+            | "Age"
+            | "Passengers" => true,
+            "Item" | "PickupDelay" | "Thrower" | "Owner" | "Paper.FrictionState" => {
+                entity.id == "minecraft:item"
+            }
+            "Value" | "Count" => entity.id == "minecraft:experience_orb",
+            "Paper.ExpData" => entity.id == "minecraft:experience_orb" && orb_origin(value),
+            _ => false,
+        })
+}
+
+impl Copied {
+    pub(super) fn writable(&self, pos: ChunkPos) -> bool {
+        !self.blocked.contains(&pos)
+    }
+
+    pub(super) fn load(save: &Save, store: &mut Ground) -> io::Result<Self> {
+        let dir = save.copied_entities(store.path.parent().unwrap())?;
+        let journal = PairJournal::open(&dir)?;
+        let mut blocked = HashSet::new();
+        let mut seen = HashSet::new();
+        let mut slots = BTreeMap::new();
+        let mut total = 0;
+        let mut active = 0;
+        let terrain = dir.with_file_name("region");
+        for (x, z) in regions(&dir)? {
+            let region = RegionPos { x, z };
+            let mut file = open_region(&dir, region)?
+                .ok_or_else(|| invalid("copied entity region disappeared"))?;
+            let mut blocks = open_region(&terrain, region)?;
+            let entries = file.entries().copied().collect::<Vec<_>>();
+            if entries.len() + slots.len() + blocked.len() > MAX_CHUNKS {
+                return Err(invalid("copied entity chunk limit exceeded"));
+            }
+            for entry in entries {
+                let pos = entry.chunk;
+                if entry.external {
+                    level::open_regular(&dir.join(format!("c.{}.{}.mcc", pos.x, pos.z)), false)?;
+                    blocked.insert(pos);
+                    continue;
+                }
+                let raw = file
+                    .read_limited(pos, MAX_CHUNK_BYTES, MAX_CHUNK_BYTES)?
+                    .unwrap();
+                total += raw.len();
+                if total > MAX_TOTAL_BYTES {
+                    return Err(invalid("copied entity byte limit exceeded"));
+                }
+                let chunk = EntityChunk::from_nbt(pos, decode(&raw)?)?;
+                if seen.len() + chunk.entity_count() > MAX_ENTITIES {
+                    return Err(invalid("copied entity count limit exceeded"));
+                }
+                for entity in chunk.load_order(&EntityLimits::default()) {
+                    if !seen.insert(entity.uuid) {
+                        return Err(invalid("duplicate entity UUID across copied chunks"));
+                    }
+                }
+                let mut managed = BTreeMap::new();
+                let mut order = Vec::new();
+                let Some(Tag::List(records)) = chunk.as_nbt().get("Entities") else {
+                    unreachable!()
+                };
+                let mut writable = None;
+                for (entity, tag) in chunk.entities().iter().zip(records) {
+                    let Tag::Compound(fields) = tag else {
+                        unreachable!()
+                    };
+                    if !matches!(
+                        entity.id.as_str(),
+                        "minecraft:item" | "minecraft:experience_orb"
+                    ) || !standalone(entity, fields)
+                    {
+                        continue;
+                    }
+                    if writable.is_none() {
+                        writable = Some(writable_terrain(blocks.as_mut(), pos, save.dimension())?)
+                    }
+                    if writable == Some(false) {
+                        break;
+                    }
+                    let canonical = if entity.id == "minecraft:item" {
+                        let Ok(item) = GroundItem::from_nbt(store.id()?, fields, &store.registry)
+                        else {
+                            continue;
+                        };
+                        let raw = encode(&item.to_nbt()?)?;
+                        store.state.get_mut().unwrap().add_item(item);
+                        raw
+                    } else {
+                        let Ok(orb) = Orb::from_nbt(store.id()?, fields) else {
+                            continue;
+                        };
+                        let raw = encode(&orb.to_nbt()?)?;
+                        store.state.get_mut().unwrap().add_orb(orb);
+                        raw
+                    };
+                    active += 1;
+                    if active > MAX_ACTIVE {
+                        return Err(invalid("active copied ground entity limit exceeded"));
+                    }
+                    order.push(entity.uuid);
+                    managed.insert(entity.uuid, sha256(&canonical));
+                }
+                slots.insert(
+                    pos,
+                    Slot {
+                        disk: sha256(&raw),
+                        size: raw.len(),
+                        managed,
+                        order,
+                    },
+                );
+            }
+        }
+        for slot in slots.values() {
+            for id in slot.managed.keys() {
+                seen.remove(id);
+            }
+        }
+        Ok(Self {
+            journal,
+            blocked,
+            protected: seen,
+            slots: Mutex::new(slots),
+        })
+    }
+}

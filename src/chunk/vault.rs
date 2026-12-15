@@ -1,0 +1,292 @@
+//! Generated trial vaults. Keep the private award queue and linked UUIDs
+//! off the wire, and retain the template's config and all outer fields.
+use super::{BlockState, ChunkData};
+use crate::loot::trial::vault::OMINOUS;
+use crate::nbt::{Compound, Tag};
+use crate::player_data::Item;
+use crate::protocol::invalid;
+use std::collections::HashSet;
+use std::io;
+
+pub(crate) const ID: &str = "minecraft:vault";
+pub(crate) const MAX_REWARDED: usize = 128;
+pub(crate) const MAX_ITEMS: usize = 128;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub(crate) enum Phase {
+    Inactive,
+    Active,
+    Unlocking,
+    Ejecting,
+}
+
+impl Phase {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Inactive => "inactive",
+            Self::Active => "active",
+            Self::Unlocking => "unlocking",
+            Self::Ejecting => "ejecting",
+        }
+    }
+
+    fn parse(state: &BlockState) -> io::Result<Self> {
+        let value = state
+            .property("vault_state")
+            .ok_or_else(|| invalid("missing vault state"))?;
+        [
+            Self::Inactive,
+            Self::Active,
+            Self::Unlocking,
+            Self::Ejecting,
+        ]
+        .into_iter()
+        .find(|phase| *value == phase.name())
+        .ok_or_else(|| invalid("invalid vault state"))
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Shared {
+    pub display: Option<Item>,
+    pub connected: Vec<[u8; 16]>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Vault {
+    pub pos: [i32; 3],
+    pub phase: Phase,
+    pub ominous: bool,
+    pub shared: Shared,
+    pub rewarded: Vec<[u8; 16]>,
+    pub resumes: i64,
+    pub pending: Vec<Item>,
+    pub total: i32,
+}
+
+fn uuids(fields: &Compound, key: &str) -> io::Result<Vec<[u8; 16]>> {
+    let Some(tag) = fields.get(key) else {
+        return Ok(Vec::new());
+    };
+    let Tag::List(entries) = tag else {
+        return Err(invalid("invalid vault player list"));
+    };
+    let mut seen = HashSet::new();
+    let mut ids = Vec::with_capacity(entries.len());
+    for tag in entries {
+        let Tag::IntArray(words) = tag else {
+            return Err(invalid("invalid vault UUID"));
+        };
+        let mut uuid = [0; 16];
+        if words.len() != 4 {
+            return Err(invalid("invalid vault UUID length"));
+        }
+        for (part, word) in uuid.chunks_exact_mut(4).zip(words) {
+            part.copy_from_slice(&word.to_be_bytes());
+        }
+        if !seen.insert(uuid) {
+            return Err(invalid("duplicate vault player"));
+        }
+        ids.push(uuid);
+    }
+    Ok(ids)
+}
+
+fn write_uuids(fields: &mut Compound, key: &str, players: &[[u8; 16]]) {
+    if players.is_empty() {
+        return;
+    }
+    let entries = players
+        .iter()
+        .map(|uuid| {
+            Tag::IntArray(
+                uuid.chunks_exact(4)
+                    .map(|word| i32::from_be_bytes(word.try_into().unwrap()))
+                    .collect(),
+            )
+        })
+        .collect();
+    fields.insert(key, Tag::List(entries));
+}
+
+fn item(tag: &Tag) -> io::Result<Item> {
+    let Tag::Compound(fields) = tag else {
+        return Err(invalid("invalid vault item"));
+    };
+    let stack = Item::parse(fields)?;
+    if !crate::menu::supported(&stack)
+        || stack.map_post_processing().is_some()
+        || stack.compound(None) != *tag
+    {
+        return Err(invalid("unsupported vault item"));
+    }
+    Ok(stack)
+}
+
+impl Shared {
+    fn parse(fields: &Compound) -> io::Result<Self> {
+        let shared = Self {
+            display: fields.get("display_item").map(item).transpose()?,
+            connected: uuids(fields, "connected_players")?,
+        };
+        if shared.save() != *fields {
+            return Err(invalid("unsupported vault shared data"));
+        }
+        Ok(shared)
+    }
+    fn save(&self) -> Compound {
+        let mut fields = Compound::new();
+        if let Some(stack) = &self.display {
+            fields.insert("display_item", stack.compound(None));
+        }
+        write_uuids(&mut fields, "connected_players", &self.connected);
+        fields
+    }
+    pub(crate) fn update(&self) -> Tag {
+        let mut fields = Compound::new();
+        fields.insert("shared_data", Tag::Compound(self.save()));
+        Tag::Compound(fields)
+    }
+}
+
+impl Vault {
+    pub(crate) fn key(&self) -> &'static str {
+        if self.ominous {
+            "minecraft:ominous_trial_key"
+        } else {
+            "minecraft:trial_key"
+        }
+    }
+    fn parse(pos: [i32; 3], state: &BlockState, fields: &Compound) -> io::Result<Self> {
+        let (Some(Tag::Compound(config)), Some(Tag::Compound(shared)), Some(Tag::Compound(data))) = (
+            fields.get("config"),
+            fields.get("shared_data"),
+            fields.get("server_data"),
+        ) else {
+            return Err(invalid("missing vault configuration"));
+        };
+        let ominous = match state.property("ominous") {
+            Some(s) if *s == "true" => true,
+            Some(s) if *s == "false" => false,
+            _ => return Err(invalid("invalid vault ominous property")),
+        };
+        let pending = match data.get("items_to_eject") {
+            None => Vec::new(),
+            Some(Tag::List(entries)) if entries.len() <= MAX_ITEMS => {
+                entries.iter().map(item).collect::<io::Result<_>>()?
+            }
+            _ => return Err(invalid("invalid vault reward queue")),
+        };
+        let total = match data.get("total_ejections_needed") {
+            None => 0,
+            Some(&Tag::Int(n)) => n,
+            _ => return Err(invalid("invalid vault ejection count")),
+        };
+        let vault = Self {
+            pos,
+            phase: Phase::parse(state)?,
+            ominous,
+            shared: Shared::parse(shared)?,
+            rewarded: uuids(data, "rewarded_players")?,
+            resumes: match data.get("state_updating_resumes_at") {
+                None => 0,
+                Some(&Tag::Long(n)) => n,
+                _ => return Err(invalid("invalid vault resume time")),
+            },
+            pending,
+            total,
+        };
+        // The templates have exactly one ordinary or ominous key. Do not
+        // infer a key type from the visual flag on a custom configuration.
+        if config.len() != 1 + usize::from(ominous)
+            || config.get("key_item") != Some(&Item::new(vault.key(), 1)?.compound(None))
+            || (ominous && !matches!(config.get("loot_table"),Some(Tag::String(s)) if *s==OMINOUS))
+            || vault.rewarded.len() > MAX_REWARDED
+            || !(vault.pending.len() as i32..=MAX_ITEMS as i32).contains(&total)
+            || vault.server_data() != *data
+        {
+            return Err(invalid("unsupported vault configuration or private data"));
+        }
+        Ok(vault)
+    }
+    fn server_data(&self) -> Compound {
+        let mut data = Compound::new();
+        write_uuids(&mut data, "rewarded_players", &self.rewarded);
+        if self.resumes != 0 {
+            data.insert("state_updating_resumes_at", Tag::Long(self.resumes));
+        }
+        if !self.pending.is_empty() {
+            data.insert(
+                "items_to_eject",
+                Tag::List(
+                    self.pending
+                        .iter()
+                        .map(|item| item.compound(None))
+                        .collect(),
+                ),
+            );
+        }
+        if self.total != 0 {
+            data.insert("total_ejections_needed", Tag::Int(self.total));
+        }
+        data
+    }
+}
+
+impl ChunkData {
+    fn has_vaults(&self) -> bool {
+        matches!(self.fields.get("rustolia:terrain"),Some(Tag::String(s)) if *s=="trial_chambers")
+    }
+
+    /// Check the two tick gates on the stored fields first. Large item
+    /// components need decoding only for a due transition or display roll.
+    pub(crate) fn due_vaults(&self, now: i64) -> Vec<Vault> {
+        if !self.has_vaults() {
+            return Vec::new();
+        }
+        self.block_entities().unwrap_or_default().iter().filter_map(|tag|{
+            let Tag::Compound(fields)=tag else {return None};
+            if !matches!(fields.get("id"),Some(Tag::String(s)) if *s==ID){return None;}
+            let (Some(&Tag::Int(x)),Some(&Tag::Int(y)),Some(&Tag::Int(z)))=(fields.get("x"),fields.get("y"),fields.get("z")) else {return None};
+            let Some(Tag::Compound(server))=fields.get("server_data") else{return None;};
+            if matches!(server.get("state_updating_resumes_at"),Some(&Tag::Long(resumes)) if resumes>now)
+                && !(now%20==0 && Phase::parse(self.block(x,y,z)?).ok()?==Phase::Active) {return None;}
+            self.vault([x,y,z]).ok()
+        }).collect()
+    }
+
+    pub(crate) fn vault(&self, pos: [i32; 3]) -> io::Result<Vault> {
+        if !self.has_vaults() {
+            return Err(invalid("foreign vault"));
+        }
+        let (_, fields) = self
+            .find_block_entity(pos, ID)?
+            .ok_or_else(|| invalid("missing vault"))?;
+        let [x, y, z] = pos;
+        Vault::parse(pos, self.block(x, y, z).unwrap(), fields)
+    }
+
+    pub(crate) fn set_vault(&mut self, vault: &Vault) -> io::Result<()> {
+        let (index, _) = self
+            .find_block_entity(vault.pos, ID)?
+            .ok_or_else(|| invalid("missing vault"))?;
+        let [x, y, z] = vault.pos;
+        let state = self.block(x, y, z).unwrap();
+        if Phase::parse(state)? != vault.phase {
+            let updated = state
+                .clone()
+                .with_property("vault_state", vault.phase.name());
+            self.set_block(x, y, z, updated).map_err(io::Error::other)?;
+        }
+        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+            unreachable!()
+        };
+        let Tag::Compound(fields) = &mut entries[index] else {
+            unreachable!()
+        };
+        fields.insert("server_data", Tag::Compound(vault.server_data()));
+        fields.insert("shared_data", Tag::Compound(vault.shared.save()));
+        Ok(())
+    }
+}

@@ -1,0 +1,551 @@
+//! Boat, raft and minecart owner groups. All share the VehicleEntity
+//! damage fields, seat lifetime and tracker. The rail and water motion
+//! models and item placement paths are independent.
+use super::*;
+use crate::drops::motion::Blocks;
+use crate::mobs::Seat;
+use crate::player_data::Item;
+use crate::registry::CollisionBox;
+
+mod boarding;
+mod bubbles;
+mod cart;
+mod charge;
+mod chest;
+mod collisions;
+mod damage;
+mod dispense;
+mod engine;
+mod environment;
+mod motion;
+mod moving;
+mod passengers;
+mod placement;
+
+const WIDTH: f64 = 1.375;
+const HEIGHT: f64 = 0.5625;
+const KINDS: [&str; 22] = [
+    "minecraft:acacia_boat",
+    "minecraft:bamboo_raft",
+    "minecraft:birch_boat",
+    "minecraft:cherry_boat",
+    "minecraft:dark_oak_boat",
+    "minecraft:jungle_boat",
+    "minecraft:mangrove_boat",
+    "minecraft:oak_boat",
+    "minecraft:pale_oak_boat",
+    "minecraft:poplar_boat",
+    "minecraft:spruce_boat",
+    "minecraft:acacia_chest_boat",
+    "minecraft:bamboo_chest_raft",
+    "minecraft:birch_chest_boat",
+    "minecraft:cherry_chest_boat",
+    "minecraft:dark_oak_chest_boat",
+    "minecraft:jungle_chest_boat",
+    "minecraft:mangrove_chest_boat",
+    "minecraft:oak_chest_boat",
+    "minecraft:pale_oak_chest_boat",
+    "minecraft:poplar_chest_boat",
+    "minecraft:spruce_chest_boat",
+];
+
+#[derive(Clone, Debug)]
+pub(in crate::play) struct Boat {
+    pub id: i32,
+    pub uuid: [u8; 16],
+    pub kind: &'static str,
+    pub name: Option<Arc<str>>,
+    pub name_visible: bool,
+    pub fire_ticks: i16,
+    pub chest: Option<Arc<Vec<Option<Item>>>>,
+    pub loot: Option<crate::loot::treasure::ChestRoll>,
+    pub pose: EntityPose,
+    pub ticks: i32,
+    pub(super) scoreboard_tags: crate::auxiliary::EntityTags,
+    pub(super) portal_cooldown: i32,
+    pub hurt_time: i32,
+    pub hurt_dir: i32,
+    pub damage: f32,
+    pub paddles: [bool; 2],
+    pub bubble_time: i32,
+    pub bubble_event: (u32, u8),
+    pub flipped: bool,
+    pub display: Option<Arc<crate::chunk::BlockState>>,
+    pub display_offset: i32,
+    pub leash: Option<crate::mobs::Leash>,
+    pub activations: u32,
+    pub enabled: bool,
+    pub(super) occupant: Option<Box<(i32, crate::play::HitMob)>>,
+    engine: Option<Box<engine::Engine>>,
+    charge: Option<Box<charge::Charge>>,
+    seats: Vec<std::sync::Weak<Seat>>,
+    submerged: u8,
+    turn: f32,
+    last_y: f64,
+    status: Option<motion::Status>,
+    stroke: [f32; 2],
+}
+
+impl Boat {
+    pub(in crate::play) fn default_offset(kind: &str) -> i32 {
+        match kind {
+            Self::CHEST_CART => 8,
+            Self::HOPPER_CART => 1,
+            _ => 6,
+        }
+    }
+
+    pub(super) fn read_name(tag: Option<&crate::nbt::Tag>) -> io::Result<Option<Arc<str>>> {
+        match tag {
+            None => Ok(None),
+            Some(crate::nbt::Tag::String(name)) if crate::anvil::valid_name(name) => {
+                Ok(Some(name.to_string_lossy().into()))
+            }
+            _ => Err(invalid("unsupported vehicle name")),
+        }
+    }
+
+    /// Only transfer components we can restore on VehicleEntity.destroy.
+    pub(in crate::play::world) fn item_name(item: &Item) -> io::Result<Option<Arc<str>>> {
+        let name = item.components().get(crate::anvil::CUSTOM_NAME);
+        if item.components().iter().any(|(key, _)| {
+            *key != crate::anvil::CUSTOM_NAME
+                && !crate::consumption::custom::use_only(&key.to_string_lossy())
+        }) {
+            return Err(invalid("unsupported vehicle components"));
+        }
+        Self::read_name(name)
+    }
+
+    pub fn for_item(id: &str) -> Option<&'static str> {
+        KINDS.into_iter().find(|&kind| kind == id)
+    }
+
+    pub fn new(id: i32, uuid: [u8; 16], kind: &'static str, pose: EntityPose) -> Self {
+        Self {
+            id,
+            uuid,
+            kind,
+            name: None,
+            name_visible: false,
+            fire_ticks: 0,
+            chest: Self::container_size(kind).map(|n| Arc::new(vec![None; n])),
+            loot: None,
+            pose,
+            ticks: 0,
+            scoreboard_tags: Default::default(),
+            portal_cooldown: 0,
+            hurt_time: 0,
+            hurt_dir: 1,
+            damage: 0.,
+            paddles: [false; 2],
+            bubble_time: 0,
+            bubble_event: (0, 0),
+            flipped: false,
+            display: None,
+            display_offset: Self::default_offset(kind),
+            leash: None,
+            activations: 0,
+            enabled: true,
+            engine: (kind == Self::FURNACE_CART).then(Default::default),
+            charge: (kind == Self::TNT_CART).then(Default::default),
+            occupant: None,
+            seats: Vec::new(),
+            submerged: 0,
+            turn: 0.,
+            last_y: 0.,
+            status: None,
+            stroke: [0.; 2],
+        }
+    }
+
+    pub(super) fn in_level(&self, id: i32, pose: EntityPose) -> Self {
+        // Restore only persisted vehicle state. Cached water height,
+        // paddles, passenger leases and the previous rail belong to origin.
+        let mut boat = Self::new(id, self.uuid, self.kind, pose);
+        boat.name = self.name.clone();
+        boat.name_visible = self.name_visible;
+        boat.fire_ticks = self.fire_ticks;
+        boat.scoreboard_tags = self.scoreboard_tags.clone();
+        boat.portal_cooldown = self.portal_cooldown;
+        boat.ticks = self.ticks;
+        boat.engine = self.engine.clone();
+        boat.charge = self.charge.clone();
+        boat.flipped = self.flipped;
+        boat.display = self.display.clone();
+        boat.display_offset = self.display_offset;
+        // Parking can outlive the player's connection or the transient
+        // fence knot. Re-resolve by stable identity on the next live tick.
+        boat.leash = self.leash.map(|link| crate::mobs::Leash {
+            post: link.post,
+            ..crate::mobs::Leash::new(link.uuid, None)
+        });
+        boat.enabled = self.enabled;
+        boat.chest = self.chest.clone();
+        boat.loot = self.loot;
+        boat
+    }
+
+    fn occupied(&self) -> bool {
+        self.occupant.is_some() || !self.seats.is_empty()
+    }
+
+    fn occupant_snapshot(&self) -> Option<crate::play::HitMob> {
+        self.occupant.as_deref().map(|(_, m)| m.clone())
+    }
+
+    pub fn passengers(&self) -> Vec<i32> {
+        self.driver_seats()
+            .map(|rider| rider.player)
+            .chain(self.occupant.as_deref().map(|(id, _)| *id))
+            .collect()
+    }
+
+    pub fn bounds([x, y, z]: [f64; 3]) -> CollisionBox {
+        CollisionBox {
+            min: [x - WIDTH * 0.5, y, z - WIDTH * 0.5],
+            max: [x + WIDTH * 0.5, y + HEIGHT, z + WIDTH * 0.5],
+        }
+    }
+
+    pub fn body(&self) -> CollisionBox {
+        if self.is_cart() {
+            let [x, y, z] = self.pose.pos;
+            let half = f64::from(0.98f32) * 0.5;
+            return CollisionBox {
+                min: [x - half, y, z - half],
+                max: [x + half, y + f64::from(0.7f32), z + half],
+            };
+        }
+        Self::bounds(self.pose.pos)
+    }
+}
+
+pub(super) type Terrain = HashMap<ChunkPos, Arc<ChunkData>>;
+
+fn terrain(chunks: &Chunks, live: &TickWorld) -> Terrain {
+    chunks
+        .iter()
+        .filter(|(key, loaded)| live.owns(**key) && loaded.editable && !loaded.copied)
+        .map(|(&key, entry)| (key, entry.chunk.read().unwrap().clone()))
+        .collect()
+}
+
+pub(super) fn loaded(terrain: &Terrain, area: CollisionBox) -> bool {
+    let [x0, _, z0] = area.min.map(|v| v.floor() as i32 >> 4);
+    let [x1, _, z1] = area.max.map(|v| (v.ceil() as i32 - 1) >> 4);
+    (x0..=x1).all(|x| (z0..=z1).all(|z| terrain.contains_key(&ChunkPos::new(x, z))))
+}
+
+pub(super) fn blocks<'a>(
+    registry: &'a RegistrySnapshot,
+    terrain: &'a Terrain,
+) -> Blocks<'a, impl Fn(i32, i32, i32) -> Option<u32> + 'a> {
+    Blocks {
+        registry,
+        block: move |x: i32, y: i32, z: i32| {
+            let chunk = terrain.get(&ChunkPos::new(x >> 4, z >> 4))?;
+            registry.block_id(chunk.block(x, y, z)?)
+        },
+    }
+}
+
+impl Simulation {
+    fn nearby_boats<'a>(&self, area: impl Into<TrackingView<'a>>) -> Vec<Boat> {
+        let view = area.into();
+        let boats = self.boats.lock().unwrap();
+        if boats.is_empty() {
+            return Vec::new();
+        }
+        view.grid()
+            .filter_map(|pos| boats.get(&pos))
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    fn can_launch(
+        &self,
+        pose: EntityPose,
+        player: i32,
+        eye: [f64; 3],
+        before: impl FnOnce() -> bool,
+        terrain: &Terrain,
+    ) -> io::Result<bool> {
+        let pos = pose.chunk();
+        let area = Boat::bounds(pose.pos);
+        if !loaded(terrain, area) {
+            return Ok(false);
+        }
+        let contains =
+            |body: CollisionBox| (0..3).all(|i| body.min[i] <= eye[i] && eye[i] < body.max[i]);
+        let players = self.players.mob_targets();
+        let mobs = self.mob_snapshot(pos);
+        let boats = self.nearby_boats(pos);
+        let nearby = || {
+            mobs.iter()
+                .flat_map(|group| group.iter())
+                .filter(|mob| mob.health > 0.)
+                .map(|mob| mob.body(mob.pose.pos))
+                .chain(boats.iter().map(Boat::body))
+        };
+        if players
+            .iter()
+            .any(|other| other.id != player && contains(other.body))
+            || nearby().any(contains)
+            || !before()
+        {
+            return Ok(false);
+        }
+        // BoatItem fires PlayerInteract before collision testing, then
+        // EntityPlace only when a hull fits.
+        Ok(blocks(&self.registry, terrain).obstacles(area)?.is_empty()
+            && !players
+                .iter()
+                .any(|other| area.intersects_entity(&other.body))
+            && !nearby().any(|other| area.intersects_entity(&other)))
+    }
+
+    /// Group publication is simultaneous across a chunk boundary. No
+    /// terrain load or cross-owner dispatch occurs from a tick thread.
+    pub(super) fn tick_boats(
+        &self,
+        chunks: &mut Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        flow: Option<&liquid::Simulation>,
+        knots: &mut leads::Knots,
+    ) -> io::Result<()> {
+        let groups = {
+            let boats = self.boats.lock().unwrap();
+            if boats.is_empty() {
+                return Ok(());
+            }
+            chunks
+                .keys()
+                .filter(|key| live.owns(**key))
+                .filter_map(|key| boats.get(key).map(|group| (*key, group.clone())))
+                .collect::<HashMap<_, _>>()
+        };
+        if groups.is_empty() {
+            return Ok(());
+        }
+        let terrain = terrain(chunks, live);
+        let mut next: HashMap<ChunkPos, Vec<Boat>> = HashMap::new();
+        let mut active = Vec::new();
+        let mut departures = Vec::new();
+        for (&key, group) in &groups {
+            if !terrain.contains_key(&key)
+                || !live
+                    .tick_readiness(key)
+                    .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
+            {
+                next.entry(key).or_default().extend_from_slice(group);
+                continue;
+            }
+            active.extend_from_slice(group);
+        }
+        active.sort_unstable_by_key(|boat| boat.id);
+        let mut riders = passengers::Riders::nearby(self, &terrain, &active);
+        let mut exposure = environment::Exposure::new(self, chunks, &terrain, ground);
+        let (mut shapes, pushes) = chunks.moving_lids();
+        self.vehicle_shulkers(&terrain, &mut shapes);
+        let obstacles = moving::Hulls { groups: &groups, shapes: &shapes };
+        let mut leads = Vec::new();
+        for boat in &mut active {
+            if boat.leash.is_some() {
+                let wet = matches!(boat.status, Some(
+                    motion::Status::Flowing | motion::Status::Surface(_) | motion::Status::Under
+                ));
+                self.boat_lead(chunks, ground, boat, &mut leads, knots, wet)?;
+            }
+            for &(strip, delta) in &pushes {
+                if boat.body().intersects_entity(&strip) {
+                    boat.push_shape(&self.registry, &terrain, &obstacles, delta)?;
+                }
+            }
+        }
+        let starts = self.tick_vehicles(
+            live, &terrain, &obstacles, &mut active, &mut riders, &mut exposure,
+        )?;
+        let mut explosions = Vec::new();
+        for (mut vehicle, start) in active.into_iter().zip(starts) {
+            let Some(start) = start else {
+                self.boat_lead_drop(chunks, ground, &vehicle, &mut leads)?;
+                continue;
+            };
+            if vehicle.charge.is_some()
+                && !vehicle.tick_charge(self, chunks, live, &mut explosions)?
+            {
+                continue;
+            }
+            if let Some(request) = self.object_portal(&mut vehicle, start, chunks) {
+                departures.push(request);
+            }
+            next.entry(vehicle.pose.chunk()).or_default().push(vehicle);
+        }
+        // The checkpoint observes both halves of each seat change together.
+        let _rewards = self.rewards.read().unwrap();
+        riders.publish(self);
+        let mut boats = self.boats.lock().unwrap();
+        for request in departures {
+            if let Some(group) = next.get_mut(&request.origin()) {
+                self.detach_vehicle(request, group, chunks, ground, &mut leads);
+            }
+        }
+        for pos in groups.keys() {
+            boats.remove(pos);
+        }
+        for (pos, group) in next {
+            if !group.is_empty() {
+                boats.entry(pos).or_default().extend(group);
+            }
+        }
+        drop(boats);
+        if !leads.is_empty() {
+            ground.publish(leads);
+        }
+        let (cauldrons, feedback, contacts) = exposure.publish();
+        drop(_rewards);
+        drop(terrain);
+        for event in feedback {
+            event.send(self, chunks);
+        }
+        cauldrons.publish(self, chunks)?;
+        contacts.apply(self, chunks, ground, flow)?;
+        for (center, blast) in explosions {
+            farming::blast::explode(self, chunks, ground, flow, center, blast)?;
+        }
+        Ok(())
+    }
+}
+
+impl World {
+    pub(in crate::play) fn hull_obstacles(
+        &self,
+        center: ChunkPos,
+        query: CollisionBox,
+        obstacles: &mut Vec<CollisionBox>,
+    ) {
+        let Some(sim) = self.mobs.get() else { return };
+        let groups = sim.boats.lock().unwrap();
+        if !groups.is_empty() {
+            obstacles.extend(
+                grid(center)
+                    .filter_map(|key| groups.get(&key))
+                    .flatten()
+                    // Minecarts are pushable, not solid player obstacles.
+                    .filter(|vehicle| !vehicle.is_cart())
+                    .map(Boat::body)
+                    .filter(|body| body.intersects(&query)),
+            );
+        }
+    }
+
+    pub(in crate::play) fn boat_knots(&self, view: TrackingView<'_>) -> Vec<crate::play::LeashKnot> {
+        let Some(sim) = self.mobs.get() else { return Vec::new() };
+        let groups = sim.boats.lock().unwrap();
+        if groups.is_empty() {
+            return Vec::new();
+        }
+        view.grid().filter_map(|key| groups.get(&key)).flatten()
+            .filter_map(|b| b.leash.and_then(crate::mobs::Leash::knot))
+            .collect()
+    }
+
+    pub(in crate::play) fn boat_snapshot<'a>(
+        &self,
+        area: impl Into<TrackingView<'a>>,
+    ) -> Vec<Boat> {
+        let view = area.into();
+        self.mobs
+            .get()
+            .map_or_else(Vec::new, |sim| sim.nearby_boats(view))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn place_boat(
+        &self,
+        view: &View,
+        item: &Item,
+        pose: EntityPose,
+        slot: &roster::Slot,
+        eye: [f64; 3],
+        before: impl FnOnce(&Chunks) -> bool + Send + 'static,
+        place: impl FnOnce(&Boat, &Chunks) -> bool + Send + 'static,
+    ) -> io::Result<Option<i32>> {
+        let Some(kind) = Boat::for_item(&item.id) else {
+            return Ok(None);
+        };
+        let Ok(name) = Boat::item_name(item) else {
+            return Ok(None);
+        };
+        let pos = pose.chunk();
+        if self.copied()
+            || self.ground.get().is_none()
+            || !item.stack_size(1).is_some_and(|max| (1..=max).contains(&item.count))
+            || !game::allowed(pose.pos)
+            || !visible(view.center, pos)
+            || !self
+                .dimension()
+                .build_range()
+                .contains(&(pose.pos[1].floor() as i32))
+        {
+            return Ok(None);
+        }
+        pose.validate()?;
+        let player = slot.id;
+        let profile = slot.profile_id;
+        let simulation = self.mobs.clone();
+        self.ground_call(view, Some(slot), move |_, chunks, claim| {
+            let Some(sim) = simulation.get() else {
+                return claim.respond(None);
+            };
+            let Some(live) = sim.owner.upgrade().filter(|live| live.owns(pos)) else {
+                return claim.respond(None);
+            };
+            let Some(loaded) = chunks.get(&pos).filter(|l| l.editable && !l.copied) else {
+                return claim.respond(None);
+            };
+            let snapshot = loaded.chunk.read().unwrap().clone();
+            if !sim.can_launch(
+                pose,
+                player,
+                eye,
+                || before(chunks),
+                &terrain(chunks, &live),
+            )? {
+                return claim.respond(None);
+            }
+            let mut uuid = [0; 16];
+            getrandom::fill(&mut uuid).map_err(io::Error::other)?;
+            uuid[6] = (uuid[6] & 15) | 64;
+            uuid[8] = (uuid[8] & 63) | 128;
+            let id = sim.allocate()?;
+            let mut boat = Boat::new(id, uuid, kind, pose);
+            boat.name = name;
+            if !place(&boat, chunks)
+                || !Arc::ptr_eq(&snapshot, &loaded.chunk.read().unwrap())
+                || sim.players.shot_player(player, &live) != Some(profile)
+            {
+                return claim.respond(None);
+            }
+            claim.commit(|| {
+                sim.boats.lock().unwrap().entry(pos).or_default().push(boat);
+                Ok(Some(id))
+            })?;
+            sim.vehicle_event(chunks, pose.pos, "minecraft:entity_place", player);
+            Ok(())
+        })
+    }
+}
+
+impl Simulation {
+    pub(super) fn vehicle_event(&self, chunks: &mut Chunks, at: [f64; 3], name: &'static str, player: i32) {
+        if let Some(circuit) = self.circuit.upgrade()
+            && let Some(power) = circuit.get()
+        {
+            power.game_event(chunks, at, name, (player > 0).then_some(player));
+        }
+    }
+}

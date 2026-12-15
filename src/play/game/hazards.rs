@@ -1,0 +1,503 @@
+//! Player block and fluid contacts. Sample the whole player box
+//! for contact, but use the eye position for suffocation and breathing.
+use super::*;
+use crate::play::world::gateway::{PortalBlock, PortalEntry};
+use crate::registry::{BlockMetadata, CollisionBox};
+
+mod cauldron;
+
+#[derive(Default, Clone, Copy, PartialEq)]
+pub(super) struct Cooldown {
+    remaining: u8,
+    last: f32,
+}
+
+impl Cooldown {
+    pub fn set_last(&mut self, value: f32) {
+        self.last = value;
+    }
+    pub fn tick(&mut self) {
+        self.remaining = self.remaining.saturating_sub(1);
+    }
+
+    fn blocked(&self, amount: f32) -> bool {
+        self.remaining > 10 && amount <= self.last
+    }
+
+    /// Returns (health cost, broadcast hurt animation). A stronger hit
+    /// within the first half of the cooldown charges only the difference.
+    pub fn apply(&mut self, amount: f32) -> Option<(f32, bool)> {
+        if self.blocked(amount) {
+            return None;
+        }
+        let previous = std::mem::replace(&mut self.last, amount);
+        if self.remaining > 10 {
+            Some((amount - previous, false))
+        } else {
+            self.remaining = 20;
+            Some((amount, true))
+        }
+    }
+}
+
+enum Extinguisher {
+    Powder,
+    Layered(BlockState, u8),
+}
+
+#[derive(Default)]
+pub(super) struct Contact {
+    pub water: bool,
+    pub lava: bool,
+    lava_depth: f64,
+    lava_cauldron: bool,
+    extinguishers: Vec<([i32; 3], Extinguisher)>,
+    pub underwater: bool,
+    bubble: bool,
+    columns: Vec<[i32; 3]>,
+    water_at_feet: bool,
+    water_block: bool,
+    portals: Vec<([i32; 3], PortalBlock)>,
+    pub powder: bool,
+    web: bool,
+    campfire: u8,
+    pub berry: bool,
+    wall: bool,
+    cactus: bool,
+    fire: u8,
+}
+
+impl Contact {
+    fn shape(&mut self, meta: &BlockMetadata, pos: [i32; 3], eyes: CollisionBox) {
+        if meta.suffocating
+            && meta
+                .collision
+                .iter()
+                .any(|shape| shape.translated(pos.map(f64::from)).intersects(&eyes))
+        {
+            self.wall = true;
+        }
+    }
+
+    pub fn at(session: &Session<'_>, player: &Player, suffocation: bool) -> io::Result<Self> {
+        let mut out = Self::default();
+        let [px, py, pz] = player.pose.pos;
+        let body = player.geometry().body(player.pose.pos);
+        // AbstractBoat.modifyPassengerFluidInteractionBox clips water below
+        // a floating hull, but stops doing so once the hull is submerged.
+        let bottom_of_fluid_box = player
+            .ride
+            .as_ref()
+            .and_then(|ride| ride.hull_top())
+            .map_or(py, |top| py.max(top));
+        let [x0, y0, z0] = body.min.map(|v| (v + 0.001).floor() as i32);
+        let [x1, y1, z1] = body.max.map(|v| (v - 0.001).ceil() as i32 - 1);
+        let eye = py + player.geometry().eye();
+        let r = f64::from(player.geometry().dimensions()[0] as f32 * 0.8) / 2.;
+        let eyes = CollisionBox {
+            min: [px - r, eye - 5e-7, pz - r],
+            max: [px + r, eye + 5e-7, pz + r],
+        };
+        let registry = session.registry;
+        let build = session.world.dimension().build_range();
+        for x in x0..=x1 {
+            for z in z0..=z1 {
+                let chunk = session
+                    .view
+                    .chunk(ChunkPos::new(x >> 4, z >> 4))
+                    .ok_or_else(|| invalid("missing player contact chunk"))?;
+                for y in y0.max(build.start)..=y1.min(build.end - 1) {
+                    let Some(state) = chunk.block(x, y, z) else {
+                        continue;
+                    };
+                    if *state.name() == "minecraft:air" {
+                        continue;
+                    }
+                    let id = registry
+                        .block_id(state)
+                        .ok_or_else(|| invalid("unknown contact state"))?;
+                    let meta = registry
+                        .block_metadata(id)
+                        .ok_or_else(|| invalid("missing contact metadata"))?;
+                    if suffocation && !out.wall {
+                        out.shape(meta, [x, y, z], eyes);
+                    }
+                    match state.name().to_string_lossy().as_str() {
+                        // EnterBlockTrigger tests the water block's full
+                        // inside shape, not a fluid level or waterlogging.
+                        "minecraft:water" => out.water_block = true,
+                        "minecraft:bubble_column" => out.columns.push([x, y, z]),
+                        "minecraft:end_gateway" => out.portals.push(([x, y, z], PortalBlock::Gateway)),
+                        "minecraft:nether_portal" => out.portals.push(([x, y, z], PortalBlock::Nether)),
+                        "minecraft:end_portal"
+                            if life::end::intersects(body.min[1], body.max[1], y) =>
+                        {
+                            out.portals.push(([x, y, z], PortalBlock::End));
+                        }
+                        "minecraft:cactus" => out.cactus = true,
+                        "minecraft:powder_snow" => {
+                            out.powder = true;
+                            out.extinguishers.push(([x, y, z], Extinguisher::Powder));
+                        }
+                        "minecraft:cobweb" => out.web = true,
+                        "minecraft:lava_cauldron"
+                        | "minecraft:water_cauldron"
+                        | "minecraft:powder_snow_cauldron" => {
+                            let pos = [x, y, z];
+                            match crate::fluids::containers::cauldron_contact(
+                                registry, id, pos, body,
+                            ) {
+                                Some(0) => out.lava_cauldron = true,
+                                Some(level) => out
+                                    .extinguishers
+                                    .push((pos, Extinguisher::Layered(state.clone(), level))),
+                                None => {}
+                            }
+                        }
+                        "minecraft:sweet_berry_bush" => {
+                            out.berry |= state.property("age").is_some_and(|age| *age != "0")
+                        }
+                        name @ ("minecraft:campfire" | "minecraft:soul_campfire")
+                            if state.property("lit").is_none_or(|lit| *lit == "true") =>
+                        {
+                            out.campfire = out.campfire.max(if name == "minecraft:soul_campfire" {
+                                2
+                            } else {
+                                1
+                            });
+                        }
+                        "minecraft:fire" => out.fire = out.fire.max(1),
+                        "minecraft:soul_fire" => out.fire = 2,
+                        _ => {}
+                    }
+                    let Some((kind, height)) = registry.fluid_properties(meta)? else {
+                        continue;
+                    };
+                    let above = (y + 1 < build.end)
+                        .then(|| chunk.block(x, y + 1, z))
+                        .flatten()
+                        .and_then(|s| registry.chunk_metadata(s));
+                    let full = above
+                        .map(|s| registry.fluid_properties(s))
+                        .transpose()?
+                        .flatten()
+                        .is_some_and(|(name, _)| name == kind);
+                    let bottom = f64::from(y);
+                    let top = bottom + if full { 1. } else { f64::from(height) };
+                    if top < bottom_of_fluid_box + 0.001 || bottom_of_fluid_box >= body.max[1] {
+                        continue;
+                    }
+                    if kind == "lava" {
+                        out.lava = true;
+                        out.lava_depth = out.lava_depth.max(top - (bottom_of_fluid_box + 0.001));
+                    } else {
+                        out.water = true;
+                        out.water_at_feet |= x == px.floor() as i32
+                            && z == pz.floor() as i32
+                            && y == py.floor() as i32;
+                        let camera_top = if registry.covered_source(meta, above) {
+                            bottom + 1.
+                        } else {
+                            top
+                        };
+                        out.underwater |= x == px.floor() as i32
+                            && z == pz.floor() as i32
+                            && (bottom..=camera_top).contains(&eye);
+                    }
+                }
+            }
+        }
+        if out.underwater
+            && session
+                .view
+                .block([px.floor() as i32, eye.floor() as i32, pz.floor() as i32])
+                .is_some_and(|s| *s.name() == "minecraft:bubble_column")
+        {
+            out.bubble = true;
+        }
+        // BlockPos.betweenClosed visits X first, then Y and Z. An earlier
+        // successful cauldron can extinguish before a later powder contact.
+        out.extinguishers
+            .sort_unstable_by_key(|([x, y, z], _)| (*z, *y, *x));
+        Ok(out)
+    }
+}
+
+impl Player {
+    pub(super) fn tick_hazards(
+        &mut self,
+        session: &mut Session<'_>,
+        optimize: bool,
+    ) -> io::Result<()> {
+        self.life.cooldown.tick();
+        self.life.age = self.life.age.wrapping_add(1);
+        let suffocation = self.vulnerable()
+            && (!optimize || (self.life.age.is_multiple_of(10) && !self.life.cooldown.blocked(1.)));
+        let mut c = if self.abilities.mode == GameMode::Spectator {
+            Contact::default()
+        } else {
+            Contact::at(session, self, suffocation)?
+        };
+        session.recipe_watch.active_tick(c.water_block);
+        if self.life.age.is_multiple_of(20) {
+            self.advance_location(session)?;
+        }
+        if self.abilities.mode == GameMode::Spectator {
+            self.life.portal_path.clear();
+        } else {
+            self.life.portal_path.collect(
+                &session.view,
+                self.pose.pos,
+                self.geometry(),
+                &mut c.portals,
+            );
+        }
+        let portal = self.portal_entry(session, std::mem::take(&mut c.portals))?;
+        self.apply_contacts(session, c)?;
+        match portal {
+            Some(PortalEntry::Gateway(entry)) => self.tick_gateway(session, entry)?,
+            Some(PortalEntry::End(entry)) => self.tick_end(session, entry)?,
+            Some(PortalEntry::Nether(entry)) => self.tick_portal(session, Some(entry)),
+            None => self.tick_portal(session, None),
+        }
+        Ok(())
+    }
+
+    fn apply_contacts(&mut self, session: &mut Session<'_>, mut c: Contact) -> io::Result<()> {
+        if !c.columns.is_empty() {
+            session.world.player_columns(
+                &session.view, session.slot, std::mem::take(&mut c.columns), self.abilities.flying,
+            )?;
+        }
+        self.motion.liquid = if c.water {
+            Some(motion::Liquid::Water)
+        } else if c.lava {
+            Some(motion::Liquid::Lava(c.lava_depth))
+        } else {
+            None
+        };
+        self.motion.swimming = self.motion.sprint
+            && self.ride.is_none()
+            && !self.abilities.flying
+            && if self.motion.swimming {
+                c.water
+            } else {
+                c.underwater && c.water_at_feet
+            };
+        // WebBlock.entityInside calls Entity.makeStuckInBlock, which resets
+        // falls for both multipliers. The client already applies Weaving's
+        // (0.5, 0.25, 0.5) or the usual (0.25, 0.05, 0.25) to its movement.
+        // Like ServerGamePacketListenerImpl.handleMovePlayer, accept the
+        // checked target without scaling the reported displacement again.
+        if c.water || c.web {
+            self.life.state.fall_distance = 0.;
+        } else if c.lava {
+            self.life.state.fall_distance *= 0.5;
+        }
+        let effects = self.passives();
+        use crate::attributes::{Attributes, Key};
+        let burning_time = self.command_value(Key::Burning, effects.burning_time());
+        let oxygen = self.command_value(Key::Oxygen, f64::from(effects.respiration));
+        // Powder snow and layered cauldrons run before EXTINGUISH, after
+        // the base burn tick and any new fire or lava ignition.
+        let before_fire = self.life.exposure.fire;
+        let deferred = c.lava_cauldron || !c.extinguishers.is_empty();
+        let wet = c.water && !deferred;
+        if self
+            .life
+            .exposure
+            .burn_with(wet, c.lava, Attributes::ignite_ticks(burning_time, 300))
+        {
+            self.hurt(session, "on_fire", 1.)?;
+        }
+        let dimension = session.world.dimension();
+        let y = self.pose.pos[1];
+        if y < f64::from(dimension.build_range().start - 64)
+            || self.vulnerable()
+                && session.world.portal_settings.ceiling(dimension).is_some_and(|limit| y >= f64::from(limit))
+        {
+            self.hurt(session, "out_of_world", 4.)?;
+        }
+        if c.wall {
+            self.hurt(session, "in_wall", 1.)?;
+        } else if self.vulnerable() && !self.dead() {
+            let border = session.world.border_at(session.level_time.game_time());
+            if let Some(damage) = border.damage(session.world.border.limit,self.pose.pos,self.geometry().body(self.pose.pos)) {
+                self.hurt(session,"outside_border",damage)?;
+            }
+        }
+        if self.dead() {
+            return Ok(());
+        }
+        let vulnerable = self.vulnerable();
+        // LivingEntity.baseTick checks #dismounts_underwater independently
+        // of Water Breathing and invulnerability. Both land mounts are tagged.
+        if let Some(ride) = &mut self.ride {
+            ride.submerged = ride.animal() && !ride.underwater_mount() && c.underwater && !c.bubble;
+        }
+        if self.life.exposure.breathe_with_effects(
+            c.underwater && !c.bubble,
+            vulnerable,
+            &self.life.effects,
+            |air| Attributes::decrease_air(oxygen, air, &mut self.random),
+        ) {
+            let mut body = session.slot.id.to_be_bytes().to_vec();
+            body.push(67);
+            session.entity_event(34, &body)?;
+            self.hurt(session, "drown", 2.)?;
+        }
+        if self.dead() {
+            return Ok(());
+        }
+        if self.pose.grounded && !self.motion.shift && self.vulnerable() {
+            let [x, y, z] = self.pose.pos;
+            if session
+                .view
+                .block([x.floor() as i32, (y - 0.2).floor() as i32, z.floor() as i32])
+                .is_some_and(|s| *s.name() == "minecraft:magma_block")
+            {
+                self.hurt(session, "hot_floor", 1.)?;
+            }
+        }
+        if c.campfire > 0 {
+            self.hurt(session, "campfire", f32::from(c.campfire))?;
+        }
+        if c.lava_cauldron {
+            // Cauldron contents ignite and hurt without counting as a fluid
+            // for swimming, falling or the base tick's isInLava check.
+            self.life.exposure.fire = self.life.exposure.fire.max(Attributes::ignite_ticks(burning_time, 300));
+        }
+        if c.lava || c.lava_cauldron {
+            let before = self.life.cooldown;
+            self.hurt(session, "lava", 4.)?;
+            if c.lava_cauldron && self.life.cooldown != before {
+                self.cauldron_burn_sound(session)?;
+            }
+        }
+        if c.fire > 0 && !self.dead() {
+            if !wet {
+                let fire = &mut self.life.exposure.fire;
+                if *fire < 0 {
+                    *fire += 1;
+                } else {
+                    use crate::random::RandomSource;
+                    *fire =
+                        (*fire + 1 + i32::from(self.random.next_boolean())).min(i16::MAX.into());
+                }
+                if *fire >= 0 {
+                    *fire = (*fire).max(Attributes::ignite_ticks(burning_time, 160));
+                }
+            }
+            self.hurt(session, "in_fire", f32::from(c.fire))?;
+        } else if self.life.exposure.fire <= 0 {
+            self.life.exposure.fire = -20;
+        }
+        if !self.vulnerable() {
+            self.life.exposure.fire = self.life.exposure.fire.min(1);
+        }
+        if (deferred || self.life.exposure.fire > 0)
+            && self.abilities.mode != GameMode::Spectator
+            && !self.dead()
+        {
+            self.extinguish_contacts(session, &c, before_fire)?;
+        }
+        if c.cactus {
+            self.hurt(session, "cactus", 1.)?;
+        }
+        let immune = self.abilities.mode == GameMode::Spectator
+            || self.inventory[36..40].iter().flatten().any(|item| {
+                matches!(
+                    item.id.as_str(),
+                    "minecraft:leather_helmet"
+                        | "minecraft:leather_boots"
+                        | "minecraft:leather_chestplate"
+                        | "minecraft:leather_leggings"
+                        | "minecraft:leather_horse_armor"
+                )
+            });
+        if self.life.exposure.freeze(
+            c.powder,
+            immune,
+            c.lava || c.lava_cauldron || c.fire > 0,
+            self.life.age,
+        ) {
+            self.hurt(session, "freeze", 1.)?;
+        }
+        if !self.dead() {
+            self.resolve_stance(session)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the vanilla registry and brewing snapshots"]
+    fn cobweb_resets_falls_with_and_without_weaving() -> io::Result<()> {
+        use crate::brewing::{Brewing, VANILLA_BREWING};
+        use std::io::Cursor;
+
+        let dir = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let brewing = Brewing::load(VANILLA_BREWING, &registry)?;
+        let (mut world, executor) = World::open(dir.path(), TickRate::new(50.).unwrap())?;
+        world.registry = Some(registry.clone());
+        let roster = Roster::default();
+        world.effects.attach(roster.entities())?;
+        let profile = Profile {
+            name: "Weaver".into(),
+            id: [6; 16],
+            properties: Vec::new(),
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        let time = time::Time::start(dir.path(), &registry, &world, None)?;
+        let (view, _) = world.watch(CENTER)?;
+        let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
+        let settings = PlaySettings::default();
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        let mut player = Player::default();
+        player.abilities.change_mode(GameMode::Survival, true);
+        player.client_load.confirm();
+        player.pose.pos = [42.5, 65.25, 40.5];
+        session.refresh(&player)?;
+        assert!(world.set_block(
+            &session.view,
+            [42, 66, 40],
+            BlockState::new("minecraft:cobweb")
+        )?);
+        for weaving in [false, true] {
+            if weaving {
+                player
+                    .life
+                    .effects
+                    .drink(brewing.effects("minecraft:weaving").unwrap())?;
+            }
+            for (x, remaining) in [(43.5, 9.), (42.5, 0.)] {
+                player.pose.pos[0] = x;
+                player.life.state.fall_distance = 9.;
+                player.tick_hazards(&mut session, false)?;
+                assert_eq!(player.life.state.fall_distance, remaining);
+            }
+        }
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn stronger_hits_charge_only_the_excess_without_resetting_cooldown() {
+        let mut c = Cooldown::default();
+        assert_eq!(c.apply(1.), Some((1., true)));
+        for _ in 0..8 {
+            c.tick();
+            assert_eq!(c.apply(1.), None);
+        }
+        assert_eq!(c.apply(4.), Some((3., false)));
+        c.tick();
+        assert_eq!(c.apply(3.), None);
+        c.tick();
+        assert_eq!(c.apply(1.), Some((1., true)));
+    }
+}

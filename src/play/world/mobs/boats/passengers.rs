@@ -1,0 +1,417 @@
+//! Minecart and boat automatic pickup. Keep only collision and seat data
+//! while callbacks run, then apply the changes to owner-local residents.
+use super::*;
+use crate::play::{HitMob, RideAction, VehicleAction};
+
+fn actor(mob: &Mob) -> HitMob {
+    HitMob {
+        uuid: mob.uuid,
+        kind: mob.kind.id(),
+        pose: mob.pose,
+        health: mob.health,
+    }
+}
+
+impl Boat {
+    pub(in crate::play::world::mobs) fn seat_mob(&mut self, mob: &mut Mob) {
+        mob.pose.pos = self.mob_seat_pos(mob.kind);
+        mob.pose.motion = [0.; 3];
+        mob.pose.grounded = false;
+        mob.fall_distance = 0.;
+        mob.brain.cart = Some(self.id);
+        self.set_occupant(mob);
+    }
+
+    pub(in crate::play::world::mobs) fn set_occupant(&mut self, mob: &Mob) {
+        self.occupant = Some(Box::new((mob.id, actor(mob))));
+    }
+}
+
+impl Simulation {
+    pub(in crate::play::world::mobs) fn has_cart_seat(
+        &self,
+        pos: ChunkPos,
+        id: i32,
+        mob: &Mob,
+    ) -> bool {
+        let boats = self.boats.lock().unwrap();
+        neighbors(pos)
+            .filter_map(|key| boats.get(&key))
+            .any(|group| {
+                group.iter().any(|b| {
+                    b.id == id
+                        && b.occupant
+                            .as_deref()
+                            .is_some_and(|(who, m)| *who == mob.id && m.uuid == mob.uuid)
+                })
+            })
+    }
+}
+
+struct Rider {
+    from: ChunkPos,
+    id: i32,
+    mob: HitMob,
+    kind: Kind,
+    bounds: CollisionBox,
+    cart: Option<i32>,
+    can_board: bool,
+    changed: bool,
+}
+
+impl Rider {
+    fn action(&self, action: Option<RideAction>, forced: bool) -> VehicleAction {
+        VehicleAction::Mob {
+            id: self.id,
+            mob: self.mob.clone(),
+            action,
+            forced,
+        }
+    }
+
+    fn move_to(&mut self, pos: [f64; 3]) {
+        self.mob.pose.pos = pos;
+        self.mob.pose.motion = [0.; 3];
+        self.mob.pose.grounded = false;
+        self.changed = true;
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Riders {
+    nearby: HashMap<ChunkPos, Vec<i32>>,
+    actors: HashMap<i32, Rider>,
+}
+
+fn neighbors(key: ChunkPos) -> impl Iterator<Item = ChunkPos> {
+    (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| ChunkPos::new(key.x + dx, key.z + dz)))
+}
+
+impl Riders {
+    pub(super) fn nearby(sim: &Simulation, terrain: &Terrain, carts: &[Boat]) -> Self {
+        let mut result = Self::default();
+        let keys = carts
+            .iter()
+            .filter(|c| c.kind == Boat::CART || !c.is_cart())
+            .flat_map(|c| neighbors(c.pose.chunk()))
+            .filter(|p| terrain.contains_key(p))
+            .collect::<HashSet<_>>();
+        if keys.is_empty() {
+            return result;
+        }
+        let state = sim.state.lock().unwrap();
+        for key in keys {
+            let Some(group) = state.by_chunk.get(&key) else {
+                continue;
+            };
+            let mut ids = Vec::new();
+            for mob in group.iter() {
+                if mob.health <= 0. || matches!(mob.kind, Kind::Shulker | Kind::Bat) {
+                    continue;
+                }
+                if mob.brain.cart.is_none() {
+                    // Do not sever a leash or construct a nested player mount
+                    // without the corresponding leash/seat transaction.
+                    if mob.leash.is_some()
+                        || mob.passenger().is_some()
+                        || mob.brain.mob_mount.is_some()
+                        || mob.mob_passenger().is_some()
+                        || mob.brain.climbing
+                        || sim
+                            .reload
+                            .get(sim.spawner.spawned_entities_have_no_collision, |s| {
+                                s.spawner.spawned_entities_have_no_collision
+                            })
+                            && mob.from_spawner
+                    {
+                        continue;
+                    }
+                    ids.push(mob.id);
+                }
+                result.actors.insert(
+                    mob.id,
+                    Rider {
+                        from: key,
+                        id: mob.id,
+                        mob: actor(mob),
+                        kind: mob.kind,
+                        bounds: mob.body(mob.pose.pos),
+                        cart: mob.brain.cart,
+                        can_board: mob.brain.boarding_cooldown == 0,
+                        changed: false,
+                    },
+                );
+            }
+            if !ids.is_empty() {
+                ids.sort_unstable();
+                result.nearby.insert(key, ids);
+            }
+        }
+        result
+    }
+
+    pub(super) fn boat_contacts(
+        &mut self,
+        sim: &Simulation,
+        terrain: &Terrain,
+        boat: &mut Boat,
+        area: CollisionBox,
+        allowed: impl Fn([u8; 16]) -> bool,
+    ) {
+        for id in neighbors(boat.pose.chunk())
+            .filter_map(|k| self.nearby.get(&k))
+            .flatten()
+        {
+            let rider = self.actors.get_mut(id).unwrap();
+            if rider.cart.is_some()
+                || !area.intersects_entity(&rider.bounds)
+                || !allowed(rider.mob.uuid)
+            {
+                continue;
+            }
+            // EntityTypeTags.CANNOT_BE_PUSHED_ONTO_BOATS. Unlike a fast
+            // minecart, boarding a boat precedes any push collision event.
+            let excluded = matches!(
+                rider.mob.kind,
+                "minecraft:elder_guardian"
+                    | "minecraft:cod"
+                    | "minecraft:pufferfish"
+                    | "minecraft:salmon"
+                    | "minecraft:tropical_fish"
+                    | "minecraft:dolphin"
+                    | "minecraft:squid"
+                    | "minecraft:glow_squid"
+                    | "minecraft:tadpole"
+                    | "minecraft:creaking"
+                    | "minecraft:nautilus"
+                    | "minecraft:zombie_nautilus"
+                    | "minecraft:sulfur_cube"
+            );
+            if boat.occupied() || !rider.can_board
+                || rider.bounds.max[0] - rider.bounds.min[0] >= WIDTH
+                || excluded
+            {
+                if rider.bounds.min[1] <= boat.pose.pos[1]
+                    && sim.cart_event(terrain, boat, || rider.action(None, false))
+                {
+                    boat.push_living(rider.mob.pose.pos, &mut rider.mob.pose.motion);
+                    rider.changed = true;
+                }
+                continue;
+            }
+            if !boat.underwater() && [RideAction::Enter, RideAction::Mount]
+                .into_iter()
+                .all(|a| sim.cart_event(terrain, boat, || rider.action(Some(a), false)))
+            {
+                rider.cart = Some(boat.id);
+                boat.occupant = Some(Box::new((rider.id, rider.mob.clone())));
+            }
+        }
+    }
+
+    pub(super) fn contacts(
+        &mut self,
+        sim: &Simulation,
+        terrain: &Terrain,
+        cart: &mut Boat,
+        area: CollisionBox,
+        allowed: impl Fn([u8; 16]) -> bool,
+    ) {
+        for id in neighbors(cart.pose.chunk())
+            .filter_map(|k| self.nearby.get(&k))
+            .flatten()
+        {
+            let m = self.actors.get_mut(id).unwrap();
+            if m.cart.is_some()
+                || !area.intersects_entity(&m.bounds)
+                || !allowed(m.mob.uuid)
+                || !sim.cart_event(terrain, cart, || m.action(None, false))
+            {
+                continue;
+            }
+            if cart.occupied() || m.kind == Kind::IronGolem {
+                cart.push_living(m.mob.pose.pos, &mut m.mob.pose.motion);
+                m.changed = true;
+            } else if m.can_board
+                && [RideAction::Enter, RideAction::Mount]
+                    .into_iter()
+                    .all(|a| sim.cart_event(terrain, cart, || m.action(Some(a), false)))
+            {
+                m.cart = Some(cart.id);
+                cart.occupant = Some(Box::new((m.id, m.mob.clone())));
+            }
+        }
+    }
+
+    pub(super) fn position(&mut self, cart: &mut Boat) {
+        let Some((id, actor)) = cart.occupant.as_deref() else {
+            return;
+        };
+        let Some(rider) = self
+            .actors
+            .get_mut(id)
+            .filter(|m| m.cart == Some(cart.id) && m.mob.uuid == actor.uuid)
+        else {
+            cart.occupant = None;
+            return;
+        };
+        rider.move_to(cart.mob_seat_pos(rider.kind));
+        if !cart.is_cart() && rider.kind != Kind::Breeze {
+            let sideways = rider.kind.farm_animal()
+                && (cart.chest.is_some() || cart.driver_seats().next().is_some());
+            let yaw = cart.pose.rotation[0]
+                + match (sideways, rider.id & 1) {
+                    (false, _) => 0.,
+                    (true, 0) => 90.,
+                    (true, _) => 270.,
+                };
+            rider.mob.pose.rotation[0] = yaw;
+        }
+        cart.occupant.as_deref_mut().unwrap().1 = rider.mob.clone();
+    }
+
+    pub(super) fn release(
+        &mut self,
+        sim: &Simulation,
+        terrain: &Terrain,
+        cart: &mut Boat,
+        forced: bool,
+    ) -> io::Result<()> {
+        let Some((id, actor)) = cart.occupant.as_deref_mut() else {
+            return Ok(());
+        };
+        let Some(m) = self
+            .actors
+            .get_mut(id)
+            .filter(|m| m.cart == Some(cart.id) && m.mob.uuid == actor.uuid)
+        else {
+            cart.occupant = None;
+            return Ok(());
+        };
+        *actor = m.mob.clone();
+        for action in [RideAction::Exit, RideAction::Dismount] {
+            if !sim.cart_event(terrain, cart, || m.action(Some(action), forced)) && !forced {
+                return Ok(());
+            }
+        }
+        let pos = if forced {
+            m.mob.pose.pos
+        } else {
+            landing(&sim.registry, terrain, cart, m.bounds)?
+        };
+        m.move_to(pos);
+        m.cart = None;
+        m.can_board = false;
+        cart.occupant = None;
+        Ok(())
+    }
+
+    pub(super) fn publish(self, sim: &Simulation) {
+        let mut changed = self
+            .actors
+            .into_values()
+            .filter(|m| m.changed)
+            .collect::<Vec<_>>();
+        if changed.is_empty() {
+            return;
+        }
+        changed.sort_unstable_by_key(|m| m.id);
+        let mut state = sim.state.lock().unwrap();
+        for m in changed {
+            let Some(group) = state.by_chunk.get_mut(&m.from) else {
+                continue;
+            };
+            let group = Arc::make_mut(group);
+            let Some(index) = group
+                .iter()
+                .position(|mob| mob.id == m.id && mob.uuid == m.mob.uuid)
+            else {
+                continue;
+            };
+            let mob = &mut group[index];
+            mob.pose = m.mob.pose;
+            if mob.brain.cart.is_some() && m.cart.is_none() {
+                mob.brain.boarding_cooldown = 60;
+            }
+            if mob.brain.cart.is_some() || m.cart.is_some() {
+                mob.fall_distance = 0.;
+                mob.brain.path.clear();
+            }
+            mob.brain.cart = m.cart;
+            if mob.pose.chunk() != m.from {
+                let mob = group.remove(index);
+                if group.is_empty() {
+                    state.by_chunk.remove(&m.from);
+                }
+                state.insert(mob);
+            }
+        }
+    }
+}
+
+/// AbstractMinecart.getDismountLocationForPassenger, standing pose. Search
+/// the two sides first, then diagonals and finally behind and in front.
+fn landing(
+    registry: &RegistrySnapshot,
+    terrain: &Terrain,
+    cart: &Boat,
+    bounds: CollisionBox,
+) -> io::Result<[f64; 3]> {
+    let [x, y, z] = cart.pose.pos;
+    let yaw = cart.pose.rotation[0] + if cart.flipped { -90. } else { 90. };
+    let [fx, fz] = match ((yaw / 90. + 0.5).floor() as i32) & 3 {
+        0 => [0, 1],
+        1 => [-1, 0],
+        2 => [0, -1],
+        _ => [1, 0],
+    };
+    let half = (bounds.max[0] - bounds.min[0]).min(1.) * 0.5;
+    let height = bounds.max[1] - bounds.min[1];
+    let mut blocks = blocks(registry, terrain);
+    let top = |x, y, z| {
+        let key = ChunkPos::new(x >> 4, z >> 4);
+        let block = terrain.get(&key)?.block(x, y, z)?;
+        registry
+            .chunk_metadata(block)?
+            .collision
+            .iter()
+            .map(|shape| shape.max[1])
+            .reduce(f64::max)
+    };
+    for dy in [0, 1, -1] {
+        for [f, r] in [
+            [0, 1],
+            [0, -1],
+            [-1, 1],
+            [-1, -1],
+            [1, 1],
+            [1, -1],
+            [-1, 0],
+            [1, 0],
+        ] {
+            let a = x.floor() as i32 + fx * f - fz * r;
+            let b = y.floor() as i32 + dy;
+            let c = z.floor() as i32 + fz * f + fx * r;
+            let Some(floor) =
+                top(a, b, c).or_else(|| top(a, b - 1, c).filter(|&n| n >= 1.).map(|n| n - 1.))
+            else {
+                continue;
+            };
+            if floor >= 1. {
+                continue;
+            }
+            let [x, y, z] = [f64::from(a) + 0.5, f64::from(b) + floor, f64::from(c) + 0.5];
+            let body = CollisionBox {
+                min: [x - half, y, z - half],
+                max: [x + half, y + height, z + half],
+            };
+            if game::allowed([x, y, z])
+                && loaded(terrain, body)
+                && blocks.obstacles(body)?.is_empty()
+            {
+                return Ok([x, y, z]);
+            }
+        }
+    }
+    Ok([x, cart.body().max[1], z])
+}

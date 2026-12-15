@@ -1,0 +1,496 @@
+import io.papermc.paper.world.PaperWorldClock;
+import io.papermc.paper.world.WorldClock;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
+import java.util.function.IntUnaryOperator;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.clock.WorldClocks;
+import net.minecraft.world.level.block.AbstractCauldronBlock;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.SpreadingSnowyBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import org.bukkit.Chunk;
+import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.block.Block;
+import org.bukkit.craftbukkit.CraftRegistry;
+import org.bukkit.craftbukkit.block.CraftBlockState;
+import org.bukkit.event.world.ClockTimeSkipEvent;
+import org.bukkit.event.world.TimeSkipEvent;
+import org.bukkit.craftbukkit.block.data.CraftBlockData;
+import org.bukkit.craftbukkit.util.CraftMagicNumbers;
+
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_DOUBLE;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
+
+/**
+ * A narrow, fail-closed World adapter. Location objects contain coordinates,
+ * never cached block data or an ownership token. Both downcalls recheck the
+ * region on the Rust worker. Only loaded chunks and physics-free writes in
+ * this probe are supported. The TCP route exposes read-only owner snapshots
+ * and a temporary event preview. Machine timers come from placed blocks.
+ */
+final class RustWorld {
+    private final MethodHandle chunkAt, get, set, action, machine;
+    private final boolean live;
+    private volatile int ticketCleanups;
+    final World world;
+    RuleBridge rules;
+    ViewDistances distances;
+    ServerLimits limits;
+    io.canvasmc.canvas.region.WorldRegionizer regionizer;
+
+    MountedWorlds mounted;
+    LiveWorldBorder border;
+    // Only expose the original clock snapshot during the skip callback.
+    private record ClockSnapshot(WorldClock clock, long current) {}
+    private final ThreadLocal<ClockSnapshot> skipping = new ThreadLocal<>();
+
+    String nightSkip(org.bukkit.plugin.PluginManager manager, long current, long amount) {
+        var clock = PaperWorldClock.minecraftHolderToBukkit(
+            CraftRegistry.getMinecraftRegistry(Registries.WORLD_CLOCK).getOrThrow(WorldClocks.OVERWORLD));
+        // CraftEventFactory uses the per-world subclass under Paper's default.
+        var reason = ClockTimeSkipEvent.SkipReason.NIGHT_SKIP;
+        var config = io.papermc.paper.configuration.GlobalConfiguration.get();
+        var event = config != null && config.time != null && config.time.affectsAllWorlds
+            ? new ClockTimeSkipEvent(clock, reason, amount)
+            : new TimeSkipEvent(world, clock, reason, amount);
+        skipping.set(new ClockSnapshot(clock, current));
+        try {
+            manager.callEvent(event);
+            return event.isCancelled() ? "cancel" : Long.toString(event.getSkipAmount());
+        } finally {
+            skipping.remove();
+        }
+    }
+
+    RustWorld(SymbolLookup symbols, ThreadLocal<Long> clock) {
+        this(symbols, clock, false, 0);
+    }
+
+    static RustWorld live(SymbolLookup symbols) {
+        return live(symbols, 0);
+    }
+
+    static RustWorld live(SymbolLookup symbols, int dimension) {
+        return new RustWorld(symbols, null, true, dimension);
+    }
+
+    private RustWorld(SymbolLookup symbols, ThreadLocal<Long> clock, boolean live, int dimension) {
+        var linker = Linker.nativeLinker();
+        this.live = live;
+        if (live) {
+            chunkAt = MethodHandles.insertArguments(linker.downcallHandle(symbols.findOrThrow("rustolia_live_world_chunk_at"),
+                FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT)), 0, dimension);
+            get = MethodHandles.insertArguments(linker.downcallHandle(symbols.findOrThrow("rustolia_live_world_block_get"),
+                FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT)), 0, dimension);
+            machine = MethodHandles.insertArguments(linker.downcallHandle(symbols.findOrThrow("rustolia_live_world_machine"),
+                FunctionDescriptor.of(MemoryLayout.structLayout(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT,
+                    JAVA_DOUBLE, JAVA_LONG), JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT)), 1, dimension);
+        } else {
+            chunkAt = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_chunk_at"),
+                FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
+            get = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_block_get"),
+                FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+            machine = null;
+        }
+        set = live ? null : linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_block_set"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        action = live ? null : linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_block_action"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        var key = org.bukkit.NamespacedKey.minecraft(switch (dimension) {
+            case 1 -> "the_nether";
+            case 2 -> "the_end";
+            default -> "overworld";
+        });
+        world = adapter(World.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getName" -> dimension == 0 ? "fixture" : dimension == 1 ? "fixture_nether" : "fixture_the_end";
+            case "getKey", "key" -> key;
+            case "getEnvironment" -> dimension == 0 ? World.Environment.NORMAL
+                : dimension == 1 ? World.Environment.NETHER : World.Environment.THE_END;
+            case "getSeaLevel" -> dimension == 1 ? 32 : dimension == 2 ? 0 : 63;
+            case "getMinHeight" -> dimension == 0 ? -64 : 0;
+            case "getMaxHeight" -> dimension == 0 ? 320 : 256;
+            case "getLogicalHeight" -> dimension == 0 ? 384 : dimension == 1 ? 128 : 256;
+            case "getPlayers", "getPlayerCount", "players" -> {
+                var result = new java.util.ArrayList<org.bukkit.entity.Player>();
+                if (mounted != null) {
+                    for (var player : org.bukkit.Bukkit.getOnlinePlayers()) {
+                        if (mounted.contains(dimension, player)) result.add(player);
+                    }
+                }
+                if (method.getName().equals("getPlayerCount")) yield result.size();
+                yield result;
+            }
+            case "getEntity" -> {
+                var entity = org.bukkit.Bukkit.getEntity((java.util.UUID) args[0]);
+                if (entity instanceof org.bukkit.entity.Player player)
+                    yield mounted != null && mounted.contains(dimension, player) ? player : null;
+                yield entity != null && entity.getWorld() == proxy ? entity : null;
+            }
+            case "getWorldBorder" -> {
+                if (border == null) throw new UnsupportedOperationException(method.toString());
+                yield border;
+            }
+            case "getCoordinateScale" -> dimension == 1 ? 8.0 : 1.0;
+            case "isFixedTime" -> dimension != 0;
+            case "hasCeiling", "isPiglinSafe", "isRespawnAnchorWorks", "isUltraWarm" -> dimension == 1;
+            case "hasSkyLight", "hasRaids" -> dimension != 1;
+            case "isNatural" -> {
+                // The Overworld's creaking and eyeblossom tracks overlap
+                // during this interval. Other dimensions disable portal spawns.
+                long ticks = dimension == 0 ? ((World) proxy).getTime() : 0;
+                yield ticks >= 12600 && ticks < 23401;
+            }
+            case "isBedWorks" -> dimension == 0 && !((World) proxy).isDayTime();
+            case "getInfiniburn" -> {
+                var tag = switch (dimension) {
+                    case 1 -> net.minecraft.tags.BlockTags.INFINIBURN_NETHER;
+                    case 2 -> net.minecraft.tags.BlockTags.INFINIBURN_END;
+                    default -> net.minecraft.tags.BlockTags.INFINIBURN_OVERWORLD;
+                };
+                var result = new java.util.HashSet<org.bukkit.Material>();
+                for (var holder : CraftRegistry.getMinecraftRegistry(Registries.BLOCK).getOrThrow(tag)) {
+                    result.add(org.bukkit.craftbukkit.block.CraftBlockType.minecraftToBukkit(holder.value()));
+                }
+                yield result;
+            }
+            case "isDayTime", "hasStorm", "isThundering", "isClearWeather",
+                 "getWeatherDuration", "getThunderDuration", "getClearWeatherDuration",
+                 "setStorm", "setThundering", "setWeatherDuration", "setThunderDuration", "setClearWeatherDuration" -> {
+                if (mounted == null) throw new UnsupportedOperationException(method.toString());
+                yield mounted.metadata.weather((World) proxy, dimension, method.getName(), args);
+            }
+            case "getSpawnLimit", "getTicksPerSpawns", "setSpawnLimit", "setTicksPerSpawns" -> {
+                if (limits == null) throw new UnsupportedOperationException(method.toString());
+                yield limits.invoke(dimension, method.getName(), args);
+            }
+            case "getViewDistance", "getNoTickViewDistance", "getSendViewDistance",
+                 "setViewDistance", "setNoTickViewDistance", "setSendViewDistance",
+                 "getSimulationDistance", "setSimulationDistance" -> {
+                if (distances == null) throw new UnsupportedOperationException(method.toString());
+                yield distances.invoke(dimension, method.getName(), args);
+            }
+            case "getGameRules", "getGameRuleValue", "getGameRuleDefault", "isGameRule",
+                 "setGameRule", "setGameRuleValue", "getPVP", "setPVP", "getDifficulty" -> {
+                if (rules == null) throw new UnsupportedOperationException(method.toString());
+                yield rules.invoke(dimension, method, args);
+            }
+            case "getTime", "getFullTime", "getDefaultClock", "setTime", "setFullTime", "getGameTime",
+                 "isClockPaused", "setClockPaused", "getClockRate", "setClockRate",
+                 "getSpawnLocation", "getSeed", "getUID" -> {
+                if (!live && method.getName().equals("getTime")) yield clock.get();
+                var snapshot = skipping.get();
+                if (snapshot != null && (args == null || snapshot.clock().equals(args[0]))) {
+                    if (method.getName().equals("getDefaultClock")) yield snapshot.clock();
+                    if (method.getName().equals("getTime")) yield Math.floorMod(snapshot.current(), 24_000L);
+                    if (method.getName().equals("getFullTime")) yield snapshot.current();
+                }
+                if (mounted == null) throw new UnsupportedOperationException(method.toString());
+                yield mounted.metadata.call((World) proxy, dimension, method.getName(), args);
+            }
+            case "removePluginChunkTickets" -> {
+                // The fixture has no plugin tickets. Still verify that the
+                // manager asks the world to release them on disable.
+                ticketCleanups++;
+                yield null;
+            }
+            case "getRegionizer" -> {
+                if (regionizer == null) throw new UnsupportedOperationException(method.toString());
+                yield regionizer;
+            }
+            case "getChunkAt" -> {
+                if (args.length == 1 && args[0] instanceof org.bukkit.Location at) {
+                    yield chunk(at.getBlockX() >> 4, at.getBlockZ() >> 4);
+                }
+                if (args.length != 2) throw new UnsupportedOperationException(method.toString());
+                yield chunk((int) args[0], (int) args[1]);
+            }
+            case "getBlockAt" -> {
+                if (args.length == 1 && args[0] instanceof org.bukkit.Location at) {
+                    yield block(at.getBlockX(), at.getBlockY(), at.getBlockZ());
+                }
+                if (args.length != 3) throw new UnsupportedOperationException(method.toString());
+                yield block((int) args[0], (int) args[1], (int) args[2]);
+            }
+            default -> {
+                // Bukkit's legacy per-category aliases delegate to the two
+                // typed accessors above, including the world setters.
+                if (limits != null && method.isDefault() && (method.getName().endsWith("SpawnLimit")
+                    || method.getName().startsWith("getTicksPer") && method.getName().endsWith("Spawns")
+                    || method.getName().startsWith("setTicksPer") && method.getName().endsWith("Spawns")))
+                    yield InvocationHandler.invokeDefault(proxy, method, args == null ? new Object[0] : args);
+                throw new UnsupportedOperationException(method.toString());
+            }
+        });
+    }
+
+    static <T> T adapter(Class<T> type, InvocationHandler operation) {
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] { type },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "hashCode" -> System.identityHashCode(proxy);
+                case "equals" -> proxy == args[0];
+                case "toString" -> "Rust " + type.getSimpleName();
+                default -> operation.invoke(proxy, method, args);
+            }));
+    }
+
+    private Chunk chunk(int x, int z) throws Throwable {
+        checked((int) chunkAt.invokeExact(x, z));
+        return adapter(Chunk.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getX" -> x;
+            case "getZ" -> z;
+            case "getWorld" -> world;
+            case "getBlock" -> {
+                int lx = (int) args[0], y = (int) args[1], lz = (int) args[2];
+                if ((lx | lz) >>> 4 != 0 || y < world.getMinHeight() || y >= world.getMaxHeight()) {
+                    throw new IllegalArgumentException("Outside the chunk");
+                }
+                yield block((x << 4) + lx, y, (z << 4) + lz);
+            }
+            default -> throw new UnsupportedOperationException(method.toString());
+        });
+    }
+
+    private org.bukkit.Location location(int x, int y, int z, Object[] args) {
+        if (args == null) return new org.bukkit.Location(world, x, y, z);
+        var result = (org.bukkit.Location) args[0];
+        if (result != null) {
+            result.setWorld(world);
+            result.set(x, y, z);
+            result.setYaw(0);
+            result.setPitch(0);
+        }
+        return result;
+    }
+
+    org.bukkit.block.BlockState snapshot(Block target, BlockState old) {
+        return snapshot(target, old, false);
+    }
+
+    org.bukkit.block.BlockState snapshot(Block target, BlockState initial, boolean mutable) {
+        return snapshot(target, initial, mutable, org.bukkit.block.BlockState.class, null);
+    }
+
+    private record Timers(int time, int fuel, int total, double speed, boolean defaultSnapshot) {}
+
+    private Timers timers(Block target, BlockState initial) throws Throwable {
+        try (var arena = Arena.ofConfined()) {
+            var result = (MemorySegment) machine.invokeExact((SegmentAllocator) arena,
+                target.getX(), target.getY(), target.getZ());
+            int id = checked(result.get(JAVA_INT, 0));
+            var current = net.minecraft.world.level.block.Block.stateById(id);
+            if (net.minecraft.world.level.block.Block.getId(current) != id || !current.is(initial.getBlock())) {
+                throw new IllegalStateException("Machine type changed");
+            }
+            return new Timers(result.get(JAVA_INT, 4), result.get(JAVA_INT, 8), result.get(JAVA_INT, 12),
+                result.get(JAVA_DOUBLE, 16), result.get(JAVA_LONG, 24) != 0);
+        }
+    }
+
+    private org.bukkit.block.BlockState snapshot(Block target, BlockState initial, boolean mutable,
+            Class<? extends org.bukkit.block.BlockState> view, Timers captured) {
+        var pos = new BlockPos(target.getX(), target.getY(), target.getZ());
+        var state = new CraftBlockState(null, pos, initial) {};
+        var beacon = view == org.bukkit.block.Beacon.class ? BeaconEvents.snapshot(target) : null;
+        return adapter(view, (proxy, method, args) -> switch (method.getName()) {
+            case "getX" -> target.getX();
+            case "getY" -> target.getY();
+            case "getZ" -> target.getZ();
+            case "getWorld" -> world;
+            case "getLocation" -> location(target.getX(), target.getY(), target.getZ(), args);
+            case "getChunk" -> target.getChunk();
+            case "getBlock" -> target;
+            case "isPlaced" -> true;
+            case "isSnapshot" -> captured != null || view == org.bukkit.block.TrialSpawner.class
+                || view == org.bukkit.block.Vault.class || beacon != null;
+            case "getTier", "getPrimaryEffect", "getSecondaryEffect", "getEffectRange" -> {
+                if (beacon == null) throw new UnsupportedOperationException(method.toString());
+                yield beacon.property(method.getName());
+            }
+            case "isOminous" -> ((org.bukkit.block.data.type.TrialSpawner) state.getBlockData()).isOminous();
+            case "getBrewingTime" -> (captured != null ? captured : timers(target, initial)).time();
+            case "getFuelLevel" -> (captured != null ? captured : timers(target, initial)).fuel();
+            case "getRecipeBrewTime", "getCookTimeTotal" -> (captured != null ? captured : timers(target, initial)).total();
+            case "getCookTime" -> (short) (captured != null ? captured : timers(target, initial)).time();
+            case "getBurnTime" -> (short) (captured != null ? captured : timers(target, initial)).fuel();
+            case "getCookSpeedMultiplier" -> (captured != null ? captured : timers(target, initial)).speed();
+            case "getType" -> state.getType();
+            case "getBlockData" -> state.getBlockData();
+            case "setType", "setBlockData" -> {
+                if (!mutable) throw new UnsupportedOperationException(method.toString());
+                if (args[0] instanceof Material type) state.setType(type);
+                else state.setBlockData((org.bukkit.block.data.BlockData) args[0]);
+                yield null;
+            }
+            default -> throw new UnsupportedOperationException(method.toString());
+        });
+    }
+
+    private Block block(int x, int y, int z) {
+        return adapter(Block.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getX" -> x;
+            case "getY" -> y;
+            case "getZ" -> z;
+            case "getWorld" -> world;
+            case "getLocation" -> location(x, y, z, args);
+            case "getChunk" -> chunk(x >> 4, z >> 4);
+            case "getType" -> read(x, y, z).getBukkitMaterial();
+            case "getBlockData" -> read(x, y, z).asBlockData();
+            case "getState" -> {
+                var state = read(x, y, z);
+                if (live) {
+                    if (state.is(Blocks.CAMPFIRE) || state.is(Blocks.SOUL_CAMPFIRE)) {
+                        var fire = CampfireEvents.snapshot((Block) proxy);
+                        if (fire != null) yield fire;
+                    }
+                    if (state.is(Blocks.CRAFTER)) {
+                        var crafter = CrafterEvents.snapshot((Block) proxy);
+                        if (crafter != null) yield crafter;
+                    }
+                    if (state.is(Blocks.BEACON)) {
+                        yield snapshot((Block) proxy, state, false, org.bukkit.block.Beacon.class, null);
+                    }
+                    if (state.is(Blocks.TRIAL_SPAWNER) || state.is(Blocks.VAULT)) {
+                        yield snapshot((Block) proxy, state, false, state.is(Blocks.TRIAL_SPAWNER)
+                            ? org.bukkit.block.TrialSpawner.class : org.bukkit.block.Vault.class, null);
+                    }
+                    if (state.is(Blocks.DECORATED_POT)) {
+                        var pot = InteractEvents.pot((Block) proxy);
+                        if (pot != null) yield pot;
+                    }
+                    if (state.getBlock() instanceof net.minecraft.world.level.block.ShelfBlock) {
+                        var shelf = InteractEvents.woodenShelf((Block) proxy);
+                        if (shelf != null) yield shelf;
+                    }
+                    if (state.is(Blocks.CHISELED_BOOKSHELF)) {
+                        var shelf = InteractEvents.shelf((Block) proxy);
+                        if (shelf != null) yield shelf;
+                    }
+                    if (state.is(Blocks.LECTERN)) {
+                        var lectern = LecternEvents.snapshot((Block) proxy);
+                        if (lectern != null) yield lectern;
+                    }
+                    Class<? extends org.bukkit.block.BlockState> type = switch (state.getBukkitMaterial()) {
+                        case BREWING_STAND -> org.bukkit.block.BrewingStand.class;
+                        case FURNACE -> org.bukkit.block.Furnace.class;
+                        case BLAST_FURNACE -> org.bukkit.block.BlastFurnace.class;
+                        case SMOKER -> org.bukkit.block.Smoker.class;
+                        default -> null;
+                    };
+                    if (type != null) {
+                        var target = (Block) proxy;
+                        var data = timers(target, state);
+                        boolean detach = args == null ? data.defaultSnapshot() : (boolean) args[0];
+                        yield snapshot(target, state, false, type, detach ? data : null);
+                    }
+                }
+                if (!(state.getBlock() instanceof AbstractCauldronBlock)
+                    && !(state.getBlock() instanceof LeavesBlock)
+                    && !(state.getBlock() instanceof SpreadingSnowyBlock)
+                    && !GrowthEvents.captures(x, y, z)
+                    && !PortalCreation.captures(world, x, y, z)
+                    && !FireEvents.captures(x, y, z)
+                    && !InteractEvents.captures((Block) proxy)
+                    && !state.isAir() && !state.is(Blocks.WATER)
+                    && !state.is(Blocks.SNOW) && !state.is(Blocks.ICE)) {
+                    throw new UnsupportedOperationException(method.toString());
+                }
+                yield snapshot((Block) proxy, state);
+            }
+            case "getRelative" -> {
+                if (args.length == 3) {
+                    yield block(x + (int) args[0], y + (int) args[1], z + (int) args[2]);
+                }
+                var face = (org.bukkit.block.BlockFace) args[0];
+                int distance = args.length == 2 ? (int) args[1] : 1;
+                yield block(x + face.getModX() * distance, y + face.getModY() * distance,
+                    z + face.getModZ() * distance);
+            }
+            case "setType", "setBlockData" -> {
+                if (set == null) throw new UnsupportedOperationException("Read-only live event snapshot");
+                if (args.length != 2 || (boolean) args[1]) {
+                    throw new UnsupportedOperationException("Physics outside fixture scope");
+                }
+                var state = args[0] instanceof Material material
+                    ? CraftMagicNumbers.getBlock(material).defaultBlockState()
+                    : ((CraftBlockData) args[0]).getState();
+                int id = net.minecraft.world.level.block.Block.getId(state);
+                checked((int) set.invokeExact(x, y, z, id));
+                yield null;
+            }
+            default -> throw new UnsupportedOperationException(method.toString());
+        });
+    }
+
+    private BlockState read(int x, int y, int z) throws Throwable {
+        int id = checked((int) get.invokeExact(x, y, z));
+        var state = net.minecraft.world.level.block.Block.stateById(id);
+        if (net.minecraft.world.level.block.Block.getId(state) != id) {
+            throw new AssertionError("Unknown block state ID " + id);
+        }
+        return state;
+    }
+
+    private int checked(int result) {
+        if (result == -2) throw new IllegalStateException("Wrong block owner");
+        if (live && result == -1) throw new IllegalStateException("Unavailable live chunk");
+        if (result < 0) throw new AssertionError("Native block request failed");
+        return result;
+    }
+
+    // The upcall is synchronous, scoped to the initiating owner and never
+    // retained by Rust. Handler exceptions must not unwind across the ABI.
+    int edit(int x, int y, int z, int proposed, IntUnaryOperator dispatch) {
+        if (action == null) throw new UnsupportedOperationException("Player actions come from the TCP client");
+        class Decision {
+            Throwable failure;
+
+            int call(int old) {
+                try {
+                    return dispatch.applyAsInt(old);
+                } catch (Throwable ex) {
+                    failure = ex;
+                    return -1;
+                }
+            }
+        }
+        int result;
+        var decision = new Decision();
+        try (var scope = Arena.ofConfined()) {
+            var signature = FunctionDescriptor.of(JAVA_INT, JAVA_INT);
+            var method = MethodHandles.lookup().findVirtual(Decision.class, "call", signature.toMethodType());
+            var callback = Linker.nativeLinker().upcallStub(method.bindTo(decision), signature, scope);
+            result = (int) action.invokeExact(x, y, z, proposed, callback);
+        } catch (Throwable ex) {
+            throw new AssertionError("Native action failed", ex);
+        }
+        if (decision.failure != null) throw new AssertionError("Block event dispatch failed", decision.failure);
+        return checked(result);
+    }
+
+    void verifyRetired() throws Throwable {
+        verifyRetired(1);
+    }
+
+    void verifyRetired(int plugins) throws Throwable {
+        if (ticketCleanups != plugins) throw new AssertionError("Missing world cleanup on disable");
+        if ((int) chunkAt.invokeExact(0, 0) != -1 || (int) get.invokeExact(0, 64, 0) != -1
+            || (set != null && (int) set.invokeExact(0, 64, 0, 0) != -1)) {
+            throw new AssertionError("Retained retired block storage");
+        }
+    }
+}

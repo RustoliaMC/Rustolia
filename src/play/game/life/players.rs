@@ -1,0 +1,113 @@
+//! Direct player hits use the target connection's current body and equipment.
+//! A receipt goes back to the attacking login before its next inventory edit.
+use super::*;
+use crate::play::roster::combat::{CAPACITY, Request};
+
+// CraftBukkit checks the attacker's scoreboard and team. The local
+// world has one scoreboard shared between both connections.
+pub(in crate::play::game) fn allowed_by_team(
+    pvp: bool,
+    friendly: Option<bool>,
+    teammate: bool,
+) -> bool {
+    pvp && (friendly != Some(false) || !teammate)
+}
+
+impl Player {
+    pub(in crate::play::game) fn tick_player_hits(
+        &mut self,
+        session: &mut Session<'_>,
+    ) -> io::Result<()> {
+        let slot = session.slot;
+        for request in slot.incoming_hits.try_iter().take(CAPACITY) {
+            let outcome = self.receive_hit(session, &request)?;
+            request.finish(outcome);
+            if self.dead() || self.waiting {
+                slot.set_mob_active(false);
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn receive_hit(
+        &mut self,
+        session: &mut Session<'_>,
+        request: &Request,
+    ) -> io::Result<Option<world::HitOutcome>> {
+        let hit = &request.hit;
+        if self.waiting
+            || self.dead()
+            || !self.client_load.ready()
+            || self.abilities.mode == GameMode::Spectator
+        {
+            return Ok(None);
+        }
+        let body = self.geometry().body(self.pose.pos);
+        if !request.in_range(self.pose.pos, &body) || !request.valid(session.slot) {
+            return Ok(None);
+        }
+
+        // The claimed contact binds both login handles to this region.
+        // Pre-attack and cooldown events belong to the attacker, not the
+        // receiver of the subsequent damage event. Secondary sweep victims
+        // never re-fire either event.
+        let mut keep_charge = false;
+        if !request.swept()
+            && let Some(provider) = session.controls.cloned()
+        {
+            let actor = hit.player;
+            let event = PlayerControl::Attack {
+                target: hit.entity,
+                cooled: hit.cooled,
+            };
+            let reply = session
+                .slot
+                .on_owner(&session.world.live, move || provider(actor, event))?;
+            session
+                .slot
+                .roster
+                .entities()
+                .plugin_messages(actor, reply.messages);
+            if reply.cancelled {
+                return Ok(None);
+            }
+            keep_charge = reply.keep_attack_charge;
+        }
+        let teams = session.time.teams();
+        let team = teams.by_member(&request.attacker);
+        let teammate = team.is_some_and(|t| t.players.contains(&session.slot.name));
+        let allowed = allowed_by_team(
+            session.level_time.rules().pvp,
+            team.map(|t| t.friendly_fire),
+            teammate,
+        );
+        let before = self.life.state.health;
+        let [x, _, z] = self.pose.pos;
+        let grounded = self.pose.grounded;
+        let hurt = allowed
+            && (!request.swept() || !teammate)
+            && hit.damage > 0.
+            && self.hurt_from(
+                session,
+                "player_attack",
+                hit.damage,
+                Some(Impact::Player(request)),
+            )?;
+        if hurt {
+            let kills = session.world.sweep_mobs(&session.view, hit, body)?;
+            for _ in 0..kills {
+                session.time.score_mob_kill(&request.attacker);
+            }
+            session.refresh(self)?;
+        }
+        Ok(Some(world::HitOutcome {
+            hurt,
+            lost: (before - self.life.state.health).max(0.),
+            center: [x, (body.min[1] + body.max[1]) * 0.5, z],
+            grounded,
+            bounds: body,
+            keep_charge,
+        }))
+    }
+}

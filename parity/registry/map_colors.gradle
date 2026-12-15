@@ -1,0 +1,22 @@
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            def root = project.rootProject
+            def probe = project.tasks.register('compileRustoliaMapColors', JavaCompile) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                source root.file('parity/registry/RegistryDump.java'), root.file('parity/registry/MapColors.java')
+                destinationDirectory = project.layout.buildDirectory.dir('rustolia/map_colors')
+                options.release.set(25)
+            }
+            project.tasks.register('rustoliaMapColorsDump', JavaExec) {
+                dependsOn probe
+                classpath = project.files(probe) + probe.get().classpath
+                workingDir = temporaryDir
+                mainClass = 'MapColors'
+                args root.file('target/registry/map_colors.bin').absolutePath
+                timeout = java.time.Duration.ofSeconds(180)
+            }
+        }
+    }
+}

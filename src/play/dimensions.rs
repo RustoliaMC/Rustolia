@@ -1,0 +1,419 @@
+//! World runtimes share player identity, maps, the player list and scores.
+//! Terrain, entities and rules are local. Paper can share the clock manager.
+use super::*;
+use crate::climate::BiomePreset;
+use crate::generation::Generator;
+use crate::level::BuiltinDimension;
+use crate::player_data::PlayerData;
+use std::collections::HashSet;
+use std::path::PathBuf;
+mod pearls;
+pub(super) mod transfer;
+
+pub(super) struct Mounted {
+    pub world: Arc<World>,
+    pub settings: PlaySettings,
+    pub directory: PathBuf,
+}
+
+pub(super) struct Worlds {
+    transfers: Option<transfer::Worker>,
+    pearls: Mutex<Option<pearls::Pearls>>,
+    pub levels: Vec<Mounted>,
+    pub command_storage: command_storage::Storage,
+    logins: Mutex<HashSet<[u8; 16]>>,
+}
+
+pub(super) struct Claim<'a>(&'a Worlds, [u8; 16]);
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.0.logins.lock().unwrap().remove(&self.1);
+    }
+}
+
+impl Worlds {
+    pub(super) fn reload_canvas(&self, clock: &time::Time) -> io::Result<()> {
+        // Reload commands may arrive concurrently from different owners. Resolve
+        // all patches first so a bad patch leaves all running levels intact.
+        static RELOAD: Mutex<()> = Mutex::new(());
+        let _reload = RELOAD.lock().unwrap();
+        let primary = &self.levels[0];
+        let root = primary.settings.config_root.as_deref()
+            .or_else(|| primary.directory.parent())
+            .ok_or_else(|| invalid("missing server directory"))?;
+        let config = crate::config::CanvasConfig::load(root)?;
+        let server = &config.server;
+        let mut updates = Vec::with_capacity(self.levels.len());
+        for level in &self.levels {
+            let patch = config.for_dimension(&level.directory)?;
+            let mut next = level.settings.clone();
+            next.apply_world(&patch);
+            next.vanilla_fixes = server.vanilla_fixes.clone();
+            next.mc30391 = next.vanilla_fixes.mc30391;
+            next.mc136249 = next.vanilla_fixes.mc136249;
+            next.mc227337 = next.vanilla_fixes.mc227337;
+            next.mc245394 = next.vanilla_fixes.mc245394;
+            next.drop_settings.mc206922 = next.vanilla_fixes.mc206922;
+            next.autosave_players = server.autosave.autosave_players;
+            next.enchant_command = server.enchant_command.clone();
+            next.disable_chat_verification_order = server.chat.disable_chat_verification_order;
+            next.disable_locator_bar_in_all_worlds = server.disable_locator_bar_in_all_worlds;
+            next.strip_lore_from_entity_items = server.networking.strip_lore_from_entity_items;
+            next.filter_velocity_packet = server.networking.filter_velocity_packet;
+            next.flush_location_while_knockback = server.networking.flush_location_while_knockback;
+            next.display_world_load_screen_for_cross_region_transfers =
+                server.display_world_load_screen_for_cross_region_transfers;
+            next.blacklist_non_player_entities_from_entering_nether_portals =
+                server.blacklist_non_player_entities_from_entering_nether_portals;
+            next.blacklist_non_player_entities_from_entering_end_portals =
+                server.blacklist_non_player_entities_from_entering_end_portals;
+            next.blacklist_non_player_entities_from_entering_gateway_portals =
+                server.blacklist_non_player_entities_from_entering_gateway_portals;
+            updates.push(next);
+        }
+        for (level, next) in self.levels.iter().zip(updates) {
+            level.world.time.as_ref().unwrap_or(clock)
+                .configure_sleep(next.sleeping.clone(), next.clock_time_skip_events.clone());
+            level.world.reload_settings(next);
+        }
+        Ok(())
+    }
+
+    pub fn primary(&self) -> &Arc<World> {
+        &self.levels[0].world
+    }
+
+    pub fn claim(&self, uuid: [u8; 16]) -> Option<Claim<'_>> {
+        self.logins
+            .lock()
+            .unwrap()
+            .insert(uuid)
+            .then(|| Claim(self, uuid))
+    }
+
+    pub fn for_player(&self, data: Option<&PlayerData>) -> io::Result<Option<&Mounted>> {
+        let id = data
+            .map(PlayerData::builtin_dimension)
+            .transpose()?
+            // PrepareSpawnTask uses the selected default only for new
+            // profiles. Existing players keep their own saved dimension.
+            .unwrap_or_else(|| self.primary().spawn_source().0);
+        Ok(self.get(id))
+    }
+
+    pub fn get(&self, id: BuiltinDimension) -> Option<&Mounted> {
+        self.levels.iter().find(|m| m.world.dimension() == id)
+    }
+
+    pub fn open(
+        (primary, executor): (World, Executor),
+        root: &Path,
+        registry: &Arc<RegistrySnapshot>,
+        settings: &PlaySettings,
+        roster: &Roster,
+        properties: Option<&ServerProperties>,
+    ) -> io::Result<(Arc<Self>, Vec<Executor>)> {
+        let mut executors = vec![executor];
+        let mut pending = Vec::with_capacity(3);
+        // Flat test directories and copied saves cannot implicitly generate
+        // missing worlds. The preview API also opens only the requested level.
+        if let Some(props) = properties
+            && (settings.terrain_seed.is_some() || primary.copied())
+        {
+            let server = settings
+                .config_root
+                .as_deref()
+                .or_else(|| root.parent())
+                .ok_or_else(|| invalid("missing server directory"))?;
+            let base = crate::config::CanvasConfig::load(server)?;
+            for (id, preset, suffix) in [
+                (BuiltinDimension::Nether, BiomePreset::Nether, "_nether"),
+                (BuiltinDimension::End, BiomePreset::End, "_the_end"),
+            ] {
+                let mut child = settings.clone();
+                let (mut world, executor, directory) = if let Some(seed) = settings.terrain_seed {
+                    let (world, executor) = World::open_dimension(
+                        root,
+                        &child,
+                        Generator::load(registry.clone(), preset, seed)?,
+                        props.generate_structures,
+                    )?;
+                    (
+                        world,
+                        executor,
+                        crate::level::dimension_path(root, id.id())?,
+                    )
+                } else {
+                    let Some((world, executor)) = primary.open_copied_dimension(&child, id)? else {
+                        continue;
+                    };
+                    (
+                        world,
+                        executor,
+                        crate::level::dimension_path(root.join("world"), id.id())?,
+                    )
+                };
+                // Resolve the patch from the common base, independently of
+                // any canvas-patch.yml on the Overworld.
+                let config = base.for_dimension(&directory)?;
+                child.apply_world(&config);
+                let inherited = crate::drops::DropSettings {
+                    explosion_immune: child.drop_settings.explosion_immune,
+                    lightning_immune: child.drop_settings.lightning_immune,
+                    mc206922: child.drop_settings.mc206922,
+                    death_velocity_factor: child.drop_settings.death_velocity_factor,
+                    always_wait_for_merge: child.drop_settings.always_wait_for_merge,
+                    ..Default::default()
+                }
+                .for_level(
+                    server,
+                    &directory,
+                    id.id(),
+                    &format!("{}{suffix}", props.level_name),
+                )?;
+                child.drop_settings = inherited.drops;
+                child.map_settings = inherited.maps;
+                child.portal_settings = inherited.portals;
+                child.tracking = inherited.tracking;
+                child.thunder_chance = inherited.thunder_chance;
+                child.baby_zombie_movement_modifier = inherited.baby_zombie_movement_modifier;
+                child.wandering_trader = inherited.wandering_trader;
+                child.hanging_tick_frequency = inherited.hanging_tick_frequency;
+                child.zombie_villager_infection_chance = inherited.zombie_villager_infection_chance;
+                child.zombie_aggressive_towards_villager =
+                    inherited.zombie_aggressive_towards_villager;
+                child.enable_zombie_pigmen_portal_spawns =
+                    inherited.enable_zombie_pigmen_portal_spawns;
+                child.nerf_pigmen_from_nether_portals = inherited.nerf_pigmen_from_nether_portals;
+                child.mob_spawn_range = inherited.mob_spawn_range;
+                child.monster_spawn_max_light_level = inherited.monster_spawn_max_light_level;
+                child.disable_chest_cat_detection = inherited.disable_chest_cat_detection;
+                child.hopper_settings = inherited.hoppers;
+                child.tnt_settings = inherited.tnt;
+                child.disable_creeper_lingering_effect = inherited.disable_creeper_lingering_effect;
+                child.zombies_target_turtle_eggs = inherited.zombies_target_turtle_eggs;
+                child.piglins_guard_chests = inherited.piglins_guard_chests;
+                child.parrots_are_unaffected_by_player_movement = inherited.parrots_are_unaffected_by_player_movement;
+                child.phantoms = inherited.phantoms;
+                world.disable_end_credits = inherited.disable_end_credits;
+                child.drop_settings.min_y = id.build_range().start;
+                child.orb_settings.min_y = id.build_range().start;
+                world.players = primary.players.clone();
+                world.shared_time = primary.shared_time;
+                let store = if world.copied() { root } else { &directory };
+                world.time = Some(
+                    primary
+                        .time
+                        .as_ref()
+                        .ok_or_else(|| invalid("primary world clock unavailable"))?
+                        .mount(store, registry, &world, &child)?,
+                );
+                world.maps = primary.maps.clone();
+                world.carriers = primary.carriers.clone();
+                world.loom = primary.loom.clone();
+                world.difficulty = primary.difficulty.clone();
+                world.share_compass(&primary);
+                world.share_random_sequences(&primary);
+                world.effects.attach(roster.entities_for(id))?;
+                pending.push((world, child, directory));
+                executors.push(executor);
+            }
+        }
+        let default_mode = primary.default_mode.clone();
+        pending.insert(0, (primary, settings.clone(), root.to_owned()));
+        let keys: Arc<[_]> = pending
+            .iter()
+            .map(|(world, _, _)| world.dimension())
+            .collect();
+        let mut levels = Vec::with_capacity(pending.len());
+        for (mut world, settings, directory) in pending {
+            world.levels = keys.clone();
+            world.default_mode = default_mode.clone();
+            world.configure_distances(properties)?;
+            world.spawn_limits = Some(Arc::new(super::limits::WorldLimits::new(roster.limits.clone())));
+            let store = if world.copied() {
+                root
+            } else {
+                directory.as_path()
+            };
+            world.install_play(&settings, registry, store)?;
+            world.install_mobs(
+                store,
+                registry.clone(),
+                roster.entities_for(world.dimension()),
+                &settings,
+                properties.is_some(),
+            )?;
+            let world = Arc::new(world);
+            world.bind_projectile_gateways();
+            world.bind_simulation();
+            levels.push(Mounted {
+                world,
+                settings,
+                directory,
+            });
+        }
+        let pearls = pearls::Pearls::open(&levels)?;
+        for level in &levels {
+            level.world.adjust_initial_compass()?;
+            level.world.load_forced_chunks()?;
+        }
+        let transfers = transfer::Worker::start(&levels, &roster.checkpoints)?;
+        Ok((
+            Arc::new(Self {
+                transfers,
+                pearls: Mutex::new(pearls),
+                levels,
+                logins: Mutex::default(),
+                command_storage: command_storage::Storage::default(),
+            }),
+            executors,
+        ))
+    }
+
+    pub(super) fn save_canvas_pearls(&self) -> io::Result<()> {
+        if let Some(data) = self.pearls.lock().unwrap().as_mut() {
+            data.save(&self.levels)?;
+        }
+        Ok(())
+    }
+
+    pub fn stop_transfers(&self) -> io::Result<()> {
+        self.transfers.as_ref().map_or(Ok(()), transfer::Worker::stop)
+    }
+
+    // Save the shared state once. Attempt every dimension even when an
+    // earlier flush failed so a fault in one region file can't skip the rest.
+    pub fn save(&self, time: &time::Time, pearls: PearlSave) -> io::Result<()> {
+        let primary = self.primary();
+        let mut result = time
+            .save()
+            .and(
+                primary
+                    .difficulty
+                    .as_ref()
+                    .map_or(Ok(()), |level| level.save()),
+            )
+            .and(primary.save_maps());
+        for level in &self.levels {
+            if level.world.dimension() != BuiltinDimension::Overworld
+                && let Some(local) = &level.world.time
+            {
+                result = result.and(local.save());
+            }
+            result = result
+                .and(level.world.border.save(level.world.time.as_ref().unwrap_or(time).game_time()))
+                .and(level.world.save_spawn())
+                .and(level.world.save_forced_chunks())
+                .and(level.world.save_ground_and_chunks(pearls));
+        }
+        if pearls != PearlSave::KeepPrevious {
+            result = result.and_then(|()| self.save_canvas_pearls());
+        }
+        result
+    }
+
+    pub fn flush_directories(&self) -> io::Result<()> {
+        for entry in &self.levels {
+            let directory = &entry.directory;
+            if entry.world.dimension() == BuiltinDimension::Overworld {
+                for path in [directory.join("data"), directory.join("players")] {
+                    crate::level::check_directory(&path)?;
+                    std::fs::File::open(path)?.sync_all()?;
+                }
+            } else {
+                let region = directory.join("region");
+                crate::level::check_directory(&region)?;
+                std::fs::File::open(region)?.sync_all()?;
+            }
+            crate::level::check_directory(directory)?;
+            std::fs::File::open(directory)?.sync_all()?;
+        }
+        Ok(())
+    }
+}
+
+impl World {
+    fn install_play(
+        &mut self,
+        settings: &PlaySettings,
+        registry: &Arc<RegistrySnapshot>,
+        directory: &Path,
+    ) -> io::Result<()> {
+        self.trading = settings.trading.clone();
+        self.combat = settings.combat.clone();
+        self.visuals = settings.visuals.clone();
+        self.barrel_rows = settings.purpur_containers.barrel_rows as u8;
+        self.disable_chest_cat_detection = settings.disable_chest_cat_detection;
+        self.chests_can_open_with_full_block_above = settings.chests_can_open_with_full_block_above;
+        self.events = settings.block_events.clone();
+        self.break_events = settings.break_events.clone();
+        self.block_drop_events = settings.block_drop_events.clone();
+        self.block_multi_place_events = settings.block_multi_place_events.clone();
+        self.crystal_place_events = settings.crystal_place_events.clone();
+        self.boat_place_events = settings.boat_place_events.clone();
+        self.item_frame_events = settings.item_frame_events.clone();
+        self.bucket_events = settings.bucket_events.clone();
+        self.sign_change_events = settings.sign_change_events.clone();
+        self.portal_create_events = settings.portal_create_events.clone();
+        self.structures_locate_events = settings.structures_locate_events.clone();
+        self.dragon_egg_form_events = settings.dragon_egg_form_events.clone();
+        self.lectern_events = settings.lectern_events.clone();
+        self.lectern_insert_events = settings.lectern_insert_events.clone();
+        self.block_interact_events = settings.block_interact_events.clone();
+        self.pick_events = settings.pick_events.clone();
+        self.shear_block_events = settings.shear_block_events.clone();
+        self.love_events = settings.love_events.clone();
+        self.ride_events = settings.ride_events.clone();
+        self.map_filled_events = settings.map_filled_events.clone();
+        self.cauldron_events = settings.cauldron_events.clone();
+        self.registry = Some(registry.clone());
+        self.loot = settings.loot.clone();
+        self.recipes = settings.recipes.clone();
+        self.map_colors = settings.map_colors.clone();
+        self.map_settings = settings.map_settings;
+        self.portal_settings = settings.portal_settings;
+        self.grindstones = settings.grindstones.clone();
+        self.smithing = settings.smithing.clone();
+        self.stonecutters = settings.stonecutters.clone();
+        self.anvils = settings.anvils.clone();
+        self.enchant_command = settings.enchant_command.clone();
+        self.enchanting = settings.enchanting.clone();
+        self.install_chest_enchantments(registry)?;
+        self.full_chiseled_bookshelves = settings.full_chiseled_bookshelves;
+        self.difficulty_events = settings.difficulty_events.clone();
+        self.install_ground(
+            directory,
+            registry.clone(),
+            settings.drop_settings,
+            settings.orb_settings,
+        )?;
+        if let Some(tables) = &settings.brewing {
+            self.install_brewing(tables.clone());
+        }
+        if let Some(tables) = &settings.furnaces {
+            self.install_cooking(tables.clone());
+        }
+        self.install_circuit(
+            settings.disable_signals,
+            settings.max_chained_neighbor_updates,
+            settings.redstone_events.clone(),
+        );
+        if let Some(tables) = &settings.fluids {
+            self.install_fluids_with_forms(tables.clone(), settings.form_events.clone());
+        }
+        Ok(())
+    }
+}
+
+impl LocalServer {
+    /// The same ordered keys sent in the login packet.
+    pub fn dimensions(&self) -> &[BuiltinDimension] {
+        self.world.login_dimensions()
+    }
+
+    pub fn dimension_access(&self, id: BuiltinDimension) -> Option<WorldAccess> {
+        Some(self.worlds.get(id)?.world.access())
+    }
+}

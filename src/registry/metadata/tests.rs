@@ -1,0 +1,91 @@
+use super::*;
+use crate::registry::{BlockState, Family};
+
+fn single_state(name: &str) -> States {
+    let mut states = States::default();
+    states.entries.push(BlockState {
+        name: name.into(),
+        properties: Vec::new(),
+    });
+    states.families.insert(
+        name.into(),
+        Family {
+            base: Some(0),
+            ids: vec![0],
+        },
+    );
+    states
+}
+
+fn unit_shape() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend(1u32.to_be_bytes());
+    bytes.extend(1u32.to_be_bytes());
+    for c in [0_f64, 0., 0., 1., 1., 1.] {
+        bytes.extend(c.to_be_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn collision_geometry_is_bounded_and_nonempty() {
+    let mut bytes = unit_shape();
+    assert_eq!(
+        Reader(&bytes).collision_shapes(1).unwrap()[0][0].max,
+        [1.; 3]
+    );
+    for value in [1., 1.5, -2., f64::NAN, f64::INFINITY] {
+        bytes[8..16].copy_from_slice(&value.to_be_bytes());
+        assert!(Reader(&bytes).collision_shapes(1).is_err());
+    }
+    bytes[4..8].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert!(Reader(&bytes).collision_shapes(1).is_err());
+}
+
+#[test]
+fn block_metadata_rejects_truncation_and_invalid_references() {
+    let blocks = single_state("minecraft:stone");
+    let fluids = single_state("minecraft:empty");
+    let parse = |data: &[u8]| Reader(data).metadata(&blocks, &fluids, 1);
+    let mut bytes = unit_shape();
+    bytes.extend(1u32.to_be_bytes());
+    let matrix = bytes.len();
+    bytes.push(0);
+    bytes.extend(1u32.to_be_bytes());
+    let row = bytes.len();
+    bytes.extend([0; 45]);
+    bytes.extend(1u32.to_be_bytes());
+    bytes.extend(0u32.to_be_bytes());
+    let item = bytes.len();
+    bytes.extend([64, 0, 0, 0, 0, 1, 255, 255, 255, 255, 255, 0]);
+    assert_eq!(parse(&bytes).unwrap().placement, vec![Some(0)]);
+    assert!(!parse(&bytes).unwrap().states[0].ignited_by_lava);
+    bytes[row..row + 4].copy_from_slice(&(1u32 << 18).to_be_bytes());
+    assert!(parse(&bytes).unwrap().states[0].ignited_by_lava);
+    for end in 0..bytes.len() {
+        assert!(parse(&bytes[..end]).is_err());
+    }
+    for (at, value) in [
+        (matrix, 2),
+        (row + 1, 8),   // first reserved flag, bit 19
+        (row + 3, 2),   // nonempty fluid flag with empty fluid
+        (row + 7, 1),   // fluid reference
+        (row + 8, 16),  // light emission
+        (row + 9, 16),  // opacity
+        (row + 13, 1),  // collision reference
+        (row + 15, 1),  // light face reference
+        (row + 26, 64), // unknown support face
+        (item - 1, 1),  // item placement state
+        (item, 0),
+        (item, 100),
+        (item + 5, 2),
+        (item + 6, 8),
+        (item + 11, 1),
+    ] {
+        let mut corrupted = bytes.clone();
+        corrupted[at] = value;
+        assert!(parse(&corrupted).is_err(), "at byte {at}");
+    }
+    bytes[row + 29..row + 33].copy_from_slice(&f32::NAN.to_be_bytes());
+    assert!(parse(&bytes).is_err());
+}

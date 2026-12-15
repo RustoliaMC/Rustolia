@@ -1,0 +1,89 @@
+//! RecipeManager includes station recipes in the player's book even though
+//! SmithingMenu and StonecutterMenu have their own input and selection paths.
+use super::*;
+
+pub(in crate::crafting) enum Station {
+    Stonecut(Ingredient, Item),
+    Upgrade([Ingredient; 3], Item),
+    Trim([Ingredient; 3], u32),
+}
+
+impl RecipeBook {
+    pub(crate) fn station_display(&self, id: u32) -> Option<&CraftingDisplay> {
+        self.stations.lookup(id)
+    }
+
+    pub(crate) fn station_displays_for(&self, name: &str) -> &[CraftingDisplay] {
+        self.stations.named(name)
+    }
+
+    pub(crate) fn station_unlocks(&self) -> &RecipeUnlocks {
+        &self.station_unlocks
+    }
+}
+
+impl Displays {
+    pub(in crate::crafting) fn add_station(
+        &mut self,
+        registry: &RegistrySnapshot,
+        name: &str,
+        id: u32,
+        show_notification: bool,
+        recipe: Station,
+    ) -> io::Result<()> {
+        if self.entries.last().is_some_and(|entry| entry.id >= id) {
+            return Err(invalid("duplicate or unordered station display"));
+        }
+        let (category, station, inputs) = match &recipe {
+            Station::Stonecut(input, _) => (
+                "minecraft:stonecutter",
+                "minecraft:stonecutter",
+                std::slice::from_ref(input),
+            ),
+            Station::Upgrade(inputs, _) | Station::Trim(inputs, _) => (
+                "minecraft:smithing",
+                "minecraft:smithing_table",
+                inputs.as_slice(),
+            ),
+        };
+        let mut payload = Payload {
+            registry,
+            bytes: Vec::new(),
+        };
+        payload.id("minecraft:recipe_display", category)?;
+        for input in inputs {
+            payload.input(input)?;
+        }
+        match &recipe {
+            Station::Stonecut(_, output) | Station::Upgrade(_, output) => payload.result(output)?,
+            // SmithingTrimDemoSlotDisplay repeats the base and material,
+            // followed by a holder reference. Zero denotes an inline pattern.
+            Station::Trim([_, base, material], pattern) => {
+                payload.slot("minecraft:smithing_trim")?;
+                payload.input(base)?;
+                payload.input(material)?;
+                put_varint(&mut payload.bytes, *pattern as usize + 1);
+            }
+        }
+        payload.slot("minecraft:item")?;
+        payload.id(ITEMS, station)?;
+        let display = std::mem::take(&mut payload.bytes);
+        payload.bytes.push(0); // Empty group.
+        payload.id("minecraft:recipe_book_category", category)?;
+        payload.bytes.push(1); // Placement ingredients present.
+        put_varint(&mut payload.bytes, inputs.len());
+        for input in inputs {
+            payload.holders(input);
+        }
+        let index = self.entries.len();
+        self.entries.push(CraftingDisplay {
+            id,
+            recipe: name.to_owned(),
+            show_notification,
+            display,
+            details: payload.bytes,
+        });
+        self.ranges.insert(name.to_owned(), index..index + 1);
+        Ok(())
+    }
+}

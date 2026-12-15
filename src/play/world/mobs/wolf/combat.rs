@@ -1,0 +1,467 @@
+//! Target goals share the owner snapshot with the follow goal. Resolve
+//! strikes after movement so a victim cannot be overwritten by its own tick.
+use super::*;
+use crate::mobs::Strike;
+mod infection;
+use crate::play::operators::format_uuid;
+
+fn stop(mob: &mut Mob) {
+    if mob.brain.prey.take().is_some() {
+        mob.brain.path.clear();
+        mob.brain.target = None;
+        mob.brain.pursuing = false;
+        mob.brain.retaliating = false;
+        mob.brain.unseen_ticks = 0;
+    }
+}
+
+pub(in crate::play::world::mobs) fn calm(mob: &mut Mob) {
+    stop(mob);
+    if mob.kind == Kind::IronGolem {
+        mob.golem.anger_end = -1;
+        mob.golem.angry_at = None;
+        return;
+    }
+    mob.wolf.anger_end = -1;
+    mob.wolf.angry_at = None;
+}
+
+pub(super) fn candidate(mob: &Mob) -> Target {
+    Target {
+        id: mob.id,
+        pos: mob.pose.pos,
+        eye: mob.eyes()[1],
+        body: mob.body(mob.pose.pos),
+        vulnerable: true,
+        lures: 0,
+        tempt_range: 0.,
+    }
+}
+
+impl Pack<'_> {
+    pub(in crate::play::world::mobs) fn opponent(
+        &self,
+        mob: &mut Mob,
+        owner: Option<Target>,
+    ) -> Option<Target> {
+        let now = self.sim.clock.game_time();
+        let golem = mob.kind == Kind::IronGolem;
+        let bear = mob.kind == Kind::PolarBear;
+        let ocelot = mob.kind == Kind::Ocelot;
+        let range_sq = if bear {400.} else {256.};
+        let (end, mut angry_at) = if golem {
+            (mob.golem.anger_end, mob.golem.angry_at)
+        } else {
+            (mob.wolf.anger_end, mob.wolf.angry_at)
+        };
+        if end >= 0
+            && (end <= now
+                || angry_at.is_some_and(|id| self.sim.players.enderman_peaceful_player(id)))
+        {
+            calm(mob);
+            angry_at = None;
+        }
+        if mob.brain.panic > 0 || mob.wolf.sitting || bear && mob.baby()
+            || ocelot && (mob.cat.threat.is_some() || mob.cat.fleeing || mob.brain.tempted.is_some())
+        {
+            stop(mob);
+            return None;
+        }
+        let select = mob.ticks <= 1 || mob.ticks.wrapping_add(mob.id) & 1 == 0;
+        if !select && mob.brain.prey.is_none() {
+            return None;
+        }
+        let tamed = mob.wolf.owner.is_some();
+        let guard = owner.and_then(|p| self.sim.players.owner_threat(p.id, now));
+        let mut retaliate = (!ocelot && mob.hurt_ticks >= 8).then_some(mob.attacker).flatten();
+        let mut rng = mob.brain.rng();
+        let search_player = select && angry_at.is_some() && rng.next_bounded(5) == 0;
+        let search_sheep = mob.kind == Kind::Wolf && !tamed && select && rng.next_bounded(5) == 0;
+        let search_skeleton = mob.kind == Kind::Wolf && select && rng.next_bounded(5) == 0;
+        let guard_cubs = bear && select && rng.next_bounded(10) == 0;
+        let search_fox = bear && select && rng.next_bounded(5) == 0;
+        let search_chicken = ocelot && select && rng.next_bounded(5) == 0;
+        let search_turtle = ocelot && select && rng.next_bounded(5) == 0;
+        let mut cub_bounds = mob.body(mob.pose.pos);
+        for (axis, by) in [8., 4., 8.].into_iter().enumerate() {
+            cub_bounds.min[axis] -= by;
+            cub_bounds.max[axis] += by;
+        }
+        let mut cub_nearby = false;
+        let search_enemy = golem && select && rng.next_bounded(3) == 0;
+        // DefendVillageTargetGoal searches the golem's expanded bounds,
+        // consulting only visible villagers, never unowned POI data.
+        let mut village = mob.body(mob.pose.pos);
+        for (axis, by) in [10., 8., 10.].into_iter().enumerate() {
+            village.min[axis] -= by;
+            village.max[axis] += by;
+        }
+        let mut witnesses = Vec::new();
+        let visible = |to| {
+            crate::targeting::clear_path(&self.sim.registry, mob.eyes(), to, |[x, y, z]| {
+                (self.block)(x, y, z)
+            }) == Some(true)
+        };
+        let teams = self.sim.clock.teams();
+        let owner_name = owner.and_then(|p| self.sim.players.mob_target_name(p.id));
+        let team = owner_name
+            .as_deref()
+            .and_then(|name| teams.by_member(name))
+            .or_else(|| teams.by_member(&format_uuid(mob.uuid)));
+        let ally = |name: &str| {
+            team.is_some_and(|mine| {
+                teams
+                    .by_member(name)
+                    .is_some_and(|other| std::ptr::eq(mine, other))
+            })
+        };
+        let mut best: Option<(u8, f64, Target, [u8; 16])> = None;
+        let mut offer = |rank: u8, d: f64, target: Target, uuid: [u8; 16]| {
+            if best.is_none_or(|(order, dist, _, _)| rank < order || rank == order && d < dist) {
+                best = Some((rank, d, target, uuid));
+            }
+        };
+
+        // OwnerHurtByTargetGoal, OwnerHurtTargetGoal, HurtByTargetGoal.
+        // Wild wolves hunt sheep; both tame and wild wolves hunt skeletons.
+        let cell = mob.pose.chunk();
+        let radius = if bear { 2 } else { 1 };
+        for key in
+            (-radius..=radius).flat_map(|z| (-radius..=radius).map(move |x| ChunkPos::new(cell.x + x, cell.z + z)))
+        {
+            let Ok(index) = self.groups.binary_search_by_key(&key, |(k, _)| *k) else {
+                continue;
+            };
+            if !self
+                .live
+                .chunk_state(key)
+                .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
+            {
+                continue;
+            }
+            for other in self.groups[index].1.iter() {
+                if other.id == mob.id
+                    || other.health <= 0.
+                    || other.kind == Kind::Creeper
+                    || other.kind.equine() && other.horse.tamed
+                    || other.wolf.owner.is_some()
+                        && (other.kind != Kind::Wolf || other.wolf.owner == mob.wolf.owner)
+                {
+                    continue;
+                }
+                if bear && other.kind == Kind::PolarBear && other.baby() {
+                    cub_nearby |= guard_cubs && cub_bounds.intersects_entity(&other.body(other.pose.pos));
+                    if other.hurt_ticks >= 8 && distance(mob.pose.pos, other.pose.pos) <= 400. {
+                        retaliate = retaliate.or(other.attacker);
+                    }
+                    continue;
+                }
+                if golem
+                    && select
+                    && !mob.golem.player_created
+                    && other.kind == Kind::Villager
+                    && other.villager.gossip.is_some()
+                    && village.intersects_entity(&other.body(other.pose.pos))
+                    && visible(other.eyes())
+                {
+                    witnesses.push(&other.villager);
+                }
+                let rank = if guard == Some((other.id, other.uuid)) {
+                    0
+                } else if other.hurt_ticks >= 8
+                    && owner.is_some_and(|p| Some(p.id) == other.attacker)
+                {
+                    1
+                } else if retaliate == Some(other.id) {
+                    2
+                } else if mob.brain.prey == Some(other.id) {
+                    3
+                } else if search_enemy && (other.kind.hostile() || other.kind == Kind::Shulker)
+                    || search_sheep && matches!(other.kind, Kind::Sheep | Kind::Rabbit)
+                    || search_fox && other.kind == Kind::Fox && visible(other.eyes())
+                    || search_chicken && other.kind == Kind::Chicken
+                    || search_turtle && other.kind == Kind::Turtle && other.baby() && !other.fish.in_water
+                {
+                    5
+                } else if search_skeleton
+                    && matches!(
+                        other.kind,
+                        Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::WitherSkeleton
+                    )
+                {
+                    6
+                } else {
+                    continue;
+                };
+                let d = distance(mob.pose.pos, other.pose.pos);
+                if d <= range_sq && !ally(&format_uuid(other.uuid)) {
+                    offer(rank, d, candidate(other), other.uuid);
+                }
+            }
+        }
+        if !ocelot && self.sim.difficulty() != Difficulty::Peaceful && !(golem && mob.golem.player_created) {
+            for &p in self.players {
+                if !p.vulnerable || !self.local(p) || owner.is_some_and(|o| o.id == p.id) {
+                    continue;
+                }
+                let d = distance(p.pos, mob.pose.pos);
+                if d > range_sq {
+                    continue;
+                }
+                let protects = cub_nearby && d <= 100. && visible([p.pos[0],p.eye,p.pos[2]]);
+                let defends = !witnesses.is_empty() && village.intersects_entity(&p.body);
+                if !defends
+                    && !protects
+                    && retaliate != Some(p.id)
+                    && mob.brain.prey != Some(p.id)
+                    && !search_player
+                {
+                    continue;
+                }
+                let Some(uuid) = self.sim.players.shot_player(p.id, self.live) else {
+                    continue;
+                };
+                let rank = if defends
+                    && witnesses.iter().any(|v| v.reputation(uuid) <= -100)
+                    && visible([p.pos[0], p.eye, p.pos[2]])
+                {
+                    0
+                } else if retaliate == Some(p.id) {
+                    2
+                } else if protects {
+                    3
+                } else if mob.brain.prey == Some(p.id) {
+                    3
+                } else if search_player {
+                    4
+                } else {
+                    continue;
+                };
+                if mob.wolf.owner == Some(uuid)
+                    || rank == 4
+                        && (angry_at != Some(uuid)
+                            || crate::targeting::clear_path(
+                                &self.sim.registry,
+                                mob.eyes(),
+                                [p.pos[0], p.eye, p.pos[2]],
+                                |[x, y, z]| (self.block)(x, y, z),
+                            ) != Some(true))
+                {
+                    continue;
+                }
+                if self
+                    .sim
+                    .players
+                    .mob_target_name(p.id)
+                    .is_some_and(|name| !ally(&name))
+                {
+                    offer(rank, d, p, uuid);
+                }
+            }
+        }
+        let Some((rank, _, target, uuid)) = best else {
+            mob.brain.random = rng.state().seed;
+            stop(mob);
+            return None;
+        };
+        if mob.brain.prey != Some(target.id) {
+            stop(mob);
+            mob.brain.prey = Some(target.id);
+            use crate::mobs::TargetReason;
+            mob.brain.acquisition_reason = match rank {
+                0 if golem => Some(TargetReason::DefendVillage),
+                0 => Some(TargetReason::TargetAttackedOwner),
+                1 => Some(TargetReason::OwnerAttackedTarget),
+                _ => None,
+            };
+        }
+        mob.brain.retaliating = rank == 2;
+        if ocelot {
+            mob.brain.random = rng.state().seed;
+            return Some(target);
+        }
+        let end = if bear && angry_at == Some(uuid) {
+            if (FIRST_ID..END_ID).contains(&target.id) {end} else {end.saturating_add(1)}
+        } else {
+            now.saturating_add(i64::from(rng.next_int_inclusive(400, 780)))
+        };
+        if golem {
+            mob.golem.angry_at = Some(uuid);
+            mob.golem.anger_end = end;
+        } else {
+            mob.wolf.angry_at = Some(uuid);
+            mob.wolf.anger_end = end;
+        }
+        mob.brain.random = rng.state().seed;
+        Some(target)
+    }
+
+    pub(in crate::play::world::mobs) fn resolve(
+        &self,
+        next: &mut HashMap<ChunkPos, Vec<Mob>>,
+        strikes: &mut Vec<Strike>,
+        deaths: &mut Vec<Mob>,
+        silverfish: &mut Vec<Mob>,
+    ) -> io::Result<Vec<[i32; 3]>> {
+        let mut melee = Vec::new();
+        strikes.retain(|hit| {
+            let local = matches!(
+                hit.kind,
+                Kind::Wolf
+                    | Kind::Fox
+                    | Kind::Panda
+                    | Kind::Ocelot
+                    | Kind::PolarBear
+                    | Kind::Goat
+                    | Kind::Piglin
+                    | Kind::PiglinBrute
+                    | Kind::Hoglin
+                    | Kind::Zoglin
+                    | Kind::Ravager
+                    | Kind::Warden
+                    | Kind::IronGolem
+                    | Kind::Zombie
+                    | Kind::ZombieVillager
+                    | Kind::Drowned
+                    | Kind::Husk
+                    | Kind::Vex
+                    | Kind::Pillager
+                    | Kind::Vindicator
+            ) && (FIRST_ID..END_ID).contains(&hit.target);
+            if local {
+                melee.push(*hit);
+            }
+            !local
+        });
+        if melee.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut infected = HashSet::new();
+        let mut released = Vec::new();
+        let positions: HashMap<_, _> = next
+            .iter()
+            .flat_map(|(&key, group)| {
+                group
+                    .iter()
+                    .enumerate()
+                    .map(move |(index, other)| (other.id, (key, index)))
+            })
+            .collect();
+        for hit in melee {
+            let (Some(&(origin, i)), Some(&(to, j))) =
+                (positions.get(&hit.source), positions.get(&hit.target))
+            else {
+                continue;
+            };
+            let attacker = &next[&origin][i];
+            if attacker.health <= 0. || attacker.uuid != hit.uuid {
+                continue;
+            }
+            let knockback = attacker.goat.as_ref().map(|g| g.impulse)
+                .or_else(|| attacker.attack_knockback());
+            let owner = attacker.wolf.owner.filter(|uuid| {
+                self.online
+                    .get_or_init(|| self.sim.players.shot_owners())
+                    .contains_key(uuid)
+            });
+            let victim = &mut next.get_mut(&to).unwrap()[j];
+            if victim.health <= 0. || !hit.in_reach(&victim.body(victim.pose.pos)) {
+                continue;
+            }
+            let [x, _, z] = victim.pose.pos;
+            if victim.kind.guardian() && !victim.brain.guardian.moving {
+                let source = &mut next.get_mut(&origin).unwrap()[i];
+                let prior = source.damage_sequence;
+                let push = sweep::push(source, [hit.pose.pos[0] - x, hit.pose.pos[2] - z]);
+                if source.hurt_by_thorns(push, hit.target) {
+                    self.sim
+                        .play_sound("minecraft:enchant.thorns.hit", 5, source.pose.pos, 1., 1.);
+                    self.sim.hurt_effects(self.chunks, source, prior, silverfish)?;
+                    if source.health <= 0. {
+                        deaths.push(source.clone());
+                    }
+                }
+            }
+            let victim = &mut next.get_mut(&to).unwrap()[j];
+            let push = sweep::push(victim, [x - hit.pose.pos[0], z - hit.pose.pos[2]]);
+            let prior = victim.damage_sequence;
+            let hit_landed = if hit.kind == Kind::Goat {
+                victim.hurt_by_ram(hit.damage, push, hit.source)
+            } else {
+                victim.hurt_by_mob(hit.damage, push, hit.source)
+            };
+            if !hit_landed && hit.kind != Kind::Goat {
+                continue;
+            }
+            if matches!(hit.kind, Kind::Hoglin | Kind::Zoglin) && !hit.baby_zombie {
+                let resistance = 1. - victim.knockback_scale();
+                if resistance < knockback.unwrap_or(1.) {
+                    let impulse = hit.boar_push(victim.pose.pos, resistance, knockback.unwrap_or(1.))?;
+                    for (v, extra) in victim.pose.motion.iter_mut().zip(impulse) {
+                        *v += extra;
+                    }
+                    victim.brain.impulse_revision = victim.brain.impulse_revision.wrapping_add(1);
+                }
+            }
+            let ordinary = if matches!(hit.kind, Kind::Ravager | Kind::Warden) { 1.5 } else { 0. };
+            let strength = (knockback.unwrap_or(ordinary) as f32 + f32::from(u8::from(hit.trial_knockback))) * 0.5;
+            if strength > 0. && !matches!(hit.kind, Kind::Hoglin | Kind::Zoglin) {
+                ravager::bite_impulse(victim, hit.pose.rotation[0], f64::from(strength));
+                if hit.kind != Kind::Goat {
+                    let source = &mut next.get_mut(&origin).unwrap()[i];
+                    source.pose.motion[0] *= 0.6;
+                    source.pose.motion[2] *= 0.6;
+                }
+            }
+            if !hit_landed {
+                continue;
+            }
+            let victim = &mut next.get_mut(&to).unwrap()[j];
+            if hit.kind == Kind::IronGolem && victim.knockback_scale() > 0. {
+                victim.pose.motion[1] += f64::from(0.4f32) * victim.knockback_scale();
+                victim.brain.impulse_revision = victim.brain.impulse_revision.wrapping_add(1);
+            }
+            if victim.kind == Kind::Villager {
+                victim.villager.hurt_by(hit.uuid);
+            }
+            if let Some(owner) = owner {
+                victim.kill_credit = Some((owner, 100));
+            }
+            self.sim.hurt_effects(self.chunks, victim, prior, silverfish)?;
+            if victim.health <= 0. {
+                let mut victim = victim.clone();
+                let source = &mut next.get_mut(&origin).unwrap()[i];
+                calm(source);
+                if source.kind == Kind::Piglin && victim.kind == Kind::Hoglin {
+                    let mut rng = source.brain.rng();
+                    if rng.next_float() < 0.1 {
+                        source.nether.as_mut().unwrap().dancing = 300;
+                    }
+                    source.brain.random = rng.state().seed;
+                }
+                if victim.kind == Kind::Villager && self.infects(source) {
+                    self.sim.initialize_trades(&mut victim, self.chunks)?;
+                    if self
+                        .sim
+                        .convert_at(&victim, self.chunks, next, hit.pose.pos)?
+                    {
+                        infected.insert(victim.id);
+                        released.extend(victim.villager.ai.sleeping);
+                        continue;
+                    }
+                }
+                if victim.kind == Kind::Villager {
+                    self.sim.tell_witnesses(next, &victim, hit.uuid, self.block);
+                }
+                deaths.push(victim);
+            }
+        }
+        // Preserve precomputed indices until all strikes have resolved.
+        if !infected.is_empty() {
+            for group in next.values_mut() {
+                group.retain(|mob| !infected.contains(&mob.id));
+            }
+        }
+        Ok(released)
+    }
+}

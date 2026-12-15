@@ -1,0 +1,18 @@
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaEnderTrace', JavaExec) {
+                dependsOn 'classes'
+                def agent = project.configurations.mockitoAgent
+                def mockito = project.configurations.detachedConfiguration(
+                    project.dependencies.create("org.mockito:mockito-core:${agent.dependencies.first().version}"))
+                classpath = project.sourceSets.main.runtimeClasspath + mockito
+                jvmArgs "-javaagent:${agent.singleFile.absolutePath}"
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/ender_chest/EnderTrace.java').absolutePath
+                args project.property('rustoliaEnder')
+                timeout = java.time.Duration.ofSeconds(120)
+            }
+        }
+    }
+}

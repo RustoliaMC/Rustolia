@@ -1,0 +1,615 @@
+//! ServerboundInteractPacket targets an entity rather than a block.
+//! The owner validates the current mob before the connection spends an item.
+use super::*;
+use crate::mobs::Kind;
+use world::AnimalAction as Action;
+
+#[cfg(test)]
+mod egg_tests;
+mod inventory;
+
+fn action(id: &str, secondary: bool) -> Option<Action> {
+    if let Some(entity) = id.strip_suffix("_spawn_egg") {
+        let kind = Kind::from_id(entity)?;
+        return (kind.farm_animal() && kind != Kind::Frog).then_some(Action::SpawnEgg(kind));
+    }
+    match id {
+        "minecraft:bucket" => Some(Action::Milk),
+        "minecraft:brush" => Some(Action::Brush),
+        "minecraft:iron_ingot" => Some(Action::RepairGolem),
+        "minecraft:gold_ingot" => Some(Action::Barter),
+        "minecraft:flint_and_steel" => Some(Action::Ignite(false)),
+        "minecraft:fire_charge" => Some(Action::Ignite(true)),
+        "minecraft:saddle" => Some(Action::Saddle),
+        "minecraft:pufferfish_bucket" | "minecraft:cod_bucket" | "minecraft:salmon_bucket"
+        | "minecraft:tropical_fish_bucket" => Some(Action::Feed),
+        "minecraft:shears" => Some(Action::Shear(secondary)),
+        "minecraft:golden_dandelion" => Some(Action::ToggleAgeLock),
+        _ if [
+            Kind::HappyGhast,
+            Kind::Cow,
+            Kind::Sheep,
+            Kind::Pig,
+            Kind::Chicken,
+            Kind::Rabbit,
+            Kind::Fox,
+            Kind::Panda,
+            Kind::Armadillo,
+            Kind::Strider,
+            Kind::Hoglin,
+            Kind::Horse,
+            Kind::ZombieHorse,
+            Kind::TraderLlama,
+            Kind::Nautilus,
+            Kind::Camel,
+            Kind::CamelHusk,
+            Kind::Wolf,
+            Kind::Cat,
+            Kind::Bee,
+            Kind::Axolotl,
+            Kind::Frog,
+            Kind::Tadpole,
+            Kind::Dolphin,
+            Kind::Turtle,
+        ]
+        .iter()
+        .any(|kind| kind.is_food(id)) =>
+        {
+            Some(Action::Feed)
+        }
+        _ => {
+            let color = id.strip_suffix("_dye")?;
+            (0..16)
+                .find(|&i| crate::mobs::wool_item(i).strip_suffix("_wool") == Some(color))
+                .map(Action::Dye)
+        }
+    }
+}
+
+/// LpVec3 encodes a relative hit. ArmorStand.getClickedSlot uses its
+/// vertical component when removing an item with an empty hand.
+fn interaction(mut data: &[u8]) -> io::Result<(i32, bool, bool, f64)> {
+    let entity = varint(&mut data, 5)? as i32;
+    let offhand = match varint(&mut data, 5)? {
+        0 => false,
+        1 => true,
+        _ => return Err(invalid("invalid interaction hand")),
+    };
+    let [header] = read(&mut data)?;
+    let y = if header != 0 {
+        let [_] = read(&mut data)?;
+        let upper = u32::from_be_bytes(read(&mut data)?);
+        let mut scale = u64::from(header & 3);
+        if header & 4 != 0 {
+            scale |= u64::from(varint(&mut data, 5)? as u32) << 2;
+        }
+        let value = ((upper >> 2) & 32767).min(32766);
+        (f64::from(value) * 2. / 32766. - 1.) * scale as f64
+    } else {
+        0.
+    };
+    let [shift] = read(&mut data)?;
+    end(data)?;
+    Ok((entity, offhand, shift != 0, y))
+}
+
+impl Player {
+    fn finish_lead(
+        &mut self,
+        session: &mut Session<'_>,
+        entity: i32,
+        index: usize,
+        offhand: bool,
+        shift: bool,
+        reply: world::LeadUse,
+    ) -> io::Result<()> {
+        use world::LeadUse;
+        match reply {
+            LeadUse::Denied(attach) => {
+                if attach {
+                    mobs::send_link(session.conn, entity, None)?;
+                }
+                return self.force_held_slot(session, index);
+            }
+            LeadUse::Cut => {
+                return self.finish_husbandry(
+                    session,
+                    offhand,
+                    Action::Shear(shift),
+                    None,
+                    true,
+                );
+            }
+            LeadUse::Attach if self.vulnerable() => {
+                let hand = self.inventory[index]
+                    .as_mut()
+                    .expect("attached from held lead");
+                hand.count -= 1;
+                if hand.count == 0 {
+                    self.inventory[index] = None;
+                }
+                self.sync_inventory_hand(session, index, false)?;
+            }
+            _ => {}
+        }
+        session.flush_effects(false)?;
+        self.swing_interaction(
+            session,
+            offhand,
+            !matches!(reply, LeadUse::Attach | LeadUse::Transfer),
+        )
+    }
+
+    pub(super) fn interact_animal(
+        &mut self,
+        session: &mut Session<'_>,
+        data: &[u8],
+    ) -> io::Result<()> {
+        let (entity, offhand, shift, y) = interaction(data)?;
+        if entity == session.slot.id && self.abilities.mode != GameMode::Spectator {
+            return Err(invalid("cannot interact with self"));
+        }
+        self.motion.shift = shift;
+        let index = if offhand { 40 } else { self.selected };
+        let vehicle = session.world.find_boat(session.view.center, entity);
+        // AbstractBoat delegates to Entity.interact before boarding or
+        // opening the chest. A spectator can still inspect the inventory.
+        if let Some(boat) = vehicle.as_ref().filter(|b| !b.is_cart())
+            && self.abilities.mode != GameMode::Spectator
+            && !self.dead()
+            && self.sleeping_pos().is_none()
+            && self.life.active.is_none()
+            && self.menus.active.id() == 0
+            && !self.has_transient_items()
+        {
+            let held = self.inventory[index].as_ref().map(|s| s.id.as_str());
+            if (shift
+                || matches!(held, Some("minecraft:lead" | "minecraft:shears"))
+                || boat.leash.and_then(|link| link.holder) == Some(session.slot.id))
+                && let Some(reply) = session.world.interact_leash(
+                    &session.view,
+                    session.slot,
+                    entity,
+                    offhand,
+                    shift,
+                    held,
+                )?
+            {
+                return self.finish_lead(session, entity, index, offhand, shift, reply);
+            }
+        }
+        if self.interact_boat_chest(session, entity, shift, offhand)? {
+            return Ok(());
+        }
+        if self.abilities.mode == GameMode::Spectator {
+            return Ok(());
+        }
+        if self.dead()
+            || self.sleeping_pos().is_some()
+            || self.life.active.is_some()
+            || self.menus.active.id() != 0
+            || self.has_transient_items()
+        {
+            return self.force_held_slot(session, index);
+        }
+        let mut eye = self.pose.pos;
+        eye[1] += self.geometry().eye();
+        let reach = if self.abilities.mode == GameMode::Creative {
+            8.
+        } else {
+            6.
+        };
+        if session.world.cushion(session.view.center, entity).is_some() {
+            if !shift && self.ride.is_none() && self.sit_cushion(session, entity, eye, reach)? {
+                self.swing_interaction(session, offhand, false)?;
+            }
+            return Ok(());
+        }
+        if vehicle.is_some_and(|cart| cart.kind == world::Boat::FURNACE_CART) {
+            let fuel = self.inventory[index].as_ref().is_some_and(|item| {
+                item.count > 0
+                    && matches!(item.id.as_str(), "minecraft:coal" | "minecraft:charcoal")
+            });
+            let Some(spent) = session
+                .world
+                .fuel_cart(&session.view, session.slot, entity, fuel)?
+            else {
+                return self.force_held_slot(session, index);
+            };
+            if spent && self.abilities.mode != GameMode::Creative {
+                let item = self.inventory[index].as_mut().unwrap();
+                item.count -= 1;
+                if item.count == 0 {
+                    self.inventory[index] = None;
+                }
+                self.sync_inventory_hand(session, index, false)?;
+            }
+            // MinecartFurnace consumes the interaction even for an empty
+            // hand, an unrelated item or a completely full furnace.
+            return self.swing_interaction(session, offhand, false);
+        }
+        {
+            let creative = self.abilities.mode == GameMode::Creative;
+            let action = world::FrameAction::Use(self.inventory[index].clone(), u32::from(offhand));
+            if let Some(outcome) = session.world.use_frame(
+                &session.view,
+                session.slot,
+                entity,
+                eye,
+                reach,
+                creative,
+                action,
+            )? {
+                match outcome {
+                    world::FrameResult::Denied => return self.force_held_slot(session, index),
+                    world::FrameResult::Cancelled => return self.sync_contents(session),
+                    world::FrameResult::Placed if !creative => {
+                        if let Some(item) = self.inventory[index].as_mut() {
+                            item.count -= 1;
+                            if item.count == 0 {
+                                self.inventory[index] = None;
+                            }
+                        }
+                        self.sync_inventory_hand(session, index, false)?;
+                    }
+                    _ => {}
+                }
+                return self.swing_interaction(session, offhand, true);
+            }
+        }
+        // Mob.checkAndHandleImportantInteractions runs before lead and
+        // mob-specific uses. ArmorStand passes a name tag through to
+        // Player.interactOn, which invokes the same item handler.
+        if let Some(name) = self.inventory[index].as_ref()
+            .filter(|item| item.id == "minecraft:name_tag" && item.count > 0)
+            .and_then(Item::custom_name)
+            && let Some(applied) = session.world.name_entity(
+                &session.view, session.slot, entity, eye, reach, name,
+            )?
+        {
+            if !applied {
+                return self.force_held_slot(session, index);
+            }
+            if self.abilities.mode != GameMode::Creative {
+                let item = self.inventory[index].as_mut().unwrap();
+                item.count -= 1;
+                if item.count == 0 {
+                    self.inventory[index] = None;
+                }
+                self.sync_inventory_hand(session, index, false)?;
+            }
+            return self.swing_interaction(session, offhand, true);
+        }
+        match session.world.use_stand(
+            &session.view,
+            session.slot,
+            offhand as u8,
+            self.inventory[index].as_ref(),
+            world::StandAction::Use { i: entity, y },
+        )? {
+            world::StandReply::Swap(stack) => {
+                self.inventory[index] = stack;
+                self.sync_inventory_hand(session, index, false)?;
+                return self.swing_interaction(session, offhand, false);
+            }
+            world::StandReply::Handled => return self.swing_interaction(session, offhand, false),
+            world::StandReply::Cancelled | world::StandReply::Denied => {
+                return self.force_held_slot(session, index);
+            }
+            world::StandReply::Pass => {}
+        }
+        // Use this snapshot for routing only. All mutations recheck reach
+        // and current entity state on the owning region.
+        let (target, holder, villager) = session
+            .world
+            .mob_snapshot(session.view.center)
+            .iter()
+            .flat_map(|group| group.iter())
+            .find(|mob| mob.id == entity)
+            .map(|mob| {
+                (
+                    Some((mob.kind, mob.can_toggle_age_lock())),
+                    mob.leash_holder(),
+                    matches!(mob.kind, Kind::Villager | Kind::WanderingTrader)
+                        .then_some((mob.villager.level, mob.baby())),
+                )
+            })
+            .unwrap_or_default();
+        let action = self.inventory[index]
+            .as_ref()
+            .and_then(|stack| action(&stack.id, shift));
+        if matches!(target, Some((Kind::ZombieHorse | Kind::CamelHusk, _))) {
+            session.world.persist_zombie_horse(&session.view, entity, eye, reach)?;
+        }
+        // Mob.checkAndHandleImportantInteractions precedes Entity.interact.
+        let matching_egg = matches!(
+            (target, action),
+            (Some((kind, _)), Some(Action::SpawnEgg(egg))) if kind == egg
+        );
+        // Entity.interact checks leash connections before equipment, milk
+        // and mob-specific uses. A lead in either hand may attach a new one.
+        let held = self.inventory[index]
+            .as_ref()
+            .map(|stack| stack.id.as_str());
+        if target.is_none()
+            && let Some(reply) = session.world.use_knot(
+                &session.view,
+                session.slot,
+                offhand,
+                world::KnotAction::Use {
+                    entity,
+                    shift,
+                    cut: held == Some("minecraft:shears"),
+                },
+            )?
+        {
+            if matches!(reply, world::LeadUse::Cut) {
+                return self.finish_husbandry(session, offhand, Action::Shear(shift), None, true);
+            }
+            if matches!(reply, world::LeadUse::Denied(_)) {
+                return self.force_held_slot(session, index);
+            }
+            session.flush_effects(false)?;
+            return self.swing_interaction(session, offhand, true);
+        }
+        if !matching_egg
+            && target.is_some_and(|(kind, _)| kind.supports_lead())
+            && (shift
+                || matches!(held, Some("minecraft:lead" | "minecraft:shears"))
+                || holder == Some(session.slot.id))
+            && let Some(reply) = session.world.interact_leash(
+                &session.view,
+                session.slot,
+                entity,
+                offhand,
+                shift,
+                held,
+            )?
+        {
+            return self.finish_lead(session, entity, index, offhand, shift, reply);
+        }
+        if matches!(target, Some((Kind::Allay, _))) {
+            let Some(sample) = session.world.interact_allay(
+                &session.view,
+                session.slot,
+                entity,
+                offhand,
+                self.inventory[index].as_ref(),
+            )?
+            else {
+                return self.force_held_slot(session, index);
+            };
+            if let Some(sample) = sample {
+                // Taking the sample requires an empty main hand, but add()
+                // first prefers an existing compatible stack, even offhand.
+                let counts = self
+                    .inventory
+                    .each_ref()
+                    .map(|s| s.as_ref().map(|i| i.count));
+                crate::drops::give(
+                    &sample,
+                    &mut self.inventory,
+                    self.selected,
+                    session.registry,
+                )?;
+                for (slot, before) in counts.into_iter().enumerate() {
+                    if self.inventory[slot].as_ref().map(|i| i.count) != before {
+                        let raw = match slot {
+                            0..=8 => slot + 36,
+                            40 => 45,
+                            _ => slot,
+                        };
+                        self.sync_inventory_slot(session, raw, None)?;
+                    }
+                }
+            } else if self.vulnerable() {
+                let hand = self.inventory[index]
+                    .as_mut()
+                    .expect("allay accepted sample");
+                hand.count -= 1;
+                if hand.count == 0 {
+                    self.inventory[index] = None;
+                }
+                self.sync_inventory_hand(session, index, false)?;
+            }
+            return self.swing_interaction(session, offhand, true);
+        }
+        if held == Some("minecraft:water_bucket")
+            && target.is_some_and(|(kind, _)| kind.fish() || kind == Kind::Axolotl)
+        {
+            let item = self.inventory[index].as_ref().unwrap().clone();
+            let reply = session.world.catch_fish(
+                &session.view, session.slot, entity, eye, reach, offhand, item,
+            )?;
+            let BucketReply::Replace(result) = reply else {
+                self.sync_contents(session)?;
+                return mobs::resend_mob(session, entity);
+            };
+            let criterion = result.as_ref().map(|bucket| bucket.id.clone());
+            if self.abilities.mode == GameMode::Creative {
+                // Bucketable passes false for limitCreativeStackSize. Give
+                // a new copy even if the same fish is already in inventory.
+                let before = self.inventory.clone();
+                let mut overflow = None;
+                if let Some(mut filled) = result {
+                    let left = crate::drops::give(
+                        &filled, &mut self.inventory, self.selected, session.registry,
+                    )?;
+                    if left > 0 {
+                        filled.count = left;
+                        overflow = Some(filled);
+                    }
+                }
+                self.sync_container(session, &before, overflow)?;
+            } else {
+                self.exchange_container(session, index, result)?;
+            }
+            if let Some(key) = criterion {
+                self.advance_event(session, crate::advancements::Event::FilledBucket, &key)?;
+            }
+            return self.swing_interaction(session, offhand, true);
+        }
+        if matches!(target, Some((Kind::ZombieVillager, _)))
+            && let Some(apple) = self.inventory[index].as_ref()
+            && apple.id == "minecraft:golden_apple"
+            && apple.count > 0
+        {
+            crate::menu::metadata(session.registry, apple)?;
+            return match session
+                .world
+                .cure_zombie(&session.view, session.slot, entity)?
+            {
+                // SUCCESS_SERVER spends one apple before the server swing.
+                Some(true) => self.finish_husbandry(session, offhand, Action::Feed, None, false),
+                // Without weakness CONSUME handles the click but does not
+                // eat the apple, swing, or fall through to the other hand.
+                Some(false) => Ok(()),
+                None => self.force_held_slot(session, index),
+            };
+        }
+        if let Some((level, baby)) = villager
+            && held != Some("minecraft:villager_spawn_egg")
+            && !matching_egg
+            && !(target.is_some_and(|(_, lock)| lock)
+                && matches!(action, Some(Action::ToggleAgeLock)))
+        {
+            return self.open_merchant(session, entity, level, baby, offhand);
+        }
+        // AbstractHorse gives secondary use priority over food and equipment.
+        if shift && !matching_egg && self.open_horse(session, entity, false)? {
+            return self.swing_interaction(session, offhand, true);
+        }
+        if let Some(stack) = &self.inventory[index]
+            && (matches!(stack.id.as_str(), "minecraft:saddle" | "minecraft:chest")
+                || crate::mobs::Horse::harness(stack)
+                || crate::mobs::Horse::accepts_armor(stack)
+                || crate::mobs::Horse::accepts_carpet(stack)
+                || crate::mobs::Horse::accepts_nautilus_armor(stack))
+            && session
+                .world
+                .equip_horse(&session.view, session.slot, entity, stack)?
+        {
+            if self.abilities.mode != GameMode::Creative {
+                let stack = self.inventory[index].as_mut().expect("equipped from hand");
+                stack.count -= 1;
+                if stack.count == 0 {
+                    self.inventory[index] = None;
+                }
+                self.sync_inventory_hand(session, index, false)?;
+            }
+            return self.swing_interaction(session, offhand, true);
+        }
+        if let Some((kind @ (Kind::Wolf | Kind::Cat | Kind::Ocelot | Kind::Parrot | Kind::Panda), can_lock)) = target
+            && !matches!(action, Some(Action::SpawnEgg(egg)) if egg == kind)
+            && !(can_lock && matches!(action, Some(Action::ToggleAgeLock)))
+        {
+            let stack = self.inventory[index].as_ref();
+            if let Some(item) = stack {
+                crate::menu::metadata(session.registry, item)?;
+            }
+            return match session.world.use_pet(
+                &session.view,
+                session.slot,
+                entity,
+                stack,
+                action,
+                offhand,
+            )? {
+                Some(world::PetReply::CorrectCollar { color, spent }) => {
+                    // Paper resynchronizes the player's predicted dye even
+                    // when the final color equals the previous tracker value.
+                    let mut delta = crate::drops::wire::header(entity);
+                    let collar = if kind == Kind::Cat { 23 } else { 21 };
+                    delta.extend([collar, 1, color, 0xff]);
+                    session
+                        .conn
+                        .send(crate::drops::wire::SET_ENTITY_DATA, &delta)?;
+                    if spent {
+                        self.finish_husbandry(session, offhand, Action::Dye(color), None, true)
+                    } else if self.vulnerable() {
+                        self.force_held_slot(session, index)
+                    } else {
+                        Ok(())
+                    }
+                }
+                Some(world::PetReply::Order) => self.swing_interaction(session, offhand, true),
+                Some(world::PetReply::Shear) => {
+                    self.finish_husbandry(session, offhand, Action::Shear(false), None, true)
+                }
+                Some(world::PetReply::Spend { predicted }) => {
+                    self.finish_husbandry(session, offhand, Action::Feed, None, predicted)
+                }
+                None if stack.is_some() => self.force_held_slot(session, index),
+                None => Ok(()),
+            };
+        }
+        let horse_shears = matches!(action, Some(Action::Shear(false)))
+            && target.is_some_and(|(kind, _)| kind.horse_family() || kind.nautilus() || kind == Kind::HappyGhast);
+        if horse_shears {
+            crate::menu::metadata(session.registry, self.inventory[index].as_ref().unwrap())?;
+            if session
+                .world
+                .shear_horse(&session.view, session.slot, entity)?
+            {
+                return self.finish_husbandry(session, offhand, Action::Shear(false), None, true);
+            }
+        }
+        // Empty hands and non-food uses reach Pig/Strider.mobInteract.
+        // Entity shearing and Mob's spawn egg handling have priority.
+        if !shift
+            && self.ride.is_none()
+            && self.mount(
+                session,
+                entity,
+                index,
+                eye,
+                reach,
+                horse_shears || !matches!(action, Some(Action::Shear(_) | Action::SpawnEgg(_))),
+            )?
+        {
+            if matches!(target, Some((Kind::Camel | Kind::CamelHusk, _))) {
+                // Camel.mobInteract returns CONSUME when starting a ride.
+                return Ok(());
+            }
+            return self.swing_interaction(session, offhand, true);
+        }
+        let (Some(stack), Some(action)) = (self.inventory[index].as_ref(), action) else {
+            return Ok(());
+        };
+        crate::menu::metadata(session.registry, stack)?;
+        let request = world::AnimalUse {
+            entity,
+            eye,
+            reach,
+            action,
+            actor: session.slot,
+            origin: self.pose.pos,
+            offhand,
+            stack,
+        };
+        let Some((reply, predicted)) = session.world.use_animal(&session.view, request)? else {
+            // SpawnEggItem returns PASS on a mismatch. The client has
+            // predicted neither a swing nor an inventory change.
+            if matches!(action, Action::SpawnEgg(_)) {
+                return Ok(());
+            }
+            return self.force_held_slot(session, index);
+        };
+        let result = match reply {
+            BucketReply::Cancel => return self.sync_contents(session),
+            BucketReply::Replace(stack) => stack,
+            BucketReply::Allow if matches!(action, Action::Feed)
+                && (stack.id == "minecraft:tropical_fish_bucket" && matches!(target, Some((Kind::Axolotl, _)))
+                    || target.is_some_and(|(kind,_)|kind.nautilus()) && matches!(stack.id.as_str(),
+                        "minecraft:cod_bucket" | "minecraft:salmon_bucket" | "minecraft:pufferfish_bucket" | "minecraft:tropical_fish_bucket")) =>
+            {
+                Some(Item::new("minecraft:water_bucket", 1)?)
+            }
+            BucketReply::Allow if matches!(action, Action::Milk) => {
+                Some(Item::new("minecraft:milk_bucket", 1)?)
+            }
+            BucketReply::Allow => None,
+        };
+        self.finish_husbandry(session, offhand, action, result, predicted)
+    }
+}

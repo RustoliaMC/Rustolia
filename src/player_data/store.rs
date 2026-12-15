@@ -1,0 +1,244 @@
+use super::{PlayerData, check_uuid, invalid};
+use crate::level::{check_directory, open_regular, read_gzip};
+use crate::nbt;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+mod statistics;
+
+fn file_name(uuid: [u8; 16]) -> String {
+    let id = format!("{:032x}", u128::from_be_bytes(uuid));
+    format!(
+        "{}-{}-{}-{}-{}.dat",
+        &id[0..8],
+        &id[8..12],
+        &id[12..16],
+        &id[16..20],
+        &id[20..32]
+    )
+}
+
+/// LevelResource.PLAYER_DATA_DIR in 26.3. The root can also be the lab
+/// wrapper of a copied world. The two sets of profiles remain independent.
+pub fn player_path(root: impl AsRef<Path>, uuid: [u8; 16]) -> PathBuf {
+    root.as_ref().join("players/data").join(file_name(uuid))
+}
+
+impl PlayerData {
+    pub fn read(path: impl AsRef<Path>, uuid: [u8; 16]) -> io::Result<Self> {
+        Self::from_nbt(read_gzip(path.as_ref())?, uuid)
+    }
+}
+
+const MARKERS: [(&str, &[u8]); 3] = [
+    ("rustolia.terrain", crate::generation::MARKER),
+    ("rustolia.flat", b"Rustolia disposable flat world v1\n"),
+    ("rustolia.copy", crate::level::COPY_MARKER),
+];
+
+fn check_lab(root: &Path) -> io::Result<()> {
+    check_directory(root)?;
+    for (name, marker) in MARKERS {
+        let file = match open_regular(&root.join(name), false) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let mut bytes = Vec::new();
+        file.take(marker.len() as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes == marker {
+            return Ok(());
+        }
+        return Err(invalid("invalid disposable world marker"));
+    }
+    Err(io::Error::new(
+        ErrorKind::PermissionDenied,
+        "player writes require a disposable world marker",
+    ))
+}
+
+fn directory(path: &Path) -> io::Result<()> {
+    match fs::create_dir(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => check_directory(path),
+        Err(e) => Err(e),
+    }
+}
+
+/// The owner must keep the lab's world lock for the lifetime of this store.
+/// Operations within the store are serialized, including old-file rotation.
+#[derive(Debug)]
+pub struct PlayerStore {
+    root: PathBuf,
+    writer: Mutex<()>,
+}
+
+impl PlayerStore {
+    pub fn open_disposable(root: impl AsRef<Path>) -> io::Result<Self> {
+        let root = root.as_ref();
+        check_lab(root)?;
+        let root = root.canonicalize()?;
+        directory(&root.join("players"))?;
+        directory(&root.join("players/data"))?;
+        Ok(Self {
+            root,
+            writer: Mutex::new(()),
+        })
+    }
+
+    fn paths(&self, uuid: [u8; 16]) -> io::Result<(PathBuf, PathBuf)> {
+        check_uuid(uuid)?;
+        check_lab(&self.root)?;
+        check_directory(&self.root.join("players"))?;
+        check_directory(&self.root.join("players/data"))?;
+        let path = player_path(&self.root, uuid);
+        let backup = path.with_extension("dat_old");
+        Ok((path, backup))
+    }
+
+    /// Missing and corrupt primary data can fall back to the old copy. Never
+    /// substitute a backup after a UUID, version, permission or path failure.
+    pub fn load(&self, uuid: [u8; 16]) -> io::Result<Option<PlayerData>> {
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| io::Error::other("player store poisoned"))?;
+        let (path, backup) = self.paths(uuid)?;
+        match PlayerData::read(path, uuid) {
+            Ok(data) => Ok(Some(data)),
+            Err(error) if recoverable(&error) => match PlayerData::read(backup, uuid) {
+                Ok(data) => Ok(Some(data)),
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    if error.kind() == ErrorKind::NotFound {
+                        Ok(None)
+                    } else {
+                        Err(error)
+                    }
+                }
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        }
+    }
+
+    /// One-shot import. Existing primary, backup, symlink or broken link
+    /// blocks the operation, without attempting ordinary backup rotation.
+    pub(crate) fn create_import(&self, data: &PlayerData) -> io::Result<PathBuf> {
+        if !data.is_imported() {
+            return Err(invalid("expected bound import profile"));
+        }
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| io::Error::other("player store poisoned"))?;
+        let (path, backup) = self.paths(data.uuid)?;
+        for candidate in [&path, &backup] {
+            match candidate.symlink_metadata() {
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        ErrorKind::AlreadyExists,
+                        "a local profile or its backup already exists",
+                    ));
+                }
+            }
+        }
+        let bytes = nbt::encode_gzip_save(data.as_nbt())?;
+        let parent = path.parent().expect("player data directory");
+        let (stage, mut file) = Temp::create(parent)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::hard_link(&stage.0, &path)?;
+        drop(stage);
+        sync_directory(parent)?;
+        Ok(path)
+    }
+
+    /// Stage and fsync the new bytes, then publish the previous primary as a
+    /// backup without first removing the primary. If only a valid backup is
+    /// available preserve it and retain the damaged primary for inspection.
+    pub fn save(&self, data: &PlayerData) -> io::Result<()> {
+        let bytes = nbt::encode_gzip_save(data.as_nbt())?;
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| io::Error::other("player store poisoned"))?;
+        let (path, backup) = self.paths(data.uuid)?;
+        let parent = path.parent().expect("player data directory");
+        // Validate both paths before rotating. In particular a foreign UUID
+        // or incompatible version must never be replaced by a new login.
+        let has_backup = match PlayerData::read(&backup, data.uuid) {
+            Ok(_) => true,
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        let previous = match PlayerData::read(&path, data.uuid) {
+            Ok(_) => Some(backup),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) if has_backup && recoverable(&e) => {
+                Some(path.with_extension(format!("dat_corrupted_{}", nonce()?)))
+            }
+            Err(e) => return Err(e),
+        };
+        let (stage, mut file) = Temp::create(parent)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        if let Some(destination) = previous {
+            let prior = Temp::link(&path, parent)?;
+            fs::rename(&prior.0, destination)?;
+            sync_directory(parent)?;
+            fs::rename(&stage.0, &path)?;
+        } else {
+            // First save must fail rather than clobber a competing create.
+            fs::hard_link(&stage.0, &path)?;
+        }
+        drop(stage);
+        sync_directory(parent)
+    }
+}
+
+fn recoverable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::NotFound | ErrorKind::InvalidData | ErrorKind::UnexpectedEof
+    )
+}
+
+fn nonce() -> io::Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+
+fn sync_directory(_parent: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(_parent)?.sync_all()?;
+    Ok(())
+}
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn create(directory: &Path) -> io::Result<(Self, File)> {
+        let path = directory.join(format!(".player-{}.tmp", nonce()?));
+        let file = File::create_new(&path)?;
+        Ok((Self(path), file))
+    }
+
+    fn link(source: &Path, directory: &Path) -> io::Result<Self> {
+        let path = directory.join(format!(".backup-{}.tmp", nonce()?));
+        fs::hard_link(source, &path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}

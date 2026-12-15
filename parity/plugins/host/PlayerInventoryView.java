@@ -1,0 +1,234 @@
+import io.netty.buffer.Unpooled;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.Collections;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.world.entity.EntityEquipment;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.ItemStack;
+import org.bukkit.craftbukkit.CraftRegistry;
+import org.bukkit.craftbukkit.inventory.CraftInventoryPlayer;
+import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.PlayerInventory;
+
+import static java.lang.foreign.ValueLayout.*;
+import static org.mockito.Mockito.*;
+
+/** Each read uses a single immutable native snapshot. Only detached item
+ * copies cross into Java. Mutators cannot implicitly discard game state. */
+final class PlayerInventoryView {
+    private final MethodHandle query, read, word, edit, mend;
+    private static final int STORED = Inventory.SLOT_OFFHAND + 1;
+    private static final int SIZE = Inventory.INVENTORY_SIZE + Inventory.EQUIPMENT_SLOT_MAPPING.size();
+
+    PlayerInventoryView(SymbolLookup symbols) {
+        var layout = MemoryLayout.structLayout(JAVA_FLOAT, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT,
+            JAVA_FLOAT, JAVA_FLOAT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_INT);
+        var linker = Linker.nativeLinker();
+        mend = linker.downcallHandle(symbols.findOrThrow("rustolia_live_mend"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        edit = linker.downcallHandle(symbols.findOrThrow("rustolia_live_edit_experience"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        query = linker.downcallHandle(symbols.findOrThrow("rustolia_live_player_status"),
+            FunctionDescriptor.of(layout, JAVA_INT));
+        read = linker.downcallHandle(symbols.findOrThrow("rustolia_live_inventory"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        word = linker.downcallHandle(symbols.findOrThrow("rustolia_live_inventory_word"),
+            FunctionDescriptor.of(JAVA_LONG, JAVA_INT));
+    }
+
+    private record Status(float health, int food, float saturation, float exhaustion, float fallDistance,
+            float progress, int level, int total, int needed, int seed, int selected, float maxHealth, int cooldown) {
+        // CraftPlayer distinguishes earned XP from points implied by
+        // current progress. Spending levels changes only the latter.
+        int points() {
+            double n = level;
+            int base = (int) (level <= 16 ? n * n + 6 * n
+                : level <= 31 ? 2.5 * n * n - 40.5 * n + 360
+                : 4.5 * n * n - 162.5 * n + 2220);
+            return base + Math.round(needed * progress);
+        }
+    }
+
+    private Status status(int id) throws Throwable {
+        try (var arena = Arena.ofConfined()) {
+            var s = (MemorySegment) query.invokeExact((SegmentAllocator) arena, id);
+            int selected = s.get(JAVA_INT, 40);
+            if (selected < 0) throw new IllegalStateException("No player status for " + id);
+            return new Status(s.get(JAVA_FLOAT, 0), s.get(JAVA_INT, 4), s.get(JAVA_FLOAT, 8),
+                s.get(JAVA_FLOAT, 12), s.get(JAVA_FLOAT, 16), s.get(JAVA_FLOAT, 20),
+                s.get(JAVA_INT, 24), s.get(JAVA_INT, 28), s.get(JAVA_INT, 32),
+                s.get(JAVA_INT, 36), selected, s.get(JAVA_FLOAT, 44), s.get(JAVA_INT, 48));
+        }
+    }
+
+    // No owner is needed for these read operations. Player-specific queries
+    // are handled separately. The native game has no body or saddle stacks.
+    private CraftInventoryPlayer fetch(int id, int start, int count) throws Throwable {
+        int length = (int) read.invokeExact(id, start, count);
+        if (length < count || length > 256 * 1024) throw new IllegalStateException("No inventory for " + id);
+        var bytes = ByteBuffer.allocate((length + 7) & ~7);
+        for (int i = 0; i < length; i += 8) bytes.putLong((long) word.invokeExact(i));
+        var buffer = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(bytes.array(), 0, length),
+            CraftRegistry.getMinecraftRegistry());
+        try {
+            var inventory = new Inventory(null, new EntityEquipment());
+            // For the selected stack alone, put the result in local slot 0.
+            for (int i = 0; i < count; i++) {
+                inventory.setItem(Math.max(start, 0) + i, ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer));
+            }
+            if (buffer.isReadable()) throw new IllegalStateException("Extra inventory bytes");
+            return new CraftInventoryPlayer(inventory);
+        } finally {
+            buffer.release();
+        }
+    }
+
+    private PlayerInventory view(Player player, int id) {
+        return (PlayerInventory) Proxy.newProxyInstance(PlayerInventory.class.getClassLoader(),
+            new Class<?>[]{PlayerInventory.class, org.bukkit.inventory.EntityEquipment.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "hashCode" -> System.identityHashCode(proxy);
+                case "equals" -> proxy == args[0];
+                case "toString" -> "PlayerInventory[" + id + "]";
+                case "getHolder" -> player;
+                case "getSize" -> SIZE;
+                case "getType" -> InventoryType.PLAYER;
+                case "getMaxStackSize" -> net.minecraft.world.Container.MAX_STACK;
+                case "getLocation" -> player.getLocation();
+                case "getHeldItemSlot" -> status(id).selected();
+                case "getItemInMainHand", "getItemInHand" -> fetch(id, -1, 1).getItemInMainHand();
+                case "getItemInOffHand" -> fetch(id, 40, 1).getItemInOffHand();
+                case "getBoots" -> fetch(id, 36, 1).getBoots();
+                case "getLeggings" -> fetch(id, 37, 1).getLeggings();
+                case "getChestplate" -> fetch(id, 38, 1).getChestplate();
+                case "getHelmet" -> fetch(id, 39, 1).getHelmet();
+                case "getItem" -> {
+                    if (args[0] instanceof Integer slot) {
+                        if (slot >= STORED) yield null;
+                        if (slot < 0) throw new IndexOutOfBoundsException(slot);
+                        yield fetch(id, slot, 1).getItem(slot);
+                    }
+                    var slot = (EquipmentSlot) args[0];
+                    if (slot == EquipmentSlot.HAND) yield fetch(id, -1, 1).getItemInMainHand();
+                    yield fetch(id, 36, 5).getItem(slot);
+                }
+                case "getContents" -> fetch(id, 0, STORED).getContents();
+                case "getArmorContents" -> fetch(id, 36, 4).getArmorContents();
+                case "getExtraContents" -> fetch(id, 40, 1).getExtraContents();
+                case "isEmpty" -> fetch(id, 0, STORED).isEmpty();
+                case "iterator" -> {
+                    int index = args == null ? 0 : (int) args[0];
+                    var items = Arrays.asList(fetch(id, 0, STORED).getContents());
+                    yield Collections.unmodifiableList(items).listIterator(index < 0 ? SIZE + index + 1 : index);
+                }
+                case "getStorageContents", "contains", "containsAtLeast", "first", "firstEmpty", "all" -> {
+                    try {
+                        yield method.invoke(fetch(id, 0, Inventory.INVENTORY_SIZE), args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                }
+                default -> throw new UnsupportedOperationException("Read-only player inventory: " + method);
+            });
+    }
+
+    private int mend(LiveHost host, Player player, int amount) throws Throwable {
+        if (!host.ownsEntity(player)) throw new IllegalStateException("Not on player owner");
+        int id = player.getEntityId();
+        // The number of eligible equipment slots divides 60 for every
+        // possible number of candidates, from one through six.
+        int roll = java.util.concurrent.ThreadLocalRandom.current().nextInt(60);
+        int slot = (int) mend.invokeExact(id, -1, roll);
+        if (slot < 0) return amount;
+        boolean finish = false;
+        try {
+            var stack = org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(fetch(id, slot, 1).getItem(slot));
+            if (stack.isEmpty()) return amount;
+            int possible = (int) (amount * 2.0F);
+            int repair = Math.min(possible, stack.getDamageValue());
+            int cost = repair > 0 ? repair * amount / possible : possible;
+            var change = ExperienceEvents.pluginMend(player, stack, slot, amount, repair, cost);
+            if (change == null) return amount;
+            finish = true;
+            return (int) mend.invokeExact(id, slot, change.intValue()) == 1 ? amount - cost : amount;
+        } finally {
+            if (!finish) {
+                int discarded = (int) mend.invokeExact(id, -2, 0);
+            }
+        }
+    }
+
+    private Void experience(int id, int kind, int value) throws Throwable {
+        if (kind >= 1 && kind <= 3 && value < 0) throw new IllegalArgumentException("Negative experience");
+        if ((int) edit.invokeExact(id, kind, value) != 1) {
+            throw new IllegalStateException("Cannot edit experience outside the live player owner");
+        }
+        return null;
+    }
+
+    void attach(Player player, LiveHost host) {
+        int id = player.getEntityId();
+        var items = view(player, id);
+        when(player.getInventory()).thenReturn(items);
+        when(player.getEquipment()).thenReturn((org.bukkit.inventory.EntityEquipment) items);
+        when(player.getItemInHand()).thenAnswer(call -> items.getItemInMainHand());
+        when(player.getHealth()).thenAnswer(call -> (double) status(id).health());
+        when(player.getMaxHealth()).thenAnswer(call -> (double) status(id).maxHealth());
+        // EntityDeathEvent validates a proposed revive against the actual
+        // maximum via AttributeInstance, including during event construction.
+        var maximum = mock(org.bukkit.attribute.AttributeInstance.class);
+        when(maximum.getValue()).thenAnswer(call -> (double) status(id).maxHealth());
+        when(maximum.getBaseValue()).thenAnswer(call -> (double) status(id).maxHealth());
+        when(maximum.getAttribute()).thenReturn(org.bukkit.attribute.Attribute.MAX_HEALTH);
+        when(player.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH)).thenReturn(maximum);
+        when(player.isDead()).thenAnswer(call -> status(id).health() <= 0);
+        when(player.getFoodLevel()).thenAnswer(call -> status(id).food());
+        when(player.getSaturation()).thenAnswer(call -> status(id).saturation());
+        when(player.getExhaustion()).thenAnswer(call -> status(id).exhaustion());
+        when(player.getFallDistance()).thenAnswer(call -> status(id).fallDistance());
+        when(player.getExp()).thenAnswer(call -> status(id).progress());
+        when(player.getLevel()).thenAnswer(call -> status(id).level());
+        when(player.getTotalExperience()).thenAnswer(call -> status(id).total());
+        when(player.getExpToLevel()).thenAnswer(call -> status(id).needed());
+        when(player.getExperiencePointsNeededForNextLevel()).thenAnswer(call -> status(id).needed());
+        when(player.calculateTotalExperiencePoints()).thenAnswer(call -> status(id).points());
+        when(player.getEnchantmentSeed()).thenAnswer(call -> status(id).seed());
+        when(player.getExpCooldown()).thenAnswer(call -> status(id).cooldown());
+        doAnswer(call -> {
+            float progress = call.getArgument(0);
+            if (!(progress >= 0 && progress <= 1)) throw new IllegalArgumentException("Invalid XP progress");
+            return experience(id, 0, Float.floatToRawIntBits(progress));
+        }).when(player).setExp(anyFloat());
+        doAnswer(call -> experience(id, 1, call.getArgument(0))).when(player).setLevel(anyInt());
+        doAnswer(call -> experience(id, 2, call.getArgument(0))).when(player).setTotalExperience(anyInt());
+        doAnswer(call -> experience(id, 3, call.getArgument(0))).when(player).setExperienceLevelAndProgress(anyInt());
+        when(player.applyMending(anyInt())).thenAnswer(call -> mend(host, player, call.getArgument(0)));
+        doCallRealMethod().when(player).giveExp(anyInt());
+        doAnswer(call -> {
+            int amount = call.getArgument(0);
+            if ((boolean) call.getArgument(1)) amount = player.applyMending(amount);
+            return experience(id, 4, amount);
+        }).when(player).giveExp(anyInt(), anyBoolean());
+        doAnswer(call -> experience(id, 5, call.getArgument(0))).when(player).giveExpLevels(anyInt());
+        doAnswer(call -> {
+            if (!host.ownsEntity(player)) throw new IllegalStateException("Not on player owner");
+            var event = new org.bukkit.event.player.PlayerExpCooldownChangeEvent(player, call.getArgument(0),
+                org.bukkit.event.player.PlayerExpCooldownChangeEvent.ChangeReason.PLUGIN);
+            host.manager.callEvent(event);
+            return experience(id, 6, event.getNewCooldown());
+        }).when(player).setExpCooldown(anyInt());
+    }
+}

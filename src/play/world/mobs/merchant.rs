@@ -1,0 +1,465 @@
+//! An open merchant menu has a weak lease on a particular resident. The
+//! region owner approves a prefix of shift-click trades and publishes the
+//! new stock and unsplit XP orbs only while the customer's claim is live.
+use super::*;
+use crate::menu::Merchant;
+use crate::play::events::{TradeAction, TradeOutcome};
+use crate::play::{TradeEvent, TradeReply};
+use crate::player_data::Item;
+use crate::random::RandomSource;
+use crate::trading::{Customer, Offer};
+use TradeOutcome::{Rejected, Selected, Stock, Unhappy};
+
+fn reaches_next(level: i32, xp: i32) -> bool {
+    [0, 10, 70, 150, 250]
+        .get(level as usize)
+        .is_some_and(|&cap| xp >= cap)
+}
+
+impl TradeAction {
+    fn request(&self) -> (i32, Option<i32>) {
+        match self {
+            Self::Open { entity, level, .. } => (*entity, Some(*level)),
+            Self::Select { merchant, .. } | Self::Feedback { merchant, .. } => {
+                (merchant.entity, None)
+            }
+            Self::Buy {
+                merchant, indices, ..
+            } => {
+                let total = indices
+                    .iter()
+                    .filter_map(|&i| merchant.offers.get(i))
+                    .fold(merchant.xp, |xp, offer| xp.wrapping_add(offer.xp));
+                let next = (!merchant.wandering && reaches_next(merchant.level, total))
+                    .then_some(merchant.level + 1);
+                (merchant.entity, next)
+            }
+        }
+    }
+}
+
+fn current(merchant: &Merchant, mob: &Mob, player: i32, profile: [u8; 16]) -> bool {
+    let resident = &mob.villager;
+    merchant.uuid == mob.uuid
+        && merchant.wandering == (mob.kind == Kind::WanderingTrader)
+        && (merchant.wandering || merchant.reputation == resident.reputation(profile))
+        && merchant.profession == resident.profession
+        && merchant.level == resident.level
+        && merchant.xp == resident.xp
+        && merchant.customer.player == player
+        && resident
+            .trades
+            .customer
+            .ptr_eq(&Arc::downgrade(&merchant.customer))
+        && resident
+            .trades
+            .offers
+            .as_ref()
+            .is_some_and(|stock| Arc::ptr_eq(stock, &merchant.stock))
+}
+
+impl Simulation {
+    /// Zombie.convertVillagerToZombieVillager asks getOffers() for the
+    /// living villager's stock even if no customer has met it yet. Leave
+    /// exploration-map searches for a connection with off-owner previews.
+    pub(super) fn initialize_trades(&self, mob: &mut Mob, chunks: &Chunks) -> io::Result<()> {
+        if mob.kind != Kind::Villager || mob.villager.trades.offers.is_some() {
+            return Ok(());
+        }
+        let Some(world) = self.gateway_world.get().and_then(|world| world.upgrade()) else {
+            return Ok(());
+        };
+        let Some(tables) = world.trading.as_deref() else {
+            return Ok(());
+        };
+        if world.copied()
+            || (mob.villager.profession == "minecraft:cartographer"
+                && !tables
+                    .destinations(mob.villager.level, mob.villager.biome)
+                    .is_empty())
+        {
+            return Ok(());
+        }
+        let offers = world.treasure.trades(
+            tables,
+            mob.villager.profession,
+            mob.villager.level,
+            mob.villager.biome,
+            crate::trading::Context {
+                registry: &self.registry,
+                enchanting: world.enchanting.as_deref(),
+                explorer: None,
+            },
+        )?;
+        self.add_trades(mob, chunks, -1, offers);
+        Ok(())
+    }
+
+    pub(super) fn trade_event(
+        &self,
+        mob: &Mob,
+        chunks: &Chunks,
+        player: i32,
+        action: u8,
+        offer: &Offer,
+        selection: Option<(i32, i32, [Option<Item>; 3])>,
+    ) -> Option<TradeReply> {
+        let Some(callback) = &self.trade_events else {
+            return Some(TradeReply {
+                increase_uses: true,
+                reward_exp: true,
+            });
+        };
+        let key = mob.pose.chunk();
+        let owner = self.owner.upgrade()?;
+        let loaded = chunks.get(&key)?;
+        if !owner.owns(key) || loaded.copied || !loaded.editable {
+            return None;
+        }
+        let chunk = loaded.chunk.read().unwrap().clone();
+        callback(TradeEvent {
+            entity: mob.id,
+            mob: crate::play::HitMob {
+                uuid: mob.uuid,
+                kind: mob.kind.id(),
+                pose: mob.pose,
+                health: mob.health,
+            },
+            profession: mob.villager.profession,
+            biome: mob.villager.biome,
+            level: mob.villager.level,
+            player,
+            action,
+            offer: offer.clone(),
+            wandering: (mob.kind == Kind::WanderingTrader)
+                .then_some((mob.trader.delay, mob.trader.target)),
+            selection,
+            owner,
+            chunk,
+        })
+    }
+
+    fn add_trades(&self, mob: &mut Mob, chunks: &Chunks, player: i32, mut offers: Vec<Offer>) {
+        // A veto doesn't cause another draw from the remaining holders.
+        offers.retain(|offer| {
+            self.trade_event(mob, chunks, player, 0, offer, None)
+                .is_some()
+        });
+        let mut all = mob
+            .villager
+            .trades
+            .offers
+            .as_deref()
+            .unwrap_or_default()
+            .to_vec();
+        all.extend(offers);
+        mob.villager.trades.offers = Some(all.into());
+    }
+}
+
+impl World {
+    pub(in crate::play) fn trade_villager(
+        &self,
+        view: &View,
+        actor: &roster::Slot,
+        action: TradeAction,
+    ) -> io::Result<TradeOutcome> {
+        if self.copied() || self.ground.get().is_none() || self.mobs.get().is_none() {
+            return Ok(Rejected);
+        }
+        let Some(tables) = self.trading.clone() else {
+            return Ok(Rejected);
+        };
+        let (id, next_level) = action.request();
+        let explorer = self.explorer(view.center, id, next_level)?;
+        let treasure = self.treasure.clone();
+        let enchanting = self.enchanting.clone();
+        let simulation = self.mobs.clone();
+        let live = self.live.clone();
+        let center = view.center;
+        let player = actor.id;
+        let profile = actor.profile_id;
+        self.ground_call(view, Some(actor), move |ground, chunks, claim| {
+            let sim = simulation.get().unwrap();
+            let Some((eye, creative)) = sim.players.chest_viewer(player, profile) else {
+                return claim.respond(Rejected);
+            };
+            let reach = if creative { 5. } else { 3. }
+                + if matches!(&action, TradeAction::Open { .. }) {
+                    3.
+                } else {
+                    4.
+                };
+            let Some((key, index, mut mob)) = sim.target(chunks, center, id, eye, reach) else {
+                return claim.respond(Rejected);
+            };
+            if !live.owns(key)
+                || chunks[&key].copied
+                || !matches!(mob.kind, Kind::Villager | Kind::WanderingTrader)
+                || mob.villager.ai.sleeping.is_some()
+            {
+                return claim.respond(Rejected);
+            }
+            let wandering = mob.kind == Kind::WanderingTrader;
+            let mut awards = Vec::new();
+            let mut cue = None;
+            let mut rng = mob.brain.rng();
+            // Only the TradeSet selection and item functions consume its
+            // named RNG. Callback dispatch runs after the stream lock drops.
+            let roll = |mob: &Mob, group: i32| {
+                treasure.trades(
+                    &tables,
+                    if wandering {
+                        crate::trading::WANDERER
+                    } else {
+                        mob.villager.profession
+                    },
+                    group,
+                    mob.villager.biome,
+                    crate::trading::Context {
+                        registry: &sim.registry,
+                        enchanting: enchanting.as_deref(),
+                        explorer: explorer.as_deref(),
+                    },
+                )
+            };
+            let outcome = match action {
+                TradeAction::Open {
+                    level, hero, main, ..
+                } => {
+                    if mob.villager.trades.customer().is_some() || mob.villager.level != level {
+                        return claim.respond(Rejected);
+                    }
+                    if !mob.baby() && mob.villager.trades.offers.is_none() {
+                        // Older exports have no wandering tables. Do not
+                        // permanently save empty stock from missing data.
+                        if wandering && !tables.has_wandering_trades() {
+                            return claim.respond(Rejected);
+                        }
+                        // WanderingTrader.updateTrades runs each table in
+                        // buying, uncommon, common order, within one lease.
+                        let groups = if wandering { 1..=3 } else { level..=level };
+                        for group in groups {
+                            let offers = roll(&mob, group)?;
+                            sim.add_trades(&mut mob, chunks, player, offers);
+                        }
+                    }
+                    if mob.baby()
+                        || mob
+                            .villager
+                            .trades
+                            .offers
+                            .as_ref()
+                            .is_none_or(|stock| stock.is_empty())
+                    {
+                        if !wandering && (mob.baby() || main) {
+                            mob.villager.unhappy_ticks = 40;
+                            cue = Some("minecraft:entity.villager.no");
+                        }
+                        Unhappy
+                    } else {
+                        // updateSpecialPrices first discards every previous
+                        // specialPrice, even if the offer ignores discounts.
+                        let stock = mob.villager.trades.offers.as_mut().unwrap();
+                        if !wandering && stock.iter().any(|offer| offer.special != 0) {
+                            for offer in Arc::make_mut(stock) {
+                                offer.special = 0;
+                            }
+                        }
+                        let customer = Arc::new(Customer { player });
+                        mob.villager.trades.customer = Arc::downgrade(&customer);
+                        let reputation = if wandering {
+                            0
+                        } else {
+                            mob.villager.reputation(profile)
+                        };
+                        let stock = mob.villager.trades.offers.clone().unwrap();
+                        Stock(
+                            Box::new(Merchant {
+                                entity: id,
+                                uuid: mob.uuid,
+                                wandering,
+                                reputation,
+                                profession: mob.villager.profession,
+                                level: mob.villager.level,
+                                xp: mob.villager.xp,
+                                offers: Merchant::prices(
+                                    &stock,
+                                    reputation,
+                                    if wandering { 0 } else { hero },
+                                ),
+                                stock,
+                                customer,
+                            }),
+                            0,
+                        )
+                    }
+                }
+                TradeAction::Feedback { merchant, ready } => {
+                    if !current(&merchant, &mob, player, profile) || mob.brain.ambient_ticks <= -60
+                    {
+                        return claim.respond(Rejected);
+                    }
+                    mob.brain.ambient_ticks = -80;
+                    cue = Some(match (wandering, ready) {
+                        (true, true) => "minecraft:entity.wandering_trader.yes",
+                        (true, false) => "minecraft:entity.wandering_trader.no",
+                        (false, true) => "minecraft:entity.villager.yes",
+                        (false, false) => "minecraft:entity.villager.no",
+                    });
+                    Selected
+                }
+                TradeAction::Select {
+                    merchant,
+                    selection,
+                } => {
+                    if !current(&merchant, &mob, player, profile) {
+                        return claim.respond(Rejected);
+                    }
+                    let Some(offer) = merchant.offers.get(selection.0 as usize) else {
+                        return claim.respond(Rejected);
+                    };
+                    return claim.respond(
+                        if sim
+                            .trade_event(&mob, chunks, player, 2, offer, Some(*selection))
+                            .is_some()
+                        {
+                            Selected
+                        } else {
+                            Rejected
+                        },
+                    );
+                }
+                TradeAction::Buy {
+                    mut merchant,
+                    indices,
+                    hero,
+                } => {
+                    if !current(&merchant, &mob, player, profile)
+                        || indices.is_empty()
+                        || indices.len() > 198
+                    {
+                        return claim.respond(Rejected);
+                    }
+                    let mut count = 0;
+                    let mut customer_prices = merchant.offers.clone();
+                    for index in indices {
+                        let Some(shown) = merchant.offers.get(index) else {
+                            break;
+                        };
+                        let Some(offer) = mob
+                            .villager
+                            .trades
+                            .offers
+                            .as_deref()
+                            .and_then(|list| list.get(index))
+                        else {
+                            break;
+                        };
+                        if offer.exhausted() {
+                            break;
+                        }
+                        let mut priced = offer.clone();
+                        priced.special = customer_prices[index].special;
+                        if priced.special != shown.special
+                            && priced.cost(&sim.registry)?.count != shown.cost(&sim.registry)?.count
+                        {
+                            // A career change refreshed this price. Commit
+                            // only payments staged at their displayed cost.
+                            break;
+                        }
+                        let Some(event) = sim.trade_event(&mob, chunks, player, 1, &priced, None)
+                        else {
+                            break;
+                        };
+                        if event.increase_uses {
+                            Arc::make_mut(mob.villager.trades.offers.as_mut().unwrap())[index]
+                                .uses += 1;
+                        }
+                        if event.reward_exp && wandering {
+                            // WanderingTrader.rewardTradeXp has no gossip,
+                            // merchant XP, regeneration or profession levels.
+                            if priced.reward_exp {
+                                awards.push(3 + rng.next_bounded(4));
+                            }
+                        } else if event.reward_exp {
+                            let mut points = 3 + rng.next_bounded(4);
+                            mob.villager.xp = mob.villager.xp.wrapping_add(priced.xp);
+                            mob.villager.trade_gossip(profile);
+                            if reaches_next(mob.villager.level, mob.villager.xp) {
+                                mob.villager.level += 1;
+                                let offers = roll(&mob, mob.villager.level)?;
+                                sim.add_trades(&mut mob, chunks, player, offers);
+                                customer_prices = Merchant::prices(
+                                    mob.villager.trades.offers.as_ref().unwrap(),
+                                    merchant.reputation,
+                                    hero,
+                                );
+                                let _ = mob.effects.give(
+                                    crate::effects::Kind::Regeneration,
+                                    crate::effects::Details {
+                                        duration: 200,
+                                        amplifier: 0,
+                                        ambient: false,
+                                        visible: true,
+                                        icon: true,
+                                    },
+                                )?;
+                                points += 5;
+                            }
+                            if priced.reward_exp {
+                                awards.push(points);
+                            }
+                        }
+                        mob.brain.ambient_ticks = -80;
+                        count += 1;
+                    }
+                    if count == 0 {
+                        return claim.respond(Rejected);
+                    }
+                    merchant.level = mob.villager.level;
+                    merchant.xp = mob.villager.xp;
+                    merchant.stock = mob.villager.trades.offers.clone().unwrap();
+                    let mut visible = merchant.stock.to_vec();
+                    for (new, old) in visible.iter_mut().zip(customer_prices.iter()) {
+                        new.special = old.special;
+                    }
+                    merchant.offers = visible.into();
+                    Stock(merchant, count)
+                }
+            };
+            let sound = cue.map(|cue| {
+                (
+                    cue,
+                    mob.pose.pos,
+                    (rng.next_float() - rng.next_float()) * 0.2 + if mob.baby() { 1.5 } else { 1. },
+                )
+            });
+            mob.brain.random = rng.state().seed;
+            let orbs = ground.trade_orbs(chunks, mob.pose.pos, &awards, mob.uuid, profile)?;
+            let _checkpoint = sim.rewards.read().unwrap();
+            let mut committed = false;
+            claim.commit(|| {
+                let mut state = sim.state.lock().unwrap();
+                let Some(current) = state
+                    .by_chunk
+                    .get_mut(&key)
+                    .and_then(|group| Arc::make_mut(group).get_mut(index))
+                    .filter(|m| m.id == id && m.uuid == mob.uuid && m.health > 0.)
+                else {
+                    return Ok(Rejected);
+                };
+                *current = mob;
+                drop(state);
+                committed = true;
+                ground.publish_trade_orbs(orbs);
+                Ok(outcome)
+            })?;
+            drop(_checkpoint);
+            if committed && let Some((cue, origin, pitch)) = sound {
+                sim.play_sound(cue, 6, origin, 1., pitch);
+            }
+            Ok(())
+        })
+    }
+}

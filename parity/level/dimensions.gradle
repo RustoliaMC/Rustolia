@@ -1,0 +1,14 @@
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaDimensionTrace', JavaExec) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/level/DimensionTrace.java').absolutePath
+                args project.property('rustoliaTrace')
+                timeout = java.time.Duration.ofSeconds(90)
+            }
+        }
+    }
+}

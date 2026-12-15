@@ -1,0 +1,191 @@
+//! Daytime schedule from Timelines. Activity changes are sampled by
+//! Brain.updateActivityFromSchedule, independently of POI search timing.
+use super::*;
+
+pub(super) const IDLE: u8 = 0;
+pub(super) const WORK: u8 = 1;
+pub(super) const MEET: u8 = 2;
+pub(super) const REST: u8 = 3;
+const PLAY: u8 = 4;
+
+fn schedule(day: i64, baby: bool, villager: &Villager) -> u8 {
+    match day.rem_euclid(24000) {
+        0..=9 | 12000.. => REST,
+        3000..=5999 | 10000..=11999 if baby => PLAY,
+        2000..=8999 if !baby && villager.job.is_some() => WORK,
+        9000..=10999 if !baby && villager.meeting.is_some() => MEET,
+        _ => IDLE,
+    }
+}
+
+pub(super) fn approach(mob: &mut Mob, pos: Pos, range: f64) -> Option<(Point, Point)> {
+    let target = center(pos);
+    if distance(mob.pose.pos, pos) >= range * range {
+        return Some((target, target));
+    }
+    mob.brain.target = None;
+    mob.brain.path.clear();
+    mob.brain.cooldown = 20;
+    mob.brain.look_target = Some(target);
+    mob.brain.look_ticks = 2;
+    mob.brain.looking_around = false;
+    None
+}
+
+impl Village {
+    pub(in crate::play::world::mobs) fn social(mob: &Mob, now: i64) -> bool {
+        mob.kind == Kind::Villager
+            && mob.health > 0.
+            && !mob.baby()
+            && mob.brain.panic == 0
+            && mob.hurt_ticks == 0
+            && mob.villager.ai.sleeping.is_none()
+            && !mob.villager.ai.hiding(now)
+            && mob.villager.ai.current_plan().is_some_and(|p| {
+                matches!(p.activity, IDLE | MEET)
+                    && (now < p.last_gossip || now.saturating_sub(p.last_gossip) >= 1200)
+            })
+    }
+
+    fn work(&self, sim: &Simulation, chunks: &Chunks, mob: &mut Mob, pos: Pos) -> io::Result<()> {
+        // WorkAtPoi updates the cooldown on a successful coin toss, even
+        // if the villager is still walking to the job site.
+        if self.now - mob.villager.ai.plan().work_check < 300
+            || !farming::precipitation::with_level_random(|rng| Ok(rng.next_bounded(2) == 0))?
+        {
+            return Ok(());
+        }
+        mob.villager.ai.plan().work_check = self.now;
+        if distance(mob.pose.pos, pos) >= 1.73 * 1.73 {
+            return Ok(());
+        }
+        mob.villager.last_worked = Some(self.now);
+        let profession = mob.villager.profession;
+        if !matches!(profession, NONE | NITWIT) {
+            let job = profession.trim_start_matches("minecraft:");
+            sim.play_sound(
+                &format!("minecraft:entity.villager.work_{job}"),
+                6,
+                mob.pose.pos,
+                1.,
+                1.,
+            );
+        }
+        let snapshot = mob.clone();
+        mob.villager.trades.restock_if(self.now, self.day, |offer| {
+            sim.trade_event(&snapshot, chunks, -1, 3, offer, None)
+                .is_some()
+        });
+        Ok(())
+    }
+
+    pub(in crate::play::world::mobs) fn goal(
+        &mut self,
+        sim: &Simulation,
+        chunks: &Chunks,
+        block: &Read<'_>,
+        mob: &mut Mob,
+    ) -> io::Result<Option<(Point, Point)>> {
+        if sim.dimension != crate::level::BuiltinDimension::Overworld || mob.health <= 0. {
+            return Ok(None);
+        }
+        self.defense.sense(sim, mob, block);
+        if mob.villager.ai.sleeping.is_none() {
+            self.acquire_pois(sim, chunks, block, mob)?;
+        }
+        let pos = mob.pose.pos.map(|p| p.floor() as i32);
+        let active = raid::active(mob);
+        let check =
+            farming::precipitation::with_level_random(|random| Ok(random.next_bounded(20) == 0))?;
+        let nearby = if check || active || !self.rings.is_empty() || mob.villager.ai.bell.is_some()
+        {
+            sim.nearby_raid(pos)
+        } else {
+            None
+        };
+        if (active || check)
+            && let Some(goal) = self.raid_goal(sim, chunks, mob, nearby, check)?
+        {
+            self.stop_giving(mob)?;
+            return Ok(goal);
+        }
+        // ReactToBell never enters HIDE in a raid, even before SetRaidStatus runs.
+        if nearby.is_none()
+            && let Some(hiding) = self.react_to_bell(chunks, mob)
+        {
+            self.stop_giving(mob)?;
+            return Ok(hiding);
+        }
+        let scheduled = schedule(self.day, mob.baby(), &mob.villager);
+        let plan = mob.villager.ai.plan();
+        if self.now >= plan.next_activity {
+            plan.next_activity = self.now + 21;
+            plan.activity = scheduled;
+        }
+        let activity = plan.activity;
+        if mob.brain.panic > 0
+            || mob.villager.trades.customer().is_some()
+            || mob.villager.ai.sleeping.is_some()
+        {
+            self.stop_giving(mob)?;
+            return Ok(None);
+        }
+        if let Some(goal) = self.hero_goal(sim, block, mob, activity)? {
+            return Ok(goal);
+        }
+        if activity == IDLE
+            && let Some((target, eyes)) = mob.villager.ai.plan().gaze
+        {
+            mob.brain.look_target = Some(eyes);
+            mob.brain.look_ticks = 2;
+            mob.brain.looking_around = false;
+            if (0..3)
+                .map(|i| (mob.pose.pos[i] - target[i]).powi(2))
+                .sum::<f64>()
+                <= 4.
+            {
+                mob.brain.path.clear();
+                mob.brain.target = None;
+                mob.brain.cooldown = 20;
+                return Ok(None);
+            }
+            return Ok(Some((target, eyes)));
+        }
+        if activity != REST
+            && let Some(target) = self.meals.wanted(self.now, sim, block, mob)
+        {
+            return Ok(Some((target, target)));
+        }
+        if let Some(p) = mob.villager.potential_job {
+            let plan = mob.villager.ai.plan();
+            if plan.assigned.is_some() || matches!(activity, IDLE | PLAY | WORK) {
+                plan.assigned.get_or_insert(self.now);
+                return Ok(approach(mob, p, 2.));
+            }
+        }
+        match (activity, &mob.villager) {
+            (WORK, Villager { job: Some(p), .. }) => {
+                let p = *p;
+                self.work(sim, chunks, mob, p)?;
+                if let Some(plot) = farmer::goal(self.now, sim, block, mob, p)? {
+                    return Ok(approach(mob, plot, 1.0));
+                }
+                Ok(approach(mob, p, 1.73))
+            }
+            (
+                MEET,
+                Villager {
+                    meeting: Some(p), ..
+                },
+            ) => {
+                let p = *p;
+                Ok(approach(mob, p, 6.))
+            }
+            (REST, Villager { home: Some(p), .. }) => {
+                let p = *p;
+                Ok(approach(mob, p, 2.))
+            }
+            _ => Ok(None),
+        }
+    }
+}

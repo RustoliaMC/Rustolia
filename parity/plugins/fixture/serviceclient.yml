@@ -1,0 +1,6 @@
+name: ServiceClient
+main: fixture.ServiceClient
+version: '1.0'
+api-version: '26.3'
+folia-supported: true
+depend: [ServiceBase]

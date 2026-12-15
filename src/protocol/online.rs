@@ -1,0 +1,250 @@
+//! Protocol 777 online login after the handshake. The caller explicitly
+//! selects a session verifier. Algorithm choices match the Java Crypt class.
+//! Login never falls back to an offline identity.
+
+mod authority;
+mod stream;
+#[cfg(test)]
+mod tests;
+pub use authority::MinecraftSessionVerifier;
+pub use stream::EncryptedStream;
+
+use super::{Connection, frame, invalid, put_string, put_varint, read_string, varint};
+use openssl::encrypt::Decrypter;
+use openssl::pkey::{PKey, Private};
+use openssl::rsa::{Padding, Rsa};
+use openssl::sha::Sha1;
+use std::fmt::Write;
+use std::io;
+use std::net::{IpAddr, TcpStream};
+use std::time::Duration;
+use zeroize::Zeroizing;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct ProfileProperty {
+    pub name: String,
+    pub value: String,
+    pub signature: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthenticatedProfile {
+    pub name: String,
+    pub id: [u8; 16],
+    pub properties: Vec<ProfileProperty>,
+}
+
+/// The trust boundary corresponding to MinecraftSessionService.hasJoinedServer.
+/// Return a profile only after validating the name and signed server hash.
+/// Both an unavailable service and a missing profile deny authentication.
+pub trait SessionVerifier {
+    /// None means the authority has no profile-certificate keys available.
+    /// Only a positive decision binds a chat public key to a login.
+    fn profile_key(&self, _payload: &[u8], _signature: &[u8]) -> io::Result<Option<bool>> {
+        Ok(None)
+    }
+
+    fn verify(
+        &self,
+        name: &str,
+        server_hash: &str,
+        peer: IpAddr,
+    ) -> io::Result<Option<AuthenticatedProfile>>;
+}
+
+pub struct OnlineSession {
+    key: PKey<Private>,
+    public_der: Vec<u8>,
+    session_id: [u8; 16],
+    threshold: i32,
+}
+
+fn name_valid(name: &str) -> bool {
+    (1..=16).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+}
+
+impl AuthenticatedProfile {
+    // Match ByteBufCodecs.GAME_PROFILE_PROPERTIES. Validate the entire
+    // response before starting the compression transition.
+    fn valid_for(&self, requested: &str) -> bool {
+        name_valid(requested)
+            && self.name.eq_ignore_ascii_case(requested)
+            && self.id != [0; 16]
+            && self.properties.len() <= 16
+            && self.properties.iter().all(|property| {
+                property.name.encode_utf16().take(65).count() <= 64
+                    && property.value.encode_utf16().take(32768).count() <= 32767
+                    && property
+                        .signature
+                        .as_ref()
+                        .is_none_or(|s| s.encode_utf16().take(1025).count() <= 1024)
+            })
+    }
+
+    fn encode(&self, requested: &str, session: &[u8; 16]) -> Option<Vec<u8>> {
+        if !self.valid_for(requested) {
+            return None;
+        }
+        let mut out = self.id.to_vec();
+        put_string(&mut out, &self.name);
+        put_varint(&mut out, self.properties.len());
+        for property in &self.properties {
+            put_string(&mut out, &property.name);
+            put_string(&mut out, &property.value);
+            out.push(u8::from(property.signature.is_some()));
+            if let Some(signature) = &property.signature {
+                put_string(&mut out, signature);
+            }
+        }
+        out.extend_from_slice(session);
+        Some(out)
+    }
+}
+
+impl OnlineSession {
+    /// The key and server session UUID are shared across connections.
+    /// Each handshake uses an independent four-byte challenge.
+    pub fn new(threshold: i32) -> io::Result<Self> {
+        let key = PKey::from_rsa(Rsa::generate(1024)?)?;
+        let public_der = key.public_key_to_der()?;
+        let mut session_id = [0; 16];
+        openssl::rand::rand_bytes(&mut session_id)?;
+        session_id[6] = session_id[6] & 0x0f | 0x40;
+        session_id[8] = session_id[8] & 0x3f | 0x80;
+        Ok(Self {
+            key,
+            public_der,
+            session_id,
+            threshold,
+        })
+    }
+
+    /// Consume an uncompressed stream positioned at Login Hello. On success
+    /// the returned encrypted connection is ready for configuration packets.
+    pub fn accept(
+        &self,
+        mut stream: TcpStream,
+        verifier: &(impl SessionVerifier + ?Sized),
+    ) -> io::Result<(Connection<EncryptedStream>, AuthenticatedProfile)> {
+        let peer = stream.peer_addr()?.ip();
+        stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(15)))?;
+        stream.set_nodelay(true)?;
+        let hello = frame(&mut stream, 80)?;
+        let mut data = hello.as_slice();
+        if varint(&mut data, 5)? != 0 {
+            return Err(invalid("expected login hello"));
+        }
+        let name = read_string(&mut data, 16)?;
+        // The UUID in the client hello is not authoritative.
+        if !name_valid(name) || data.len() != 16 {
+            return Err(invalid("invalid online login hello"));
+        }
+        let (mut connection, hash) = self.exchange(stream)?;
+        let verification = verifier.verify(name, &hash, peer);
+        let unavailable = verification.is_err();
+        let authenticated = verification.ok().flatten().and_then(|profile| {
+            let body = profile.encode(name, &self.session_id)?;
+            Some((profile, body))
+        });
+        let Some((profile, success)) = authenticated else {
+            let mut reason = Vec::new();
+            let message = if unavailable {
+                r#"{"translate":"multiplayer.disconnect.authservers_down"}"#
+            } else {
+                r#"{"translate":"multiplayer.disconnect.unverified_username"}"#
+            };
+            put_string(&mut reason, message);
+            let _ = connection.send(0, &reason);
+            return Err(io::ErrorKind::PermissionDenied.into());
+        };
+        if self.threshold >= 0 {
+            let mut compression = Vec::new();
+            put_varint(&mut compression, self.threshold as usize);
+            connection.send(3, &compression)?;
+            connection.set_compression(self.threshold);
+        }
+        connection.send(2, &success)?;
+        let ack = connection.receive()?;
+        if ack.id != 3 || !ack.payload.is_empty() {
+            return Err(invalid("expected login acknowledgement"));
+        }
+        Ok((connection, profile))
+    }
+
+    fn exchange(&self, stream: TcpStream) -> io::Result<(Connection<EncryptedStream>, String)> {
+        let mut challenge = [0; 4];
+        openssl::rand::rand_bytes(&mut challenge)?;
+        let mut hello = vec![0]; // empty server ID
+        put_varint(&mut hello, self.public_der.len());
+        hello.extend_from_slice(&self.public_der);
+        hello.push(challenge.len() as u8);
+        hello.extend_from_slice(&challenge);
+        hello.push(1); // shouldAuthenticate
+        let mut plain = Connection::new(stream);
+        plain.send(1, &hello)?;
+        let mut stream = plain.into_inner();
+        let key_packet = frame(&mut stream, 300)?;
+        let mut data = key_packet.as_slice();
+        if varint(&mut data, 5)? != 1 {
+            return Err(invalid("expected login key"));
+        }
+        let encrypted_secret = self.ciphertext(&mut data)?;
+        let encrypted_challenge = self.ciphertext(&mut data)?;
+        if !data.is_empty() {
+            return Err(invalid("trailing login key data"));
+        }
+
+        // Process both fields before one generic failure. No plaintext or
+        // cryptographic error details are returned to the peer.
+        let mut secret = Zeroizing::new(vec![0; self.key.size()]);
+        let mut proof = Zeroizing::new(vec![0; self.key.size()]);
+        let mut decrypt = Decrypter::new(&self.key)?;
+        decrypt.set_rsa_padding(Padding::PKCS1)?;
+        let key_len = decrypt.decrypt(encrypted_secret, &mut secret);
+        let proof_len = decrypt.decrypt(encrypted_challenge, &mut proof);
+        let matches = openssl::memcmp::eq(&proof[..challenge.len()], &challenge);
+        if !matches || !matches!(proof_len, Ok(4)) || !matches!(key_len, Ok(16)) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let mut digest = Sha1::new();
+        digest.update(&secret[..16]);
+        digest.update(&self.public_der);
+        let hash = signed_hex(digest.finish());
+        let stream = EncryptedStream::new(stream, &secret[..16])?;
+        Ok((Connection::new(stream), hash))
+    }
+
+    fn ciphertext<'a>(&self, data: &mut &'a [u8]) -> io::Result<&'a [u8]> {
+        let len = varint(data, 5)? as usize;
+        if len != self.key.size() {
+            return Err(invalid("invalid encrypted field length"));
+        }
+        let (value, rest) = data
+            .split_at_checked(len)
+            .ok_or_else(|| invalid("truncated encrypted field"))?;
+        *data = rest;
+        Ok(value)
+    }
+}
+
+/// Java new BigInteger(sha1).toString(16) uses signed two's complement.
+fn signed_hex(mut bytes: [u8; 20]) -> String {
+    let mut result = String::with_capacity(41);
+    if bytes[0] & 0x80 != 0 {
+        result.push('-');
+        let mut carry = true;
+        for byte in bytes.iter_mut().rev() {
+            (*byte, carry) = (!*byte).overflowing_add(u8::from(carry));
+        }
+    }
+    let mut significant = bytes.into_iter().skip_while(|&byte| byte == 0);
+    write!(result, "{:x}", significant.next().unwrap_or(0)).unwrap();
+    for byte in significant {
+        write!(result, "{byte:02x}").unwrap();
+    }
+    result
+}

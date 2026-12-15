@@ -1,0 +1,1181 @@
+//! Commands available in the local creative world. A single filter controls
+//! the advertised tree, accepted commands, usage lines and tab completions.
+//! The caller supplies the authoritative position and handles permissions,
+//! world bounds and effects. Parsing does not touch live world state.
+//!
+//! This is a subset of the pinned command tree. It uses an unsigned greedy
+//! string for local /say and a literal day timeline. /team and /scoreboard
+//! accept @s. /clear, /enchant, /experience and /give accept @s or an online
+//! player name. /spawnpoint, /bossbar, /effect and /regionbar also accept @a.
+//! Local coordinates are supported for /summon.
+
+mod advancement;
+pub mod admin;
+pub mod attribute;
+mod block;
+mod bossbar;
+mod border;
+pub mod random;
+pub mod particle;
+pub use border::BorderCommand;
+mod clear;
+#[path = "console/data.rs"]
+pub mod data;
+mod effect;
+pub mod execute;
+mod experience;
+mod fill;
+mod fillbiome;
+mod place;
+mod forceload;
+mod give;
+mod harm;
+pub mod view;
+pub mod tags;
+pub use harm::Harm;
+pub mod item;
+pub mod loot;
+pub(crate) mod locate;
+mod raid;
+pub(crate) mod canvas;
+pub use canvas::{Admin as CanvasCommand, Change as CanvasChange, Handle as TickHandle};
+mod regionbar;
+mod scoreboard;
+mod sound;
+mod selection;
+mod spawnpoint;
+mod spread;
+mod suggest;
+mod summon;
+mod team;
+mod title;
+mod tree;
+
+pub use advancement::AdvancementScope;
+pub use bossbar::{BossBarCommand, BossBarOption, BossBarQuery};
+pub use effect::EffectAction;
+pub use experience::{ExperienceAction, ExperienceUnit};
+pub use fill::{CloneBlocks, CloneMode, Fill, FillMode};
+pub use fillbiome::FillBiome;
+pub use place::{Place, PlaceKind};
+pub use forceload::{Column, ForceLoad};
+pub(crate) use give::DispatchError;
+pub(crate) use give::components::normalize_item_components;
+pub(crate) use clear::component_target;
+pub use raid::RaidCommand;
+pub(crate) use raid::{RaidResult, debug_commands};
+pub use regionbar::RegionBar;
+pub(crate) use scoreboard::ScoreCriterion;
+pub use scoreboard::{ScoreOperation, ScoreSuggestions, ScoreboardCommand, TriggerAction};
+pub use sound::{SoundAction, SoundSource};
+pub use spawnpoint::SpawnRotation;
+pub use spread::Spread;
+pub use summon::SummonEntity;
+pub(crate) use team::{TEAM_COLLISION, TEAM_COLORS, TEAM_VISIBILITY};
+pub use team::{TeamCommand, TeamOption};
+pub use title::{TitleAction, TitlePosition};
+
+use crate::chunk::BlockState;
+use crate::gamerules::{Rule, Value};
+use crate::properties::Difficulty;
+pub use crate::properties::GameMode;
+use crate::registry::RegistrySnapshot;
+use crate::weather::Weather;
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandKind {
+    Teleport,
+    Spawn,
+    Summon,
+    List,
+    Message,
+    Emote,
+    TeamMessage,
+    Tag,
+    Kill,
+    Damage,
+    Say,
+    TimeQuery,
+    TimeSet,
+    GameMode,
+    DefaultGameMode,
+    GameRule,
+    Give,
+    SetBlock,
+    Seed,
+    Weather,
+    Stopwatch,
+    Difficulty,
+    Team,
+    SpawnPoint,
+    Scoreboard,
+    SetWorldSpawn,
+    Effect,
+    Enchant,
+    Experience,
+    Clear,
+    PlaySound,
+    StopSound,
+    TellRaw,
+    Title,
+    Trigger,
+    Advancement,
+    BossBar,
+    Recipe,
+    RegionBar,
+    SetMaxPlayers,
+    MobCaps,
+    CanvasHelp,
+    CanvasReload,
+    RegionTick,
+    WorldDistance,
+    Op,
+    Deop,
+    Kick,
+    Ban,
+    Pardon,
+    BanList,
+    BanIp,
+    PardonIp,
+    Whitelist,
+    IdleTimeout,
+    SaveOn,
+    SaveOff,
+    Version,
+    Transfer,
+    Particle,
+    Random,
+    RandomReset,
+    RandomRoll,
+    RandomValue,
+    WorldBorder,
+    Locate,
+    Execute,
+    SpreadPlayers,
+    ForceLoad,
+    Fill,
+    FillBiome,
+    Place,
+    Clone,
+    Data,
+    DataPack,
+    Raid,
+    Item,
+    Loot,
+    Attribute,
+    Ride,
+    Rotate,
+    Spectate,
+    Swing,
+    PostEffect,
+    Waypoint,
+    Help,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum StopwatchCommand {
+    Create(String),
+    Query(String, f64),
+    Restart(String),
+    Remove(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeQuery {
+    Time,
+    GameTime,
+    Day,
+    DayRepetition,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    Teleport([f64; 3]),
+    Execute(execute::Execute),
+    SpreadPlayers(Spread),
+    ForceLoad(ForceLoad),
+    Fill(Fill),
+    FillBiome(FillBiome),
+    Place(Place),
+    Clone(Box<CloneBlocks>),
+    Data(Box<data::Request>),
+    Item(Box<item::Request>),
+    Loot(Box<loot::Request>),
+    Attribute(Box<attribute::Request>),
+    View(Box<view::Request>),
+    WaypointList,
+    DataPackList,
+    TeleportTo {
+        target: Option<String>,
+        destination: String,
+    },
+    Spawn,
+    SpawnPoint {
+        target: Option<String>,
+        pos: [i32; 3],
+        rotation: SpawnRotation,
+    },
+    SetWorldSpawn {
+        pos: [i32; 3],
+        rotation: SpawnRotation,
+    },
+    Summon {
+        entity: SummonEntity,
+        pos: [f64; 3],
+    },
+    List,
+    ListUuids,
+    Message {
+        target: String,
+        message: String,
+    },
+    EntityTag(Box<tags::Request>),
+    Admin(Box<admin::Request>),
+    Particle(Box<particle::Particle>),
+    Random(random::RandomCommand),
+    WorldBorder(BorderCommand),
+    Harm(Box<Harm>),
+    Say(String),
+    Emote(String),
+    TeamMessage(String),
+    TimeQuery(TimeQuery),
+    TimeSet(i32),
+    TimeMarker(&'static str),
+    Sound {
+        target: Option<String>,
+        action: SoundAction,
+    },
+    TellRaw {
+        target: String,
+        message: crate::nbt::Tag,
+    },
+    Title {
+        target: String,
+        action: TitleAction,
+    },
+    Trigger {
+        objective: String,
+        action: TriggerAction,
+    },
+    Weather(Weather, Option<i32>),
+    Stopwatch(StopwatchCommand),
+    Advancement {
+        target: String,
+        grant: bool,
+        scope: AdvancementScope,
+    },
+    BossBar(BossBarCommand),
+    Raid(RaidCommand),
+    Recipe {
+        give: bool,
+        target: String,
+        /// None denotes the learnable recipe wildcard.
+        recipe: Option<String>,
+    },
+    CanvasHelp,
+    CanvasReload,
+    Canvas(CanvasCommand),
+    RegionBar {
+        bar: RegionBar,
+        /// None selects the command source's player.
+        target: Option<String>,
+        /// None toggles visibility without changing placement.
+        placement: Option<crate::player_data::BarPlacement>,
+    },
+    Team(TeamCommand),
+    Scoreboard(ScoreboardCommand),
+    Difficulty(Option<Difficulty>),
+    Clear {
+        target: String,
+        /// A qualified item ID, a #prefixed tag, or None for any item.
+        item: Option<String>,
+        /// -1 means unlimited. Zero counts matches without removing them.
+        max_count: i32,
+    },
+    Effect {
+        target: String,
+        action: EffectAction,
+    },
+    Enchant {
+        target: String,
+        enchantment: String,
+        level: i32,
+    },
+    Experience {
+        target: String,
+        action: ExperienceAction,
+        unit: ExperienceUnit,
+    },
+    GameMode(GameMode),
+    GameModeTargets(GameMode,Box<PlayerSelector>),
+    DefaultGameMode(GameMode),
+    IdleTimeout(i32),
+    AutoSave(bool),
+    Version,
+    GameRule(Rule, Option<Value>),
+    Give {
+        target: String,
+        /// The validated one-count template. Air has an empty prototype.
+        item: Option<crate::player_data::Item>,
+        count: u32,
+    },
+    SetBlock {
+        pos: [i32; 3],
+        state: BlockState,
+    },
+    Seed,
+    LocateBiome {
+        biome: String,
+        origin: [i32; 3],
+    },
+    Locate {
+        structure: String,
+        origin: [i32; 3],
+    },
+    Help,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandError(&'static str);
+
+impl fmt::Display for CommandError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for CommandError {}
+
+const UNKNOWN: CommandError = CommandError("Unknown or incomplete command");
+const COORDINATES: CommandError = CommandError("Expected three world coordinates");
+const STOPWATCH_ACTIONS: [&str; 4] = ["create", "query", "restart", "remove"];
+const DIFFICULTIES: [(&str, Difficulty); 4] = [
+    ("peaceful", Difficulty::Peaceful),
+    ("easy", Difficulty::Easy),
+    ("normal", Difficulty::Normal),
+    ("hard", Difficulty::Hard),
+];
+#[derive(Clone,Debug,PartialEq)]
+pub struct PlayerSelector(pub(crate) data::Selector);
+
+impl PlayerSelector {
+    fn single(args:&mut &str) -> Result<Self,CommandError> {
+        Self::read(args,false)
+    }
+    pub(crate) fn parse(args:&mut &str) -> Result<Self,CommandError> {
+        Self::read(args,true)
+    }
+    fn read(args:&mut &str,multiple:bool)->Result<Self,CommandError> {
+        let selector = data::Selector::read_entities(args,multiple).map_err(|_|UNKNOWN)?;
+        if !selector.players_only() && !matches!(selector,data::Selector::Uuid(_)) {
+            return Err(CommandError("Only players may be affected by this command"));
+        }
+        Ok(Self(selector))
+    }
+}
+
+const MODES: &[(&str, GameMode)] = &[
+    ("survival", GameMode::Survival),
+    ("creative", GameMode::Creative),
+    ("adventure", GameMode::Adventure),
+    ("spectator", GameMode::Spectator),
+];
+const MARKERS: &[(&str, i32)] = &[
+    ("minecraft:day", 1000),
+    ("minecraft:noon", 6000),
+    ("minecraft:night", 13000),
+    ("minecraft:midnight", 18000),
+];
+const WEATHER: [(&str, Weather); 3] = [
+    ("clear", Weather::Clear),
+    ("rain", Weather::Rain),
+    ("thunder", Weather::Thunder),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandSet(u128);
+
+impl Default for CommandSet {
+    fn default() -> Self {
+        Self::all()
+    }
+}
+
+impl CommandSet {
+    pub const fn all() -> Self {
+        // The regular dispatcher excludes development-only commands.
+        Self((1 << (CommandKind::Help as u32 + 1)) - 1).without(CommandKind::Raid)
+    }
+
+    pub fn only(kinds: &[CommandKind]) -> Self {
+        Self(kinds.iter().fold(0, |bits, &kind| bits | 1 << kind as u32))
+    }
+
+    #[must_use]
+    pub(crate) const fn with(self, kind: CommandKind) -> Self {
+        Self(self.0 | 1 << kind as u32)
+    }
+
+    #[must_use]
+    pub const fn without(self, kind: CommandKind) -> Self {
+        Self(self.0 & !(1 << kind as u32))
+    }
+
+    pub const fn contains(self, kind: CommandKind) -> bool {
+        self.0 & (1 << kind as u32) != 0
+            && (!matches!(kind, CommandKind::Execute)
+                || self.0
+                    & ((1 << CommandKind::Teleport as u32)
+                        | (1 << CommandKind::SpawnPoint as u32)
+                        | (1 << CommandKind::SetWorldSpawn as u32)
+                        | (1 << CommandKind::Clone as u32)
+                        | (1 << CommandKind::Fill as u32)
+                        | (1 << CommandKind::FillBiome as u32)
+                        | (1 << CommandKind::Place as u32)
+                        | (1 << CommandKind::ForceLoad as u32))
+                    != 0)
+    }
+
+    /// Built-in names stay reserved even when currently filtered out.
+    pub(crate) fn plugin_label(self, name: &str) -> bool {
+        !name.is_empty()
+            && name.len() <= 128
+            && (!tree::ROOTS.contains(&name)
+                || (name == "raid" && !self.contains(CommandKind::Raid)))
+            && name.bytes().all(|b| {
+                b.is_ascii_lowercase()
+                    || b.is_ascii_digit()
+                    || matches!(b, b':' | b'-' | b'_' | b'.' | b'+')
+            })
+    }
+
+    fn plugin_roots(self, labels: &[String]) -> impl Iterator<Item = &str> {
+        labels
+            .iter()
+            .map(String::as_str)
+            .filter(move |name| self.plugin_label(name))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .take(1000)
+    }
+
+    pub fn usage(self) -> Vec<&'static str> {
+        use CommandKind::*;
+        [
+            (Advancement, "/advancement <grant|revoke> <@s|@a|player> <only|from|until|through|everything> [advancement] [criterion]"),
+            (Attribute, "/attribute <target> <attribute> <get|base|modifier> ..."),
+            (BossBar, "/bossbar <add|remove|list|set|get> ..."),
+            (Clear, "/clear [@s|player] [item|#tag|*] [maxCount]"),
+            (Clone, "/clone [from <dimension>] <begin> <end> [to <dimension>] <destination> [strict] [replace|masked|filtered <filter>] [force|move|normal]"),
+            (Data, "/data <get|merge|modify|remove> <entity|block|storage> <target> ..."),
+            (DataPack, "/datapack list [enabled]"),
+            (Difficulty, "/difficulty [peaceful|easy|normal|hard]"),
+            (
+                Effect,
+                "/effect <clear|give> [targets] [effect] [seconds|infinite] [amplifier] [hideParticles]",
+            ),
+            (Enchant, "/enchant <@s|player> <enchantment> [level]"),
+            (Execute, "/execute [as <player>|at <player>|in <dimension>] ... run <tp|spawnpoint|setworldspawn|forceload|fill|fillbiome|place|clone> ..."),
+            (
+                Experience,
+                "/experience <add|set|query> <@s|player> [amount] [points|levels]",
+            ),
+            (Fill,"/fill <from> <to> <block> [replace [filter]|keep|outline|hollow|strict]"),
+            (FillBiome, "/fillbiome <from> <to> <biome> [replace <filter>]"),
+            (ForceLoad,"/forceload <add|remove|query> [<x> <z> [<x> <z>]]"),
+            (ForceLoad,"/forceload remove all"),
+            (GameMode, "/gamemode <gamemode> [target]"),
+            (DefaultGameMode, "/defaultgamemode <gamemode>"),
+            (IdleTimeout, "/setidletimeout <minutes>"),
+            (SaveOn, "/save-on"),
+            (SaveOff, "/save-off"),
+            (Version, "/version"),
+            (GameRule, "/gamerule <rule> [value]"),
+            (Give, "/give <player|@s> <item> [count]"),
+            (Help, "/help"),
+            (Item, "/item <replace|fill|override|modify> <entity|block> <target> <slots> ..."),
+            (List, "/list [uuids]"),
+            (Locate, "/locate structure <structure>"),
+            (Locate, "/locate biome <biome>"),
+            (Loot, "/loot <give|insert|replace|spawn> <target> ... <fish|loot|kill|mine> ..."),
+            (Emote, "/me <action>"),
+            (TeamMessage, "/teammsg <message>"),
+            (TeamMessage, "/tm <message>"),
+            (Message, "/msg <targets> <message>"),
+            (Message, "/tell <targets> <message>"),
+            (Message, "/w <targets> <message>"),
+            (PlaySound,"/playsound <sound> [source] [targets] [x y z] [volume] [pitch] [minVolume]"),
+            (Raid, "/raid <start|stop|check|sound|spawnleader|setomen|glow> ..."),
+            (Recipe, "/recipe <give|take> <@s|@a|player> <recipe|*>"),
+            (
+                RegionBar,
+                "/regionbar <tps_bar|ram_bar> [players] [action_bar|boss_bar]",
+            ),
+            (RegionTick, "/tick <rate|pause|play|walk|sprint> ..."),
+            (SetMaxPlayers, "/setmaxplayers <count> [persist]"),
+            (MobCaps, "/mobcaps <get|set|reset> <category> [value]"),
+            (WorldDistance, "/worlddistance <view|simulation> <dimension> <get|set|unset> [distance]"),
+            (Tag, "/tag <targets> <add|remove|list> [name]"),
+            (Op,"/op <targets>"),
+            (Deop,"/deop <targets>"),
+            (Ban,"/ban <targets> [reason]"),
+            (Pardon,"/pardon <targets>"),
+            (BanList,"/banlist [players|ips]"),
+            (BanIp,"/ban-ip <target> [reason]"),
+            (PardonIp,"/pardon-ip <target>"),
+            (Kick,"/kick <targets> [reason]"),
+            (Transfer,"/transfer <hostname> [port] [players]"),
+            (Whitelist,"/whitelist <on|off|add|remove|list|reload> [targets]"),
+            (Place, "/place <feature|jigsaw|structure|template> ..."),
+            (Particle, "/particle <name> [pos] [delta speed count] [force|normal] [viewers]"),
+            (Random, "/random <value|roll> <range> [sequence]"),
+            (RandomReset, "/random reset <sequence|*> [seed] [includeWorldSeed] [includeSequenceId]"),
+            (WorldBorder, "/worldborder <get|set|add|center|damage|warning> ..."),
+            (Kill, "/kill [targets]"),
+            (Ride, "/ride <target> <mount <vehicle>|dismount>"),
+            (Rotate, "/rotate <target> <yaw pitch|facing x y z|facing entity target [eyes|feet]>"),
+            (PostEffect, "/posteffect <add|remove|list|clear> <players> [posteffect]"),
+            (Waypoint, "/waypoint <list|modify <waypoint> <color|style> ...>"),
+            (Spectate, "/spectate [target] [player]"),
+            (Swing, "/swing [targets] [mainhand|offhand] [none|whack|stab] [duration]"),
+            (Damage, "/damage <target> <amount> [damageType] [at <location>|by <entity> [from <cause>]]"),
+            (Say, "/say <message>"),
+            (Scoreboard, "/scoreboard <objectives|players> ..."),
+            (Seed, "/seed"),
+            (SetBlock, "/setblock <x> <y> <z> <block>"),
+            (
+                SetWorldSpawn,
+                "/setworldspawn [<x> <y> <z> [<yaw> <pitch>]]",
+            ),
+            (Spawn, "/spawn"),
+            (
+                SpawnPoint,
+                "/spawnpoint [targets] [<x> <y> <z>] [<yaw> <pitch>]",
+            ),
+            (SpreadPlayers,"/spreadplayers <x> <z> <spreadDistance> <maxRange> [under <maxHeight>] <respectTeams> <targets>"),
+            (StopSound,"/stopsound <targets> [source|*] [sound]"),
+            (
+                Stopwatch,
+                "/stopwatch <create|query|restart|remove> <id> [scale]",
+            ),
+            (Summon, "/summon <entity> [<x> <y> <z> [nbt]]"),
+            (Team, "/team <list|add|remove|join|leave|modify> ..."),
+            (Teleport, "/teleport [player] <x> <y> <z>"),
+            (Teleport, "/teleport [player] <destination>"),
+            (Teleport, "/tp [player] <x> <y> <z>"),
+            (Teleport, "/tp [player] <destination>"),
+            (TellRaw, "/tellraw <@s|@a|player> <message>"),
+            (TimeSet, "/time set <time>"),
+            (TimeQuery, "/time query <time|gametime|day [repetition]>"),
+            (Title, "/title <@s|@a|player> <clear|reset|title|subtitle|actionbar|times> ..."),
+            (Trigger, "/trigger <objective> [add|set <value>]"),
+            (Weather, "/weather <clear|rain|thunder> [duration]"),
+            (
+                Experience,
+                "/xp <add|set|query> <@s|player> [amount] [points|levels]",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(kind, line)| self.contains(kind).then_some(line))
+        .collect()
+    }
+
+    /// Parse the body of a command packet or one slash-prefixed command.
+    /// Relative coordinates are resolved here, using the invoking player's
+    /// position. As in Vec3Argument, absolute integer X and Z are centered.
+    pub fn parse(
+        self,
+        input: &str,
+        origin: [f64; 3],
+        registry: &RegistrySnapshot,
+    ) -> Result<Command, CommandError> {
+        self.parse_for_dispatch(input, origin, registry)
+            .map_err(DispatchError::plain)
+    }
+
+    pub(crate) fn parse_for_dispatch<'a>(
+        self,
+        input: &'a str,
+        origin: [f64; 3],
+        registry: &RegistrySnapshot,
+    ) -> Result<Command, DispatchError<'a>> {
+        let body = input.strip_prefix('/').unwrap_or(input);
+        if body.encode_utf16().count() > 256 || body.contains(['\n', '\r', '\0']) {
+            return Err(CommandError("Invalid command text").into());
+        }
+        let (root, args) = body.split_once(' ').unwrap_or((body, ""));
+        let (root, args) = if root == "canvas" {
+            match self.canvas_child(args) {
+                Some(CommandKind::CanvasHelp) => return Ok(Command::CanvasHelp),
+                Some(CommandKind::CanvasReload) => return Ok(Command::CanvasReload),
+                _ => {}
+            }
+            let (child, rest) = args.split_once(' ').ok_or(UNKNOWN)?;
+            if matches!(child, "help" | "reload") { return Err(UNKNOWN.into()); }
+            self.canvas_child(child).ok_or(UNKNOWN)?;
+            (child, rest)
+        } else { (root, args) };
+        let kind = self.root_kind(root).ok_or(UNKNOWN)?;
+        match kind {
+            CommandKind::PlaySound => sound::play(args, origin),
+            CommandKind::StopSound => sound::stop(args),
+            CommandKind::Message => match args.split_once(' ') {
+                Some((target, message))
+                    if spawnpoint::target_name(target) && !message.is_empty() =>
+                {
+                    Ok(Command::Message {
+                        target: target.to_owned(),
+                        message: message.to_owned(),
+                    })
+                }
+                _ => Err(UNKNOWN),
+            },
+            CommandKind::TellRaw => title::tellraw(args),
+            CommandKind::Title => title::parse(args),
+            CommandKind::Raid => raid::parse(args).map(Command::Raid),
+            CommandKind::Recipe => parse_recipe(args),
+            CommandKind::RegionBar => regionbar::parse(root, args),
+            CommandKind::RegionTick | CommandKind::SetMaxPlayers | CommandKind::MobCaps | CommandKind::WorldDistance => canvas::parse(kind, args),
+            CommandKind::Advancement => advancement::parse(args),
+            CommandKind::BossBar if !body.ends_with(' ') => {
+                bossbar::parse(args).map(Command::BossBar)
+            }
+            CommandKind::SpawnPoint if !body.ends_with(' ') => spawnpoint::parse(args, origin),
+            CommandKind::SetWorldSpawn if !body.ends_with(' ') => {
+                let (pos, rotation) =
+                    spawnpoint::destination((!args.is_empty()).then_some(args), origin)?;
+                Ok(Command::SetWorldSpawn { pos, rotation })
+            }
+            CommandKind::DataPack if matches!(args, "list" | "list enabled") => {
+                Ok(Command::DataPackList)
+            }
+            CommandKind::Data => data::parse(args)
+                .map(|request| Command::Data(Box::new(request)))
+                .map_err(|_| CommandError(data::USAGE)),
+            CommandKind::Loot => loot::parse(args, origin, registry),
+            CommandKind::Item => item::parse(args, origin, registry),
+            CommandKind::Attribute => attribute::parse(args, registry),
+            CommandKind::Ride | CommandKind::Rotate | CommandKind::Spectate | CommandKind::Swing
+            | CommandKind::PostEffect | CommandKind::Waypoint => view::parse(kind,args,origin),
+            CommandKind::Difficulty if body == root => Ok(Command::Difficulty(None)),
+            CommandKind::Difficulty => DIFFICULTIES
+                .into_iter()
+                .find_map(|(name, level)| {
+                    (args == name).then_some(Command::Difficulty(Some(level)))
+                })
+                .ok_or(UNKNOWN),
+            CommandKind::IdleTimeout if args.bytes().all(|b| b.is_ascii_digit()) || args == "-0" => {
+                args.parse().map(Command::IdleTimeout).map_err(|_| UNKNOWN)
+            }
+            CommandKind::SaveOn | CommandKind::SaveOff if args.is_empty() => Ok(Command::AutoSave(kind == CommandKind::SaveOn)),
+            CommandKind::Version if args.is_empty() => Ok(Command::Version),
+            CommandKind::Help if args.is_empty() => Ok(Command::Help),
+            CommandKind::List if args.is_empty() => Ok(Command::List),
+            CommandKind::List if args=="uuids" => Ok(Command::ListUuids),
+            CommandKind::Clone if !body.ends_with(' ') => CloneBlocks::parse(args, registry)?
+                .resolve(origin)
+                .map(|request| Command::Clone(Box::new(request))),
+            CommandKind::Fill => fill::parse(args, registry)?
+                .resolve(origin)
+                .map(Command::Fill),
+            CommandKind::Place => place::parse(args)?.resolve(origin).map(Command::Place),
+            CommandKind::FillBiome => fillbiome::parse(args, registry)?
+                .resolve(origin)
+                .map(Command::FillBiome),
+            CommandKind::ForceLoad => forceload::parse(args).map(Command::ForceLoad),
+            CommandKind::SpreadPlayers => spread::parse(args, origin),
+            CommandKind::Locate => locate::parse(args, origin),
+            CommandKind::Seed if args.is_empty() => Ok(Command::Seed),
+            CommandKind::Spawn if args.is_empty() => Ok(Command::Spawn),
+            CommandKind::Summon => summon::parse(args, origin, registry),
+            CommandKind::Emote if !args.is_empty() => Ok(Command::Emote(args.to_owned())),
+            CommandKind::TeamMessage if !args.is_empty() => Ok(Command::TeamMessage(args.to_owned())),
+            CommandKind::Op | CommandKind::Deop | CommandKind::Ban | CommandKind::BanList
+            | CommandKind::BanIp | CommandKind::PardonIp
+            | CommandKind::Pardon | CommandKind::Whitelist | CommandKind::Kick | CommandKind::Transfer =>
+                admin::parse(kind,args),
+            CommandKind::Particle => particle::parse(args,origin,registry),
+            CommandKind::Random => random::parse(args,self),
+            CommandKind::WorldBorder => border::parse(args,origin),
+            CommandKind::Tag => tags::parse(args),
+            CommandKind::Kill | CommandKind::Damage => harm::parse(args, kind == CommandKind::Kill, origin, registry),
+            CommandKind::Say if !args.is_empty() => Ok(Command::Say(args.to_owned())),
+            CommandKind::Give => return give::parse(args, registry),
+            CommandKind::Clear if !body.ends_with(' ') => clear::parse(args, registry),
+            CommandKind::Effect => effect::parse(args, registry),
+            CommandKind::Enchant => parse_enchant(args, registry),
+            CommandKind::Experience => experience::parse(args),
+            CommandKind::Scoreboard => scoreboard::parse(args, registry).map(Command::Scoreboard),
+            CommandKind::Team => team::parse(args).map(Command::Team),
+            CommandKind::GameRule => {
+                let (id, value) = args
+                    .split_once(' ')
+                    .map_or((args, None), |(id, raw)| (id, Some(raw)));
+                let rule = Rule::by_id(id).ok_or(CommandError("Unknown game rule"))?;
+                let value = value
+                    .map(|raw| rule.parse(raw))
+                    .transpose()
+                    .map_err(|_| CommandError("Invalid game rule value"))?;
+                Ok(Command::GameRule(rule, value))
+            }
+            CommandKind::GameMode | CommandKind::DefaultGameMode => {
+                let (raw, mut tail) = args.split_once(' ').unwrap_or((args,""));
+                let mode = MODES.iter().find_map(|&(name, mode)| (name==raw).then_some(mode))
+                    .ok_or(CommandError("Invalid game mode"))?;
+                if tail.is_empty() {
+                    Ok(if kind==CommandKind::DefaultGameMode { Command::DefaultGameMode(mode) } else { Command::GameMode(mode) })
+                } else if kind==CommandKind::GameMode {
+                    let who = PlayerSelector::parse(&mut tail)?;
+                    if tail.is_empty() { Ok(Command::GameModeTargets(mode,Box::new(who))) } else {Err(UNKNOWN)}
+                } else {Err(UNKNOWN)}
+            }
+            CommandKind::Execute if !body.ends_with(' ') => {
+                execute::parse(self, args, origin, registry)
+            }
+            CommandKind::Teleport => {
+                let (target, destination) = args
+                    .split_once(' ')
+                    .map_or((None, args), |(target, dest)| (Some(target), dest));
+                if target.is_none_or(give::target_name) && give::target_name(destination) {
+                    return Ok(Command::TeleportTo {
+                        target: target.map(str::to_owned),
+                        destination: destination.into(),
+                    });
+                }
+                if target.is_some_and(|name| name != "@s" && give::target_name(name))
+                    && args.split(' ').count() == 4
+                {
+                    return execute::teleport(args, origin, Vec::new()).map_err(Into::into);
+                }
+                // Locate's coordinate link suggests /tp @s <x> ~ <z>.
+                let location = args.strip_prefix("@s ").unwrap_or(args);
+                let (point, tail) = coordinates(location, origin, false)?;
+                if !tail.is_empty() {
+                    return Err(UNKNOWN.into());
+                }
+                Ok(Command::Teleport(point))
+            }
+            CommandKind::SetBlock => {
+                let (point, state) = coordinates(args, origin, true)?;
+                if point
+                    .iter()
+                    .any(|&v| v.floor() < i32::MIN as f64 || v.floor() > i32::MAX as f64)
+                {
+                    return Err(COORDINATES.into());
+                }
+                Ok(Command::SetBlock {
+                    pos: point.map(|v| v.floor() as i32),
+                    state: block::parse(state, registry)?,
+                })
+            }
+            CommandKind::TimeQuery | CommandKind::TimeSet => self.parse_time(args),
+            CommandKind::Stopwatch => parse_stopwatch(args),
+            CommandKind::Trigger => scoreboard::trigger(args),
+            CommandKind::Weather => parse_weather(args),
+            _ => Err(UNKNOWN),
+        }
+        .map_err(DispatchError::Syntax)
+    }
+
+    pub(crate) fn private_message(self, input: &str) -> bool {
+        let body = input.strip_prefix('/').unwrap_or(input);
+        body.split_once(' ')
+            .is_some_and(|(root, _)| self.root_kind(root) == Some(CommandKind::Message))
+    }
+
+    /// MessageArgument signs the exact input range before selector expansion.
+    pub(crate) fn signable_message(self, input: &str) -> Option<(&'static str, &str)> {
+        let mut body = input.strip_prefix('/').unwrap_or(input);
+        loop {
+            let (root, args) = body.split_once(' ')?;
+            let args = args.trim_start_matches(' ');
+            if args.is_empty() { return None; }
+            return match self.root_kind(root)? {
+                CommandKind::Message => {
+                    let (_, text) = args.split_once(' ')?;
+                    let text = text.trim_start_matches(' ');
+                    (!text.is_empty()).then_some(("message", text))
+                }
+                CommandKind::BanIp => {
+                    let (_,text)=args.split_once(' ')?;
+                    (!text.is_empty()).then_some(("reason",text))
+                }
+                CommandKind::Kick | CommandKind::Ban => {
+                    let mut reason=args;
+                    PlayerSelector::parse(&mut reason).ok()?;
+                    (!reason.is_empty()).then_some(("reason",reason))
+                }
+                CommandKind::Say | CommandKind::TeamMessage => Some(("message", args)),
+                CommandKind::Emote => Some(("action", args)),
+                CommandKind::Execute => {
+                    body = args.strip_prefix("run ").or_else(|| args.split_once(" run ").map(|(_, tail)| tail))?;
+                    continue;
+                }
+                _ => None,
+            };
+        }
+    }
+
+    fn root_kind(self, name: &str) -> Option<CommandKind> {
+        use CommandKind::*;
+        let kind = match name {
+            "advancement" => Advancement,
+            "bossbar" => BossBar,
+            "playsound" => PlaySound,
+            "stopsound" => StopSound,
+            "tellraw" => TellRaw,
+            "title" => Title,
+            "raid" => Raid,
+            "recipe" => Recipe,
+            "canvas" => return canvas::ROOTS.into_iter().map(|(_, k, _)| k).find(|k| self.contains(*k)),
+            "canvas:regionbar" | "regionbar" => RegionBar,
+            "canvas:tick" | "tick" => RegionTick,
+            "canvas:mobcaps" | "mobcaps" => MobCaps,
+            "canvas:setmaxplayers" | "setmaxplayers" => SetMaxPlayers,
+            "canvas:worlddistance" | "worlddistance" => WorldDistance,
+            "clear" => Clear,
+            "clone" => Clone,
+            "data" => Data,
+            "datapack" => DataPack,
+            "item" => Item,
+            "loot" => Loot,
+            "attribute" => Attribute,
+            "difficulty" => Difficulty,
+            "effect" => Effect,
+            "enchant" => Enchant,
+            "execute" => Execute,
+            "experience" | "xp" => Experience,
+            "fill" => Fill,
+            "fillbiome" => FillBiome,
+            "place" => Place,
+            "forceload" => ForceLoad,
+            "gamemode" => GameMode,
+            "defaultgamemode" => DefaultGameMode,
+            "setidletimeout" => IdleTimeout,
+            "save-on" => SaveOn,
+            "save-off" => SaveOff,
+            "version" => Version,
+            "gamerule" => GameRule,
+            "give" => Give,
+            "help" => Help,
+            "list" => List,
+            "msg" | "tell" | "w" => Message,
+            "me" => Emote,
+            "teammsg" | "tm" => TeamMessage,
+            "locate" => Locate,
+            "op"=>Op,
+            "deop"=>Deop,
+            "kick"=>Kick,
+            "ban"=>Ban,
+            "banlist"=>BanList,
+            "ban-ip"=>BanIp,
+            "pardon-ip"=>PardonIp,
+            "pardon"=>Pardon,
+            "whitelist"=>Whitelist,
+            "transfer"=>Transfer,
+            "particle" => Particle,
+            "random" => Random,
+            "worldborder" => WorldBorder,
+            "tag" => Tag,
+            "kill" => Kill,
+            "rotate" => Rotate,
+            "ride" => Ride,
+            "posteffect" => PostEffect,
+            "waypoint" => Waypoint,
+            "spectate" => Spectate,
+            "swing" => Swing,
+            "damage" => Damage,
+            "say" => Say,
+            "scoreboard" => Scoreboard,
+            "seed" => Seed,
+            "setblock" => SetBlock,
+            "setworldspawn" => SetWorldSpawn,
+            "spawn" => Spawn,
+            "spawnpoint" => SpawnPoint,
+            "spreadplayers" => SpreadPlayers,
+            "stopwatch" => Stopwatch,
+            "summon" => Summon,
+            "team" => Team,
+            "tp" | "teleport" => Teleport,
+            "time" if self.contains(TimeSet) => TimeSet,
+            "time" => TimeQuery,
+            "trigger" => Trigger,
+            "weather" => Weather,
+            _ => return None,
+        };
+        self.contains(kind).then_some(kind)
+    }
+
+    fn parse_time(self, args: &str) -> Result<Command, CommandError> {
+        match args.split_once(' ') {
+            Some(("query", target)) if self.contains(CommandKind::TimeQuery) => {
+                Ok(Command::TimeQuery(match target {
+                    "gametime" => TimeQuery::GameTime,
+                    "time" => TimeQuery::Time,
+                    "day" => TimeQuery::Day,
+                    "day repetition" => TimeQuery::DayRepetition,
+                    _ => return Err(UNKNOWN),
+                }))
+            }
+            Some(("set", value)) if self.contains(CommandKind::TimeSet) => {
+                if let Some((marker, _)) = MARKERS.iter().find(|(name, _)| {
+                    *name == value || name.strip_prefix("minecraft:") == Some(value)
+                }) {
+                    return Ok(Command::TimeMarker(marker));
+                }
+                let (number, unit) =
+                    time_number(value).ok_or(CommandError("Expected a time or marker"))?;
+                let ticks = time_ticks(number, unit)?;
+                if ticks < 0 {
+                    return Err(CommandError("Time cannot be negative"));
+                }
+                Ok(Command::TimeSet(ticks))
+            }
+            _ => Err(UNKNOWN),
+        }
+    }
+}
+
+fn parse_enchant(args: &str, registry: &RegistrySnapshot) -> Result<Command, CommandError> {
+    let (target, rest) = args.split_once(' ').ok_or(UNKNOWN)?;
+    if !give::target_name(target) {
+        return Err(CommandError("Expected a player name or @s"));
+    }
+    let (name, level) = rest.split_once(' ').unwrap_or((rest, "1"));
+    let enchantment = block::qualified(name);
+    if registry
+        .id(crate::enchantments::REGISTRY, &enchantment)
+        .is_none()
+    {
+        return Err(CommandError("Unknown enchantment"));
+    }
+    // EnchantCommand checks the configured maximum only during execution.
+    let level = level
+        .parse::<i32>()
+        .ok()
+        .filter(|&n| n >= 0 && !level.starts_with('+'))
+        .ok_or(CommandError("Expected a non-negative enchantment level"))?;
+    Ok(Command::Enchant {
+        target: target.to_owned(),
+        enchantment,
+        level,
+    })
+}
+
+fn summon_entity(name: &str, registry: &RegistrySnapshot) -> Option<String> {
+    let entity = block::qualified(name);
+    registry.id("minecraft:entity_type", &entity)?;
+    crate::play::can_summon(&entity).then_some(entity)
+}
+
+/// Identifier.read allows the default namespace and an empty path. A
+/// namespace consisting of two dots is explicitly disallowed.
+pub(crate) fn stopwatch_id(raw: &str) -> Option<String> {
+    let id = block::qualified(raw);
+    let (namespace, path) = id.split_once(':')?;
+    let valid = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b);
+    // Paper bounds saved identifiers using ByteBufUtil.utf8MaxBytes.
+    if id.len() > u16::MAX as usize / 3
+        || namespace == ".."
+        || !namespace.bytes().all(valid)
+        || !path.bytes().all(|b| b == b'/' || valid(b))
+    {
+        return None;
+    }
+    Some(id)
+}
+
+fn parse_recipe(args: &str) -> Result<Command, CommandError> {
+    let (action, rest) = args.split_once(' ').ok_or(UNKNOWN)?;
+    let (target, key) = rest.split_once(' ').ok_or(UNKNOWN)?;
+    if !spawnpoint::target_name(target) || key.is_empty() {
+        return Err(UNKNOWN);
+    }
+    let give = match action {
+        "give" => true,
+        "take" => false,
+        _ => return Err(UNKNOWN),
+    };
+    let recipe = if key == "*" {
+        None
+    } else {
+        Some(stopwatch_id(key).ok_or(UNKNOWN)?)
+    };
+    Ok(Command::Recipe {
+        give,
+        target: target.into(),
+        recipe,
+    })
+}
+
+fn parse_stopwatch(args: &str) -> Result<Command, CommandError> {
+    let (action, args) = args.split_once(' ').ok_or(UNKNOWN)?;
+    if args.is_empty() {
+        return Err(UNKNOWN);
+    }
+    let (name, scale) = args
+        .split_once(' ')
+        .map_or((args, None), |(id, value)| (id, Some(value)));
+    let id = stopwatch_id(name).ok_or(CommandError("Invalid stopwatch ID"))?;
+    Ok(Command::Stopwatch(match (action, scale) {
+        ("create", None) => StopwatchCommand::Create(id),
+        ("restart", None) => StopwatchCommand::Restart(id),
+        ("remove", None) => StopwatchCommand::Remove(id),
+        ("query", None) => StopwatchCommand::Query(id, 1.0),
+        ("query", Some(value)) if value.chars().all(numeric) => {
+            let scale = value
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .ok_or(CommandError("Invalid stopwatch scale"))?;
+            StopwatchCommand::Query(id, scale)
+        }
+        _ => return Err(UNKNOWN),
+    }))
+}
+
+/// Arguments after the weather literal. The world's random source chooses
+/// the duration on the global owner when it is omitted.
+fn parse_weather(args: &str) -> Result<Command, CommandError> {
+    let (name, value) = args
+        .split_once(' ')
+        .map_or((args, None), |(name, value)| (name, Some(value)));
+    let (_, weather) = WEATHER
+        .into_iter()
+        .find(|&(key, _)| key == name)
+        .ok_or(UNKNOWN)?;
+    let Some(value) = value else {
+        return Ok(Command::Weather(weather, None));
+    };
+    let (number, unit) = time_number(value).ok_or(CommandError("Expected a duration"))?;
+    let ticks = time_ticks(number, unit)?;
+    if ticks < 1 {
+        return Err(CommandError("Weather duration must be at least one tick"));
+    }
+    Ok(Command::Weather(weather, Some(ticks)))
+}
+
+fn time_ticks(number: f32, unit: &str) -> Result<i32, CommandError> {
+    let factor = match unit {
+        "d" => 24_000.,
+        "s" => 20.,
+        "t" | "" => 1.,
+        _ => return Err(CommandError("Invalid time unit")),
+    };
+    // Math.round(float) rounds ties toward positive infinity.
+    Ok((f64::from(number * factor) + 0.5).floor() as i32)
+}
+
+fn numeric(c: char) -> bool {
+    c.is_ascii_digit() || c == '.' || c == '-'
+}
+
+fn time_number(value: &str) -> Option<(f32, &str)> {
+    let split = value.find(|c| !numeric(c)).unwrap_or(value.len());
+    let (number, unit) = value.split_at(split);
+    Some((number.parse().ok()?, unit))
+}
+
+fn coordinates(
+    input: &str,
+    origin: [f64; 3],
+    block: bool,
+) -> Result<([f64; 3], &str), CommandError> {
+    position_components(input,origin,block,!block)
+}
+
+fn position_components(input:&str,origin:[f64;3],block:bool,center:bool)
+    -> Result<([f64;3],&str),CommandError>{
+    let mut fields = input.splitn(4, ' ');
+    let mut point = [0.; 3];
+    for i in 0..3 {
+        let field = fields.next().ok_or(COORDINATES)?;
+        let relative = field.starts_with('~');
+        let number = field.strip_prefix('~').unwrap_or(field);
+        if !number.chars().all(numeric) {
+            return Err(COORDINATES);
+        }
+        let value = if relative && number.is_empty() {
+            0.0
+        } else if block && !relative {
+            f64::from(number.parse::<i32>().map_err(|_| COORDINATES)?)
+        } else {
+            number.parse::<f64>().map_err(|_| COORDINATES)?
+        };
+        point[i] = if relative {
+            origin[i] + value
+        } else if center && i != 1 && !number.contains('.') {
+            value + 0.5
+        } else {
+            value
+        };
+        if !point[i].is_finite() {
+            return Err(COORDINATES);
+        }
+    }
+    Ok((point, fields.next().unwrap_or("")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coordinate_forms_and_centering() {
+        let origin = [40.5, 64., 40.5];
+        assert_eq!(
+            coordinates("-1 0 2", origin, false).unwrap().0,
+            [-0.5, 0., 2.5]
+        );
+        assert_eq!(
+            coordinates("-1.0 0 2.0", origin, false).unwrap().0,
+            [-1., 0., 2.]
+        );
+        assert_eq!(
+            coordinates("~-.6 ~ ~1.5 stone", origin, true).unwrap(),
+            ([39.9, 64., 42.], "stone")
+        );
+        assert!(coordinates("1.1 2 3", origin, true).is_err());
+        for bad in ["1 2", "^ ^ ^", "NaN 0 1", "~+1 2 3", "1 1e3 2", "1 ~- 0"] {
+            assert!(coordinates(bad, origin, false).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn marker_values_and_java_tick_rounding() {
+        let set = CommandSet::all();
+        for &(marker, _) in MARKERS {
+            for input in [marker, marker.strip_prefix("minecraft:").unwrap()] {
+                assert_eq!(
+                    set.parse_time(&format!("set {input}")),
+                    Ok(Command::TimeMarker(marker))
+                );
+            }
+        }
+        for (input, expected) in [
+            ("1.5d", 36000),
+            ("1.25s", 25),
+            ("-.5t", 0),
+            ("2.5", 3),
+            ("2.49t", 2),
+        ] {
+            assert_eq!(
+                set.parse_time(&format!("set {input}")),
+                Ok(Command::TimeSet(expected))
+            );
+        }
+        for invalid in ["set 1m", "set -1", "set 1e2", "set dawn", "query daytime"] {
+            assert!(set.parse_time(invalid).is_err(), "{invalid}");
+        }
+        assert!(
+            set.without(CommandKind::TimeSet)
+                .parse_time("set noon")
+                .is_err()
+        );
+        assert_eq!(
+            set.parse_time("query day repetition"),
+            Ok(Command::TimeQuery(TimeQuery::DayRepetition))
+        );
+    }
+}

@@ -1,0 +1,338 @@
+//! MinecartTNT. An activator starts the fuse during the rail step. The
+//! cart's own tick then counts down and explodes on entry with fuse zero.
+use super::*;
+use crate::nbt::{Compound, Tag};
+use crate::play::{TntAction, TntSource};
+use crate::random::RandomSource;
+use farming::blast::BlastSource;
+
+#[derive(Clone, Debug)]
+pub(super) struct Charge {
+    fuse: i32,
+    power: f32,
+    factor: f32,
+    owner: Option<[u8; 16]>,
+    pub(super) activate: bool,
+    collision: bool,
+    fall: f64,
+    landed: f64,
+}
+
+impl Default for Charge {
+    fn default() -> Self {
+        Self {
+            fuse: -1,
+            power: 4.,
+            factor: 1.,
+            owner: None,
+            activate: false,
+            collision: false,
+            fall: 0.,
+            landed: 0.,
+        }
+    }
+}
+
+impl Charge {
+    pub(super) fn reset_fall(&mut self) {
+        self.fall = 0.;
+    }
+
+    pub(super) fn moved(
+        &mut self,
+        requested: [f64; 3],
+        actual: [f64; 3],
+        rail: bool,
+        grounded: bool,
+        wet: bool,
+    ) {
+        self.collision = [0, 2]
+            .into_iter()
+            .any(|i| (requested[i] - actual[i]).abs() > 1e-5);
+        if rail || wet {
+            self.fall = 0.;
+        }
+        if grounded {
+            self.landed = std::mem::take(&mut self.fall);
+        } else if actual[1] < 0. {
+            self.fall -= actual[1];
+        }
+    }
+}
+
+impl Boat {
+    pub(in crate::play) const TNT_CART: &'static str = "minecraft:tnt_minecart";
+    pub(in crate::play::world::mobs) fn save_charge(
+        &self,
+        fields: &mut Compound,
+    ) -> io::Result<()> {
+        let Some(c) = &self.charge else { return Ok(()) };
+        if c.fuse < -1 || !(0.0..=16.).contains(&c.power) || !(0.0..=128.).contains(&c.factor) {
+            return Err(invalid("invalid TNT minecart"));
+        }
+        fields.insert("fuse", Tag::Int(c.fuse));
+        if c.power != 4. {
+            fields.insert("explosion_power", Tag::Float(c.power.to_bits()));
+        }
+        if c.factor != 1. {
+            fields.insert("explosion_speed_factor", Tag::Float(c.factor.to_bits()));
+        }
+        Ok(())
+    }
+
+    pub(in crate::play::world::mobs) fn load_charge(
+        &mut self,
+        fields: &Compound,
+    ) -> io::Result<()> {
+        let Some(c) = &mut self.charge else {
+            return Ok(());
+        };
+        let Some(&Tag::Int(fuse)) = fields.get("fuse") else {
+            return Err(invalid("missing minecart fuse"));
+        };
+        let number = |name: &str, default: f32, max: f32| match fields.get(name) {
+            None => Ok(default),
+            Some(&Tag::Float(bits)) if (0.0..=max).contains(&f32::from_bits(bits)) => {
+                Ok(f32::from_bits(bits))
+            }
+            _ => Err(invalid("invalid TNT minecart power")),
+        };
+        if fuse < -1 {
+            return Err(invalid("invalid minecart fuse"));
+        }
+        c.fuse = fuse;
+        c.power = number("explosion_power", 4., 16.)?;
+        c.factor = number("explosion_speed_factor", 1., 128.)?;
+        Ok(())
+    }
+
+    fn tnt_actor(&self, player: i32, fuse: i32, radius: f32) -> TntSource {
+        TntSource {
+            minecart: true,
+            id: self.id,
+            uuid: self.uuid,
+            pose: self.pose,
+            player,
+            fuse,
+            radius,
+        }
+    }
+
+    fn ignite(
+        &mut self,
+        sim: &Simulation,
+        data: &Arc<ChunkData>,
+        ticks: i32,
+        owner: Option<[u8; 16]>,
+    ) -> bool {
+        let Some(c) = &self.charge else { return false };
+        if c.fuse >= 0 || !sim.clock.rules().tnt_explodes {
+            return false;
+        }
+        let pos = self.pose.pos.map(|v| v.floor() as i32);
+        let source = self.tnt_actor(-1, ticks, c.power);
+        let Some((ticks, _)) = sim
+            .tnt_event(data, pos, TntAction::IgniteCart(source))
+            .filter(|(n, _)| n.is_finite() && *n >= 0. && n.fract() == 0.)
+        else {
+            return false;
+        };
+        let charge = self.charge.as_mut().unwrap();
+        charge.fuse = ticks as i32;
+        charge.owner = owner;
+        self.activations = self.activations.wrapping_add(1);
+        true
+    }
+
+    pub(super) fn speed_squared(&self) -> f64 {
+        let [x, _, z] = self.pose.motion;
+        x * x + z * z
+    }
+
+    // A fast cart that would be destroyed instead gets a short fuse.
+    // Keep the winning owner receipt responsible for the ignition sound.
+    pub(super) fn ignite_on_destroy(
+        &mut self,
+        sim: &Simulation,
+        data: &Arc<ChunkData>,
+        owner: Option<[u8; 16]>,
+    ) -> io::Result<bool> {
+        if self.charge.as_ref().is_none_or(|c| c.fuse >= 0) {
+            return Ok(false);
+        }
+        let mut random = reward_random()?;
+        Ok(self.ignite(
+            sim,
+            data,
+            random.next_bounded(20) + random.next_bounded(20),
+            owner,
+        ))
+    }
+
+    pub(super) fn tick_charge(
+        &mut self,
+        sim: &Simulation,
+        chunks: &Chunks,
+        live: &TickWorld,
+        pending: &mut Vec<([f64; 3], BlastSource)>,
+    ) -> io::Result<bool> {
+        let key = self.pose.chunk();
+        let Some(loaded) = chunks
+            .get(&key)
+            .filter(|l| l.editable && !l.copied && l.writing.strong_count() == 0 && live.owns(key))
+        else {
+            return Ok(true);
+        };
+        let data = loaded.chunk.read().unwrap().clone();
+        if std::mem::take(&mut self.charge.as_mut().unwrap().activate)
+            && self.ignite(sim, &data, 80, None)
+        {
+            sim.play_tnt(chunks, self.pose.pos);
+        }
+        let speed = self.speed_squared();
+        let c = self.charge.as_mut().unwrap();
+        let fall = std::mem::take(&mut c.landed);
+        let horizontal = std::mem::take(&mut c.collision);
+        let force = if fall >= 3. {
+            fall / 10.
+        } else {
+            let expired = c.fuse == 0;
+            if c.fuse > 0 {
+                let settings = sim.reload.get(sim.tnt_settings, |s| s.tnt_settings);
+                if settings
+                    .height_limit
+                    .is_some_and(|y| self.pose.pos[1] > f64::from(y))
+                {
+                    return Ok(false);
+                }
+                c.fuse -= 1;
+            }
+            if !expired && !(horizontal && speed >= f64::from(0.01f32)) {
+                return Ok(true);
+            }
+            speed.sqrt()
+        };
+        self.trigger_charge(sim, &data, live, force, pending)
+    }
+
+    fn trigger_charge(
+        &mut self,
+        sim: &Simulation,
+        data: &Arc<ChunkData>,
+        live: &TickWorld,
+        force: f64,
+        pending: &mut Vec<([f64; 3], BlastSource)>,
+    ) -> io::Result<bool> {
+        let c = self.charge.as_ref().unwrap();
+        if !sim.clock.rules().tnt_explodes {
+            return Ok(c.fuse < 0);
+        }
+        let power = (f64::from(c.power)
+            + f64::from(c.factor) * reward_random()?.next_double() * 1.5 * force.min(5.))
+            as f32;
+        let owner = c.owner;
+        let fuse = c.fuse;
+        let player = owner
+            .and_then(|uuid| {
+                sim.players
+                    .current_id(uuid)
+                    .filter(|&id| sim.players.shot_player(id, live) == Some(uuid))
+            })
+            .unwrap_or(-1);
+        let actor = self.tnt_actor(player, fuse, power);
+        let pos = self.pose.pos.map(|v| v.floor() as i32);
+        let Some((radius, fire)) = sim
+            .tnt_event(data, pos, TntAction::Prime(actor))
+            .filter(|(r, _)| (0.0..=16.).contains(r))
+        else {
+            self.charge.as_mut().unwrap().fuse = -1;
+            return Ok(true);
+        };
+        pending.push((
+            self.pose.pos,
+            BlastSource::Tnt {
+                source: actor,
+                owner,
+                radius,
+                fire,
+                visual: true,
+                used_portal: false,
+            },
+        ));
+        Ok(false)
+    }
+}
+
+impl Simulation {
+    pub(in crate::play::world::mobs) fn charge_targets(
+        &self,
+        chunks: &Chunks,
+        live: &TickWorld,
+        center: ChunkPos,
+    ) -> Vec<Boat> {
+        let groups = self.boats.lock().unwrap();
+        if groups.is_empty() {
+            return Vec::new();
+        }
+        grid(center)
+            .filter(|key| {
+                live.owns(*key)
+                    && chunks
+                        .get(key)
+                        .is_some_and(|l| l.editable && !l.copied && l.writing.strong_count() == 0)
+            })
+            .filter_map(|key| groups.get(&key))
+            .flatten()
+            .filter(|b| b.charge.is_some())
+            .cloned()
+            .collect()
+    }
+
+    // MinecartTNT.hurtServer explodes immediately on a burning arrow,
+    // using the arrow's full delta rather than the cart's ground speed.
+    pub(in crate::play::world::mobs) fn shot_cart(
+        &self,
+        chunks: &Chunks,
+        live: &TickWorld,
+        mut cart: Boat,
+        shooter: [u8; 16],
+        motion: [f64; 3],
+        pending: &mut Vec<([f64; 3], BlastSource)>,
+    ) -> io::Result<bool> {
+        let key = cart.pose.chunk();
+        let Some(cell) = chunks
+            .get(&key)
+            .filter(|l| live.owns(key) && l.editable && !l.copied && l.writing.strong_count() == 0)
+        else {
+            return Ok(false);
+        };
+        let data = cell.chunk.read().unwrap().clone();
+        cart.charge.as_mut().unwrap().owner = (shooter != [0; 16]).then_some(shooter);
+        let speed = motion.into_iter().map(|v| v * v).sum::<f64>().sqrt();
+        let before = pending.len();
+        let keep = cart.trigger_charge(self, &data, live, speed, pending)?;
+        let mut groups = self.boats.lock().unwrap();
+        let Some((group, index)) = groups.get_mut(&key).and_then(|group| {
+            let index = group.iter().position(|c| {
+                c.id == cart.id
+                    && c.uuid == cart.uuid
+                    && c.pose == cart.pose
+                    && c.ticks == cart.ticks
+                    && c.activations == cart.activations
+            })?;
+            Some((group, index))
+        }) else {
+            pending.truncate(before);
+            return Ok(false);
+        };
+        if keep {
+            group[index].charge = cart.charge;
+        } else {
+            group.remove(index);
+            if group.is_empty() {
+                groups.remove(&key);
+            }
+        }
+        Ok(true)
+    }
+}

@@ -1,0 +1,20 @@
+// Isolated entity and level collaborators, using the existing test agent.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaTrackingTrace', JavaExec) {
+                dependsOn 'classes'
+                def agent = project.configurations.mockitoAgent
+                def mockito = project.configurations.detachedConfiguration(
+                    project.dependencies.create("org.mockito:mockito-core:${agent.dependencies.first().version}"))
+                classpath = project.sourceSets.main.runtimeClasspath + mockito
+                jvmArgs "-javaagent:${agent.singleFile.absolutePath}"
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/tracking/TrackingTrace.java').absolutePath
+                args project.property('rustoliaTrace')
+                if (project.hasProperty('rustoliaGround')) args 'ground'
+                timeout = java.time.Duration.ofSeconds(120)
+            }
+        }
+    }
+}

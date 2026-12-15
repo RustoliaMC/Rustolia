@@ -1,0 +1,310 @@
+//! Compiled material rules for the block replacement pass before carvers.
+
+mod carve;
+pub use carve::CarvingRange;
+mod compile;
+mod extensions;
+mod rule;
+
+use super::*;
+use crate::climate::{BiomeZoom, ClimateSampler};
+use crate::noise::Noise;
+use crate::random::{LegacyPositionalRandomFactory, XoroshiroPositionalRandomFactory};
+use crate::registry::RegistrySnapshot;
+use read::invalid;
+use rule::{Anchor, Condition, Context, Rule};
+use std::io;
+
+const BIOMES: &str = "minecraft:worldgen/biome";
+
+#[derive(Clone, Copy)]
+enum Family {
+    Legacy(LegacyPositionalRandomFactory),
+    Modern(XoroshiroPositionalRandomFactory),
+}
+
+impl Family {
+    fn derive(self, name: &str) -> Self {
+        match self {
+            Self::Legacy(factory) => Self::Legacy(factory.from_hash_of(name).fork_positional()),
+            Self::Modern(factory) => Self::Modern(factory.from_hash_of(name).fork_positional()),
+        }
+    }
+    fn draw(self, [x, y, z]: [i32; 3]) -> f32 {
+        match self {
+            Self::Legacy(factory) => factory.at(x, y, z).next_float(),
+            Self::Modern(factory) => factory.at(x, y, z).next_float(),
+        }
+    }
+    fn depth(self, x: i32, z: i32) -> f64 {
+        match self {
+            Self::Legacy(factory) => factory.at(x, 0, z).next_double(),
+            Self::Modern(factory) => factory.at(x, 0, z).next_double(),
+        }
+    }
+}
+
+use super::weather::{Temperature, Weather};
+
+/// Prepared for one world seed and vanilla preset. No references to the
+/// registry are retained. A single sampler is shareable across workers.
+pub struct SurfaceSampler {
+    sampler: TerrainSampler,
+    catalog: Option<carve::Catalog>,
+    world: Family,
+    zoom: BiomeZoom,
+    rule: Rule,
+    blocks: [u32; 6],
+    noises: Vec<NoiseStack>,
+    surface: usize,
+    secondary: usize,
+    clay_offset: usize,
+    bands: [u32; 192],
+    pillars: [usize; 3],
+    iceberg: [usize; 3],
+    biomes: Vec<Weather>,
+    oceans: [u32; 2],
+    eroded: u32,
+    ice: u32,
+    snow: u32,
+    temperature: Temperature,
+    ore_random: XoroshiroPositionalRandomFactory,
+}
+
+/// Runtime block state IDs and post-processing flags, Y then X then Z.
+#[derive(Clone)]
+pub struct SurfaceChunk {
+    pub states: Vec<u32>,
+    pub updates: Vec<bool>,
+}
+
+impl SurfaceSampler {
+    pub(crate) fn set_flat_column(&mut self, column: Vec<super::BaseCell>) {
+        self.sampler.flat_column = Some(column);
+    }
+
+    pub fn settings(&self) -> TerrainSettings {
+        self.sampler.settings()
+    }
+
+    pub fn inner(&self) -> &TerrainSampler {
+        &self.sampler
+    }
+
+    fn id(&self, block: BaseBlock) -> u32 {
+        self.blocks[block as usize]
+    }
+
+    /// Apply the material pass with the supplied biome sections. Resolve
+    /// neighboring biome sections in their usual generation order so the
+    /// previous nearest point also breaks equal-distance ties consistently.
+    pub fn chunk(
+        &self,
+        cx: i32,
+        cz: i32,
+        climate: &ClimateSampler<'_>,
+        biomes: &[[u32; 64]],
+    ) -> io::Result<SurfaceChunk> {
+        self.shaped_chunk(
+            cx,
+            cz,
+            climate,
+            biomes,
+            &super::structure::Beardifier::default(),
+        )
+    }
+
+    fn shaped_chunk(
+        &self,
+        cx: i32,
+        cz: i32,
+        climate: &ClimateSampler<'_>,
+        biomes: &[[u32; 64]],
+        beard: &super::structure::Beardifier,
+    ) -> io::Result<SurfaceChunk> {
+        let settings = self.settings();
+        let section_count = biomes.len();
+        if !(settings.height / 16..=24).contains(&section_count) {
+            return Err(invalid("invalid terrain biome section count"));
+        }
+        if biomes
+            .iter()
+            .flatten()
+            .any(|&id| id as usize >= self.biomes.len())
+        {
+            return Err(invalid("invalid terrain biome id"));
+        }
+        if self.sampler.islands.is_some()
+            && climate.end_ids().is_some()
+            && matches!(self.rule,Rule::Block(id) if id==self.id(BaseBlock::EndStone))
+            && biomes
+                .iter()
+                .flatten()
+                .all(|&id| id != self.eroded && !self.oceans.contains(&id))
+        {
+            if cx.unsigned_abs() > crate::terrain::MAX_CARVED_CHUNK
+                || cz.unsigned_abs() > crate::terrain::MAX_CARVED_CHUNK
+            {
+                return Err(invalid("surface chunk outside world bounds"));
+            }
+            let cells = self.sampler.base_chunk_with_beardifier(cx, cz, beard);
+            return Ok(SurfaceChunk {
+                states: cells.iter().map(|cell| self.id(cell.block)).collect(),
+                updates: vec![false; cells.len()],
+            });
+        }
+        let mut neighbors: [Vec<[u32; 64]>; 9] = Default::default();
+        let min_y = settings.min_y >> 2;
+        self.shaped_with_quarts(cx, cz, beard, |[qx, qy, qz]| {
+            let (x, z) = (qx >> 2, qz >> 2);
+            let sections = if x == cx && z == cz {
+                biomes
+            } else {
+                let index = ((x - cx + 1) + (z - cz + 1) * 3) as usize;
+                let entries = &mut neighbors[index];
+                if entries.is_empty() {
+                    entries.resize(section_count, [0; 64]);
+                    climate.resolver().fill_chunk(x, z, min_y >> 2, entries);
+                }
+                entries
+            };
+            let y = (qy - min_y).clamp(0, section_count as i32 * 4 - 1) as usize;
+            sections[y >> 2][(y & 3) * 16 + (qz & 3) as usize * 4 + (qx & 3) as usize]
+        })
+    }
+
+    fn height(&self, column: &[u32]) -> i32 {
+        let min_y = self.settings().min_y;
+        min_y
+            + column
+                .iter()
+                .rposition(|&id| id != self.id(BaseBlock::Air))
+                .map_or(0, |i| i as i32 + 1)
+    }
+
+    fn fluid(&self, id: u32) -> bool {
+        id == self.id(BaseBlock::Water) || id == self.id(BaseBlock::Lava)
+    }
+
+    /// Accept an external quart-biome source, including neighbor queries
+    /// along the chunk edges. The returned IDs must use this registry.
+    pub fn chunk_with_quarts(
+        &self,
+        cx: i32,
+        cz: i32,
+        quart: impl FnMut([i32; 3]) -> u32,
+    ) -> io::Result<SurfaceChunk> {
+        self.shaped_with_quarts(cx, cz, &super::structure::Beardifier::default(), quart)
+    }
+
+    fn shaped_with_quarts(
+        &self,
+        cx: i32,
+        cz: i32,
+        beard: &super::structure::Beardifier,
+        mut quart: impl FnMut([i32; 3]) -> u32,
+    ) -> io::Result<SurfaceChunk> {
+        if cx.unsigned_abs() > crate::terrain::MAX_CARVED_CHUNK
+            || cz.unsigned_abs() > crate::terrain::MAX_CARVED_CHUNK
+        {
+            return Err(invalid("surface chunk outside world bounds"));
+        }
+        let biome = |quart: &mut dyn FnMut([i32; 3]) -> u32, pos| {
+            let id = quart(self.zoom.quart(pos));
+            if (id as usize) < self.biomes.len() {
+                Ok(id)
+            } else {
+                Err(invalid("invalid surface biome"))
+            }
+        };
+        let TerrainSettings { min_y, height, .. } = self.settings();
+        let base = self.sampler.base_chunk_with_beardifier(cx, cz, beard);
+        let mut states = base
+            .iter()
+            .map(|cell| self.id(cell.block))
+            .collect::<Vec<_>>();
+        let mut updates = base
+            .iter()
+            .map(|cell| cell.schedule_fluid_update)
+            .collect::<Vec<_>>();
+        let mut heights = states
+            .chunks_exact(height)
+            .map(|column| self.height(column))
+            .collect::<Vec<_>>();
+        let preliminary = self.sampler.surface_plane(cx << 4, cz << 4);
+        let mut ore = self.sampler.grids(cx << 4, cz << 4, 16, true);
+        let mut flat = vec![0.; self.noises.len()];
+        let air = self.id(BaseBlock::Air);
+        for dx in 0..16 {
+            let x = (cx << 4) + dx as i32;
+            for dz in 0..16 {
+                let z = (cz << 4) + dz as i32;
+                let index = dx + dz * 16;
+                let start = heights[index];
+                let region = index * height..(index + 1) * height;
+                let column = &mut states[region.clone()];
+                let flags = &mut updates[region];
+                let top_biome = biome(&mut quart, [x, start, z])?;
+                if top_biome == self.eroded {
+                    self.erode(column, x, z, start);
+                    heights[index] = self.height(column);
+                }
+                let gradient_x =
+                    heights[(dx + 1).min(15) + dz * 16] - heights[dx.saturating_sub(1) + dz * 16];
+                let gradient_z =
+                    heights[dx + (dz + 1).min(15) * 16] - heights[dx + dz.saturating_sub(1) * 16];
+                for (slot, noise) in flat.iter_mut().zip(&self.noises) {
+                    *slot = f64::from(noise.get(f64::from(x), 0., f64::from(z)));
+                }
+                let surface =
+                    (flat[self.surface] * 2.75 + 3. + self.world.depth(x, z) * 0.25) as i32;
+                let min_surface = preliminary[index].saturating_add(surface).saturating_sub(8);
+                let mut above = 0;
+                let mut water = None;
+                let mut bottom = height;
+                ore.column(dx, dz);
+                // Changes to higher positions do not affect the downward
+                // lookahead. Neighboring columns do see the new heightmaps.
+                for i in (0..(heights[index] - min_y) as usize).rev() {
+                    let old = column[i];
+                    let y = min_y + i as i32;
+                    if old == air {
+                        above = 0;
+                        water = None;
+                    } else if self.fluid(old) {
+                        water.get_or_insert(y + 1);
+                    } else {
+                        if bottom >= i {
+                            bottom = column[..i]
+                                .iter()
+                                .rposition(|&id| id == air || self.fluid(id))
+                                .map_or(0, |b| b + 1);
+                        }
+                        above += 1;
+                        let pos = [x, y, z];
+                        let context = Context {
+                            pos,
+                            surface,
+                            min_surface,
+                            steep: gradient_x <= -4 || gradient_z >= 4,
+                            flat: &flat,
+                            depth_above: above,
+                            depth_below: (i - bottom + 1) as i32,
+                            water,
+                            biome: biome(&mut quart, pos)?,
+                        };
+                        if let Some(id) = self.rule.apply(&context, self, &mut ore.eval) {
+                            column[i] = id;
+                            flags[i] |= self.fluid(id);
+                        }
+                    }
+                }
+                if self.oceans.contains(&top_biome) {
+                    self.freeze(column, [x, start, z], min_surface, top_biome);
+                }
+                heights[index] = self.height(column);
+            }
+        }
+        Ok(SurfaceChunk { states, updates })
+    }
+}

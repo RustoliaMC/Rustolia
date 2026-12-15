@@ -1,0 +1,497 @@
+//! A transfer runs entirely on the owner. Stage both neighbors before
+//! publishing anything, including when several chest halves share a chunk.
+//! Dirty::publication fences the resulting group at checkpoint time.
+use super::*;
+use crate::chunk::{HOPPER, Hopper};
+use crate::hopper;
+use crate::hopper::Transfers;
+use crate::nbt::Tag;
+use std::collections::{BTreeMap, HashSet};
+
+mod crafter;
+mod dispense;
+mod endpoint;
+mod moves;
+#[cfg(test)]
+mod tests;
+mod vehicles;
+
+type Pos = [i32; 3];
+
+#[derive(Clone, Copy)]
+enum Phase<'a> {
+    Contact(i32),
+    Tick(&'a HashSet<Pos>),
+}
+
+impl Phase<'_> {
+    fn ticked(self, pos: Pos) -> bool {
+        match self {
+            // Before the block-entity pass, both ends still carry the
+            // previous redstone time.
+            Self::Contact(_) => true,
+            Self::Tick(done) => done.contains(&pos),
+        }
+    }
+}
+
+struct ContainerChange {
+    pos: Pos,
+    old: BlockState,
+    state: BlockState,
+    revision: u64,
+    effect: ChangeEffect,
+}
+
+#[derive(Clone, Copy)]
+enum ChangeEffect {
+    Shelf,
+    WoodenShelf,
+    Song(jukebox::Playback),
+    Compost,
+}
+
+pub(super) struct Context<'a> {
+    pub registry: &'a RegistrySnapshot,
+    pub barrel_rows: u8,
+    pub furnaces: Option<&'a crate::furnace::Furnaces>,
+    pub brewing: Option<&'a crate::brewing::Brewing>,
+    pub events: Option<(&'a InventoryMoveEvents, &'a Weak<TickWorld>)>,
+    pub pickup_events: Option<(&'a InventoryPickupEvents, &'a Weak<TickWorld>)>,
+}
+
+fn chunk([x, _, z]: Pos) -> ChunkPos {
+    ChunkPos::new(x >> 4, z >> 4)
+}
+
+fn available(loaded: &Loaded) -> bool {
+    loaded.editable && !loaded.copied && loaded.writing.strong_count() == 0
+}
+
+fn staged_chunk<'a>(
+    chunks: &Chunks,
+    staged: &'a mut BTreeMap<ChunkPos, ChunkData>,
+    pos: Pos,
+) -> &'a mut ChunkData {
+    let key = chunk(pos);
+    staged
+        .entry(key)
+        .or_insert_with(|| (**chunks[&key].chunk.read().unwrap()).clone())
+}
+
+fn discover(data: &ChunkData) -> io::Result<Vec<Pos>> {
+    let mut positions = Vec::new();
+    for entity in data.block_entities().map_err(io::Error::other)? {
+        let Tag::Compound(fields) = entity else {
+            continue;
+        };
+        if !matches!(fields.get("id"), Some(Tag::String(id)) if *id == HOPPER) {
+            continue;
+        }
+        if let (Some(&Tag::Int(x)), Some(&Tag::Int(y)), Some(&Tag::Int(z))) =
+            (fields.get("x"), fields.get("y"), fields.get("z"))
+            && chunk([x, y, z]) == data.pos()
+        {
+            positions.push([x, y, z]);
+        }
+    }
+    Ok(positions)
+}
+
+fn facing(block: &BlockState) -> Option<u8> {
+    let name = block.property("facing")?;
+    ["down", "", "north", "south", "west", "east"]
+        .iter()
+        .position(|&id| !id.is_empty() && *name == id)
+        .map(|v| v as u8)
+}
+
+impl<'a> Context<'a> {
+    pub(super) fn tick(
+        &self,
+        chunks: &mut Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        dirty: &Dirty,
+        simulation: Option<&mobs::Simulation>,
+    ) -> io::Result<()> {
+        let mut work = Vec::new();
+        for (&key, loaded) in &mut *chunks {
+            if !available(loaded) || loaded.hoppers.as_ref().is_some_and(Vec::is_empty) {
+                continue;
+            }
+            if !live.tick_readiness(key).is_some_and(|s| {
+                matches!(
+                    s.status,
+                    FullChunkStatus::BlockTicking | FullChunkStatus::EntityTicking
+                )
+            }) {
+                continue;
+            }
+            if loaded.hoppers.is_none() {
+                loaded.hoppers = Some(discover(&loaded.chunk.read().unwrap())?);
+            }
+            work.extend_from_slice(loaded.hoppers.as_ref().unwrap());
+        }
+        // Keep block entity order inside a chunk. HashMap iteration must
+        // not determine the receiving hopper's one-tick cooldown adjustment.
+        work.sort_by_key(|&pos| chunk(pos));
+        let mut ticked = HashSet::with_capacity(work.len());
+        let runtime = simulation.map(|sim| {
+            let vehicles = !work.is_empty() && !sim.boats.lock().unwrap().is_empty();
+            (sim, vehicles.then_some(live))
+        });
+        // A loose entity touching the block's mouth runs tryMoveItems
+        // independently of the periodic collection cube above the block.
+        for (cell, id, pos) in ground.hopper_contacts(&work, live) {
+            if ground.inside_hopper(chunks, cell, id, pos, simulation) {
+                self.step_visible(chunks, ground, dirty, pos, Phase::Contact(id), runtime)?;
+            }
+        }
+        if let Some(sim) = simulation {
+            self.tick_carts(chunks, live, sim, ground, dirty)?;
+        }
+        for pos in work {
+            if runtime.is_some() {
+                self.step_visible(chunks, ground, dirty, pos, Phase::Tick(&ticked), runtime)?;
+            } else {
+                self.step(chunks, ground, dirty, pos, &ticked)?;
+            }
+            ticked.insert(pos);
+        }
+        Ok(())
+    }
+
+    fn step(
+        &self,
+        chunks: &mut Chunks,
+        ground: &ground::Ground,
+        dirty: &Dirty,
+        pos: Pos,
+        ticked: &HashSet<Pos>,
+    ) -> io::Result<()> {
+        self.step_visible(chunks, ground, dirty, pos, Phase::Tick(ticked), None)
+    }
+
+    fn step_visible(
+        &self,
+        chunks: &mut Chunks,
+        ground: &ground::Ground,
+        dirty: &Dirty,
+        pos @ [x, y, z]: Pos,
+        phase: Phase<'_>,
+        runtime: Option<(&mobs::Simulation, Option<&TickWorld>)>,
+    ) -> io::Result<()> {
+        let fleet = runtime.and_then(|(sim, live)| live.map(|live| (sim, live)));
+        let sim = runtime.map(|(sim, _)| sim);
+        let settings = sim.map(|sim| sim.hopper_settings).unwrap_or_default();
+        let listeners = self.events.is_some()
+            || sim.is_some_and(|sim| {
+                sim.inventory_search_events.is_some() || sim.inventory_prepare_events.is_some()
+            });
+        let key = chunk(pos);
+        let (before, enabled, face) = {
+            let data = chunks[&key].chunk.read().unwrap();
+            let Some(block) = data.block(x, y, z) else {
+                return Ok(());
+            };
+            let Some(face) = facing(block) else {
+                return Ok(());
+            };
+            // Leave unsupported block entities and deferred loot intact.
+            let Ok(hopper) = data.hopper(x, y, z, self.registry) else {
+                return Ok(());
+            };
+            (
+                hopper,
+                block.property("enabled").is_some_and(|s| *s == "true"),
+                face,
+            )
+        };
+        let contact = matches!(phase, Phase::Contact(_));
+        if contact && (!enabled || before.cooldown > 0 || ground.hoppers_paused()) {
+            return Ok(());
+        }
+        let ready = enabled && (contact || before.cooldown.wrapping_sub(1) <= 0);
+        let output = match face {
+            2 => [x, y, z - 1],
+            3 => [x, y, z + 1],
+            4 => [x - 1, y, z],
+            5 => [x + 1, y, z],
+            _ => [x, y - 1, z],
+        };
+        let above = [x, y + 1, z];
+        // Look up the destination only for a real ejection. The pull
+        // may still be skipped if the hopper was full and ejection failed.
+        let output_state = if ready && before.slots.iter().any(Option::is_some) {
+            match endpoint::load(chunks, output, self) {
+                Ok(state) => Ok(state),
+                Err(waiting) => waiting
+                    .open(chunks, output, self, ground, dirty)?
+                    .map(Some)
+                    .ok_or(endpoint::Deferred::Busy),
+            }
+        } else {
+            Ok(None)
+        };
+        let input_state = if ready && !contact {
+            endpoint::load(chunks, above, self)
+        } else {
+            Ok(None)
+        };
+        // A paired endpoint is indivisible. If its partner is unavailable,
+        // age the cooldown but defer both directions and ground suction.
+        let (mut dest, mut source, pending, deferred) = match (output_state, input_state) {
+            (Ok(dest), Ok(source)) => (dest, source, None, false),
+            (Ok(dest), Err(loot)) if !matches!(loot, endpoint::Deferred::Busy) => {
+                (dest, None, Some(loot), false)
+            }
+            _ => (None, None, None, true),
+        };
+        // HopperBlockEntity checks block inventories first. A vehicle
+        // intersecting a search cube takes precedence over loose items.
+        let mut boats = vehicles::Search::default();
+        if ready
+            && !deferred
+            && let Some((sim, live)) = fleet
+        {
+            if dest.is_none() && before.slots.iter().any(Option::is_some) {
+                boats.output = vehicles::find(sim, live, chunks, self.registry, output)?;
+            }
+            if !contact && source.is_none() && pending.is_none() {
+                let center = above.map(|v| f64::from(v) + 0.5);
+                boats.input = vehicles::find_near(sim, live, chunks, self.registry, center, None, false)?;
+            }
+        }
+        if boats.present() && ground.hoppers_paused() {
+            return Ok(());
+        }
+        // Some transfers rewrite both the palette and the block entity.
+        // Keep the exact input snapshots across both kinds of callback.
+        // The input above shares this hopper's chunk.
+        let mut guarded = Vec::new();
+        if (listeners || self.pickup_events.is_some())
+            && (boats.present()
+                || [&dest, &source]
+                    .into_iter()
+                    .any(|s| s.as_ref().is_some_and(endpoint::State::changes_block)))
+        {
+            guarded.push(chunks[&key].chunk.read().unwrap().clone());
+            if (dest.is_some() || boats.output.is_some()) && chunk(output) != key {
+                guarded.push(chunks[&chunk(output)].chunk.read().unwrap().clone());
+            }
+        }
+        let current = |chunks: &Chunks, guarded: &[Arc<ChunkData>]| {
+            guarded.iter().all(|was| {
+                chunks.get(&was.pos()).is_some_and(|loaded| {
+                    available(loaded) && Arc::ptr_eq(&loaded.chunk.read().unwrap(), was)
+                })
+            })
+        };
+        let mut next = before.clone();
+        let shared = boats.shared();
+        let (pushed, pulled) = boats.listeners(listeners);
+        let mut handler = moves::Handler::new(self.events, sim, chunks, pos);
+        handler.contact = contact;
+        handler.output = Some((output, pushed.as_ref()));
+        handler.input = pending.is_none().then_some((above, pulled.as_ref()));
+        let mut notify = hopper::tick_neighbors(
+            &mut next,
+            enabled && !deferred,
+            face,
+            (
+                dest.as_mut()
+                    .map(|e| e.endpoint(phase.ticked(output)))
+                    .or_else(|| boats.output.as_mut().map(vehicles::Cargo::endpoint)),
+                source
+                    .as_mut()
+                    .map(|e| e.endpoint(phase.ticked(above)))
+                    .or_else(|| boats.input.as_mut().map(vehicles::Cargo::endpoint)),
+            ),
+            shared,
+            self.registry,
+            &mut handler,
+        )?;
+        let mut denied_input = handler.denied_input;
+        if !current(chunks, &guarded) {
+            return Ok(());
+        }
+        let reserved = pending.is_some();
+        if let Some(loot) = pending
+            && (notify || hopper::can_pull(&next, self.registry)?)
+        {
+            let Some(mut state) = loot.open(chunks, above, self, ground, dirty)? else {
+                return Ok(());
+            };
+            // The push callback's snapshots were checked above. The owner
+            // just replaced the loot columns, so guard the new revisions.
+            for data in &mut guarded {
+                *data = chunks[&data.pos()].chunk.read().unwrap().clone();
+            }
+            let mut handler = moves::Handler::new(self.events, sim, chunks, pos);
+            handler.input = Some((above, None));
+            let input = state.endpoint(false);
+            if handler.search(false, Some(input.slots())) {
+                notify |= hopper::pull(&mut next, input, self.registry, &mut handler)?;
+            }
+            denied_input = handler.denied_input;
+            if !current(chunks, &guarded) {
+                return Ok(());
+            }
+            source = Some(state);
+        }
+        let pickup = ready
+            && !deferred
+            && (denied_input || !reserved && source.is_none() && boats.input.is_none())
+            && hopper::can_pull(&next, self.registry)?;
+        // Spigot applies hopper-check only when tryMoveItems returned
+        // false. A subsequent full loose-item pickup replaces this delay.
+        if !contact && !deferred && before.cooldown.wrapping_sub(1) <= 0 && !notify && settings.check > 1 {
+            next.cooldown = settings.check;
+        }
+        let mut staged = BTreeMap::new();
+        let mut signals = Vec::new();
+        let mut changes = Vec::new();
+        for (at, state) in [(output, dest), (above, source)] {
+            if let Some(mut state) = state.filter(|s| s.changed()) {
+                if !state.resolve_compost(chunks, at, runtime.map(|(sim, _)| sim))? {
+                    return Ok(());
+                }
+                endpoint::write(
+                    chunks,
+                    &mut staged,
+                    &mut signals,
+                    &mut changes,
+                    at,
+                    &state,
+                    self,
+                )?;
+            }
+        }
+        let mut commit = |chunks: &mut Chunks, after: &Hopper| -> io::Result<()> {
+            if !current(chunks, &guarded) {
+                // Ground::pickup_hopper must also discard its item debit.
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            if staged.is_empty() && !boats.changed() && after.slots == before.slots {
+                if after.cooldown != before.cooldown {
+                    let loaded = &chunks[&key];
+                    let mut data = loaded.chunk.write().unwrap();
+                    Arc::make_mut(&mut data).set_hopper_cooldown(pos, after.cooldown)?;
+                    drop(data);
+                    dirty.mark(key, loaded);
+                }
+                // A cancelled pull returns true from Paper's hopperPull.
+                if notify {
+                    chunks.get_mut(&key).unwrap().container_changed(pos);
+                }
+                return Ok(());
+            }
+            staged_chunk(chunks, &mut staged, pos).update_hopper(pos, after, self.registry)?;
+            if boats.changed()
+                && let Some((sim, _)) = fleet
+                && !boats.commit(sim, ground)
+            {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            signals.push(pos);
+            publish(
+                chunks,
+                dirty,
+                std::mem::take(&mut staged),
+                &signals,
+                &changes,
+            );
+            Ok(())
+        };
+        if pickup {
+            let result = if let Phase::Contact(id) = phase {
+                ground.pickup_area(
+                    chunks,
+                    ground::HopperPickup::Contact(pos, id, settings.transfer),
+                    &mut next,
+                    self.pickup_events,
+                    &mut commit,
+                )
+            } else if denied_input || settings.transfer != hopper::TRANSFER {
+                ground.pickup_area(
+                    chunks,
+                    ground::HopperPickup::Block(pos, denied_input, settings.transfer),
+                    &mut next,
+                    self.pickup_events,
+                    &mut commit,
+                )
+            } else {
+                ground.pickup_hopper(chunks, pos, &mut next, self.pickup_events, &mut commit)
+            };
+            if !current(chunks, &guarded)
+                || result
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock)
+                || result?
+            {
+                return Ok(());
+            }
+        }
+        match commit(chunks, &next) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            status => status,
+        }
+    }
+}
+
+fn publish(
+    chunks: &mut Chunks,
+    dirty: &Dirty,
+    staged: BTreeMap<ChunkPos, ChunkData>,
+    signals: &[Pos],
+    changes: &[ContainerChange],
+) {
+    // No fallible steps beyond here. The same exclusive owner
+    // still holds all loaded endpoints. Never wait for file I/O.
+    for (target, data) in staged {
+        let loaded = chunks.get_mut(&target).unwrap();
+        *loaded.chunk.write().unwrap() = Arc::new(data);
+        loaded.stands.current = false;
+        loaded.furnaces = None;
+        dirty.mark(target, loaded);
+    }
+    // A push and a pull may share one chunk. Broadcast each
+    // revision after both neighboring inventories and the hopper are live.
+    for change in changes {
+        let loaded = chunks.get_mut(&chunk(change.pos)).unwrap();
+        match change.effect {
+            ChangeEffect::Song(playback) => {
+                loaded.jukeboxes = None;
+                loaded.circuit.songs.push((change.pos, playback));
+            }
+            ChangeEffect::Compost => {
+                let fill = hopper::compost::level(&change.old) != Some(8);
+                if fill {
+                    loaded.effects.level_event_data(change.pos, 1500, u32::from(change.old != change.state));
+                }
+                if change.old == change.state {
+                    continue;
+                }
+                loaded.circuit.compost.push(change.pos);
+            }
+            ChangeEffect::Shelf => {}
+            ChangeEffect::WoodenShelf => {
+                loaded.circuit.shelves.push(change.pos);
+            }
+        }
+        loaded.broadcast_at(
+            change.pos,
+            &change.old,
+            &change.state,
+            false,
+            change.revision,
+        );
+        if change.old != change.state {
+            loaded.container_shape_changed(change.pos);
+        }
+    }
+    for &at in signals {
+        chunks.get_mut(&chunk(at)).unwrap().container_changed(at);
+    }
+}

@@ -1,0 +1,337 @@
+//! DolphinSwimToTreasureGoal uses the same generator and border checks as
+//! /locate. Only navigation in already loaded water runs on a region tick.
+use super::*;
+use crate::play::roster::MobContact;
+
+const TREASURES: &[&str] = &[
+    "minecraft:ocean_ruin_warm",
+    "minecraft:ocean_ruin_cold",
+    "minecraft:shipwreck",
+    "minecraft:shipwreck_beached",
+];
+
+impl World {
+    pub(in crate::play::world::mobs) fn dolphin_treasure(
+        &self,
+        center: ChunkPos,
+        entity: i32,
+        eye: Point,
+        reach: f64,
+    ) -> io::Result<Option<Cell>> {
+        let simulation = self.mobs.clone();
+        if !self.mob_snapshot(center).iter().any(|group| {
+            group
+                .iter()
+                .any(|m| m.id == entity && m.kind == Kind::Dolphin)
+        }) {
+            return Ok(None);
+        }
+        let request = self.call(center, move |chunks| {
+            let sim = simulation.get()?;
+            let (_, _, mob) = sim.target(chunks, center, entity, eye, reach)?;
+            let dolphin = mob.dolphin.as_ref()?;
+            if dolphin.got_fish || mob.baby() && !mob.age_locked {
+                return None;
+            }
+            Some((cell(mob.pose.pos), sim.clock.game_time()))
+        })?;
+        let Some((origin, time)) = request else {
+            return Ok(None);
+        };
+        Ok(self
+            .find_structure_with_radius(TREASURES, origin, time, 50)?
+            .map(|(_, p)| p))
+    }
+}
+
+fn contact(m: &Mob, id: i32, damage: f32) -> Strike {
+    Strike {
+        dimensions: m.dimensions(),
+        kind: Kind::Dolphin,
+        damage,
+        target: id,
+        source: m.id,
+        uuid: m.uuid,
+        pose: m.pose,
+        health: m.health,
+        burning: m.fire_ticks > 0,
+        armed: false,
+        trial_knockback: false,
+        baby_zombie: false,
+    }
+}
+
+// A restored GotFish flag intentionally has no serialized destination.
+// Consult only structures already referenced by this loaded owner.
+fn recovered_target(chunks: &Chunks, pos: Point) -> Option<Cell> {
+    let mut best = None;
+    let mut distance_sq = f64::INFINITY;
+    for (key, loaded) in chunks {
+        let data = loaded.chunk.read().unwrap();
+        for &id in TREASURES {
+            let mut consider = |x: i32, z: i32| {
+                let p = [x.saturating_mul(16), 0, z.saturating_mul(16)];
+                let sq = (f64::from(p[0]) - pos[0]).powi(2) + (f64::from(p[2]) - pos[2]).powi(2);
+                if sq < distance_sq {
+                    distance_sq = sq;
+                    best = Some(p);
+                }
+            };
+            for &reference in data.structure_references(id) {
+                consider(reference as i32, (reference >> 32) as i32);
+            }
+            if data.structure_start_boxes(id).is_some() {
+                consider(key.x, key.z);
+            }
+        }
+    }
+    best
+}
+
+impl Schools<'_> {
+    fn air_goal(&self, [x, y, z]: Cell) -> Point {
+        for dy in 0..=8 {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let at = [x + dx, y + dy, z + dz];
+                    if (self.block)(at[0], at[1], at[2])
+                        .and_then(|id| self.sim.registry.block_metadata(id))
+                        .is_some_and(|m| !m.has_fluid && m.collision.is_empty())
+                    {
+                        return center(at);
+                    }
+                }
+            }
+        }
+        center([x, y + 8, z])
+    }
+
+    fn dolphin_jump(&self, mob: &mut Mob, select: bool) -> bool {
+        let state = mob.dolphin.as_mut().unwrap();
+        if state.jumping {
+            let [dx, dy, dz] = mob.pose.motion;
+            let pitch = mob.pose.rotation[1];
+            if mob.pose.grounded
+                || (dy * dy < 0.03 && pitch != 0. && pitch.abs() < 10. && mob.fish.in_water)
+            {
+                state.jumping = false;
+                mob.pose.rotation[1] = 0.;
+                return false;
+            }
+            mob.pose.rotation[1] = if dy * dy < 0.03 && pitch != 0. {
+                pitch * 0.8
+            } else {
+                (-dy).atan2(dx.hypot(dz)).to_degrees() as f32
+            };
+            return true;
+        }
+        if !select || !mob.fish.in_water {
+            return false;
+        }
+        let mut rng = mob.brain.rng();
+        let try_jump = rng.next_bounded(5) == 0;
+        mob.brain.random = rng.state().seed;
+        if !try_jump {
+            return false;
+        }
+        let [x, y, z] = cell(mob.pose.pos);
+        let [dx, dz] = [[0, 1], [-1, 0], [0, -1], [1, 0]]
+            [((mob.pose.rotation[0] / 90. + 0.5).floor() as i32 & 3) as usize];
+        for step in [0, 1, 4, 5, 6, 7] {
+            let [x, z] = [x + dx * step, z + dz * step];
+            if !self.water([x, y, z])
+                || !(1..=2).all(|up| {
+                    (self.block)(x, y + up, z)
+                        .and_then(|id| self.sim.registry.block_metadata(id))
+                        .is_some_and(|b| b.is_air)
+                })
+            {
+                return false;
+            }
+        }
+        state.jumping = true;
+        mob.pose.motion[0] += f64::from(dx) * 0.6;
+        mob.pose.motion[1] += 0.7;
+        mob.pose.motion[2] += f64::from(dz) * 0.6;
+        mob.brain.impulse_revision = mob.brain.impulse_revision.wrapping_add(1);
+        mob.brain.path.clear();
+        self.sim
+            .play_sound("minecraft:entity.dolphin.jump", 6, mob.pose.pos, 1., 1.);
+        true
+    }
+
+    fn treasure_goal(&self, mob: &mut Mob, chunks: &Chunks) -> Option<Point> {
+        let pos = mob.pose.pos;
+        let state = mob.dolphin.as_mut().unwrap();
+        if !state.got_fish || mob.air < 100 {
+            return None;
+        }
+        let Some(target) = state.treasure.or_else(|| recovered_target(chunks, pos)) else {
+            state.got_fish = false;
+            return None;
+        };
+        if state.treasure.replace(target).is_none() {
+            state.treasure_sequence = state.treasure_sequence.wrapping_add(1);
+        }
+        let delta = [
+            f64::from(target[0]) + 0.5 - pos[0],
+            f64::from(target[2]) + 0.5 - pos[2],
+        ];
+        let dist = delta[0].hypot(delta[1]);
+        if dist < 4. {
+            state.got_fish = false;
+            state.treasure = None;
+            mob.brain.path.clear();
+            return None;
+        }
+        if let Some(next) = mob.brain.path.last() {
+            return Some(center(*next));
+        }
+        let [x, y, z] = cell(pos);
+        let angle = delta[1].atan2(delta[0]);
+        let mut rng = mob.brain.rng();
+        let mut dest = None;
+        for (width, height, arc) in [(16, 1, 0.125), (8, 4, 0.5), (8, 5, 0.5)] {
+            for _ in 0..10 {
+                let theta = angle + (rng.next_double() * 2. - 1.) * arc * std::f64::consts::PI;
+                let step = (f64::from(width) * rng.next_double().sqrt()).min(dist);
+                let p = [
+                    x + (theta.cos() * step).round() as i32,
+                    y + rng.next_int_inclusive(-height, height),
+                    z + (theta.sin() * step).round() as i32,
+                ];
+                if p != [x, y, z] && self.water(p) {
+                    dest = Some(center(p));
+                    break;
+                }
+            }
+            if dest.is_some() {
+                break;
+            }
+        }
+        if dest.is_none() {
+            state.got_fish = false;
+            state.treasure = None;
+        } else if rng.next_bounded(40) == 0 {
+            state.treasure_sequence = state.treasure_sequence.wrapping_add(1);
+        }
+        mob.brain.random = rng.state().seed;
+        dest
+    }
+
+    pub(super) fn dolphin(
+        &mut self,
+        mob: &mut Mob,
+        chunks: &Chunks,
+        select: bool,
+    ) -> ([f32; 2], bool, Option<Strike>) {
+        let pos = mob.pose.pos;
+        let water = mob.immersion(&self.sim.registry, self.block)[0] > 0.;
+        mob.fish.in_water = water;
+        if !water && mob.pose.grounded && !mob.fish.rain {
+            let mut rng = mob.brain.rng();
+            for axis in [0, 2] {
+                mob.pose.motion[axis] += f64::from((rng.next_float() * 2. - 1.) * 0.2);
+            }
+            mob.pose.motion[1] += 0.5;
+            mob.pose.rotation[0] = rng.next_float() * 360.;
+            mob.pose.grounded = false;
+            mob.brain.random = rng.state().seed;
+            mob.brain.impulse_revision = mob.brain.impulse_revision.wrapping_add(1);
+        }
+        if mob.dolphin.as_ref().unwrap().jumping && self.dolphin_jump(mob, false) {
+            return (mob.swim_axolotl(None, 0.), false, None);
+        }
+        if water {
+            mob.pose.motion[1] += 0.005;
+        }
+        if !mob.baby() && mob.hurt_ticks == 9 {
+            mob.brain.prey = mob.attacker;
+        }
+        let enemy = self.players.iter().find(|p| {
+            Some(p.id) == mob.brain.prey && self.local_player(p) && distance(pos, p.pos) < 256.
+        });
+        mob.brain.prey = enemy.map(|p| p.id);
+        let mut goal = None;
+        let mut pace = 1.;
+        let mut strike = None;
+        if water && mob.air < 140 {
+            goal = Some(self.air_goal(cell(pos)));
+            mob.pose.motion[1] += 0.03;
+        } else if water && let Some(destination) = self.treasure_goal(mob, chunks) {
+            goal = Some(destination);
+            pace = 1.3;
+        }
+        let dolphin = mob.dolphin.as_mut().unwrap();
+        dolphin.attack_time = dolphin.attack_time.saturating_sub(1);
+        let current = dolphin.swimmer.take();
+        if goal.is_none() && water {
+            let swimmers = self
+                .swimmers
+                .get_or_insert_with(|| self.sim.players.swimmers(self.live));
+            let current_player = self.players.iter().find(|p| {
+                Some(p.id) == current && swimmers.contains(&p.id) && distance(pos, p.pos) < 256.
+            });
+            let swimmer = current_player.or_else(|| {
+                self.players
+                    .iter()
+                    .filter(|p| {
+                        distance(pos, p.pos) <= 100.
+                            && self.live.owns(ChunkPos::new(
+                                (p.pos[0].floor() as i32) >> 4,
+                                (p.pos[2].floor() as i32) >> 4,
+                            ))
+                    })
+                    .min_by(|a, b| distance(pos, a.pos).total_cmp(&distance(pos, b.pos)))
+                    .filter(|p| swimmers.contains(&p.id) && Some(p.id) != mob.brain.prey)
+            });
+            if let Some(player) = swimmer {
+                dolphin.swimmer = Some(player.id);
+                let fresh = current != Some(player.id);
+                if fresh
+                    || select
+                        && farming::precipitation::with_level_random(|rng| {
+                            Ok(rng.next_bounded(6) == 0)
+                        })
+                        .unwrap_or(false)
+                {
+                    self.sim
+                        .players
+                        .mob_contact(MobContact::Dolphin, contact(mob, player.id, 0.));
+                }
+                if distance(pos, player.pos) < 6.25 {
+                    mob.brain.path.clear();
+                    return (mob.swim_axolotl(None, 0.), false, None);
+                }
+                goal = Some(player.pos);
+                pace = 4.;
+            }
+        }
+        if goal.is_none() && self.dolphin_jump(mob, select) {
+            return (mob.swim_axolotl(None, 0.), false, None);
+        }
+        if goal.is_none()
+            && let Some(foe) = enemy
+        {
+            let hit = contact(mob, foe.id, mob.melee_damage());
+            if mob.dolphin.as_ref().unwrap().attack_time == 0
+                && hit.in_reach(&foe.body)
+                && crate::targeting::clear_path(
+                    &self.sim.registry,
+                    mob.eyes(),
+                    [foe.pos[0], foe.eye, foe.pos[2]],
+                    |[x, y, z]| (self.block)(x, y, z),
+                ) == Some(true)
+            {
+                strike = Some(hit);
+                mob.dolphin.as_mut().unwrap().attack_time = 20;
+                self.sim
+                    .play_sound("minecraft:entity.dolphin.attack", 6, pos, 1., 1.);
+            }
+            goal = Some(foe.pos);
+            pace = 1.2;
+        }
+        let waypoint = self.waypoint(mob, goal, select);
+        (mob.swim_axolotl(waypoint, pace), false, strike)
+    }
+}

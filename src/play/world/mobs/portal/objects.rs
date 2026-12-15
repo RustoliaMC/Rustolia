@@ -1,0 +1,602 @@
+//! The nonliving resident lists have distinct tick and save paths. Only
+//! objects actually entering portals need a handoff record. Until the target
+//! owner installs the record, the source remains its sole checkpoint owner.
+use super::super::tnt::Primed;
+use super::*;
+use crate::play::PortalActor;
+use crate::registry::CollisionBox;
+
+pub(super) mod driver;
+pub(in crate::play) use driver::DriverLanding;
+
+#[derive(Clone, Copy)]
+pub(in crate::play::world::mobs) enum Subject<'a> {
+    Bullet(&'a Bullet),
+    Tnt(&'a Primed),
+    Falling(&'a Falling),
+    Vehicle(&'a Boat),
+    Stand(&'a ArmorStand),
+}
+
+#[derive(Clone)]
+pub(in crate::play::world::mobs) enum Object {
+    Bullet(Bullet),
+    Tnt(Primed),
+    Falling(Falling),
+    Vehicle(Boat),
+    Stand(ArmorStand),
+}
+
+pub(in crate::play::world::mobs) trait Traveler: Clone {
+    fn subject(&self) -> Subject<'_>;
+    fn cooldown(&mut self) -> &mut i32;
+    fn object(&self) -> Object;
+}
+
+macro_rules! traveler {
+    ($ty:ident, $kind:ident) => {
+        impl Traveler for $ty {
+            fn subject(&self) -> Subject<'_> {
+                Subject::$kind(self)
+            }
+            fn cooldown(&mut self) -> &mut i32 {
+                &mut self.portal_cooldown
+            }
+            fn object(&self) -> Object {
+                Object::$kind(self.clone())
+            }
+        }
+    };
+}
+traveler!(Bullet, Bullet);
+traveler!(Primed, Tnt);
+traveler!(Falling, Falling);
+traveler!(Boat, Vehicle);
+traveler!(ArmorStand, Stand);
+
+impl Subject<'_> {
+    pub(super) fn identity(self) -> (i32, [u8; 16], EntityPose) {
+        match self {
+            Self::Bullet(v) => (v.id, v.uuid, v.pose),
+            Self::Tnt(v) => (v.id, v.uuid, v.pose),
+            Self::Falling(v) => (v.id, v.uuid, v.pose),
+            Self::Vehicle(v) => (v.id, v.uuid, v.pose),
+            Self::Stand(v) => (v.id, v.uuid, v.pose),
+        }
+    }
+    pub(super) fn kind(self) -> &'static str {
+        match self {
+            Self::Bullet(_) => "minecraft:shulker_bullet",
+            Self::Tnt(_) => tnt::ID,
+            Self::Falling(_) => "minecraft:falling_block",
+            Self::Vehicle(v) => v.kind,
+            Self::Stand(_) => armor_stands::ID,
+        }
+    }
+    pub(super) fn bounds(self) -> CollisionBox {
+        match self {
+            Self::Bullet(v) => v.body(),
+            Self::Tnt(v) => v.body(),
+            Self::Falling(v) => v.body(),
+            Self::Vehicle(v) => v.body(),
+            Self::Stand(v) => v.body(),
+        }
+    }
+    pub(super) fn actor(self) -> PortalActor {
+        match self {
+            Self::Bullet(v) => v.portal_actor(),
+            Self::Tnt(v) => PortalActor::Tnt {
+                source: v.owner,
+                fuse: v.fuse,
+                incendiary: false,
+                yield_radius: v.radius,
+            },
+            Self::Falling(v) => PortalActor::Falling {
+                state: v.state.clone(),
+                start: v.start,
+                ticks: v.ticks,
+            },
+            Self::Vehicle(v) => PortalActor::Vehicle(v.snapshot()),
+            Self::Stand(v) => PortalActor::Stand {
+                fire: v.fire_ticks,
+                appearance: v.appearance.clone(),
+                equipment: v.equipment.clone(),
+            },
+        }
+    }
+    pub(super) fn allowed(self) -> bool {
+        match self {
+            // Player seats are claimed by the connections in source order.
+            Self::Vehicle(boat) => {
+                // A saved UUID/position may still be waiting for its holder.
+                // Give normal restoration its grace period before teleport.
+                if boat.leash.is_some_and(|link| link.holder.is_none()) {
+                    return false;
+                }
+                boat.occupant.is_none()
+                    || boat.driver_seats().next().is_none()
+                    || !boat.is_cart()
+                        && boat.chest.is_none()
+                        && boat.driver_seats().nth(1).is_none()
+            }
+            Self::Stand(stand) => stand.health > 0. && !stand.appearance.marker(),
+            _ => true,
+        }
+    }
+}
+
+struct PendingObject {
+    value: Arc<Object>,
+    passenger: Option<Arc<Mob>>,
+    driver: Option<driver::Offer>,
+    token: Weak<()>,
+}
+
+type Manifest = Arc<Mutex<HashMap<[u8; 16], PendingObject>>>;
+
+#[derive(Default)]
+pub(super) struct Objects(Manifest);
+
+impl Objects {
+    pub(super) fn snapshot_riders(&self, groups: &mut Vec<Arc<Vec<Mob>>>) {
+        let pending = self.0.lock().unwrap();
+        for rider in pending.values().filter_map(|p| p.passenger.as_deref()) {
+            // Store::boats will fold the matched pair into Passengers.
+            groups.push(Arc::new(vec![rider.clone()]));
+        }
+    }
+
+    pub(super) fn contains_rider(&self, incoming: impl Fn([u8; 16]) -> bool) -> Option<bool> {
+        let pending = self.0.try_lock().ok()?;
+        Some(
+            pending
+                .values()
+                .any(|p| p.passenger.as_deref().is_some_and(|mob| incoming(mob.uuid))),
+        )
+    }
+}
+
+pub(in crate::play::world) struct Delivery {
+    source: Manifest,
+    dest: Object,
+    passenger: Option<Mob>,
+    token: Weak<()>,
+}
+
+impl Object {
+    fn subject(&self) -> Subject<'_> {
+        match self {
+            Self::Bullet(v) => v.subject(),
+            Self::Tnt(v) => v.subject(),
+            Self::Falling(v) => v.subject(),
+            Self::Vehicle(v) => v.subject(),
+            Self::Stand(v) => v.subject(),
+        }
+    }
+
+    fn restore(&self, id: i32, pose: EntityPose) -> io::Result<Self> {
+        Ok(match self {
+            Self::Bullet(v) => Self::Bullet(v.in_level(id, pose)),
+            Self::Tnt(v) => Self::Tnt(Primed {
+                id,
+                pose,
+                used_portal: true,
+                ..*v
+            }),
+            Self::Falling(v) => {
+                let mut next = v.clone();
+                next.id = id;
+                next.start = [0; 3]; // DATA_START_POS is not in the transfer tag.
+                next.landing = Default::default();
+                next.precise = false;
+                next.pose = pose;
+                next.save()?;
+                Self::Falling(next)
+            }
+            Self::Vehicle(v) => Self::Vehicle(v.in_level(id, pose)),
+            Self::Stand(v) => Self::Stand(v.in_level(id, pose)),
+        })
+    }
+}
+
+impl Routes {
+    pub(in crate::play::world::mobs) fn checkpoint_objects(
+        &self,
+        mut out: store::ResidentGroups,
+    ) -> store::ResidentGroups {
+        let pending = self.objects.0.lock().unwrap();
+        for record in pending.values() {
+            match record.value.as_ref() {
+                Object::Bullet(v) => out.bullets.push(v.clone()),
+                Object::Tnt(v) => out.tnt.push(*v),
+                Object::Falling(v) => out.falls.push(Arc::new(vec![v.clone()])),
+                Object::Vehicle(v) => out.boats.push(v.clone()),
+                Object::Stand(v) => out.stands.push(v.clone()),
+            }
+        }
+        out
+    }
+}
+
+impl Simulation {
+    // All callers hold rewards and the publication lock of the source
+    // list. Removing an actor on success and retaining the original on
+    // failure cannot race either a checkpoint or a later owner attempt.
+    pub(in crate::play::world::mobs) fn detach_object<T: Traveler>(
+        &self,
+        request: Departure,
+        group: &mut Vec<T>,
+    ) {
+        self.detach(request, group, |_, _| true);
+    }
+
+    pub(in crate::play::world::mobs) fn detach_vehicle(
+        &self,
+        request: Departure,
+        group: &mut Vec<Boat>,
+        chunks: &Chunks,
+        ground: &ground::Ground,
+        drops: &mut Vec<GroundItem>,
+    ) {
+        // Entity.portalToAsync calls preChangeDimension on every member
+        // of the detached tree, after the portal veto. Release only leads
+        // owned by travelers. Other animals/boats still hold their own
+        // links and follow the normal HOLDER_GONE path on their next tick.
+        let mut staged = Vec::new();
+        let accepted = self.detach(request, group, |value, passenger| {
+            let Object::Vehicle(boat) = value else { return false };
+            let mut release = |pos| {
+                let Ok(item) = crate::player_data::Item::new("minecraft:lead", 1) else {
+                    return false;
+                };
+                let Ok(items) = ground.prepare(chunks, ground::Source::Mob(pos), vec![item]) else {
+                    return false;
+                };
+                staged.extend(items);
+                true
+            };
+            if boat.leash.take().is_some() && !release(boat.pose.pos) {
+                return false;
+            }
+            if let Some(mob) = passenger
+                && Arc::make_mut(mob).leash.take().is_some()
+                && !release(mob.pose.pos)
+            {
+                return false;
+            }
+            true
+        });
+        if accepted {
+            drops.extend(staged);
+        }
+    }
+
+    fn detach<T: Traveler>(
+        &self,
+        request: Departure,
+        group: &mut Vec<T>,
+        prepare: impl FnOnce(&mut Object, &mut Option<Arc<Mob>>) -> bool,
+    ) -> bool {
+        let Some(index) = group.iter().position(|v| {
+            let current = v.subject();
+            let (id, uuid, pose) = current.identity();
+            id == request.id && uuid == request.uuid && pose.pos == request.pos && current.allowed()
+        }) else {
+            return false;
+        };
+        let uuid = request.uuid;
+        let mut riders = None;
+        let mut passenger = None;
+        if let Subject::Vehicle(cart) = group[index].subject()
+            && let Some((id, actor)) = cart.occupant.as_deref()
+        {
+            // Source publication already owns the cart list. Never wait
+            // on a lock that is normally acquired before that list.
+            let Ok(state) = self.state.try_lock() else {
+                return false;
+            };
+            let passenger_key = actor.pose.chunk();
+            if !self
+                .owner
+                .upgrade()
+                .is_some_and(|live| live.owns(passenger_key))
+            {
+                return false;
+            }
+            let Some(mob) = state.by_chunk.get(&passenger_key).and_then(|group| {
+                group.iter().find(|mob| {
+                    mob.id == *id
+                        && mob.uuid == actor.uuid
+                        && mob.pose == actor.pose
+                        && mob.brain.mob_mount.is_none()
+                        && mob.mob_passenger().is_none()
+                        && transferable_with_cart(mob, Some(cart.id))
+                })
+            }) else {
+                return false;
+            };
+            passenger = Some(Arc::new(mob.clone()));
+            riders = Some(state);
+        }
+        let mut value = group[index].object();
+        if !prepare(&mut value, &mut passenger) {
+            return false;
+        }
+        let source = self.portals.objects.0.clone();
+        let mut manifest = self.portals.objects.0.lock().unwrap();
+        if manifest.contains_key(&uuid) {
+            return false;
+        }
+        let rider = passenger.as_ref().map(|mob| (mob.pose.chunk(), mob.id));
+        let value = Arc::new(value);
+        if let Object::Vehicle(boat) = value.as_ref()
+            && boat.driver_seats().next().is_some()
+        {
+            if !boat.subject().allowed() || boat.must_eject() {
+                return false;
+            }
+            let driver = driver::Offer::new(request, boat.driver_seats());
+            manifest.insert(
+                uuid,
+                PendingObject {
+                    value,
+                    passenger,
+                    driver: Some(driver),
+                    token: Weak::new(),
+                },
+            );
+        } else {
+            let token = Arc::new(());
+            manifest.insert(
+                uuid,
+                PendingObject {
+                    value: value.clone(),
+                    passenger: passenger.clone(),
+                    driver: None,
+                    token: Arc::downgrade(&token),
+                },
+            );
+            if !request.submit(self, move |world, checkpoints, departure| {
+                world.arrive_object(checkpoints, departure, source, token, value, passenger)
+            }) {
+                manifest.remove(&uuid);
+                return false;
+            }
+        }
+        if let (Some(mut state), Some((key, id))) = (riders, rider) {
+            let occupants = state.by_chunk.get_mut(&key).unwrap();
+            Arc::make_mut(occupants).retain(|mob| mob.id != id);
+            if occupants.is_empty() {
+                state.by_chunk.remove(&key);
+            }
+        }
+        group.remove(index);
+        true
+    }
+
+    pub(in crate::play::world::mobs) fn restore_objects(&self, chunks: &Chunks, live: &TickWorld) {
+        if self.portals.queue.get().is_none() || self.portals.objects.0.lock().unwrap().is_empty() {
+            return;
+        }
+        let _publication = self.rewards.read().unwrap();
+        let failed: Vec<_> = self
+            .portals
+            .objects
+            .0
+            .lock()
+            .unwrap()
+            .extract_if(|_, p| {
+                let key = p.value.subject().identity().2.chunk();
+                if p.token.strong_count() != 0
+                    || p.driver.as_ref().is_some_and(driver::Offer::waiting)
+                    || (p.driver.is_none() && !chunks.contains_key(&key))
+                    || !live.owns(key)
+                {
+                    return false;
+                }
+                if p.passenger
+                    .as_ref()
+                    .is_some_and(|m| !live.owns(m.pose.chunk()))
+                {
+                    return false;
+                }
+                if p.driver.is_some() {
+                    // A rider must see either the pending record or a
+                    // resident. Never wait here on the reverse lock order.
+                    let mut state = if p.passenger.is_some() {
+                        let Ok(state) = self.state.try_lock() else {
+                            return false;
+                        };
+                        Some(state)
+                    } else {
+                        None
+                    };
+                    let Ok(mut boats) = self.boats.try_lock() else {
+                        return false;
+                    };
+                    let Object::Vehicle(boat) = p.value.as_ref() else {
+                        return false;
+                    };
+                    if let (Some(state), Some(mob)) = (&mut state, &p.passenger) {
+                        state.insert(mob.as_ref().clone());
+                    }
+                    boats.entry(key).or_default().push(boat.clone());
+                }
+                true
+            })
+            .map(|(_, p)| p)
+            .collect();
+        for record in failed {
+            if record.driver.is_some() {
+                continue;
+            }
+            let value = Arc::unwrap_or_clone(record.value);
+            let passenger = record.passenger;
+            let key = value.subject().identity().2.chunk();
+            match value {
+                Object::Bullet(v) => self.bullets.lock().unwrap().entry(key).or_default().push(v),
+                Object::Tnt(v) => self.tnt.lock().unwrap().entry(key).or_default().push(v),
+                Object::Stand(v) => self.stands.lock().unwrap().entry(key).or_default().push(v),
+                Object::Vehicle(v) => {
+                    let mut residents = passenger.as_ref().map(|_| self.state.lock().unwrap());
+                    let mut boats = self.boats.lock().unwrap();
+                    if let (Some(state), Some(mob)) = (&mut residents, passenger) {
+                        state.insert(Arc::unwrap_or_clone(mob));
+                    }
+                    boats.entry(key).or_default().push(v);
+                }
+                Object::Falling(v) => {
+                    Arc::make_mut(self.falls.lock().unwrap().entry(key).or_default()).push(v)
+                }
+            }
+        }
+    }
+}
+
+impl World {
+    fn arrive_object(
+        &self,
+        checkpoints: &Arc<Checkpoints>,
+        departure: Departure,
+        source: Manifest,
+        token: Arc<()>,
+        value: Arc<Object>,
+        passenger: Option<Arc<Mob>>,
+    ) -> io::Result<()> {
+        let Some(sim) = self.mobs.get().filter(|_| !self.copied()) else {
+            return Ok(());
+        };
+        let body = value.subject().bounds();
+        let size = [
+            (body.max[0] - body.min[0]) as f32,
+            (body.max[1] - body.min[1]) as f32,
+        ];
+        let Some((pose, ready)) = self.entity_portal_destination(
+            &sim.registry,
+            value.subject().identity().2,
+            size,
+            &departure,
+        )?
+        else {
+            return Ok(());
+        };
+        if !game::allowed(pose.pos) {
+            return Ok(());
+        }
+        let id = if departure.entry.from == sim.dimension {
+            departure.id
+        } else {
+            sim.allocate()?
+        };
+        let mut dest = value.restore(id, pose)?;
+        let passenger = if let Some(source_mob) = passenger {
+            let Object::Vehicle(cart) = &mut dest else {
+                return Ok(());
+            };
+            let mut mob = restore_mob(sim, &source_mob, &departure)?;
+            rotate_passenger(
+                sim,
+                &departure,
+                &mut mob,
+                value.subject().identity().2.rotation[0],
+                pose.rotation[0],
+            );
+            cart.seat_mob(&mut mob);
+            Some(mob)
+        } else {
+            None
+        };
+        let request = Arrival::Object(Box::new(Delivery {
+            source,
+            dest,
+            passenger,
+            token: Arc::downgrade(&token),
+        }));
+        self.place_entity(checkpoints, &departure, &ready, pose, request)
+    }
+}
+
+impl Delivery {
+    pub(super) fn actor(&self) -> Actor<'_> {
+        Actor::Object(self.dest.subject())
+    }
+
+    pub(super) fn publish(&self, sim: &Simulation, checkpoints: &Checkpoints) -> Option<bool> {
+        let _live = self.token.upgrade()?;
+        let (_, uuid, pose) = self.dest.subject().identity();
+        let key = pose.chunk();
+        let mut residents = None;
+        if let Some(rider) = &self.passenger {
+            if !sim.owner.upgrade()?.owns(rider.pose.chunk()) || !game::allowed(rider.pose.pos) {
+                return None;
+            }
+            let Ok(state) = sim.state.try_lock() else {
+                return Some(false);
+            };
+            let Ok(away) = sim.portals.pending.try_lock() else {
+                return Some(false);
+            };
+            if state
+                .by_chunk
+                .values()
+                .any(|g| g.iter().any(|m| m.uuid == rider.uuid))
+                || state
+                    .parked
+                    .values()
+                    .any(|m| m.contains(rider.uuid) || m.uuid() == uuid)
+                || away
+                    .values()
+                    .any(|p| p.source.iter().any(|m| m.uuid == rider.uuid))
+            {
+                return None;
+            }
+            if !Arc::ptr_eq(&self.source, &sim.portals.objects.0) {
+                match sim.portals.objects.contains_rider(|id| id == rider.uuid) {
+                    None => return Some(false),
+                    Some(true) => return None,
+                    Some(false) => {}
+                }
+            }
+            residents = Some(state);
+        }
+        macro_rules! place {
+            ($list:ident,$v:ident,$push:expr) => {{
+                let Ok(mut list) = sim.$list.try_lock() else {
+                    return Some(false);
+                };
+                if list.values().any(|g| g.iter().any(|o| o.uuid == uuid)) {
+                    return None;
+                }
+                if !Arc::ptr_eq(&self.source, &sim.portals.objects.0) {
+                    let Ok(pending) = sim.portals.objects.0.try_lock() else {
+                        return Some(false);
+                    };
+                    if pending.contains_key(&uuid) {
+                        return None;
+                    }
+                }
+                let Ok(mut source) = self.source.try_lock() else {
+                    return Some(false);
+                };
+                if !source.get(&uuid)?.token.ptr_eq(&self.token) {
+                    return None;
+                }
+                Some(checkpoints.try_transfer(|| {
+                    ($push)(list.entry(key).or_default(), $v.clone());
+                    if let (Some(state), Some(mob)) = (&mut residents, &self.passenger) {
+                        state.insert(mob.clone());
+                    }
+                    source.remove(&uuid);
+                }))
+            }};
+        }
+        match &self.dest {
+            Object::Bullet(v) => place!(bullets, v, Vec::push),
+            Object::Tnt(v) => place!(tnt, v, Vec::push),
+            Object::Stand(v) => place!(stands, v, Vec::push),
+            Object::Vehicle(v) => place!(boats, v, Vec::push),
+            Object::Falling(v) => place!(falls, v, |g: &mut Arc<Vec<Falling>>, v| Arc::make_mut(g)
+                .push(v)),
+        }
+    }
+}

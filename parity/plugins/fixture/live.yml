@@ -1,0 +1,15 @@
+name: LiveEdits
+version: '1.0'
+main: fixture.LiveEdits
+api-version: '26.3'
+folia-supported: true
+permissions:
+  fixture.edit:
+    default: false
+    children:
+      fixture.place: true
+      fixture.break: true
+  fixture.place:
+    default: false
+  fixture.break:
+    default: false

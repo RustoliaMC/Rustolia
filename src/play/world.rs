@@ -1,0 +1,3510 @@
+//! An active view holds a level-31 ticket. Each visible chunk's authoritative
+//! state and subscriptions move together when regions merge or split.
+use super::*;
+use crate::chunk::{BlockState, ChunkData, StorageGrid};
+use crate::data::DataKey;
+use crate::scheduler::{Scheduler, TickWorld};
+use crate::ticket::{ENTITY_TICKING_LEVEL, FullChunkStatus};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Weak, mpsc};
+use std::time::{Duration, Instant};
+pub(super) mod anchor;
+mod barrels;
+pub(super) mod border;
+mod block_data;
+mod bookshelf;
+mod wooden_shelf;
+mod pot;
+pub(super) use bookshelf::ShelfAction;
+mod bed_pair;
+pub(super) use barrels::BarrelViewer;
+mod brewing;
+mod circuit;
+pub(in crate::play) use circuit::PistonSweep;
+pub(super) use circuit::SwitchUse;
+mod cooking;
+mod composter;
+mod copied_storage;
+mod dirty;
+pub(in crate::play) mod distances;
+pub(super) mod farming;
+mod jukebox;
+mod campfire;
+mod archaeology;
+pub(in crate::play) mod flower_pot;
+pub(in crate::play) mod gateway;
+pub(super) mod hanging;
+mod hive;
+mod hoppers;
+mod interact_block;
+pub(super) use farming::{FarmResult, Ignition};
+mod double_chest;
+mod dragon;
+pub(in crate::play) use dragon::{Dragon, DragonTicket};
+mod evaporation;
+mod feedback;
+mod reload;
+mod fill;
+pub(in crate::play) use fill::FillError;
+mod forced;
+pub(in crate::play) use forced::{Force, MAX_AREA as FORCELOAD_MAX_AREA};
+mod pearl_tickets;
+pub(super) use pearl_tickets::PearlTickets;
+mod end_spawn;
+mod point_light;
+mod portal_access;
+pub(super) use double_chest::DoubleChest;
+pub(super) use portal_access::PortalSnapshot;
+pub(super) mod lectern;
+mod level_ticks;
+mod liquid;
+mod locate;
+pub(in crate::play) use mobs::BulletHit;
+pub(in crate::play) use mobs::{ArmorStand, StandAction, StandReply};
+pub(in crate::play) use mobs::{Boat, Falling, Frame, FrameAction, FrameResult, Gust, Parked};
+pub(in crate::play) use mobs::portal::DriverLanding;
+pub(in crate::play) use mobs::{Cushion, CushionPlacement};
+pub(in crate::play) use mobs::pick;
+pub(in crate::play) use mobs::{KnotAction, LeadUse};
+mod mobs;
+pub(crate) use mobs::can_summon;
+pub(in crate::play) use mobs::ArrowReply;
+pub(super) use mobs::{CloudPulse, CloudSnapshot};
+pub use mobs::{ArrowSource, FireballHit};
+pub(super) mod spawner_egg;
+pub(super) use mobs::{AnimalAction, AnimalUse, Hit, HitOutcome, PetReply, Sweep};
+mod openers;
+use dirty::Dirty;
+pub(super) use openers::{LidViewer, OpenLid};
+pub(super) mod ground;
+pub use ground::migrate_ground;
+mod save;
+mod shulker;
+mod signs;
+mod simulation;
+pub(super) use signs::{SignAction, SignEditor};
+mod sleep;
+pub(in crate::play) mod streaming;
+pub(in crate::play) use streaming::TrackingView;
+mod treasure;
+mod stations;
+mod watchers;
+use save::Save;
+pub use save::import_player;
+#[cfg(test)]
+pub(super) mod tests;
+
+pub(super) const VIEW_RADIUS: u8 = 2;
+
+pub(super) fn grid(center: ChunkPos) -> impl Iterator<Item = ChunkPos> {
+    let r = i32::from(VIEW_RADIUS);
+    (-r..=r).flat_map(move |dz| (-r..=r).map(move |dx| ChunkPos::new(center.x + dx, center.z + dz)))
+}
+
+pub(super) fn visible(center: ChunkPos, pos: ChunkPos) -> bool {
+    center.x.abs_diff(pos.x).max(center.z.abs_diff(pos.z)) <= u32::from(VIEW_RADIUS)
+}
+
+#[derive(Clone)]
+pub(super) struct Change {
+    pub revision: u64,
+    pub pos: [i32; 3],
+    pub state: BlockState,
+    pub fizz: bool,
+    pub relight: bool,
+    pub sign: Option<Arc<crate::chunk::Sign>>,
+    pub banner: Option<Arc<crate::chunk::Banner>>,
+    pub entity_tag: Option<Arc<(&'static str, crate::nbt::Tag)>>,
+}
+
+// One entry per distinct view center, with independent bounded queues for
+// each connection. Never hold this lock while loading chunks or doing I/O.
+#[derive(Default)]
+struct Subscribers(Mutex<Vec<Weak<Watch>>>, Option<Box<streaming::TileChanges>>);
+
+struct Watch {
+    updates: mpsc::SyncSender<watchers::Message>,
+    overflow: AtomicBool,
+}
+
+// A view may clone a published chunk while a world worker builds its successor.
+// Hold the per-chunk lock only for the pointer swap or clone.
+struct Snapshot {
+    data: std::sync::RwLock<Arc<ChunkData>>,
+    // An accepted entity-ticking ticket keeps its FULL neighborhood
+    // resident even if its previous send tile has just been retired.
+    simulating: AtomicBool,
+    biome_revision: std::sync::atomic::AtomicU64,
+    // Only optical changes can affect light in another chunk. Inventory,
+    // scheduled tick and other data-only writes leave the fringe alone.
+    light: std::sync::atomic::AtomicU64,
+    light_data: Mutex<Option<point_light::PublishedLight>>,
+}
+
+impl Snapshot {
+    fn new(data: Arc<ChunkData>) -> Self {
+        Self {
+            data: std::sync::RwLock::new(data),
+            simulating: AtomicBool::new(false),
+            biome_revision: Default::default(),
+            light: Default::default(),
+            light_data: Default::default(),
+        }
+    }
+}
+
+impl std::ops::Deref for Snapshot {
+    type Target = std::sync::RwLock<Arc<ChunkData>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.data
+    }
+}
+type Published = Arc<Snapshot>;
+type Index = Arc<Mutex<HashMap<ChunkPos, Weak<Snapshot>>>>;
+
+/// A scheduler handle and a non-loading view of published chunks. Holding this
+/// handle neither pins chunks nor keeps the save or the executor running.
+#[derive(Clone)]
+pub struct WorldAccess {
+    border: Weak<border::Live>,
+    spawn: Weak<save::WorldSpawn>,
+    seed: Option<i64>,
+    uid: Option<[u8; 16]>,
+    dimension: crate::level::BuiltinDimension,
+    shared_time: bool,
+    spawn_limits: Option<Arc<super::limits::WorldLimits>>,
+    distances: Option<Arc<distances::Distances>>,
+    live: Arc<TickWorld>,
+    index: Index,
+}
+
+impl WorldAccess {
+    pub fn world_spawn(&self) -> Option<PlayerLocation> {
+        Some(self.spawn.upgrade()?.get().into())
+    }
+
+    pub fn seed(&self) -> Option<i64> {
+        self.seed
+    }
+
+    pub fn uid(&self) -> Option<[u8; 16]> {
+        self.uid
+    }
+
+    pub fn dimension(&self) -> crate::level::BuiltinDimension {
+        self.dimension
+    }
+
+    pub fn shares_clock_manager(&self) -> bool {
+        self.shared_time
+    }
+
+    pub fn spawn_interval(&self, category: &str) -> Option<i32> {
+        self.spawn_limits.as_ref()?.category(category, true, None)
+    }
+
+    pub fn set_spawn_interval(&self, category: &str, ticks: i32) -> bool {
+        self.spawn_limits.as_ref().and_then(|s| s.category(category, true, Some(ticks))).is_some()
+    }
+
+    pub fn spawn_limit(&self, category: &str) -> Option<i32> {
+        self.spawn_limits.as_ref()?.category(category, false, None)
+    }
+
+    pub fn set_spawn_limit(&self, category: &str, count: i32) -> bool {
+        self.spawn_limits.as_ref().and_then(|s| s.category(category, false, Some(count))).is_some()
+    }
+
+    pub fn scheduler(&self) -> Arc<TickWorld> {
+        self.live.clone()
+    }
+
+    /// Return an immutable snapshot on the owning tick thread. Never enqueue
+    /// a request or wait for the thread that is currently executing a callback.
+    pub fn owned_chunk(&self, pos: ChunkPos) -> Option<Arc<ChunkData>> {
+        if !self.live.owns_full_columns(std::iter::once(pos))
+            && !(self.live.in_shutdown_region() && self.live.owns(pos))
+        {
+            return None;
+        }
+        let published = self.index.lock().unwrap().get(&pos)?.upgrade()?;
+        Some(published.read().unwrap().clone())
+    }
+}
+
+struct Loaded {
+    registry: Option<Arc<RegistrySnapshot>>,
+    editable: bool,
+    copied: bool,
+    chunk: Published,
+    watchers: Vec<Weak<Subscribers>>,
+    writing: Weak<()>,
+    circuit: circuit::Queue,
+    liquid: Option<liquid::Queue>,
+    stands: brewing::Stands,
+    hoppers: Option<Vec<[i32; 3]>>,
+    jukeboxes: Option<Vec<([i32; 3], i64)>>,
+    campfires: Option<Vec<[i32; 3]>>,
+    brushing: HashMap<[i32; 3], archaeology::Progress>,
+    gateways: gateway::Clocks,
+    lightning_tick: Option<i32>,
+    spawners: Option<mobs::Spawners>,
+    hives: mobs::Hives,
+    hearts: mobs::Hearts,
+    catalysts: std::sync::OnceLock<farming::Catalysts>,
+    fortresses: Vec<Arc<mobs::Fortress>>,
+    village_claims: Vec<mobs::Claim>,
+    village_sites: mobs::Sites,
+    farm: farming::Local,
+    barrels: HashMap<[i32; 3], Weak<AtomicBool>>,
+    sign_editors: HashMap<[i32; 3], Weak<i32>>,
+    vault_failures: HashMap<[i32; 3], i64>,
+    effects: Arc<openers::Effects>,
+    lids: HashMap<[i32; 3], openers::Counter>,
+    furnaces: Option<Vec<([i32; 3], crate::furnace::Furnace)>>,
+}
+
+impl Loaded {
+    // Keep the owner from ticking a block entity while the connection
+    // worker commits its containing chunk. Failed I/O drops the token too.
+    fn begin_write(&mut self) -> Arc<()> {
+        let token = Arc::new(());
+        self.writing = Arc::downgrade(&token);
+        token
+    }
+
+    fn replace(&mut self, value: Arc<ChunkData>) {
+        *self.chunk.write().unwrap() = value;
+        self.stands.current = false;
+        self.hoppers = None;
+        self.jukeboxes = None;
+        self.campfires = None;
+        self.gateways.invalidate();
+        self.spawners = None;
+        self.hives.invalidate();
+        self.hearts.invalidate();
+        self.catalysts.take();
+        self.furnaces = None;
+        self.writing = Weak::new();
+    }
+
+    fn publish(&mut self, pos: [i32; 3], old: &BlockState, state: &BlockState) {
+        self.broadcast(pos, old, state, false);
+        if old != state {
+            self.container_shape_changed(pos);
+        }
+    }
+
+    fn broadcast(&mut self, pos: [i32; 3], old: &BlockState, state: &BlockState, fizz: bool) {
+        let revision = self.chunk.read().unwrap().block_revision();
+        self.broadcast_at(pos, old, state, fizz, revision);
+    }
+
+    fn broadcast_at(
+        &mut self,
+        pos: [i32; 3],
+        old: &BlockState,
+        state: &BlockState,
+        fizz: bool,
+        revision: u64,
+    ) {
+        watchers::Publication::default().push(self, pos, old, state, fizz, revision);
+    }
+}
+
+use level_ticks::Chunks;
+type ContainerUpdate = (Arc<ChunkData>, crate::furnace::ResultAwards);
+
+pub(super) const SHRIEKER: &str = "minecraft:sculk_shrieker";
+
+// SimpleWaterloggedBlock changes only the palette. Preserve the exact
+// entity, including inventory, deferred loot, sign text and timers.
+pub(super) fn waterlogged_entity(state: &BlockState) -> bool {
+    *state.name() == SHRIEKER || circuit::sensor(state) || *state.name() == crate::chunk::CONDUIT
+        || crate::chunk::statue::named(&state.name().to_string_lossy())
+        || crate::chunk::Campfire::block(state)
+        || crate::chunk::ChestPair::material(state).is_some()
+        || *state.name() == "minecraft:ender_chest"
+        || *state.name() == crate::chunk::pot::ID
+        || crate::chunk::WoodenShelf::block(state)
+        || crate::chunk::Sign::entity_id(&state.name().to_string_lossy()).is_some()
+}
+
+pub(super) enum ContainerEdit {
+    CrafterSlot(usize, bool),
+    Slots,
+    TakeResult,
+    PlaceRecipe,
+}
+
+/// A checked owner edit. Keep the write token alive until the new snapshots
+/// and their side effects have been published, including when I/O fails.
+struct PreparedEdit {
+    chunk: ChunkData,
+    previous: BlockState,
+    revision: u64,
+    partner: Option<Partner>,
+    signs: signs::Detachments,
+    infestation: Option<Box<crate::mobs::Mob>>,
+    primed: Option<mobs::tnt::Primed>,
+    bee_release: Option<hive::Release>,
+    removed_beacon: Option<Arc<ChunkData>>,
+    shrieker_warning: Option<i32>,
+    protector: Option<([u8;16], bool)>,
+    drops: Vec<crate::drops::GroundItem>,
+    points: Vec<i32>,
+    origin: crate::experience::OrbOrigin,
+    reply: BucketReply,
+    token: Arc<()>,
+}
+
+enum Partner {
+    Chest(double_chest::PartnerEdit),
+    Bed(bed_pair::PartnerEdit),
+    Piston(bed_pair::PartnerEdit),
+    Door(circuit::DoorEdit),
+    Plant(circuit::DoorEdit),
+}
+impl Partner {
+    fn extra(&self) -> Option<&ChunkData> {
+        match self {
+            Self::Chest(edit) => edit.extra(),
+            Self::Bed(edit) | Self::Piston(edit) => edit.extra(),
+            Self::Door(_) | Self::Plant(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequestMode {
+    View,
+    Commit,
+    FullTile,
+    Resident,
+}
+
+#[derive(Clone, Copy)]
+enum Activation {
+    View { generate: bool },
+    Forced,
+    Tile { generate: bool },
+}
+
+struct Request {
+    mode: RequestMode,
+    center: ChunkPos,
+    expires: Instant,
+    run: Box<dyn FnOnce(&mut Chunks) + Send>,
+}
+
+fn owns_view(live: &TickWorld, center: ChunkPos) -> bool {
+    live.owns_columns(grid(center).map(|pos| {
+        let level = if pos == center {
+            ENTITY_TICKING_LEVEL
+        } else {
+            crate::ticket::FULL_CHUNK_LEVEL
+        };
+        (pos, level)
+    }))
+}
+
+// Keep the level-31 ticket alive until the last subscriber or pearl releases it.
+// A failed load also releases its ticket. Only connection threads own a
+// strong reference to the window. Region workers see the subscriber group.
+struct Window {
+    effects: Arc<openers::Effects>,
+    center: ChunkPos,
+    ticket: u32,
+    live: Arc<TickWorld>,
+    subscribers: Arc<Subscribers>,
+    visible: HashMap<ChunkPos, Published>,
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let _ = self
+            .live
+            .remove_ticket(self.center, self.ticket, ENTITY_TICKING_LEVEL);
+    }
+}
+
+impl Window {
+    fn subscribe(self: Arc<Self>, biome_revision: u64) -> (View, Vec<Arc<ChunkData>>) {
+        let (tx, updates) = watchers::channel();
+        let watch = Arc::new(Watch {
+            updates: tx,
+            overflow: AtomicBool::new(false),
+        });
+        {
+            let mut peers = self.subscribers.0.lock().unwrap();
+            peers.retain(|peer| peer.strong_count() > 0);
+            peers.push(Arc::downgrade(&watch));
+        }
+        // Subscribe before reading. Any update already reflected in these
+        // immutable snapshots is filtered by the per-chunk revision at send.
+        let center = self.center;
+        let view = View {
+            center,
+            biome_revision,
+            window: self,
+            simulation: None,
+            expansion: None,
+            watch,
+            updates,
+        };
+        let mut chunks = grid(center)
+            .map(|pos| view.chunk(pos).unwrap())
+            .collect::<Vec<_>>();
+        chunks.sort_by_key(|c| {
+            let p = c.pos();
+            ((p.x - center.x).pow(2) + (p.z - center.z).pow(2), p.z, p.x)
+        });
+        (view, chunks)
+    }
+}
+
+pub(super) struct View {
+    pub center: ChunkPos,
+    pub(super) biome_revision: u64,
+    window: Arc<Window>,
+    simulation: Option<(u32, u8)>,
+    expansion: Option<simulation::Lease>,
+    watch: Arc<Watch>,
+    updates: watchers::Inbox,
+}
+
+// A player may share the same window with other players, dragon work or
+// pearl tickets. Only player subscriptions expand its ticking radius.
+impl Drop for View {
+    fn drop(&mut self) {
+        if let Some((id, level)) = self.simulation {
+            let _ = self.window.live.remove_ticket(self.window.center, id, level);
+        }
+    }
+}
+
+impl View {
+    /// The camera can move inside an existing subscription when the
+    /// spectator rule forbids generation at the leading edge. Entity
+    /// ownership follows `center`, chunk delivery follows this anchor.
+    pub(in crate::play) fn anchor(&self) -> ChunkPos {
+        self.window.center
+    }
+
+    pub fn chunk(&self, pos: ChunkPos) -> Option<Arc<ChunkData>> {
+        Some(self.window.visible.get(&pos)?.read().unwrap().clone())
+    }
+
+    pub fn block(&self, [x, y, z]: [i32; 3]) -> Option<BlockState> {
+        self.chunk(ChunkPos::new(x >> 4, z >> 4))?
+            .block(x, y, z)
+            .cloned()
+    }
+
+    pub fn changes(&self) -> io::Result<impl Iterator<Item = Change> + '_> {
+        if self.watch.overflow.load(Ordering::Acquire) {
+            return Err(invalid("client fell behind block updates"));
+        }
+        Ok(self.updates.changes())
+    }
+}
+
+/// Use the same Overworld rules for block edits and bucket events at an
+/// entity's live position. Operator membership may change during play.
+#[derive(Clone)]
+pub(super) struct SpawnProtection {
+    center: Arc<save::WorldSpawn>,
+    radius: i32,
+    operators: Arc<Operators>,
+}
+
+impl SpawnProtection {
+    pub(super) fn applies(&self, [x, _, z]: [i32; 3], player: [u8; 16]) -> bool {
+        let [cx, _, cz] = self.center.get().pos.map(|v| v.floor() as i32);
+        self.radius > 0
+            && x.abs_diff(cx).max(z.abs_diff(cz)) <= self.radius as u32
+            && self.operators.spawn_protection_applies(player)
+    }
+}
+
+pub(super) struct World {
+    pub lights: super::game::ViewLights,
+    biome_updates: Arc<fill::BiomeUpdates>,
+    stream_worker: Mutex<Option<streaming::Worker>>,
+    simulation_loader: simulation::Loader,
+    pub effects: Arc<openers::Effects>,
+    pub spawn_protection: Option<SpawnProtection>,
+    pub border: Arc<border::Live>,
+    world_spawn: Arc<save::WorldSpawn>,
+    pub default_mode: Arc<Mutex<GameMode>>,
+    pub force_mode: bool,
+    forced: Option<forced::Forced>,
+    compass: Arc<save::Compass>,
+    pub barrel_rows: u8,
+    pub disable_chest_cat_detection: bool,
+    pub trading: Option<Arc<crate::trading::Trading>>,
+    pub chests_can_open_with_full_block_above: bool,
+    pub combat: crate::config::Combat,
+    pub visuals: crate::config::Visuals,
+    pub tracking: crate::config::TrackingRanges,
+    pub time: Option<super::time::Time>,
+    pub shared_time: bool,
+    pub difficulty: Option<Arc<crate::difficulty::SavedDifficulty>>,
+    pub difficulty_events: Option<super::DifficultyEvents>,
+    pub events: Option<BlockEvents>,
+    pub break_events: Option<BreakEvents>,
+    pub block_drop_events: Option<BlockDropEvents>,
+    pub block_multi_place_events: Option<BlockMultiPlaceEvents>,
+    pub crystal_place_events: Option<CrystalPlaceEvents>,
+    pub boat_place_events: Option<BoatPlaceEvents>,
+    pub item_frame_events: Option<ItemFrameEvents>,
+    pub bucket_events: Option<events::BucketEvents>,
+    pub sign_change_events: Option<events::SignChangeEvents>,
+    pub portal_create_events: Option<events::PortalCreateEvents>,
+    pub structures_locate_events: Option<StructuresLocateEvents>,
+    pub dragon_egg_form_events: Option<events::DragonEggFormEvents>,
+    dragon_fight: Mutex<Option<dragon::Fight>>,
+    gateway_searches: Mutex<gateway::Searches>,
+    dragon: Arc<dragon::Runtime>,
+    pub lectern_events: Option<events::LecternEvents>,
+    pub lectern_insert_events: Option<events::LecternInsertEvents>,
+    pub block_interact_events: Option<events::BlockInteractEvents>,
+    pub pick_events: Option<events::PickEvents>,
+    pub shear_block_events: Option<events::ShearBlockEvents>,
+    pub love_events: Option<events::LoveEvents>,
+    pub ride_events: Option<events::RideEvents>,
+    pub map_filled_events: Option<events::MapFilledEvents>,
+    pub cauldron_events: Option<events::CauldronEvents>,
+    pub registry: Option<Arc<RegistrySnapshot>>,
+    pub loot: Option<Arc<crate::loot::LootTables>>,
+    pub recipes: Option<Arc<crate::crafting::RecipeBook>>,
+    pub maps: Option<Arc<crate::maps::MapStore>>,
+    pub map_settings: crate::config::MapSettings,
+    pub portal_settings: crate::config::PortalSettings,
+    pub dev_commands: bool,
+    pub carriers: Arc<super::game::Carriers>,
+    pub map_colors: Option<Arc<crate::maps::colors::Colors>>,
+    pub grindstones: Option<Arc<crate::grindstone::Grindstones>>,
+    pub smithing: Option<Arc<crate::smithing::Smithing>>,
+    pub stonecutters: Option<Arc<crate::stonecutter::Stonecutters>>,
+    pub loom: Option<Arc<crate::loom::Patterns>>,
+    pub enchant_command: crate::config::EnchantCommand,
+    pub anvils: Option<Arc<crate::anvil::Anvils>>,
+    pub enchanting: Option<Arc<crate::enchanting::Enchanting>>,
+    pub full_chiseled_bookshelves: bool,
+    requests: Arc<Mutex<VecDeque<Request>>>,
+    data_key: DataKey<Chunks>,
+    pub live: Arc<TickWorld>,
+    index: Index,
+    ground: Arc<std::sync::OnceLock<ground::Ground>>,
+    mobs: Arc<std::sync::OnceLock<mobs::Simulation>>,
+    cooking: Arc<std::sync::OnceLock<cooking::Cooking>>,
+    brewing: Arc<std::sync::OnceLock<brewing::Brewers>>,
+    dirty: Arc<Dirty>,
+    sign_seams: Arc<signs::Seams>,
+    next_tick_order: Arc<std::sync::atomic::AtomicI64>,
+    circuit: Arc<std::sync::OnceLock<circuit::Simulation>>,
+    liquid: Arc<std::sync::OnceLock<liquid::Simulation>>,
+    // PortalForcer needs immutable material facts even in copies where
+    // automatic fluid ticks and block physics remain disabled.
+    copied_materials: Option<Arc<crate::fluids::Fluids>>,
+    copied_fire_events: Option<FireEvents>,
+    optimize_treasure_map_locating: bool,
+    fluid_post_processing: Option<crate::config::FluidPostProcessingMode>,
+    pub drop_window: Duration,
+    save: Save,
+    treasure: Arc<treasure::Treasure>,
+    pub players: Arc<crate::player_data::PlayerStore>,
+    pub(super) levels: Arc<[crate::level::BuiltinDimension]>,
+    pub(super) disable_end_credits: bool,
+    pub(super) reload: Arc<reload::LiveConfig>,
+    pub(super) spawn_limits: Option<Arc<super::limits::WorldLimits>>,
+    distances: Option<Arc<distances::Distances>>,
+    // Each file has a single writer. Acquire these in order for windows
+    // crossing a file boundary. No tick worker takes any of these locks.
+    files: [Mutex<()>; 32],
+    windows: Mutex<HashMap<ChunkPos, Weak<Window>>>,
+    next: AtomicU32,
+}
+
+fn reward_random() -> io::Result<crate::random::XoroshiroRandomSource> {
+    let seed = getrandom::u64().map_err(|_| io::Error::other("reward randomness unavailable"))?;
+    Ok(crate::random::XoroshiroRandomSource::new(seed as i64))
+}
+
+fn stripe(pos: ChunkPos) -> usize {
+    ((pos.x >> 5).wrapping_mul(17).wrapping_add(pos.z >> 5) as usize) & 31
+}
+
+impl World {
+    /// Count each chunk in active player or pearl windows once, excluding snapshots
+    /// retained only for a pending save. Never pin a window or its ticket.
+    pub(super) fn loaded_view_chunks(&self) -> Option<usize> {
+        let windows = self.windows.try_lock().ok()?;
+        let centers: Vec<_> = windows
+            .iter()
+            .filter_map(|(&center, window)| (window.strong_count() > 0).then_some(center))
+            .collect();
+        drop(windows);
+        let chunks: std::collections::HashSet<_> = centers.into_iter().flat_map(grid).collect();
+        Some(chunks.len())
+    }
+
+    pub(super) fn save_maps(&self) -> io::Result<()> {
+        self.maps.as_ref().map_or(Ok(()), |maps| maps.save())
+    }
+
+    pub(super) fn copied(&self) -> bool {
+        self.save.is_copy()
+    }
+
+    #[cfg(test)]
+    pub(super) fn open(directory: &Path, rate: TickRate) -> io::Result<(Self, Executor)> {
+        Self::configured(
+            directory,
+            &PlaySettings {
+                rate,
+                ..PlaySettings::default()
+            },
+        )
+    }
+
+    pub(super) fn configured(
+        directory: &Path,
+        settings: &PlaySettings,
+    ) -> io::Result<(Self, Executor)> {
+        Self::start(directory, settings, Save::open(directory)?)
+    }
+
+    pub(super) fn terrain(
+        directory: &Path,
+        settings: &PlaySettings,
+        generator: crate::generation::Generator,
+    ) -> io::Result<(Self, Executor)> {
+        Self::start(
+            directory,
+            settings,
+            Save::terrain(directory, generator, None)?,
+        )
+    }
+
+    pub(super) fn dedicated_terrain(
+        directory: &Path,
+        settings: &PlaySettings,
+        generator: crate::generation::Generator,
+        registry: &RegistrySnapshot,
+        generate_structures: bool,
+    ) -> io::Result<(Self, Executor)> {
+        let save = Save::terrain(directory, generator, Some((registry, generate_structures)))?;
+        Self::start(directory, settings, save)
+    }
+
+    fn start(
+        directory: &Path,
+        settings: &PlaySettings,
+        save: Save,
+    ) -> io::Result<(Self, Executor)> {
+        let border = Arc::new(border::Live::open(&save, settings.max_world_size)?);
+        let world_spawn = Arc::new(save::WorldSpawn::open(&save)?);
+        let forced = forced::Forced::open(&save)?;
+        let compass = Arc::new(save::Compass::new(&save, &world_spawn));
+        let players = crate::player_data::PlayerStore::open_disposable(directory)?;
+        let treasure = Arc::new(treasure::Treasure::open(save.root(), &save)?);
+        let effects = Arc::new(openers::Effects::new()?);
+        let mut scheduler = Scheduler::default();
+        let rate = settings.rate;
+        scheduler.set_rate(rate);
+        scheduler.set_overloaded_log_millis(settings.overloaded_log_millis)?;
+        let key = Chunks::key();
+        let data_key = key.clone();
+        // Folia keeps the fast random stream on RegionizedWorldData. A new
+        // child receives its own stream and the merge destination keeps its own.
+        let farm_key = DataKey::new(|_| None, |_, _, _| {}, |_, _| {});
+        // RegionizedWorldData.redstoneTime starts at one. A split copies
+        // the clock to all children and a merge keeps the destination time.
+        let redstone_key = DataKey::new(
+            |_| 1i64,
+            |_, _, _| {},
+            |time, children| {
+                for (_, clock) in children.iter_mut() {
+                    *clock = time;
+                }
+            },
+        );
+        let tick_key = level_ticks::TickIndex::key();
+        let fluid_key = level_ticks::TickIndex::key();
+        let requests = Arc::new(Mutex::new(VecDeque::<Request>::new()));
+        let queue = requests.clone();
+        let ground = Arc::new(std::sync::OnceLock::<ground::Ground>::new());
+        let items = ground.clone();
+        let mobs = Arc::new(std::sync::OnceLock::<mobs::Simulation>::new());
+        let residents = mobs.clone();
+        let dragon = Arc::new(dragon::Runtime::default());
+        let battle = dragon.clone();
+        let cooking = Arc::new(std::sync::OnceLock::<cooking::Cooking>::new());
+        let ovens = cooking.clone();
+        let brewing = Arc::new(std::sync::OnceLock::<brewing::Brewers>::new());
+        let stands = brewing.clone();
+        let liquid = Arc::new(std::sync::OnceLock::<liquid::Simulation>::new());
+        let flows = liquid.clone();
+        let circuit = Arc::new(std::sync::OnceLock::<circuit::Simulation>::new());
+        let circuits = circuit.clone();
+        let dirty = Arc::new(Dirty::default());
+        let pending_chunks = dirty.clone();
+        let sign_seams = Arc::new(signs::Seams::open(&save)?);
+        let deferred_signs = sign_seams.clone();
+        let index = Index::default();
+        let published = index.clone();
+        let executor = scheduler.start(
+            NonZeroUsize::new(3).unwrap(),
+            NonZeroUsize::new(1024).unwrap(),
+            move |tick, live, mut data| {
+                let clock = data.get_or_create(&redstone_key);
+                if tick.runs_game_elements {
+                    *clock = clock.wrapping_add(1);
+                }
+                let redstone_time = *clock;
+                let mut farm_random = data.get_or_create(&farm_key).take();
+                let mut tick_index = std::mem::take(data.get_or_create(&tick_key));
+                let mut fluid_index = std::mem::take(data.get_or_create(&fluid_key));
+                let chunks = data.get_or_create(&key);
+                let _publication = pending_chunks.publication();
+                let readiness = if tick.runs_game_elements {
+                    live.tick_columns(tick.region, chunks.keys().copied())
+                } else {
+                    None
+                };
+                chunks.retain_views(live, &published, |&key, value| {
+                    if tick.runs_game_elements {
+                        value.recheck_lids(key, live);
+                        value.tick_gateways(key, live, &pending_chunks);
+                    }
+                    if let Err(error) = value.recheck_barrels(key, &pending_chunks) {
+                        eprintln!("Barrel recheck failed with {error}");
+                        live.request_stop();
+                    }
+                    value.watchers.retain(|watch| watch.strong_count() > 0);
+                    let retained = !value.watchers.is_empty()
+                        || value.chunk.simulating.load(Ordering::Acquire);
+                    if !retained {
+                        // Dormant holders retain tick queues only. A lid's
+                        // transient shape cannot outlive the loaded instance.
+                        value.lids.clear();
+                    }
+                    retained
+                });
+                if tick.runs_game_elements
+                    && let Some(ground) = items.get()
+                {
+                    // Both queues share this tick's clock. Newly scheduled
+                    // water must keep its full delay even when a block
+                    // callback requests it just before fluid dispatch.
+                    let mut scheduled = || -> io::Result<()> {
+                        let flow = flows.get();
+                        if let Some(flow) = flow {
+                            flow.tick_posts(live, chunks, ground)?;
+                        }
+                        let fluids = flow.map(|f| f.begin_tick(chunks, live)).transpose()?;
+                        if let Some(power) = circuits.get() {
+                            power.tick(
+                                chunks,
+                                live,
+                                ground,
+                                &mut tick_index,
+                                residents.get().map(|sim| farming::Scheduled { sim, flow }),
+                            )?;
+                        }
+                        if let Some((flow, ready)) = flow.zip(fluids) {
+                            flow.tick(chunks, ground, ready, &mut fluid_index)?;
+                        }
+                        deferred_signs.tick(
+                            chunks,
+                            live,
+                            ground,
+                            &pending_chunks,
+                            flow,
+                            circuits.get(),
+                        )
+                    };
+                    if let Err(error) = scheduled() {
+                        eprintln!("Scheduled block or fluid tick failed with {error}");
+                        live.request_stop();
+                        return;
+                    }
+                }
+                if tick.runs_game_elements
+                    && let (Some(sim), Some(ground)) = (residents.get(), items.get())
+                    && let Err(error) = sim
+                        .tick_raids(chunks, live)
+                        .and_then(|()| {
+                            sim.tick_natural_spawns(chunks, live, redstone_time, &mut farm_random)
+                        })
+                        .and_then(|()| {
+                            if live.has_players(tick.region) {
+                                sim.tick_phantom_spawner(chunks, live)?;
+                                sim.tick_patrol_spawner(chunks, live)?;
+                                sim.tick_cat_spawner(chunks, live)?;
+                                sim.tick_siege(chunks, live)?;
+                                sim.tick_trader_spawner(chunks, live)?;
+                            }
+                            farming::tick(sim, chunks, live, ground, flows.get(), &mut farm_random)
+                        })
+                        .and_then(|()| match circuits.get() {
+                            Some(power) => power.piston_events(chunks, live, sim, ground),
+                            None => Ok(()),
+                        })
+                {
+                    eprintln!("Natural spawning or random block ticking failed with {error}");
+                    live.request_stop();
+                    return;
+                }
+                if tick.runs_game_elements
+                    && let Some(ground) = items.get()
+                    && let Err(error) = ground.tick(
+                        chunks,
+                        live,
+                        flows.get().map(|s| s.tables.as_ref()),
+                        residents.get(),
+                    )
+                {
+                    eprintln!("Item simulation stopped after an error: {error}");
+                    live.request_stop();
+                    return;
+                }
+                if tick.runs_game_elements
+                    && let (Some(mobs), Some(ground)) = (residents.get(), items.get())
+                    && let Err(error) = mobs
+                        .tick_bullets(chunks, live, ground)
+                        .and_then(|()| mobs.tick_eyes(chunks, live, ground))
+                        .and_then(|()| mobs.tick_fangs(chunks, live, ground))
+                        .and_then(|()| mobs.tick(chunks, live, ground, flows.get()))
+                        .and_then(|()| mobs.tick_frames(chunks, live, ground))
+                        .and_then(|()| mobs.tick_cushions(chunks, live, ground))
+                        .and_then(|()| mobs.tick_paintings(chunks, live, ground))
+                        .and_then(|()| mobs.tick_falling(chunks, live, ground, flows.get()))
+                        .and_then(|()| mobs.tick_tnt(chunks, live, ground, flows.get()))
+                        .and_then(|()| mobs.tick_lightning(chunks, live, ground, flows.get()))
+                        .and_then(|()| mobs.tick_crystals(chunks, live, ground, flows.get()))
+                        .and_then(|()| mobs.tick_clouds(chunks, live, ground))
+                        .and_then(|()| mobs.tick_shots(chunks, live, ground, flows.get()))
+                        .and_then(|()| mobs.tick_ominous(chunks, live))
+                        .and_then(|()| mobs.tick_hives(chunks, live))
+                        .and_then(|()| mobs.tick_hearts(chunks, live, ground, flows.get()))
+                        .and_then(|()| {
+                            farming::tick_catalysts(
+                                mobs,
+                                chunks,
+                                live,
+                                ground,
+                                flows.get(),
+                                circuits.get(),
+                            )
+                        })
+                        .and_then(|()| mobs.tick_vaults(chunks, live, ground))
+                        .and_then(|()| mobs.tick_spawners(chunks, live, ground))
+                        .and_then(|()| match circuits.get() {
+                            Some(power) => power
+                                .pressure_plates(chunks, live, mobs, ground)
+                                .and_then(|()| power.tick_sensors(chunks, live, mobs, ground))
+                                .and_then(|()| power.tick_conduits(chunks, live, mobs, ground, redstone_time)),
+                            None => Ok(()),
+                        })
+                        .and_then(|()| battle.tick(chunks, live, mobs, ground, flows.get()))
+                        .and_then(|()| match circuits.get() {
+                            Some(power) => {
+                                power.piston_motion(chunks, live, mobs, ground, redstone_time)
+                            }
+                            None => Ok(()),
+                        })
+                {
+                    eprintln!("Mob simulation stopped after an error: {error}");
+                    live.request_stop();
+                    return;
+                }
+                if tick.runs_game_elements
+                    && let (Some(furnaces), Some(ground)) = (ovens.get(), items.get())
+                    && let Err(error) = furnaces.tick(chunks, live, ground)
+                {
+                    eprintln!("Furnace simulation failed with {error}");
+                    live.request_stop();
+                    return;
+                }
+                if tick.runs_game_elements
+                    && let (Some(brewers), Some(ground)) = (stands.get(), items.get())
+                    && let Err(error) = brewers.tick(chunks, live, ground)
+                {
+                    eprintln!("Brewing simulation failed with {error}");
+                    live.request_stop();
+                    return;
+                }
+                if tick.runs_game_elements
+                    && let Some(ground) = items.get()
+                    && let Some(mobs) = residents.get()
+                    && let Err(error) = campfire::tick(mobs, chunks, live, ground, circuits.get())
+                {
+                    eprintln!("Campfire simulation failed with {error}");
+                    live.request_stop();
+                    return;
+                }
+                if tick.runs_game_elements
+                    && let Some(ground) = items.get()
+                    && let Some(mobs) = residents.get()
+                    && let Err(error) = jukebox::tick(mobs, chunks, live, ground, circuits.get())
+                {
+                    eprintln!("Jukebox simulation failed with {error}");
+                    live.request_stop();
+                    return;
+                }
+                if tick.runs_game_elements
+                    && let Some(ground) = items.get()
+                    && let Err(error) = (hoppers::Context {
+                        registry: &ground.registry,
+                        barrel_rows: ground.barrel_rows,
+                        furnaces: ovens.get().map(|c| c.tables.as_ref()),
+                        brewing: stands.get().map(|b| b.tables.as_ref()),
+                        events: residents.get().and_then(|sim| {
+                            Some((sim.inventory_move_events.as_ref()?, &sim.owner))
+                        }),
+                        pickup_events: residents.get().and_then(|sim| {
+                            Some((sim.inventory_pickup_events.as_ref()?, &sim.owner))
+                        }),
+                    })
+                    .tick(
+                        chunks,
+                        live,
+                        ground,
+                        &pending_chunks,
+                        residents.get(),
+                    )
+                {
+                    eprintln!("Hopper simulation failed with {error}");
+                    live.request_stop();
+                    return;
+                }
+                if tick.runs_game_elements
+                    && let (Some(power), Some(ground)) = (circuits.get(), items.get())
+                    && let Err(error) = power.flush_container_changes(chunks, ground)
+                {
+                    eprintln!("Container signal update failed with {error}");
+                    live.request_stop();
+                    return;
+                }
+                drop(readiness);
+                let mut due = Vec::new();
+                let mut pending = queue.lock().unwrap();
+                for _ in 0..pending.len() {
+                    let job = pending.pop_front().unwrap();
+                    if Instant::now() >= job.expires {
+                        continue;
+                    }
+                    let ours = match job.mode {
+                        RequestMode::Resident => live.owns(job.center),
+                        RequestMode::FullTile => live.owns_full_columns(grid(job.center)),
+                        RequestMode::View | RequestMode::Commit => owns_view(live, job.center),
+                    };
+                    if ours {
+                        due.push(job);
+                    } else {
+                        pending.push_back(job);
+                    }
+                }
+                // An event may enter Java. Keep the queue available for other
+                // regions while this owner services its detached requests.
+                drop(pending);
+                // An edit can retain a chunk snapshot across disk I/O. Put
+                // simulation requests in that snapshot before it leaves the
+                // owner, or a later commit could overwrite a pending tick.
+                if !due.is_empty()
+                    && let (Some(power), Some(sim), Some(ground)) =
+                        (circuits.get(), residents.get(), items.get())
+                    && let Err(error) =
+                        farming::flush_scheduled(chunks, power, sim, ground, flows.get())
+                {
+                    eprintln!("Block scheduling failed with {error}");
+                    live.request_stop();
+                    return;
+                }
+                for job in due {
+                    if Instant::now() < job.expires {
+                        (job.run)(chunks);
+                    }
+                }
+                if let (Some(power), Some(sim), Some(ground)) =
+                    (circuits.get(), residents.get(), items.get())
+                    && let Err(error) =
+                        farming::flush_scheduled(chunks, power, sim, ground, flows.get())
+                {
+                    eprintln!("Block scheduling failed with {error}");
+                    live.request_stop();
+                }
+                *data.get_or_create(&tick_key) = tick_index;
+                *data.get_or_create(&fluid_key) = fluid_index;
+                *data.get_or_create(&farm_key) = farm_random;
+            },
+            |_, _| {},
+        )?;
+        Ok((
+            Self {
+                index,
+                lights: Default::default(),
+                biome_updates: Default::default(),
+                stream_worker: Default::default(),
+                simulation_loader: Default::default(),
+                effects,
+                spawn_protection: None,
+                compass,
+                world_spawn,
+                default_mode: Arc::new(Mutex::new(settings.default_mode)),
+                force_mode: settings.force_mode,
+                border,
+                forced,
+                ground,
+                mobs,
+                cooking,
+                brewing,
+                dirty,
+                sign_seams,
+                next_tick_order: Default::default(),
+                circuit,
+                liquid,
+                copied_materials: settings.fluids.as_ref().filter(|_| save.is_copy()).cloned(),
+                copied_fire_events: settings
+                    .fire_events
+                    .as_ref()
+                    .filter(|_| save.is_copy())
+                    .cloned(),
+                optimize_treasure_map_locating: settings.optimize_treasure_map_locating,
+                fluid_post_processing: save
+                    .generator()
+                    .is_some()
+                    .then_some(settings.fluid_post_processing_algorithm),
+                drop_window: Duration::from_nanos(rate.interval_ns() as u64),
+                time: None,
+                shared_time: false,
+                difficulty: None,
+                difficulty_events: None,
+                events: None,
+                break_events: None,
+                block_drop_events: None,
+                block_multi_place_events: None,
+                crystal_place_events: None,
+                boat_place_events: None,
+                item_frame_events: None,
+                bucket_events: None,
+                sign_change_events: None,
+                portal_create_events: None,
+                structures_locate_events: None,
+                dragon_egg_form_events: None,
+                dragon_fight: Mutex::default(),
+                gateway_searches: Mutex::default(),
+                dragon,
+                lectern_events: None,
+                lectern_insert_events: None,
+                block_interact_events: None,
+                pick_events: None,
+                shear_block_events: None,
+                love_events: None,
+                ride_events: None,
+                map_filled_events: None,
+                cauldron_events: None,
+                registry: None,
+                loot: None,
+                recipes: None,
+                maps: None,
+                carriers: Default::default(),
+                map_colors: None,
+                map_settings: Default::default(),
+                portal_settings: Default::default(),
+                dev_commands: settings.dev_commands,
+                grindstones: None,
+                smithing: None,
+                stonecutters: None,
+                loom: None,
+                enchant_command: Default::default(),
+                anvils: None,
+                enchanting: None,
+                full_chiseled_bookshelves: false,
+                requests,
+                data_key,
+                players: Arc::new(players),
+                treasure,
+                levels: Arc::from([save.dimension()]),
+                disable_end_credits: false,
+                reload: Arc::default(),
+                distances: None,
+                spawn_limits: None,
+                save,
+                live: executor.handle(),
+                files: Default::default(),
+                barrel_rows: 3,
+                disable_chest_cat_detection: false,
+                trading: None,
+                chests_can_open_with_full_block_above: false,
+                combat: Default::default(),
+                visuals: Default::default(),
+                tracking: settings
+                    .tracking
+                    .scaled(settings.entity_broadcast_range_percentage),
+                windows: Default::default(),
+                next: AtomicU32::new(1),
+            },
+            executor,
+        ))
+    }
+
+    pub fn access(&self) -> WorldAccess {
+        WorldAccess {
+            border: Arc::downgrade(&self.border),
+            spawn: Arc::downgrade(&self.world_spawn),
+            seed: self.seed(),
+            uid: self.save.uid(),
+            dimension: self.dimension(),
+            shared_time: self.shared_time,
+            spawn_limits: self.spawn_limits.clone(),
+            distances: self.distances.clone(),
+            live: self.live.clone(),
+            index: self.index.clone(),
+        }
+    }
+
+    pub fn spawn(&self) -> super::roster::Pose {
+        self.world_spawn.get()
+    }
+
+    pub(super) fn protect_spawn(&mut self, radius: i32, operators: Arc<Operators>) {
+        self.spawn_protection = Some(SpawnProtection {
+            center: self.world_spawn.clone(),
+            radius,
+            operators,
+        });
+    }
+
+    pub fn initial_weather(&self) -> &crate::weather::SavedWeather {
+        &self.save.weather
+    }
+
+    /// Short lived FULL ticket and the same immutable owner, dirty or
+    /// disk snapshot used by portal searches. No destination view yet.
+    pub(in crate::play) fn spread_chunk(
+        &self,
+        key: ChunkPos,
+    ) -> io::Result<Option<Arc<ChunkData>>> {
+        let mut snapshot =
+            self.portal_columns(key, vec![(key, crate::ticket::FULL_CHUNK_LEVEL)])?;
+        Ok(snapshot.data.remove(&key))
+    }
+
+    pub fn border_at(&self, game_time: i64) -> crate::level::BorderState {
+        self.border.at(game_time)
+    }
+    pub fn difficulty(
+        &self,
+        default: crate::properties::Difficulty,
+    ) -> (crate::properties::Difficulty, bool) {
+        self.difficulty.as_ref().map_or_else(
+            || self.save.difficulty.unwrap_or((default, false)),
+            |level| level.get(),
+        )
+    }
+
+    pub(super) fn login_dimensions(&self) -> &[crate::level::BuiltinDimension] {
+        &self.levels
+    }
+
+    pub fn dimension(&self) -> crate::level::BuiltinDimension {
+        self.save.dimension()
+    }
+
+    pub(in crate::play) fn locate_structure(
+        &self,
+        targets: &[&'static str],
+        origin: [i32; 3],
+    ) -> io::Result<Option<(&'static str, [i32; 3])>> {
+        let time = self.time.as_ref().map_or(0, |clock| clock.game_time());
+        self.find_structure(targets, origin, time)
+    }
+
+    pub fn seed(&self) -> Option<i64> {
+        self.save.seed
+    }
+    pub(in crate::play) fn biome_source(&self) -> Option<crate::generation::locate::BiomeSource> {
+        self.save
+            .generator()
+            .map(|generator| generator.biome_source())
+    }
+
+    pub fn flat(&self) -> bool {
+        self.save.is_flat()
+    }
+
+    fn call<T: Send + 'static>(
+        &self,
+        center: ChunkPos,
+        action: impl FnOnce(&mut Chunks) -> T + Send + 'static,
+    ) -> io::Result<T> {
+        self.dispatch(center, RequestMode::View, action)
+    }
+
+    /// The owner has validated the transaction, and the caller still holds
+    /// all file stripes and write tokens. A completed disk write can publish
+    /// between simulation ticks, as soon as the owner is available.
+    fn commit<T: Send + 'static>(
+        &self,
+        center: ChunkPos,
+        action: impl FnOnce(&mut Chunks) -> T + Send + 'static,
+    ) -> io::Result<T> {
+        let circuits = self.circuit.clone();
+        let items = self.ground.clone();
+        let residents = self.mobs.clone();
+        let flows = self.liquid.clone();
+        self.dispatch(center, RequestMode::Commit, move |chunks| {
+            let result = action(chunks);
+            // Both chest halves must be visible before the comparator reads
+            // them. The caller can release the last view as soon as we reply.
+            if let (Some(power), Some(ground)) = (circuits.get(), items.get()) {
+                power.flush_container_changes(chunks, ground)?;
+                if let Some(sim) = residents.get() {
+                    farming::flush_scheduled(chunks, power, sim, ground, flows.get())?;
+                }
+            }
+            Ok(result)
+        })?
+    }
+
+    fn dispatch<T: Send + 'static>(
+        &self,
+        center: ChunkPos,
+        mode: RequestMode,
+        action: impl FnOnce(&mut Chunks) -> T + Send + 'static,
+    ) -> io::Result<T> {
+        let (out, result) = mpsc::channel();
+        let timeout = Duration::from_secs(10);
+        let mut pending = self.requests.lock().unwrap();
+        if pending.len() >= 32 || self.live.is_stopped() {
+            return Err(io::Error::other("owner unavailable"));
+        }
+        pending.push_back(Request {
+            mode,
+            center,
+            expires: Instant::now() + timeout,
+            run: Box::new(move |chunks| {
+                let _ = out.send(action(chunks));
+            }),
+        });
+        drop(pending);
+        if matches!(mode, RequestMode::Commit | RequestMode::FullTile) {
+            let live = Arc::downgrade(&self.live);
+            let queue = self.requests.clone();
+            let key = self.data_key.clone();
+            let dirty = self.dirty.clone();
+            // The ordinary tick path still services this request if the
+            // scheduler is saturated or the owner is being split. Both
+            // paths must remove the job under the same lock before running.
+            let _ = self.live.queue_task_with_data(
+                center,
+                crate::queue::QueueKind::Chunk,
+                crate::queue::Priority::Normal,
+                move |mut data| {
+                    if !live.upgrade().is_some_and(|live| {
+                        if mode == RequestMode::FullTile {
+                            live.owns_full_columns(grid(center))
+                        } else {
+                            owns_view(&live, center)
+                        }
+                    }) {
+                        return;
+                    }
+                    let job = {
+                        let mut pending = queue.lock().unwrap();
+                        let Some(i) = pending.iter().position(|job| {
+                            job.mode == mode && job.center == center
+                        }) else {
+                            return;
+                        };
+                        pending.remove(i).unwrap()
+                    };
+                    if Instant::now() < job.expires {
+                        let _publication = dirty.publication();
+                        (job.run)(data.get_or_create(&key));
+                    }
+                },
+            );
+        }
+        result.recv_timeout(timeout).map_err(io::Error::other)
+    }
+
+    pub(super) fn watch(&self, center: ChunkPos) -> io::Result<(View, Vec<Arc<ChunkData>>)> {
+        self.watch_from(center, None)
+    }
+
+    pub(super) fn watch_from(
+        &self,
+        center: ChunkPos,
+        old: Option<&View>,
+    ) -> io::Result<(View, Vec<Arc<ChunkData>>)> {
+        let window = self.window(center, old.map(|v| v.window.as_ref()))?;
+        Ok(window.subscribe(self.biome_revision()))
+    }
+
+    // Connections load a window off the region threads. Pearl tickets can
+    // hold the same window without subscribing to block or light updates.
+    fn window(&self, center: ChunkPos, old: Option<&Window>) -> io::Result<Arc<Window>> {
+        self.open_window(center, old, None)
+    }
+
+    fn open_window(
+        &self,
+        center: ChunkPos,
+        old: Option<&Window>,
+        portal: Option<&PortalSnapshot>,
+    ) -> io::Result<Arc<Window>> {
+        self.try_window(center, old, portal, true)?
+            .ok_or_else(|| invalid("terrain loader stopped"))
+    }
+
+    fn try_window(
+        &self,
+        center: ChunkPos,
+        old: Option<&Window>,
+        portal: Option<&PortalSnapshot>,
+        generate: bool,
+    ) -> io::Result<Option<Arc<Window>>> {
+        if self.live.is_stopped() {
+            return Err(invalid("cannot subscribe to a stopped world"));
+        }
+        let existing = || {
+            self.windows
+                .lock()
+                .unwrap()
+                .get(&center)
+                .and_then(Weak::upgrade)
+        };
+        if let Some(window) = existing() {
+            return Ok(Some(window));
+        }
+        // The old ticket keeps all overlapping columns live. Generate
+        // only the new fringe, without holding save locks during terrain work.
+        let Some(reserved) = self.reserve_columns(
+            center,
+            grid(center).filter(|&p| old.is_none_or(|view| !visible(view.center, p))),
+            portal,
+            Activation::View { generate },
+            None,
+            || false,
+        )? else {
+            return Ok(None);
+        };
+        // A concurrent first subscriber may have finished while we waited
+        // for the same file stripes. It alone attaches the owner callbacks.
+        if let Some(window) = existing() {
+            return Ok(Some(window));
+        }
+        let ticket = self.next.fetch_add(1, Ordering::Relaxed);
+        self.live
+            .add_ticket(center, ticket, ENTITY_TICKING_LEVEL, 0)
+            .map_err(io::Error::other)?;
+        let subscribers = Arc::new(Subscribers::default());
+        let mut window = Window {
+            effects: self.effects.clone(),
+            visible: HashMap::new(),
+            center,
+            ticket,
+            live: self.live.clone(),
+            subscribers: subscribers.clone(),
+        };
+        window.visible = self.activate_columns(
+            center,
+            reserved.prepared,
+            subscribers,
+            Activation::View { generate },
+        )?;
+        let window = Arc::new(window);
+        {
+            let mut windows = self.windows.lock().unwrap();
+            windows.retain(|_, active| active.strong_count() > 0);
+            windows.insert(center, Arc::downgrade(&window));
+        }
+        Ok(Some(window))
+    }
+
+    // Forced holders need the same block queues, resident activation and
+    // post-processing on the owning region. They do not need the snapshot
+    // map used by a network client.
+    fn activate_columns(
+        &self,
+        center: ChunkPos,
+        mut prepared: Vec<save::Prepared>,
+        subscribers: Arc<Subscribers>,
+        activation: Activation,
+    ) -> io::Result<HashMap<ChunkPos, Published>> {
+        // Reject corrupt saved queues before a generated view publishes
+        // anything. A post-processing tick may immediately schedule in a
+        // neighboring column, before its first ordinary fluid tick.
+        if self.fluid_post_processing.is_some() && self.liquid.get().is_some() {
+            for entry in prepared.iter().filter(|c| !c.generated) {
+                if !entry
+                    .data
+                    .fluid_ticks()
+                    .map_err(io::Error::other)?
+                    .is_empty()
+                {
+                    crate::fluids::FluidTicks::default().register_chunk(&entry.data)?;
+                }
+            }
+        }
+        let index = self.index.clone();
+        let dirty = self.dirty.clone();
+        let registry = self.registry.clone();
+        let copied = self.save.is_copy();
+        if !copied && let Some(registry) = registry.as_deref() {
+            for entry in &mut prepared {
+                if entry.editable && !entry.generated {
+                    Arc::make_mut(&mut entry.data).reload_lectern_pages(registry);
+                }
+            }
+        }
+        let effects = self.effects.clone();
+        let residents = self.mobs.clone();
+        let schedule_blocks = residents.get().is_some() && self.circuit.get().is_some();
+        let population = match residents.get() {
+            Some(sim) => sim.plan(&prepared, &self.save)?,
+            None => Vec::new(),
+        };
+        // A village can acquire tickets without a single block changing.
+        // Save each fresh POI column once, when it actually becomes live.
+        let first_poi: std::collections::HashSet<_> = prepared
+            .iter()
+            .filter(|p| p.generated && p.editable && self.save.has_poi(&p.data))
+            .map(|p| p.data.pos())
+            .collect();
+        let mut village_claims = if !copied
+            && self.dimension() == crate::level::BuiltinDimension::Overworld
+            && residents.get().is_some()
+        {
+            mobs::claims(&prepared, &self.save)?
+        } else {
+            HashMap::new()
+        };
+        let mut fortresses = if self.dimension() == crate::level::BuiltinDimension::Nether
+            && !copied
+            && let Some(seed) = self.seed()
+        {
+            mobs::fortresses(&prepared, seed)
+        } else {
+            HashMap::new()
+        };
+        let frames = match residents.get() {
+            Some(sim) => sim.frame_plan(&prepared)?,
+            None => Vec::new(),
+        };
+        let promotion = self.fluid_post_processing.map(|_| {
+            (
+                self.liquid.clone(),
+                self.ground.clone(),
+                self.live.clone(),
+            )
+        });
+        let mode = match activation {
+            Activation::View { .. } | Activation::Forced => RequestMode::View,
+            Activation::Tile { .. } => RequestMode::FullTile,
+        };
+        self.dispatch(center, mode, move |chunks| {
+            if let Some(sim) = residents.get() {
+                sim.activate(chunks, population, &prepared);
+                sim.activate_frames(frames, chunks);
+            }
+            let mut index = index.lock().unwrap();
+            index.retain(|_, handle| handle.strong_count() > 0);
+            for prepared in prepared {
+                let pos = prepared.data.pos();
+                let (circuit, liquid, gateways, lightning_tick) = chunks.resume(pos);
+                let fresh_poi = first_poi.contains(&pos) && !chunks.contains_key(&pos);
+                let loaded = chunks.entry(pos).or_insert_with(|| Loaded {
+                    registry: registry.clone(),
+                    editable: prepared.editable,
+                    copied,
+                    chunk: prepared.publish(&dirty),
+                    stands: Default::default(),
+                    hoppers: None,
+                    jukeboxes: None,
+                    campfires: None,
+                    brushing: HashMap::new(),
+                    gateways,
+                    lightning_tick,
+                    spawners: None,
+                    hives: mobs::Hives::default(),
+                    hearts: mobs::Hearts::default(),
+                    catalysts: std::sync::OnceLock::new(),
+                    fortresses: fortresses.remove(&pos).unwrap_or_default(),
+                    village_claims: village_claims.remove(&pos).unwrap_or_default(),
+                    village_sites: mobs::Sites::default(),
+                    farm: farming::Local::new(schedule_blocks),
+                    barrels: HashMap::new(),
+                    sign_editors: HashMap::new(),
+                    vault_failures: HashMap::new(),
+                    effects: effects.clone(),
+                    lids: HashMap::new(),
+                    furnaces: None,
+                    writing: Weak::new(),
+                    circuit,
+                    liquid,
+                    watchers: Vec::new(),
+                });
+                if fresh_poi {
+                    dirty.mark(pos, loaded);
+                }
+            }
+            let mut visible = HashMap::new();
+            for pos in grid(center) {
+                let value = chunks
+                    .get_mut(&pos)
+                    .ok_or_else(|| invalid("missing activated column"))?;
+                index.insert(pos, Arc::downgrade(&value.chunk));
+                value.watchers.push(Arc::downgrade(&subscribers));
+                if matches!(activation, Activation::View { .. } | Activation::Tile { .. }) {
+                    visible.insert(pos, value.chunk.clone());
+                }
+            }
+            drop(index);
+            if let Some((liquid, ground, live)) = promotion
+                && let (Some(flow), Some(ground)) = (liquid.get(), ground.get())
+            {
+                flow.promote(&live, chunks, ground, center, activation)?;
+            }
+            Ok::<_, io::Error>(visible)
+        })?
+    }
+
+    /// The file lock serializes read/modify/save across overlapping players.
+    /// A committed edit enters each subscribed client's queue in owner order.
+    #[cfg(test)]
+    pub(super) fn edit(
+        &self,
+        view: &View,
+        pos: [i32; 3],
+        change: Option<BlockState>,
+    ) -> io::Result<Option<BlockState>> {
+        Ok(self.modify(view, pos, change, false, None, None)?.0)
+    }
+
+    pub(super) fn set_block(
+        &self,
+        view: &View,
+        pos: [i32; 3],
+        state: BlockState,
+    ) -> io::Result<bool> {
+        Ok(self
+            .modify(view, pos, Some(state), true, None, None)?
+            .1
+            .is_some())
+    }
+
+    /// An action spanning several ticks cannot overwrite a different block
+    /// that another player placed while the action was pending.
+    pub(super) fn compare_and_set(
+        &self,
+        view: &View,
+        pos: [i32; 3],
+        expected: BlockState,
+        state: BlockState,
+        slot: &roster::Slot,
+        action: events::Action,
+    ) -> io::Result<bool> {
+        let edit = events::PlayerEdit {
+            expected,
+            player: slot.name.clone(),
+            uuid: slot.profile_id,
+            action,
+        };
+        Ok(self
+            .modify(view, pos, Some(state), true, Some(edit), None)?
+            .1
+            .is_some())
+    }
+
+    pub(super) fn supports_container(&self, state: &BlockState) -> bool {
+        // A copied machine can be used without granting permission to
+        // destroy its block entity or place a replacement.
+        if !self.supports_chests() {
+            return false;
+        }
+        StorageGrid::for_block(state, self.barrel_rows).is_some()
+            || *state.name() == crate::chunk::HOPPER
+            || (*state.name() == SHRIEKER && self.mobs.get().is_some())
+            || *state.name() == crate::chunk::LECTERN
+            || *state.name() == crate::chunk::CONDUIT
+            || *state.name() == crate::chunk::BEACON
+            || crate::chunk::statue::named(&state.name().to_string_lossy())
+            || *state.name() == crate::chunk::CRAFTER
+            || *state.name() == crate::chunk::JUKEBOX
+            || crate::chunk::Campfire::block(state)
+            || *state.name() == crate::chunk::SHELF
+            || crate::chunk::WoodenShelf::block(state)
+            || *state.name() == crate::chunk::pot::ID
+            || crate::chunk::skull(state)
+            || *state.name() == crate::chunk::DAYLIGHT
+            || *state.name() == crate::redstone::sulfur::ID
+            || (crate::chunk::Hive::is_hive(&state.name().to_string_lossy())
+                && self.mobs.get().is_some())
+            || circuit::sensor(state)
+            || crate::chunk::Sign::entity_id(&state.name().to_string_lossy()).is_some()
+            || crate::chunk::Banner::dye(state).is_some()
+            || *state.name() == "minecraft:bell"
+            || *state.name() == crate::chunk::catalyst::ID
+            || *state.name() == crate::chunk::heart::ID
+            || crate::chunk::brush::is_brushable(state)
+            || *state.name() == "minecraft:end_portal"
+            || *state.name() == "minecraft:ender_chest"
+            || (*state.name() == "minecraft:spawner" && self.mobs.get().is_some())
+            || (*state.name() == "minecraft:enchanting_table" && self.enchanting.is_some())
+            || (*state.name() == crate::brewing::STAND && self.brewing().is_some())
+            || (self.furnaces().is_some()
+                && crate::furnace::FurnaceKind::from_block(&state.name().to_string_lossy())
+                    .is_some())
+    }
+
+    pub(super) fn supports_chests(&self) -> bool {
+        self.registry.is_some() && !self.save.is_copy()
+    }
+
+    /// Use the current timers even if another block tick has passed since
+    /// this viewer last read the slots. Never replay a stale set of slots.
+    pub(super) fn write_container(
+        &self,
+        view: &View,
+        [x, y, z]: [i32; 3],
+        expected: Arc<ChunkData>,
+        contents: Vec<Option<crate::player_data::Item>>,
+        result_taken: bool,
+    ) -> io::Result<Option<ContainerUpdate>> {
+        let edit = if result_taken {
+            ContainerEdit::TakeResult
+        } else {
+            ContainerEdit::Slots
+        };
+        self.write_menu_slots(view, [x, y, z], expected, contents, edit)
+    }
+
+    pub(super) fn write_menu_slots(
+        &self,
+        view: &View,
+        [x, y, z]: [i32; 3],
+        expected: Arc<ChunkData>,
+        contents: Vec<Option<crate::player_data::Item>>,
+        edit: ContainerEdit,
+    ) -> io::Result<Option<ContainerUpdate>> {
+        let pos = ChunkPos::new(x >> 4, z >> 4);
+        let Some(registry) = self.registry.clone() else {
+            return Ok(None);
+        };
+        if !visible(view.center, pos) || expected.pos() != pos {
+            return Ok(None);
+        }
+        let _guard = self.files[stripe(pos)].lock().unwrap();
+        let tables = self.furnaces().cloned();
+        let brewing = self.brewing().cloned();
+        let barrel_rows = self.barrel_rows;
+        let candidate = self.call(view.center, move |chunks| -> io::Result<_> {
+            let Some(loaded) = chunks.get_mut(&pos) else {
+                return Ok(None);
+            };
+            let current = loaded.chunk.read().unwrap().clone();
+            if !loaded.editable {
+                return Ok(None);
+            }
+            let mut edited = (*current).clone();
+            let mut awards = crate::furnace::ResultAwards::default();
+            if contents.len() == 9
+                && expected.block(x, y, z).is_some_and(|s| *s.name() == crate::chunk::CRAFTER)
+            {
+                if loaded.copied
+                    || !circuit::edit_crafter(&mut edited, &expected, [x, y, z], contents, edit, &registry)?
+                {
+                    return Ok(None);
+                }
+            } else if contents.len() == 5
+                && expected
+                    .block(x, y, z)
+                    .is_some_and(|s| *s.name() == crate::chunk::HOPPER)
+            {
+                let Ok(mut hopper) = current.hopper(x, y, z, &registry) else {
+                    return Ok(None);
+                };
+                if loaded.copied
+                    && (!current.accepts_copied_hopper([x, y, z], &registry)
+                        || !expected.accepts_copied_hopper([x, y, z], &registry))
+                    || hopper.slots != expected.hopper(x, y, z, &registry)?.slots
+                {
+                    return Ok(None);
+                }
+                hopper.slots = contents
+                    .try_into()
+                    .map_err(|_| invalid("invalid hopper slots"))?;
+                edited.update_hopper([x,y,z], &hopper, &registry)?;
+            } else if contents.len() == 5 {
+                let Some(tables) = brewing else {
+                    return Ok(None);
+                };
+                if loaded.copied
+                    && !current.accepts_copied_brewing_stand(x, y, z, &registry, &tables)
+                {
+                    return Ok(None);
+                }
+                let Ok(mut stand) = current.brewing_stand(x, y, z, &registry) else {
+                    return Ok(None);
+                };
+                let previous = expected.brewing_stand(x, y, z, &registry)?;
+                if stand.slots() != previous.slots()
+                    || !stand.set_slots(&contents, &tables, &registry)?
+                {
+                    return Ok(None);
+                }
+                edited.set_brewing_stand(x, y, z, &stand, &registry)?;
+            } else if contents.len() == 3 {
+                let Some(tables) = tables else {
+                    return Ok(None);
+                };
+                if loaded.copied && !current.accepts_copied_furnace(x, y, z, &registry, &tables) {
+                    return Ok(None);
+                }
+                let Ok(mut furnace) = current.furnace(x, y, z, &registry) else {
+                    return Ok(None);
+                };
+                let previous = expected.furnace(x, y, z, &registry)?;
+                if previous.kind() != furnace.kind() || furnace.slots() != previous.slots() {
+                    return Ok(None);
+                }
+                let changed = match edit {
+                    ContainerEdit::PlaceRecipe => {
+                        furnace.set_recipe_slots(&contents, &tables, &registry)?
+                    }
+                    _ => furnace.set_slots(&contents, &tables, &registry)?,
+                };
+                if !changed {
+                    return Ok(None);
+                }
+                if matches!(edit, ContainerEdit::TakeResult) {
+                    awards = furnace.take_result_awards(&tables, &mut reward_random()?);
+                }
+                edited.set_furnace(x, y, z, &furnace, &registry)?;
+            } else {
+                let Some(grid) = expected
+                    .block(x, y, z)
+                    .and_then(|state| StorageGrid::for_block(state, barrel_rows))
+                else {
+                    return Ok(None);
+                };
+                if grid.is_half()
+                    || (grid == StorageGrid::SINGLE_CHEST
+                        && current.block(x, y, z).map(BlockState::name)
+                            != expected.block(x, y, z).map(BlockState::name))
+                {
+                    return Ok(None); // a paired edit must validate both halves
+                }
+                let at = [x, y, z];
+                if loaded.copied && !grid.accepts_copy(&current, at, &registry)
+                    || !Arc::ptr_eq(&current, &expected)
+                        && (grid.read(&current, at, &registry).ok()
+                            != Some(grid.read(&expected, at, &registry)?)
+                            || grid.menu_name(&current, at).ok()
+                                != Some(grid.menu_name(&expected, at)?))
+                {
+                    return Ok(None);
+                }
+                if !grid.write(&mut edited, [x, y, z], &contents, &registry)? {
+                    return Ok(None);
+                }
+            }
+            Ok(Some((Arc::new(edited), awards, loaded.begin_write())))
+        })??;
+        let Some((data, awards, _token)) = candidate else {
+            return Ok(None);
+        };
+        let Some(receipt) = self.save.stage(&[&data], &[])? else {
+            return Ok(None);
+        };
+        let published = data.clone();
+        receipt.commit(self, view.center, move |chunks, installed| {
+            let loaded = chunks.get_mut(&pos).expect("view pins container");
+            loaded.replace(published);
+            installed.done();
+            loaded.container_changed([x, y, z]);
+        })?;
+        Ok(Some((data, awards)))
+    }
+
+    pub(super) fn use_bucket(
+        &self,
+        view: &View,
+        pos: [i32; 3],
+        expected: BlockState,
+        state: BlockState,
+        slot: &roster::Slot,
+        bucket: events::BucketEdit,
+    ) -> io::Result<BucketReply> {
+        let fish = bucket.item.fish_kind().is_some();
+        if fish && (self.copied() || self.mobs.get().is_none() || bucket.cauldron.is_some()
+            || self.registry.as_ref().is_none_or(|r| crate::drops::stack_limit(&bucket.item, r).is_err()))
+        {
+            return Ok(BucketReply::Cancel);
+        }
+        let evaporates = self.water_evaporates()
+            && bucket.cauldron.is_none()
+            && (fish || bucket.item.id == "minecraft:water_bucket");
+        let edit = events::PlayerEdit {
+            expected,
+            player: slot.name.clone(),
+            uuid: slot.profile_id,
+            action: events::Action::Bucket(Box::new(bucket)),
+        };
+        if evaporates {
+            return self.evaporate_bucket(view, pos, slot, edit);
+        }
+        Ok(self
+            .modify(view, pos, Some(state), true, Some(edit), None)?
+            .1
+            .unwrap_or(BucketReply::Cancel))
+    }
+
+    fn modify(
+        &self,
+        view: &View,
+        [x, y, z]: [i32; 3],
+        change: Option<BlockState>,
+        replace: bool,
+        edit: Option<events::PlayerEdit>,
+        expected: Option<BlockState>,
+    ) -> io::Result<(Option<BlockState>, Option<BucketReply>)> {
+        let pos = ChunkPos::new(x >> 4, z >> 4);
+        if !visible(view.center, pos) || !self.dimension().build_range().contains(&y) {
+            return Ok((None, None));
+        }
+        // Neighbour notifications may harden lava across a file boundary.
+        // Serialize against any staged transaction in the adjacent chunks.
+        let mut stripes = vec![stripe(pos)];
+        // A chain of attached signs can reach any pinned view chunk.
+        if self.circuit.get().is_some() || self.liquid.get().is_some() || self.supports_chests() {
+            stripes.extend(grid(pos).map(stripe));
+            if self.supports_chests() {
+                stripes.extend(grid(view.center).map(stripe));
+            }
+            stripes.sort_unstable();
+            stripes.dedup();
+        }
+        let _guards = stripes
+            .into_iter()
+            .map(|i| self.files[i].lock().unwrap())
+            .collect::<Vec<_>>();
+        let registry = self.registry.clone().filter(|_| self.supports_chests());
+        let ovens = self.furnaces().filter(|_| registry.is_some()).cloned();
+        let cooking = ovens.is_some();
+        let barrel_rows = self.barrel_rows;
+        let brewing = registry.is_some() && self.brewing().is_some();
+        let enchanting = self.enchanting.is_some() && self.supports_chests();
+        let ground = self.ground.clone();
+        let time = self.time.clone();
+        let loot = self.loot.clone();
+        let treasure = self.treasure.clone();
+        let mobs = self.mobs.clone();
+        let events = self.events.clone();
+        let break_events = self.break_events.clone();
+        let block_drop_events = self.block_drop_events.clone();
+        let bucket_events = self.bucket_events.clone();
+        let cauldron_events = self.cauldron_events.clone();
+        let owner = self.live.clone();
+        let center = view.center;
+        let circuit = self.circuit.clone();
+        let protection = self.spawn_protection.clone();
+        let flow = self.liquid.clone();
+        let disarm = edit.as_ref().is_some_and(|edit| {
+            *edit.expected.name() == crate::redstone::tripwire::WIRE
+                && match &edit.action {
+                    events::Action::Disarm => true,
+                    events::Action::Harvest(Some(stack)) => stack.id == "minecraft:shears",
+                    _ => false,
+                }
+        });
+        let vibration = edit.as_ref().map(|edit| {
+            let name = match &edit.action {
+                events::Action::Place(_) => "minecraft:block_place",
+                events::Action::Bucket(b) if b.item.id != "minecraft:bucket" => {
+                    "minecraft:fluid_place"
+                }
+                events::Action::Bucket(_) | events::Action::Bottle(_) => "minecraft:fluid_pickup",
+                _ => "minecraft:block_destroy",
+            };
+            (edit.uuid, name)
+        });
+        let placing = matches!(
+            edit.as_ref().map(|e| &e.action),
+            Some(events::Action::Place(_))
+        );
+        let harvesting = matches!(
+            edit.as_ref().map(|e| &e.action),
+            Some(events::Action::Harvest(_))
+        );
+        // SetBlockCommand's normal replacement mode supplies
+        // UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS to BlockInput.place.
+        let side_effects = !replace || edit.is_some() || expected.is_some();
+        let fish = edit.as_ref().and_then(|actor| match &actor.action {
+            events::Action::Bucket(b) if b.item.fish_kind().is_some() => Some((actor.uuid, b.item.clone())),
+            _ => None,
+        });
+        let (block, updated) = self.call(center, move |chunks| -> io::Result<_> {
+            let bucket = match edit.as_ref().map(|e| &e.action) {
+                Some(events::Action::Bucket(action)) => {
+                    let [cx, cy, cz] = action.clicked;
+                    let Some(chunk) = chunks.get(&ChunkPos::new(cx >> 4, cz >> 4)) else {
+                        return Ok((None, None));
+                    };
+                    if chunk.writing.strong_count() != 0
+                        || chunk.chunk.read().unwrap().block(cx, cy, cz)
+                            != Some(&action.clicked_state)
+                        || ([x, y, z] == action.clicked && !Self::can_empty_bucket(chunk, action)?)
+                    {
+                        return Ok((None, None));
+                    }
+                    Some(action.as_ref())
+                }
+                _ => None,
+            };
+            let Some(loaded) = chunks.get(&pos) else {
+                return Ok((None, None));
+            };
+            let current = loaded.chunk.read().unwrap().clone();
+            let Some(old) = current.block(x, y, z) else {
+                return Ok((None, None));
+            };
+            let protected = current
+                .block_entities()
+                .map_err(io::Error::other)?
+                .iter()
+                .any(|entry| {
+                    use crate::nbt::Tag;
+                    let Tag::Compound(fields) = entry else {
+                        return true;
+                    };
+                    fields.get("x") == Some(&Tag::Int(x))
+                        && fields.get("y") == Some(&Tag::Int(y))
+                        && fields.get("z") == Some(&Tag::Int(z))
+                });
+            use crate::chunk::{Banner, Sign};
+            use crate::furnace::{Furnace, FurnaceKind};
+            let old_sign = Sign::entity_id(&old.name().to_string_lossy()).is_some();
+            let old_banner = Banner::dye(old).is_some();
+            let old_statue = crate::chunk::statue::named(&old.name().to_string_lossy());
+            let old_pot = *old.name() == crate::chunk::pot::ID;
+            let old_hive = crate::chunk::Hive::is_hive(&old.name().to_string_lossy());
+            let old_furnace = FurnaceKind::from_block(&old.name().to_string_lossy());
+            if !loaded.editable
+                || (bucket.is_some()
+                    && protected
+                    && (loaded.copied
+                        || !waterlogged_entity(old)
+                        || change.as_ref().is_none_or(|s| s.name() != old.name())))
+                || (protected
+                    && (registry.is_none()
+                        || (StorageGrid::for_block(old, barrel_rows).is_none()
+                            && !old_sign
+                            && !old_banner
+                            && *old.name() != "minecraft:ender_chest"
+                            && !((*old.name() == "minecraft:bell"
+                                || crate::chunk::skull(old)
+                                || *old.name() == crate::chunk::DAYLIGHT
+                                || *old.name() == crate::redstone::sulfur::ID
+                                || *old.name() == crate::chunk::catalyst::ID
+                                || *old.name() == crate::chunk::heart::ID
+                                || crate::chunk::brush::is_brushable(old)
+                                || *old.name() == "minecraft:end_portal"
+                                || *old.name() == crate::chunk::HOPPER
+                                || *old.name() == SHRIEKER
+                                || *old.name() == crate::chunk::LECTERN
+                                || *old.name() == crate::chunk::BEACON
+                                || old_statue
+                                || *old.name() == crate::chunk::CRAFTER
+                                || *old.name() == crate::chunk::CONDUIT
+                                || *old.name() == crate::chunk::JUKEBOX
+                                || crate::chunk::Campfire::block(old)
+                                || *old.name() == crate::chunk::SHELF
+                                || crate::chunk::WoodenShelf::block(old)
+                                || old_pot)
+                                && !loaded.copied)
+                            && !(circuit::sensor(old) && !loaded.copied)
+                            && !(old_hive && !loaded.copied && mobs.get().is_some())
+                            && !(*old.name() == "minecraft:spawner"
+                                && !loaded.copied
+                                && mobs.get().is_some())
+                            && !(cooking && old_furnace.is_some())
+                            && !(brewing && *old.name() == crate::brewing::STAND)
+                            && !(circuit.get().is_some()
+                                && *old.name() == "minecraft:comparator")
+                            && !(enchanting && *old.name() == "minecraft:enchanting_table"))))
+                || edit.as_ref().is_some_and(|edit| &edit.expected != old)
+                || expected.as_ref().is_some_and(|expected| expected != old)
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            let Some(new) = change.filter(|new| {
+                (new != old || bucket.is_some())
+                    && (replace || *new.name() == "minecraft:air" || *old.name() == "minecraft:air")
+            }) else {
+                return Ok((Some(old.clone()), None));
+            };
+            let new = if placing && *new.name() == crate::chunk::heart::ID {
+                let Some(state) = mobs.get().and_then(|sim| sim.place_heart(chunks, [x,y,z], new)) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                state
+            } else if placing && farming::gravity::powder(&new) {
+                let Some(sim) = mobs.get().filter(|_| !loaded.copied && circuit.get().is_some()) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                farming::gravity::placement(sim, chunks, &current, [x, y, z], old, new)
+            } else {
+                new
+            };
+            if placing
+                && farming::lily::item(&new.name().to_string_lossy())
+                && (loaded.copied || mobs.get().is_none() || circuit.get().is_none()
+                    || loaded.registry.as_deref().is_none_or(|reg| {
+                        !farming::lily::can_place(reg, &current, [x, y, z], &new)
+                    }))
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if placing
+                && *new.name() == farming::pointed::ID
+                && (loaded.copied
+                    || mobs.get().is_none()
+                    || circuit.get().is_none()
+                    || loaded
+                        .registry
+                        .as_deref()
+                        .is_none_or(|reg| !farming::pointed::valid(reg, &current, [x, y, z], &new)))
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            let new = if let Some(power) = circuit.get()
+                && (placing
+                    || ((circuit::sensor(&new)
+                        || *new.name() == crate::chunk::HOPPER
+                        || *new.name() == crate::chunk::CRAFTER
+                        || *new.name() == "minecraft:target")
+                        && old.name() != new.name()))
+            {
+                let Some(state) = power.placement(chunks, [x, y, z], new) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                state
+            } else {
+                new
+            };
+            // CauldronInteractions calls the bucket hook first. A cancelled
+            // bucket action must never reach the level-change listener.
+            let mut reply = BucketReply::Allow;
+            if let Some(actor) = &edit
+                && bucket.is_some()
+            {
+                reply = actor.bucket_reply(
+                    bucket_events.as_ref(),
+                    [x, y, z],
+                    &current,
+                    &owner,
+                    ground.get(),
+                );
+                if reply == BucketReply::Cancel {
+                    return Ok((Some(old.clone()), None));
+                }
+            }
+            let cauldron = match edit.as_ref().map(|actor| &actor.action) {
+                Some(events::Action::Bottle(reason)) => Some(*reason),
+                Some(events::Action::Bucket(action)) => action.cauldron,
+                _ => None,
+            };
+            let new = if let (Some(reason), Some(handler)) = (cauldron, cauldron_events) {
+                let actor = edit.as_ref().unwrap();
+                let proposed = handler(
+                    events::CauldronEvent {
+                        source: events::CauldronSource::Player(actor.uuid),
+                        pos: [x, y, z],
+                        old: old.clone(),
+                        new,
+                        chunk: current.clone(),
+                        owner: owner.clone(),
+                    },
+                    reason,
+                );
+                let Some(approved) = proposed.and_then(|state| {
+                    liquid::approved_cauldron(loaded.registry.as_deref()?, old, &state)
+                }) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                approved
+            } else {
+                new
+            };
+            let mut edited = (*current).clone();
+            let changed_type = old.name() != new.name();
+            let new_sign = Sign::entity_id(&new.name().to_string_lossy()).is_some();
+            let mut storage_name = None;
+            if !loaded.copied && old.name() != new.name()
+                && matches!(edit.as_ref().map(|e| &e.action),
+                    Some(events::Action::Harvest(_) | events::Action::Break))
+                && ChunkData::nameable_machine(&old.name().to_string_lossy())
+            {
+                let Ok(name) = edited.take_machine_name([x,y,z]) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                // VanillaBlockLoot uses dropSelf for crafters.
+                if *old.name() != crate::chunk::CRAFTER {
+                    storage_name = name;
+                }
+            }
+            let new_banner = Banner::dye(&new).is_some();
+            let new_statue = crate::chunk::statue::named(&new.name().to_string_lossy());
+            let mut packed_drop = None;
+            if old_statue || new_statue {
+                let Some(registry) = registry.as_deref().filter(|_| !loaded.copied) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                if loaded.writing.strong_count() != 0 || registry.chunk_metadata(&new).is_none() {
+                    return Ok((Some(old.clone()), None));
+                }
+                if old_statue {
+                    // All eight variants share the same name-bearing block entity.
+                    let here = [x, y, z];
+                    let Ok(stack) = (if new_statue {
+                        current.statue_item(here)
+                    } else {
+                        edited.remove_statue(here)
+                    }) else {
+                        return Ok((Some(old.clone()), None));
+                    };
+                    if !new_statue && matches!(
+                        edit.as_ref().map(|e| &e.action),
+                        Some(events::Action::Harvest(_))
+                    ) {
+                        if crate::menu::metadata(registry, &stack).is_err() {
+                            return Ok((Some(old.clone()), None));
+                        }
+                        packed_drop = Some((stack, false));
+                    }
+                }
+            }
+            if old_sign || new_sign || old_banner || new_banner {
+                let Some(registry) = registry.as_deref().filter(|_| !loaded.copied) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                let here = [x, y, z];
+                if loaded.writing.strong_count() != 0
+                    || edit.as_ref().is_some_and(|actor| {
+                        protection
+                            .as_ref()
+                            .is_some_and(|p| p.applies(here, actor.uuid))
+                            || !signs::can_modify(loaded, actor.uuid, here, center)
+                    })
+                    || (new_sign || new_banner)
+                        && (registry.chunk_metadata(&new).is_none()
+                            || placing
+                                && !signs::supported(chunks, registry, flow.get(), here, &new))
+                {
+                    return Ok((Some(old.clone()), None));
+                }
+                if old_banner {
+                    if old.name() == new.name() {
+                        if !matches!(current.banner_at(here), Ok(Some(_))) {
+                            return Ok((Some(old.clone()), None));
+                        }
+                    } else {
+                        let Ok(stack) = edited.remove_banner(here, registry) else {
+                            return Ok((Some(old.clone()), None));
+                        };
+                        // BlockLootSubProvider.createBannerDrop copies the name
+                        // and pattern layers into one standing banner.
+                        if matches!(
+                            edit.as_ref().map(|e| &e.action),
+                            Some(events::Action::Harvest(_))
+                        ) {
+                            packed_drop = Some((stack, false));
+                        }
+                    }
+                } else if old_sign {
+                    // Preserve the existing entity on same-block state
+                    // changes. Never erase an unsupported sign record.
+                    let result = if old.name() == new.name() {
+                        current.sign(x, y, z)
+                    } else {
+                        edited.remove_sign(x, y, z)
+                    };
+                    if result.is_err() {
+                        return Ok((Some(old.clone()), None));
+                    }
+                }
+            }
+            let mut drops = Vec::new();
+            // Keep slot order, including empty slots. Containers.dropContents
+            // samples a position for every slot before splitting each stack.
+            let mut contents = Vec::new();
+            let mut points = Vec::new();
+            if changed_type && crate::chunk::skull(old) {
+                let Ok(head) = edited.remove_skull([x, y, z]) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                if loaded.copied {
+                    return Ok((Some(old.clone()), None));
+                }
+                if harvesting {
+                    packed_drop = Some((head, false));
+                }
+            }
+            if changed_type && *old.name() == crate::chunk::DAYLIGHT
+                && (loaded.copied || edited.remove_music([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if *old.name() == "minecraft:potent_sulfur"
+                && (loaded.copied
+                    || old.name() != new.name() && edited.remove_potent_sulfur([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if *old.name() == crate::chunk::BEACON
+                && (loaded.copied
+                    || old.name() != new.name() && edited.remove_beacon([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if *old.name() == crate::chunk::CONDUIT
+                && (loaded.copied
+                    || old.name() != new.name() && edited.remove_conduit([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if crate::chunk::brush::is_brushable(old)
+                && (loaded.copied
+                    || old.name() != new.name() && edited.remove_brushable([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if *old.name() == crate::chunk::catalyst::ID
+                && (loaded.copied
+                    || old.name() != new.name() && edited.remove_catalyst([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type && *old.name() == "minecraft:bell"
+                && (loaded.copied || edited.remove_bell([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if *old.name() == "minecraft:end_portal"
+                && protected
+                && (loaded.copied || edited.remove_end_portal([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type && *old.name() == "minecraft:ender_chest"
+                && (registry.is_none() || edited.remove_ender_chest(x, y, z).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            let mut chest_roll = None;
+            let old_grid = StorageGrid::for_block(old, barrel_rows);
+            let new_grid = StorageGrid::for_block(&new, barrel_rows);
+            let old_box = old_grid == Some(StorageGrid::SHULKER_BOX);
+            let old_variant = crate::chunk::ChestPair::material(old)
+                .is_some_and(crate::chunk::ChestPair::named_variant);
+            let new_variant = crate::chunk::ChestPair::material(&new)
+                .is_some_and(crate::chunk::ChestPair::named_variant);
+            let old_dispenser = old_grid.is_some_and(StorageGrid::is_dispenser_menu);
+            let new_dispenser = new_grid.is_some_and(StorageGrid::is_dispenser_menu);
+            // LevelChunk.setBlockState retains the entity when only
+            // properties change. Never drain a chest on waterlogging.
+            let keep_storage = (!changed_type || old_variant && new_variant)
+                && old_grid.is_some()
+                && old_grid.map(StorageGrid::entity_id) == new_grid.map(StorageGrid::entity_id);
+            if (keep_storage || old_variant || new_variant || old_dispenser || new_dispenser)
+                && (loaded.copied
+                    || loaded.writing.strong_count() != 0
+                    || registry
+                        .as_ref()
+                        .is_none_or(|r| r.chunk_metadata(&new).is_none())
+                    || keep_storage
+                        && !matches!(
+                            current.find_block_entity_id([x, y, z], old_grid.unwrap().entity_id()),
+                            Ok(Some(_))
+                        ))
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            let mut bee_release = None;
+            if old_hive && old.name() != new.name() {
+                let Some(registry) = registry
+                    .as_deref()
+                    .filter(|_| !loaded.copied && mobs.get().is_some())
+                else {
+                    return Ok((Some(old.clone()), None));
+                };
+                let Ok(removed) =
+                    hive::remove(&mut edited, [x, y, z], old, edit.as_ref(), registry)
+                else {
+                    return Ok((Some(old.clone()), None));
+                };
+                packed_drop = removed.item;
+                bee_release = removed.release;
+            } else if old_box && old.name() != new.name() {
+                let Some(registry) = registry.as_deref().filter(|_| !loaded.copied) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                let Ok(item) = shulker::remove(
+                    &mut edited,
+                    [x, y, z],
+                    old,
+                    edit.as_ref().map(|actor| &actor.action),
+                    registry,
+                ) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                packed_drop = item;
+            } else if let Some(grid) = old_grid.filter(|_| !old_box && !keep_storage) {
+                let Some(registry) = &registry else {
+                    return Ok((Some(old.clone()), None));
+                };
+                if (grid.is_barrel()
+                    || matches!(
+                        grid,
+                        StorageGrid::SINGLE_CHEST
+                            | StorageGrid::CHEST_HALF
+                            | StorageGrid::DISPENSER
+                    ))
+                    && old.name() != new.name()
+                    && !loaded.copied
+                {
+                    let Ok(roll) = grid.remove_loot(&mut edited, [x, y, z]) else {
+                        return Ok((Some(old.clone()), None));
+                    };
+                    chest_roll = roll;
+                }
+                if chest_roll.is_none() && (old_variant || old_dispenser
+                    || !loaded.copied && old.name() != new.name()
+                        && matches!(edit.as_ref().map(|e| &e.action),
+                            Some(events::Action::Harvest(_) | events::Action::Break))) {
+                    let Ok((slots, name)) = grid.remove_named(&mut edited, [x, y, z], registry)
+                    else {
+                        return Ok((Some(old.clone()), None));
+                    };
+                    storage_name = name;
+                    contents = slots;
+                } else if chest_roll.is_none() {
+                    let Ok(slots) = grid.remove(&mut edited, [x, y, z], registry) else {
+                        return Ok((Some(old.clone()), None));
+                    };
+                    contents = slots;
+                }
+            }
+            if changed_type && *old.name() == "minecraft:enchanting_table"
+                && (!enchanting || edited.remove_enchanting_table(x, y, z).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if *old.name() == crate::chunk::CRAFTER && old.name() != new.name() {
+                let Some(registry) = registry.as_ref().filter(|_| !loaded.copied) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                let Ok(crafter) = edited.remove_crafter([x, y, z], registry) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                contents.extend(crafter.slots);
+            }
+            if old_pot && old.name() != new.name() {
+                let Some(registry) = registry.as_deref().filter(|_| !loaded.copied) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                let Ok(pot) = edited.remove_pot([x, y, z], registry) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                if let Some(events::Action::Harvest(tool)) = edit.as_ref().map(|e| &e.action) {
+                    let cracked = old.property("cracked").is_some_and(|v| *v == "true")
+                        || tool.as_ref().is_some_and(crate::chunk::pot::shatters);
+                    drops.extend(pot.harvest(cracked)?);
+                }
+                // Share only the post-veto roll, never parse the pot as a chest.
+                chest_roll = pot.roll;
+                contents.push(pot.item);
+            }
+            if crate::chunk::WoodenShelf::block(old) && old.name() != new.name() {
+                let Some(registry) = registry.as_ref().filter(|_| !loaded.copied) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                let Ok(shelf) = edited.remove_wooden_shelf([x, y, z], registry) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                contents.extend(shelf.slots);
+            }
+            if *old.name() == crate::chunk::SHELF {
+                let Some(registry) = registry.as_ref().filter(|_| !loaded.copied) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                if old.name() != new.name() {
+                    let Ok(shelf) = edited.remove_shelf(x, y, z, registry) else {
+                        return Ok((Some(old.clone()), None));
+                    };
+                    contents.extend(shelf.slots);
+                } else if crate::chunk::Shelf::OCCUPIED
+                    .iter()
+                    .any(|&key| old.property(key) != new.property(key))
+                {
+                    return Ok((Some(old.clone()), None));
+                }
+            }
+            if crate::chunk::Campfire::block(old) && old.name() != new.name() {
+                let Some(registry) = registry.as_ref().filter(|_| !loaded.copied) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                let Ok(campfire) = edited.remove_campfire([x, y, z], registry) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                contents.extend(campfire.slots);
+            }
+            // JukeboxBlockEntity and LecternBlockEntity eject the record or
+            // book separately from loot, including on a creative break.
+            let mut removed_book = None;
+            if *old.name() == crate::chunk::JUKEBOX {
+                if old.name() != new.name() {
+                    let Some(registry) = registry.as_ref().filter(|_| !loaded.copied) else {
+                        return Ok((Some(old.clone()), None));
+                    };
+                    let Ok(jukebox) = edited.remove_jukebox([x, y, z], registry) else {
+                        return Ok((Some(old.clone()), None));
+                    };
+                    if let Some(record) = jukebox.record {
+                        removed_book = Some((jukebox::drop_origin([x, y, z])?, record));
+                    }
+                } else if old.property("has_record") != new.property("has_record") {
+                    return Ok((Some(old.clone()), None));
+                }
+            }
+            if *old.name() == crate::chunk::LECTERN {
+                let Some(registry) = registry.as_ref().filter(|_| !loaded.copied) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                if old.name() != new.name() {
+                    let Ok(stand) = edited.remove_lectern(x, y, z, registry) else {
+                        return Ok((Some(old.clone()), None));
+                    };
+                    if let Some(book) = stand.book {
+                        let (dx, dz) = match old
+                            .property("facing")
+                            .map(|v| v.to_string_lossy())
+                            .as_deref()
+                        {
+                            Some("south") => (0., 0.25),
+                            Some("west") => (-0.25, 0.),
+                            Some("east") => (0.25, 0.),
+                            _ => (0., -0.25),
+                        };
+                        let at = [
+                            f64::from(x) + 0.5 + dx,
+                            f64::from(y) + 1.,
+                            f64::from(z) + 0.5 + dz,
+                        ];
+                        removed_book = Some((at, book));
+                    }
+                } else if old.property("has_book") != new.property("has_book") {
+                    // A state-only edit must not manufacture or hide inventory.
+                    return Ok((Some(old.clone()), None));
+                }
+            }
+            let mut protector = None;
+            if *old.name() == crate::chunk::heart::ID {
+                if loaded.copied || mobs.get().is_none() {
+                    return Ok((Some(old.clone()), None));
+                }
+                if old.name() != new.name() {
+                    let Ok(id) = edited.remove_heart([x,y,z]) else {
+                        return Ok((Some(old.clone()), None));
+                    };
+                    let destroyed = matches!(edit.as_ref().map(|e| &e.action), Some(events::Action::Harvest(_) | events::Action::Break));
+                    protector = id.map(|uuid| (uuid, destroyed));
+                }
+            }
+            let mut shrieker_warning = None;
+            if *old.name() == SHRIEKER {
+                let Ok(level) = current.warning([x, y, z]) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                if loaded.copied || mobs.get().is_none() {
+                    return Ok((Some(old.clone()), None));
+                }
+                if old.name() != new.name() {
+                    if edited.remove_shrieker([x, y, z]).is_err() {
+                        return Ok((Some(old.clone()), None));
+                    }
+                    // SculkShriekerBlockEntity.preRemoveSideEffects uses the
+                    // previous state. A veto or failed save must not respond.
+                    if side_effects && level > 0
+                        && ["shrieking", "can_summon"]
+                            .iter()
+                            .all(|key| old.property(key).is_some_and(|v| *v == "true"))
+                    {
+                        shrieker_warning = Some(level);
+                    }
+                }
+            }
+            if *old.name() == crate::chunk::HOPPER && old.name() != new.name() {
+                let Some(registry) = registry.as_ref().filter(|_| !loaded.copied) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                let Ok(hopper) = edited.remove_hopper(x, y, z, registry) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                contents.extend(hopper.slots);
+            }
+            if changed_type && *old.name() == crate::brewing::STAND {
+                let Some(registry) = registry.as_ref().filter(|_| brewing) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                let Ok(stand) = edited.remove_brewing_stand(x, y, z, registry) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                contents.extend(stand.slots().iter().cloned());
+            }
+            if changed_type && old_furnace.is_some() {
+                let Some(registry) = registry.as_ref().filter(|_| cooking) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                let Ok(mut furnace) = edited.remove_furnace(x, y, z, registry) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                contents.extend_from_slice(furnace.slots());
+                if side_effects {
+                    points = furnace
+                        .take_experience_awards(ovens.as_deref().unwrap(), &mut reward_random()?);
+                }
+            }
+            if changed_type
+                && *old.name() == "minecraft:spawner"
+                && (loaded.copied || edited.remove_spawner([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type
+                && circuit::sensor(old)
+                && (loaded.copied
+                    || circuit::remove_sensor(
+                        &mut edited,
+                        [x, y, z],
+                        &old.name().to_string_lossy(),
+                    )
+                    .is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type
+                && *old.name() == "minecraft:comparator"
+                && (circuit.get().is_none() || edited.remove_comparator([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            edited
+                .set_block(x, y, z, new.clone())
+                .map_err(io::Error::other)?;
+            if changed_type && crate::chunk::Hive::is_hive(&new.name().to_string_lossy()) {
+                let Some(registry) = registry
+                    .as_deref()
+                    .filter(|_| !loaded.copied && mobs.get().is_some())
+                else {
+                    return Ok((Some(old.clone()), None));
+                };
+                if hive::place(&mut edited, [x, y, z], &new, edit.as_ref(), registry).is_err() {
+                    return Ok((Some(old.clone()), None));
+                }
+            }
+            if new_statue && !old_statue {
+                let name = match edit.as_ref().map(|e| &e.action) {
+                    Some(events::Action::Place(placement)) => {
+                        let item = &placement.item;
+                        if *new.name() != item.id.as_str()
+                            || item.statue_pose().ok() != crate::chunk::statue::pose(&new)
+                                .ok().map(|i| crate::chunk::statue::POSES[i])
+                            || item.components().iter().any(|(k, _)| {
+                                *k != crate::anvil::CUSTOM_NAME
+                                    && *k != crate::player_data::Item::BLOCK_STATE
+                                    && !crate::consumption::custom::use_only(&k.to_string_lossy())
+                            })
+                        {
+                            return Ok((Some(old.clone()), None));
+                        }
+                        item.custom_name()
+                    }
+                    None => None,
+                    _ => return Ok((Some(old.clone()), None)),
+                };
+                if edited.place_statue([x, y, z], name.as_deref()).is_err() {
+                    return Ok((Some(old.clone()), None));
+                }
+            }
+            if changed_type && (new_banner || *new.name() == crate::chunk::pot::ID) {
+                let item = match edit.as_ref().map(|e| &e.action) {
+                    Some(events::Action::Place(placement)) => Some(&placement.item),
+                    None => None,
+                    _ => return Ok((Some(old.clone()), None)),
+                };
+                let Some(registry) = registry.as_deref() else {
+                    return Ok((Some(old.clone()), None));
+                };
+                let placed = if new_banner {
+                    edited.place_banner([x, y, z], item, registry)
+                } else if !loaded.copied {
+                    edited.place_pot([x, y, z], item, registry)
+                } else {
+                    return Ok((Some(old.clone()), None));
+                };
+                if placed.is_err() {
+                    return Ok((Some(old.clone()), None));
+                }
+            }
+            if changed_type && new_sign && edited.set_sign(x, y, z, &Sign::default()).is_err() {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type && *new.name() == "minecraft:spawner" {
+                let Some(sim) = mobs.get().filter(|_| !loaded.copied) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                if edited.place_spawner([x, y, z], &sim.spawner_settings()).is_err() {
+                    return Ok((Some(old.clone()), None));
+                }
+            }
+            if changed_type
+                && circuit::sensor(&new)
+                && (loaded.copied
+                    || circuit.get().is_none()
+                    || circuit::new_sensor(&mut edited, [x, y, z], &new.name().to_string_lossy())
+                        .is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type
+                && *new.name() == "minecraft:comparator"
+                && (circuit.get().is_none() || edited.set_comparator_output([x, y, z], 0).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type && *new.name() == "minecraft:bell"
+                && (loaded.copied || !edited.set_bell([x, y, z])?)
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if *new.name() == "minecraft:end_portal"
+                && (loaded.copied
+                    || !current.bed_space([x, y, z])
+                    || !edited.set_end_portal([x, y, z])?)
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type && *new.name() == "minecraft:ender_chest"
+                && (registry.is_none() || edited.set_ender_chest(x, y, z).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if let Some(grid) = new_grid.filter(|_| !keep_storage) {
+                let Some(registry) = &registry else {
+                    return Ok((Some(old.clone()), None));
+                };
+                let new_label = changed_type && !grid.is_shulker()
+                    && matches!(edit.as_ref().map(|e| &e.action),
+                        Some(events::Action::Place(placement)) if placement.item.custom_name().is_some());
+                if new_label && loaded.copied {
+                    return Ok((Some(old.clone()), None));
+                }
+                if new_variant || new_dispenser || new_label {
+                    let item = match edit.as_ref().map(|e| &e.action) {
+                        Some(events::Action::Place(placement)) => Some(&placement.item),
+                        None => None,
+                        _ => return Ok((Some(old.clone()), None)),
+                    };
+                    if grid.place_named(&mut edited, [x, y, z], item, registry).is_err() {
+                        return Ok((Some(old.clone()), None));
+                    }
+                } else if grid == StorageGrid::SHULKER_BOX {
+                    if loaded.copied
+                        || changed_type
+                            && shulker::place(
+                                &mut edited,
+                                [x, y, z],
+                                &new,
+                                edit.as_ref().map(|actor| &actor.action),
+                                registry,
+                            )
+                            .is_err()
+                    {
+                        return Ok((Some(old.clone()), None));
+                    }
+                } else if grid
+                    .write(
+                        &mut edited,
+                        [x, y, z],
+                        &vec![None; grid.capacity()],
+                        registry,
+                    )
+                    .is_err()
+                {
+                    return Ok((Some(old.clone()), None));
+                }
+            }
+            if changed_type && *new.name() == "minecraft:enchanting_table"
+                && (!enchanting || edited.set_enchanting_table(x, y, z).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type
+                && crate::chunk::brush::is_brushable(new)
+                && (loaded.copied || !matches!(edited.add_brushable([x, y, z]), Ok(true)))
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type
+                && *new.name() == crate::chunk::heart::ID
+                && (loaded.copied || mobs.get().is_none() || !matches!(edited.add_heart([x,y,z]), Ok(true)))
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type
+                && *new.name() == crate::chunk::catalyst::ID
+                && (loaded.copied || !matches!(edited.add_catalyst([x, y, z]), Ok(true)))
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type && crate::chunk::WoodenShelf::block(&new)
+                && (loaded.copied || !matches!(edited.add_wooden_shelf([x, y, z]), Ok(true)))
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type && *new.name() == crate::chunk::SHELF {
+                let Some(registry) = registry.as_ref().filter(|_| !loaded.copied) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                if crate::chunk::Shelf::OCCUPIED
+                    .iter()
+                    .any(|&key| new.property(key).is_some_and(|v| *v == "true"))
+                    || edited
+                        .set_shelf(x, y, z, &crate::chunk::Shelf::default(), registry)
+                        .is_err()
+                {
+                    return Ok((Some(old.clone()), None));
+                }
+            }
+            if changed_type && *new.name() == crate::chunk::CRAFTER {
+                let Some(registry) = registry.as_ref().filter(|_| !loaded.copied) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                let crafter = crate::chunk::Crafter {
+                    triggered: new.property("triggered").is_some_and(|v| *v == "true"),
+                    ..Default::default()
+                };
+                if edited.set_crafter([x, y, z], &crafter, registry).is_err() {
+                    return Ok((Some(old.clone()), None));
+                }
+            }
+            if changed_type && (*new.name() == crate::chunk::DAYLIGHT || crate::chunk::skull(&new)) {
+                let held = match edit.as_ref().map(|e| &e.action) {
+                    Some(events::Action::Place(place)) => Some(&place.item),
+                    None => None,
+                    _ => return Ok((Some(old.clone()), None)),
+                };
+                if loaded.copied || edited.place_music([x, y, z], held).is_err() {
+                    return Ok((Some(old.clone()), None));
+                }
+            }
+            if changed_type && *new.name() == "minecraft:potent_sulfur"
+                && (loaded.copied || edited.add_potent_sulfur([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type && *new.name() == crate::chunk::BEACON
+                && (loaded.copied || edited.place_beacon([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type && *new.name() == crate::chunk::CONDUIT
+                && (loaded.copied || edited.place_conduit([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type && crate::chunk::Campfire::block(&new)
+                && (loaded.copied || !matches!(edited.add_campfire([x,y,z]),Ok(true)))
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type && *new.name() == crate::chunk::JUKEBOX {
+                let Some(registry) = registry.as_ref().filter(|_| !loaded.copied) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                if new.property("has_record").is_some_and(|v| *v == "true")
+                    || edited.set_jukebox([x, y, z], &crate::chunk::Jukebox::default(), registry).is_err()
+                {
+                    return Ok((Some(old.clone()), None));
+                }
+            }
+            if changed_type && *new.name() == crate::chunk::LECTERN {
+                let Some(registry) = registry.as_ref().filter(|_| !loaded.copied) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                if new.property("has_book").is_some_and(|v| *v == "true")
+                    || edited
+                        .set_lectern(x, y, z, &crate::chunk::Lectern::default(), registry)
+                        .is_err()
+                {
+                    return Ok((Some(old.clone()), None));
+                }
+            }
+            if changed_type
+                && *new.name() == SHRIEKER
+                && (loaded.copied
+                    || mobs.get().is_none()
+                    || !matches!(edited.add_shrieker([x, y, z]), Ok(true)))
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if *new.name() == crate::chunk::HOPPER && old.name() != new.name() {
+                let Some(registry) = registry.as_ref().filter(|_| !loaded.copied) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                edited.set_hopper(x, y, z, &crate::chunk::Hopper::default(), registry)?;
+            }
+            if changed_type && *new.name() == crate::brewing::STAND {
+                let Some(registry) = registry.as_ref().filter(|_| brewing) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                edited.set_brewing_stand(
+                    x,
+                    y,
+                    z,
+                    &crate::brewing::BrewingStand::default(),
+                    registry,
+                )?;
+            }
+            if changed_type && let Some(kind) = FurnaceKind::from_block(&new.name().to_string_lossy()) {
+                let Some(registry) = registry.as_ref().filter(|_| cooking) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                edited.set_furnace(x, y, z, &Furnace::new(kind), registry)?;
+            }
+            if let Some(events::Action::Place(placement)) = edit.as_ref().map(|e| &e.action)
+                && placement.item.custom_name().is_some()
+                && ChunkData::nameable_machine(&placement.item.id)
+                && (loaded.copied || !changed_type
+                    || edited.place_machine_name([x,y,z], &placement.item).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if let Some(events::Action::Place(placement)) = edit.as_ref().map(|e| &e.action)
+                && placement.item.has_container()
+                && !placement.item.is_shulker_box()
+                && (loaded.copied || !changed_type || keep_storage
+                    || registry.as_deref().is_none_or(|r| {
+                        edited.fill_from_item([x, y, z], &placement.item, r, barrel_rows).is_err()
+                    }))
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            let revision = edited.block_revision();
+            let here = [x, y, z];
+            let former = crate::chunk::ChestPair::from_half(here, old);
+            let next = crate::chunk::ChestPair::from_half(here, &new);
+            let bed = crate::chunk::Bed::is_pair(&old.name().to_string_lossy())
+                || crate::chunk::Bed::is_pair(&new.name().to_string_lossy());
+            let door = if [old, &new].iter().any(|state| {
+                crate::redstone::kind(&state.name().to_string_lossy())
+                    == crate::redstone::Kind::Door
+            }) {
+                if bed || former.is_some() || next.is_some() {
+                    return Ok((Some(old.clone()), None));
+                }
+                let placement = match edit.as_ref().map(|e| &e.action) {
+                    Some(events::Action::Place(placement)) => Some(placement),
+                    _ => None,
+                };
+                let Some(change) = circuit.get().and_then(|power| {
+                    power.prepare_door(chunks, &mut edited, here, old, &new, placement)
+                }) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                Some(Partner::Door(change))
+            } else {
+                None
+            };
+            let signs = if let Some(registry) = registry.as_deref() {
+                let Some(batch) = signs::Detachments::prepare(
+                    chunks,
+                    center,
+                    &mut edited,
+                    here,
+                    registry,
+                    flow.get(),
+                ) else {
+                    return Ok((Some(old.clone()), None));
+                };
+                batch
+            } else {
+                signs::Detachments::default()
+            };
+            let remove_arm = *old.name() == crate::redstone::piston::HEAD
+                || ((*old.name() == crate::redstone::piston::NORMAL
+                    || *old.name() == crate::redstone::piston::STICKY)
+                    && old.property("extended").is_some_and(|flag| *flag == "true"));
+            let partner = if remove_arm && old.name() != new.name() {
+                let Some(registry) = registry.as_deref() else {
+                    return Ok((Some(old.clone()), None));
+                };
+                if bed || door.is_some() || next.is_some() {
+                    return Ok((Some(old.clone()), None));
+                }
+                match bed_pair::PartnerEdit::piston(chunks, &mut edited, here, old, registry)? {
+                    bed_pair::PistonPair::Unavailable => return Ok((Some(old.clone()), None)),
+                    bed_pair::PistonPair::Separate => None,
+                    bed_pair::PistonPair::Paired(change) => {
+                        let [px, _, pz] = change.pos;
+                        if !visible(center, ChunkPos::new(px >> 4, pz >> 4))
+                            || edit.as_ref().is_some_and(|e| {
+                                protection
+                                    .as_ref()
+                                    .is_some_and(|p| p.applies(change.pos, e.uuid))
+                            })
+                        {
+                            return Ok((Some(old.clone()), None));
+                        }
+                        Some(Partner::Piston(change))
+                    }
+                }
+            } else if bed {
+                let Some(registry) = registry.as_ref() else {
+                    return Ok((Some(old.clone()), None));
+                };
+                if former.is_some() || next.is_some() {
+                    return Ok((Some(old.clone()), None));
+                }
+                let Some(change) =
+                    bed_pair::PartnerEdit::prepare(chunks, &mut edited, here, old, &new, registry)?
+                else {
+                    return Ok((Some(old.clone()), None));
+                };
+                let [px, _, pz] = change.pos;
+                if !visible(center, ChunkPos::new(px >> 4, pz >> 4)) {
+                    return Ok((Some(old.clone()), None));
+                }
+                Some(Partner::Bed(change))
+            } else if former.is_some() && former == next {
+                // An unchanged pair does not require a second owner edit.
+                None
+            } else if let Some(pair) = former.or(next) {
+                let Some(registry) = registry.as_ref() else {
+                    return Ok((Some(old.clone()), None));
+                };
+                let [other_x, _, other_z] = pair.partner(here).unwrap();
+                if former.is_some() && next.is_some()
+                    || !visible(center, ChunkPos::new(other_x >> 4, other_z >> 4))
+                {
+                    return Ok((Some(old.clone()), None));
+                }
+                let placed_item = match edit.as_ref().map(|e| &e.action) {
+                    Some(events::Action::Place(placement)) => Some(placement.item.id.as_str()),
+                    _ => None,
+                };
+                if (old_variant || new_variant)
+                    && edit.as_ref().is_some_and(|e| {
+                        protection
+                            .as_ref()
+                            .is_some_and(|p| p.applies([other_x, y, other_z], e.uuid))
+                    })
+                {
+                    return Ok((Some(old.clone()), None));
+                }
+                let Some(change) = double_chest::PartnerEdit::prepare(
+                    chunks,
+                    &mut edited,
+                    here,
+                    pair,
+                    next.is_some(),
+                    placed_item,
+                    registry,
+                )?
+                else {
+                    return Ok((Some(old.clone()), None));
+                };
+                Some(Partner::Chest(change))
+            } else if changed_type && !loaded.copied && door.is_none()
+                && matches!(edit.as_ref().map(|e| &e.action), Some(events::Action::Harvest(_) | events::Action::Break))
+                && let Some((other, replacement)) = farming::plant_partner(&edited, here, old)
+            {
+                Some(Partner::Plant(circuit::DoorEdit::stage(
+                    &mut edited, other, replacement,
+                )?))
+            } else {
+                door
+            };
+            // ServerPlayerGameMode initializes the listener's XP before
+            // dispatch. Sample once using the pre-wear tool, including
+            // enchantments. Creative and ineligible harvests default to 0.
+            let mut rewards = BreakRewards {
+                drop_items: true,
+                experience: 0,
+            };
+            if let Some(events::Action::Harvest(tool)) = edit.as_ref().map(|actor| &actor.action)
+                && let Some(tables) = &loot
+            {
+                rewards.experience = tables
+                    .experience(
+                        &ground.get().unwrap().registry,
+                        old,
+                        tool.as_ref(),
+                        &mut reward_random()?,
+                    )
+                    .unwrap_or(0);
+            }
+            let mut drop_event = None;
+            if let Some(action) = bucket {
+                if action.drops
+                    && let Some(tables) = &loot
+                    && let Some(items) = tables.drops_with_random(
+                        &ground.get().unwrap().registry,
+                        old,
+                        None,
+                        &mut reward_random()?,
+                    )
+                {
+                    drops.extend(items);
+                }
+            } else if let Some(actor) = &edit
+                && cauldron.is_none()
+                && (events.is_some() || break_events.is_some() || block_drop_events.is_some())
+            {
+                let event = BlockEvent {
+                    player: actor.player.clone(),
+                    uuid: actor.uuid,
+                    pos: [x, y, z],
+                    old: old.clone(),
+                    new: new.clone(),
+                    place: match &actor.action {
+                        events::Action::Place(placement) => Some(placement.clone()),
+                        _ => None,
+                    },
+                    chunk: current.clone(),
+                    owner,
+                };
+                if event.place.is_none()
+                    && let Some(handler) = block_drop_events
+                {
+                    drop_event = Some((handler, event.clone()));
+                }
+                if event.place.is_none()
+                    && let Some(handler) = break_events
+                {
+                    let Some(approved) = handler(event, rewards) else {
+                        return Ok((Some(old.clone()), None));
+                    };
+                    rewards = approved;
+                } else if let Some(handler) = events
+                    && !handler(event)
+                {
+                    return Ok((Some(old.clone()), None));
+                }
+            }
+            // A veto above must not roll the deferred inventory, especially
+            // when the chest uses the world's shared zero-seed stream.
+            if side_effects && let Some(roll) = chest_roll {
+                let registry = registry
+                    .as_deref()
+                    .expect("chest removal requires a registry");
+                let slots = match treasure.roll(roll, here, registry) {
+                    Ok(slots) => slots,
+                    Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                        return Ok((Some(old.clone()), None));
+                    }
+                    Err(e) => return Err(e),
+                };
+                contents = slots;
+            }
+            let origin = if old_furnace.is_some() {
+                crate::experience::OrbOrigin::Furnace(None)
+            } else {
+                crate::experience::OrbOrigin::BlockBreak(edit.as_ref().map(|actor| actor.uuid))
+            };
+            if rewards.experience > 0 {
+                points.push(rewards.experience);
+            }
+            // CreakingHeartBlock.playerWillDestroy awards natural-heart XP
+            // independently of tool enchantments and the block loot table.
+            if harvesting && *old.name() == crate::chunk::heart::ID
+                && old.property("natural").is_some_and(|v| *v == "true")
+            {
+                points.push(farming::precipitation::with_level_random(|random| {
+                    use crate::random::RandomSource;
+                    Ok(random.next_int_inclusive(20, 24))
+                })?);
+            }
+            // playerWillDestroy primes unstable TNT after a successful
+            // break event. A prime veto does not cancel the break itself.
+            let primed = if harvesting && *old.name() == mobs::tnt::ID
+                && old.property("unstable").is_some_and(|v| *v == "true")
+                && chunks.get(&pos).is_some_and(|l| !l.copied)
+                && let Some(sim) = mobs.get()
+                && sim.clock.rules().tnt_explodes
+                && let Some(player) = edit.as_ref().and_then(|actor| sim.players.current_id(actor.uuid))
+                && sim.tnt_event(&current, here, crate::play::TntAction::BlockBreak(player)).is_some()
+            {
+                Some(sim.new_tnt(here, None, false)?)
+            } else {
+                None
+            };
+            // InfestedBlock.spawnAfterBreak only runs from an approved
+            // survival harvest. None of the hosts require a correct tool.
+            let infestation = if rewards.drop_items
+                && chunks.get(&pos).is_some_and(|c| !c.copied)
+                && let Some(events::Action::Harvest(tool)) =
+                    edit.as_ref().map(|actor| &actor.action)
+                && tool
+                    .as_ref()
+                    .is_none_or(|stack| stack.enchantment("minecraft:silk_touch") == 0)
+                && let Some(sim) = mobs.get()
+            {
+                sim.stage_infestation(here, old)?.map(Box::new)
+            } else {
+                None
+            };
+            let mut drop_pos = here;
+            if !rewards.drop_items {
+                drops.clear();
+            } else if !old_box
+                && !old_hive
+                && !old_banner
+                && !old_statue
+                && !crate::chunk::skull(old)
+                && !old_pot
+                && let Some(events::PlayerEdit {
+                    action: events::Action::Harvest(tool),
+                    ..
+                }) = edit
+                && let Some(tables) = &loot
+            {
+                let mut random = reward_random()?;
+                // Only the bed head, lower door and piston base carry loot.
+                // Mining the other half removes both in one transaction.
+                let harvest = match &partner {
+                    Some(Partner::Bed(other))
+                        if old.property("part").is_none_or(|v| *v == "foot") =>
+                    {
+                        &other.previous
+                    }
+                    Some(Partner::Piston(other))
+                        if *old.name() == crate::redstone::piston::HEAD =>
+                    {
+                        drop_pos = other.pos;
+                        &other.previous
+                    }
+                    Some(Partner::Door(other) | Partner::Plant(other)) if other.pos[1] < y => {
+                        drop_pos = other.pos;
+                        &other.previous
+                    }
+                    _ => old,
+                };
+                let seeds = if matches!(partner.as_ref(), Some(Partner::Plant(_))) {
+                    farming::seed_drops(harvest, tool.as_ref(), &mut random)?
+                } else {
+                    None
+                };
+                if let Some(mut items) = seeds.or_else(|| tables.drops_with_random(
+                    &ground.get().unwrap().registry,
+                    harvest,
+                    tool.as_ref(),
+                    &mut random,
+                )) {
+                    if let Some(name) = storage_name.as_deref()
+                        && let Some(storage) = items
+                            .iter_mut()
+                            .find(|item| *old.name() == item.id.as_str())
+                    {
+                        storage.set_custom_name(Some(name))?;
+                    }
+                    drops.extend(items);
+                }
+            }
+            let block_drops = time.as_ref().is_none_or(|clock| clock.rules().block_drops);
+            if !block_drops {
+                drops.clear();
+                points.clear();
+            }
+            let mut source = ground::Source::Block(drop_pos);
+            if rewards.drop_items
+                && let Some((stack, creative)) = packed_drop
+            {
+                // ShulkerBoxBlock and BeehiveBlock create creative drops
+                // directly. Only BeehiveBlock also checks BLOCK_DROPS.
+                if creative {
+                    let offset = if old_hive { 0. } else { 0.5 };
+                    source = ground::Source::Mob(here.map(|v| f64::from(v) + offset));
+                }
+                if creative && !old_hive || block_drops {
+                    if ground.get().is_none() {
+                        return Ok((Some(old.clone()), None));
+                    }
+                    drops.push(stack);
+                }
+            }
+            // ServerPlayerGameMode captures all item additions across
+            // removeBlock and playerDestroy. Ejected inventories, records
+            // and lectern books bypass BLOCK_DROPS, but are still part of
+            // the one cancellable BlockDropItemEvent preceding publication.
+            let mut batch = Vec::new();
+            if side_effects && rewards.drop_items && (!contents.is_empty() || removed_book.is_some()) {
+                let Some(items) = ground.get() else {
+                    return Ok((Some(old.clone()), None));
+                };
+                if !contents.is_empty() {
+                    batch = farming::precipitation::with_level_random(|random| {
+                        items.scatter_contents(chunks, here.map(f64::from), &contents, random)
+                    })?;
+                }
+                if let Some((at, book)) = removed_book {
+                    batch.extend(items.prepare(chunks, ground::Source::Mob(at), vec![book])?);
+                }
+            }
+            if !drops.is_empty() {
+                batch.extend(ground.get().unwrap().prepare(chunks, source, drops)?);
+            }
+            if rewards.drop_items
+                && let Some((handler, event)) = drop_event
+            {
+                handler(event, &batch).apply(&mut batch, &ground.get().unwrap().registry);
+            }
+            // Shape drops are separate from the clicked block's loot
+            // and its BlockDropItemEvent, including for creative edits.
+            if block_drops && let (Some(ground), Some(loot)) = (ground.get(), &loot) {
+                signs.drops(chunks, ground, loot, &mut batch)?;
+            }
+            let token = chunks.get_mut(&pos).unwrap().begin_write();
+            Ok((
+                Some(new),
+                Some(PreparedEdit {
+                    chunk: edited,
+                    previous: old.clone(),
+                    revision,
+                    partner,
+                    signs,
+                    infestation,
+                    primed,
+                    bee_release,
+                    removed_beacon: (changed_type && *old.name() == crate::chunk::BEACON)
+                        .then(|| current.clone()),
+                    shrieker_warning,
+                    protector,
+                    drops: batch,
+                    points,
+                    origin,
+                    reply,
+                    token,
+                }),
+            ))
+        })??;
+        if let Some(PreparedEdit {
+            chunk: value,
+            drops,
+            points,
+            origin,
+            token: _token,
+            reply,
+            revision,
+            partner,
+            mut signs,
+            infestation,
+            primed,
+            bee_release,
+            removed_beacon,
+            shrieker_warning,
+            protector,
+            previous,
+        }) = updated
+        {
+            // CraftEventFactory ignores the return value of snapshot.place.
+            // A listener can keep the old level and still allow the item
+            // exchange, without notifying observers or writing the chunk.
+            if self.cauldron_events.is_some()
+                && block.as_ref() == Some(&previous)
+                && crate::fluids::containers::is_cauldron(&previous)
+            {
+                return Ok((None, Some(reply)));
+            }
+            let mut records = vec![&value];
+            records.extend(signs.extra());
+            records.extend(partner.as_ref().and_then(Partner::extra));
+            let receipt = self.save.stage_edit(&records)?;
+            let state = block.unwrap();
+            let seams = self.sign_seams.clone();
+            seams.configure(self, &signs);
+            let ground = self.ground.clone();
+            let liquid = self.liquid.clone();
+            let circuit = self.circuit.clone();
+            let mobs = self.mobs.clone();
+            let live = self.live.clone();
+            receipt.commit(self, view.center, move |chunks, installed| {
+                let loaded = chunks.get_mut(&pos).expect("view ticket pins edited chunk");
+                loaded.forget_barrel([x, y, z]);
+                loaded.forget_lid([x, y, z]);
+                loaded.replace(Arc::new(value));
+                if *state.name() == farming::turtle::EGGS && state.name() != previous.name()
+                    && loaded.chunk.read().unwrap().block(x, y - 1, z)
+                        .is_some_and(|b| crate::mobs::Kind::turtle_sand(b.name()))
+                {
+                    loaded.effects.level_event_data([x, y, z], 2012, 15);
+                }
+                if harvesting && *previous.name() == farming::turtle::EGGS
+                    && let Some(sim) = mobs.get()
+                {
+                    farming::turtle::break_sound(sim, [x, y, z]);
+                }
+                // The second state may have incremented the same chunk's
+                // revision. Each update must retain its own sequence number.
+                if let Some(Partner::Door(edit) | Partner::Plant(edit)) = &partner {
+                    edit.publish(loaded, [x, y, z], &previous, &state, revision);
+                } else {
+                    loaded.broadcast_at([x, y, z], &previous, &state, false, revision);
+                }
+                signs.publish(chunks);
+                seams.commit([x, y, z], &mut signs);
+                let mut updated_pair = None;
+                match partner {
+                    Some(Partner::Chest(edit)) => edit.publish(chunks),
+                    Some(Partner::Door(edit) | Partner::Plant(edit)) => updated_pair = Some((edit.pos, edit.previous)),
+                    Some(Partner::Bed(edit) | Partner::Piston(edit)) => {
+                        updated_pair = Some((edit.pos, edit.previous.clone()));
+                        edit.publish(chunks);
+                    }
+                    None => {}
+                }
+                installed.done();
+                // Block.playerWillDestroy ignores line of sight. Only the
+                // player-broken block counts, even for a two-part container.
+                if let Some((uuid, "minecraft:block_destroy")) = vibration
+                    && let Some(sim) = mobs.get()
+                    && sim.registry.id("minecraft:block", previous.name())
+                        .is_some_and(|id| sim.piglin_guarded.contains(&id))
+                    && let Some(actor) = sim.players.current_id(uuid)
+                {
+                    sim.anger_piglins(chunks, actor, false);
+                }
+                if let (Some(tnt), Some(sim)) = (primed, mobs.get()) {
+                    sim.publish_tnt(vec![tnt]);
+                    sim.tnt_sound(chunks, [x, y, z], None);
+                }
+                if let (Some((uuid, bucket)), Some(sim)) = (fish, mobs.get()) {
+                    sim.release_fish(chunks, &live, [x, y, z], &bucket, sim.players.current_id(uuid), false)?;
+                }
+                if *previous.name() == crate::chunk::JUKEBOX && previous.name() != state.name()
+                    && let Some(sim) = mobs.get()
+                {
+                    jukebox::stop(sim, chunks, &live, circuit.get(), [x, y, z]);
+                }
+                if let (Some(snapshot), Some(sim)) = (removed_beacon, mobs.get()) {
+                    sim.beacon_removed([x, y, z], snapshot);
+                }
+                if let (Some((id, destroyed)), Some(sim)) = (protector, mobs.get()) {
+                    sim.remove_protector(&live, [x,y,z], id, destroyed);
+                }
+                if let (Some(level), Some(sim)) = (shrieker_warning, mobs.get()) {
+                    sim.shrieker_response(chunks, &live, [x, y, z], level)?;
+                }
+                if state.name() != previous.name()
+                    && farming::golem::head(&state)
+                    && let (Some(sim), Some(ground)) = (mobs.get(), ground.get())
+                {
+                    farming::golem::construct(sim, chunks, ground, liquid.get(), [x, y, z])?;
+                }
+                if let (Some(release), Some(sim)) = (bee_release, mobs.get()) {
+                    let player = sim.players.current_id(release.player);
+                    sim.broken_hive(chunks, [x, y, z], &previous, release.hive, player, false)?;
+                }
+                if let (Some(mob), Some(sim)) = (infestation, mobs.get()) {
+                    sim.release_silverfish(chunks, *mob);
+                }
+                if let Some(flow) = liquid.get() {
+                    flow.notify(chunks, ground.get().unwrap(), [x, y, z])?;
+                    for (at, _) in signs.updates() {
+                        flow.notify(chunks, ground.get().unwrap(), at)?;
+                    }
+                    if let Some((at, _)) = &updated_pair {
+                        flow.notify(chunks, ground.get().unwrap(), *at)?;
+                    }
+                }
+                if let Some(power) = circuit.get() {
+                    use crate::chunk_wire::ChunkIds;
+                    let ground = ground.get().unwrap();
+                    if matches!(vibration, Some((_, "minecraft:fluid_place")))
+                        && let Some(cue) = liquid::waterlogging_sound(&previous, &state)
+                    {
+                        liquid::waterlogging_feedback(chunks, power, &ground.registry, [x, y, z], cue);
+                    }
+                    // TripWireBlock.playerWillDestroy changes the state's
+                    // DISARMED flag with UPDATE_NONE, after the break veto.
+                    // Only the removal physics consume this transient state.
+                    let removed = if disarm {
+                        ground
+                            .registry
+                            .block_id(&previous.clone().with_property("disarmed", "true"))
+                    } else {
+                        ground.registry.block_id(&previous)
+                    };
+                    power.notify(chunks, ground, [x, y, z], removed)?;
+                    for (at, old_id) in signs.updates() {
+                        power.notify(chunks, ground, at, Some(old_id))?;
+                    }
+                    if let Some((at, old)) = &updated_pair {
+                        let before = ground.registry.block_id(old);
+                        power.notify(chunks, ground, *at, before)?;
+                        // Only the clicked block went through the receipt's
+                        // staged sign walk. The other door or bed half may
+                        // have supported a different sign on its own.
+                        if let Some(id) = before {
+                            power.support_loss(chunks, ground, *at, id)?;
+                        }
+                    }
+                    if placing {
+                        power.placed(chunks, ground, [x, y, z], &state)?;
+                    }
+                    if let Some((uuid, event)) = vibration {
+                        let affected = if event == "minecraft:block_destroy" {
+                            &previous
+                        } else {
+                            &state
+                        };
+                        power.block_event(chunks, [x, y, z], event, uuid, affected);
+                    }
+                }
+                // ItemStack.useOn checks the placed skull after the
+                // placement listener and neighbor updates have run.
+                if placing && previous.name() != state.name()
+                    && farming::golem::wither::head(&state)
+                    && let (Some(sim), Some(ground)) = (mobs.get(), ground.get())
+                {
+                    farming::golem::wither::construct(sim, chunks, ground, liquid.get(), [x, y, z])?;
+                }
+                if !drops.is_empty() {
+                    ground.get().unwrap().publish(drops);
+                }
+                if !points.is_empty() {
+                    ground.get().unwrap().award(
+                        chunks,
+                        [x, y, z].map(|v| v as f64 + 0.5),
+                        &points,
+                        origin,
+                    )?;
+                }
+                Ok::<_, io::Error>(())
+            })??;
+            // Subscribers, including this session, now have the update.
+            return Ok((None, Some(reply)));
+        }
+        Ok((block, None))
+    }
+}

@@ -1,0 +1,23 @@
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            def root = project.rootProject
+            def probe = project.tasks.register('compileRustoliaFrostTrace', JavaCompile) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath + project.configurations.testRuntimeClasspath
+                source root.file('parity/registry/RegistryDump.java'), root.file('parity/farming/FrostTrace.java')
+                destinationDirectory = project.layout.buildDirectory.dir('rustolia/frost')
+                options.release.set(25)
+            }
+            project.tasks.register('rustoliaFrostTrace', JavaExec) {
+                dependsOn probe
+                classpath = project.files(probe) + probe.get().classpath
+                workingDir = temporaryDir
+                mainClass = 'FrostTrace'
+                args project.property('rustoliaTrace')
+                jvmArgs "-javaagent:${project.configurations.mockitoAgent.singleFile}"
+                timeout = java.time.Duration.ofSeconds(120)
+            }
+        }
+    }
+}

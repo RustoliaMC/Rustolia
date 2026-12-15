@@ -1,0 +1,83 @@
+//! JVM contract probes. Numeric identifiers refer to regions, plugins and
+//! callbacks. Rust owns tick state. Java retains its plugin objects and
+//! keeps the callback stubs live through worker shutdown.
+
+mod commands;
+mod components;
+mod live;
+mod plugins;
+mod rules;
+mod services;
+
+use rustolia::region::{ChunkPos, RegionId};
+use rustolia::scheduler::Scheduler;
+use rustolia::tick::{Action, TickRate, TickSender};
+use std::collections::HashMap;
+use std::num::NonZeroUsize;
+use std::panic::catch_unwind;
+use std::sync::{LazyLock, Mutex};
+
+static CONTROLS: LazyLock<Mutex<HashMap<RegionId, TickSender>>> = LazyLock::new(Default::default);
+
+struct Registrations(Vec<RegionId>);
+
+impl Drop for Registrations {
+    fn drop(&mut self) {
+        let mut controls = CONTROLS.lock().unwrap_or_else(|e| e.into_inner());
+        for id in &self.0 {
+            controls.remove(id);
+        }
+    }
+}
+
+// SAFETY: this library owns the rustolia_post symbol, with this exact C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_post(id: i64, action: i32, ticks: i32) -> i32 {
+    let message = match action {
+        0 => Action::Pause,
+        1 => Action::Play,
+        2 => Action::Sprint(i64::from(ticks)),
+        3 => Action::Walk,
+        _ => return -1,
+    };
+    let Ok(controls) = CONTROLS.lock() else {
+        return -1;
+    };
+    match controls.get(&(id as RegionId)) {
+        Some(sender) if sender.post(message).is_ok() => 0,
+        _ => -1,
+    }
+}
+
+type Visit = extern "C" fn(i64, i64, i32, i32);
+
+/// The JVM keeps the callback alive until this synchronous call returns.
+/// The callback must be callable concurrently and must never unwind.
+// SAFETY: this library owns the rustolia_run_demo symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_run_demo(visit: Option<Visit>) -> i32 {
+    let Some(visit) = visit else { return -1 };
+    let result = catch_unwind(|| {
+        let mut world = Scheduler::new(4, TickRate::new(100.0).unwrap());
+        let mut registrations = Registrations(Vec::new());
+        for x in [0, 96] {
+            let chunk = ChunkPos::new(x, 0);
+            let id = world.load(chunk).unwrap();
+            registrations.0.push(id);
+            CONTROLS
+                .lock()
+                .unwrap()
+                .insert(id, world.control(chunk).unwrap());
+        }
+        // No registry lock is held while Java executes or posts actions.
+        world.run_ticks(5, NonZeroUsize::new(2).unwrap(), |tick| {
+            visit(
+                tick.region as i64,
+                tick.number,
+                i32::from(tick.runs_game_elements),
+                i32::from(tick.sprinting),
+            );
+        });
+    });
+    if result.is_ok() { 0 } else { -1 }
+}

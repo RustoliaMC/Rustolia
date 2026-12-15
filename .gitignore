@@ -20,3 +20,7 @@ build
 
 /*-debug/
 /*-plugin/
+
+# Rustolia
+/target/
+/Rustolia-server/

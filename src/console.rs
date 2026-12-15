@@ -1,0 +1,415 @@
+mod assets;
+mod host;
+
+use rustolia::commands::data;
+use rustolia::holder::ChunkStatus;
+use rustolia::play::{DedicatedWorld, LocalServer, Operators, PlaySettings};
+use rustolia::properties::ServerProperties;
+use rustolia::queue::Priority;
+use rustolia::region::ChunkPos;
+use rustolia::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
+use rustolia::scheduler::{ChunkTarget, Scheduler};
+use rustolia::server::Server;
+use rustolia::tick::{Action, TickRate};
+use std::error::Error;
+use std::io::{self, BufRead};
+use std::net::TcpListener;
+use std::num::NonZeroUsize;
+use std::path::Path;
+use std::sync::Arc;
+
+pub fn serve(path: &Path) -> Result<(), Box<dyn Error>> {
+    let properties = ServerProperties::load(path)?;
+    let address = if properties.server_ip.is_empty() {
+        "127.0.0.1"
+    } else {
+        &properties.server_ip
+    };
+    let listener = TcpListener::bind((address, properties.port()?))?;
+    let root = path.parent().unwrap_or_else(|| Path::new("."));
+    let config = rustolia::config::CanvasConfig::load(root)?;
+    let mut scheduler = Scheduler::default();
+    scheduler.set_rate(TickRate::from_config(
+        config.server.region_scheduler.default_tick_rate,
+    )?);
+    scheduler.set_overloaded_log_millis(config.server.region_scheduler.overloaded_log_millis)?;
+    let server = Server::start(
+        listener,
+        &properties,
+        scheduler,
+        NonZeroUsize::new(2).unwrap(),
+    )?;
+    println!(
+        "Rustolia 26.3 | status only | {} | type help for commands",
+        server.address()
+    );
+    for line in io::stdin().lock().lines() {
+        let line = line?;
+        let command: Vec<_> = line
+            .trim()
+            .trim_start_matches('/')
+            .split_whitespace()
+            .collect();
+        if command == ["stop"] || server.handle().is_stopped() {
+            break;
+        }
+        if let Err(error) = run(&server, path, &command) {
+            eprintln!("Command failed: {error}");
+        }
+    }
+    let stats = server.shutdown()?;
+    println!(
+        "Stopped after {} global ticks and {} region ticks.",
+        stats.global_ticks, stats.region_ticks
+    );
+    Ok(())
+}
+
+fn run(server: &Server, path: &Path, command: &[&str]) -> Result<(), Box<dyn Error>> {
+    let live = server.handle();
+    match command {
+        [] => {}
+        ["stats"] => println!("{:?}", live.stats()),
+        ["reload-status"] => {
+            server.reload_status(&ServerProperties::load(path)?)?;
+            println!("Reloaded server list settings.");
+        }
+        ["rate", rate] => live.set_rate(TickRate::new(rate.parse()?)?)?,
+        [action @ ("pause" | "play")] => {
+            live.global_control()
+                .ok_or("stopped")?
+                .post(if *action == "pause" {
+                    Action::Pause
+                } else {
+                    Action::Play
+                })?
+        }
+        ["chunk", action, x, z] => {
+            let pos = ChunkPos::new(x.parse()?, z.parse()?);
+            match *action {
+                "load" => println!("Owner #{}", live.load(pos)?),
+                "unload" => live.unload(pos)?,
+                "state" => println!("{:?}", live.chunk_state(pos)),
+                "request" => live.schedule_chunk(
+                    pos,
+                    ChunkTarget::Generation(ChunkStatus::Full),
+                    true,
+                    Priority::Normal,
+                    move |state| println!("Chunk {pos:?} reached {state:?}"),
+                )?,
+                "pause" | "play" => {
+                    live.control(pos)
+                        .ok_or("no owner")?
+                        .post(if *action == "pause" {
+                            Action::Pause
+                        } else {
+                            Action::Play
+                        })?
+                }
+                _ => return Err("unknown chunk operation".into()),
+            }
+        }
+        _ => println!(
+            "stats | rate <tps> | pause | play | reload-status | chunk <load|request|state|pause|play|unload> <x> <z> | stop"
+        ),
+    }
+    Ok(())
+}
+
+// Only generate a properties file for a new installation. Reading an existing
+// file must never replace comments, overrides or an operator's credentials.
+fn server_properties(root: &Path) -> io::Result<ServerProperties> {
+    use std::io::Write;
+    let path = root.join("server.properties");
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => return ServerProperties::load(path),
+        Ok(_) => return Err(io::Error::other("expected a regular server.properties")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let properties = ServerProperties::from_bytes(
+        b"server-ip=127.0.0.1\nonline-mode=true\nwhite-list=false\nmotd=Rustolia\n",
+    )?;
+    let mut file = tempfile::NamedTempFile::new_in(root)?;
+    file.write_all(&properties.to_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(&path).map_err(|e| e.error)?;
+    println!("Created {}", path.display());
+    Ok(properties)
+}
+
+/// Run the playable server, with status and login sharing one listener.
+pub fn server(root: &Path) -> Result<(), Box<dyn Error>> {
+    let registry = registry()?;
+    std::fs::create_dir_all(root)?;
+    if !root.symlink_metadata()?.is_dir() {
+        return Err("expected a local server directory".into());
+    }
+    for marker in [
+        "level.dat",
+        "level.dat_old",
+        "rustolia.flat",
+        "rustolia.terrain",
+        "rustolia.copy",
+    ] {
+        if root.join(marker).try_exists()? {
+            return Err("pass the parent server directory, not the world directory".into());
+        }
+    }
+    let properties = server_properties(root)?;
+    let world = DedicatedWorld::resolve(root, &properties)?;
+    let directory = world.directory();
+    let mut canvas = rustolia::config::CanvasConfig::load(root)?;
+    canvas.apply_dimension(directory)?;
+    let autosave = canvas.autosave_interval()?;
+    let mut settings = configured(root, directory, &properties, &canvas)?;
+    assets::load(&mut settings, &registry, true)?;
+    let mode = if properties.online_mode {
+        "online"
+    } else {
+        "offline"
+    };
+    let policy = if properties.white_list {
+        "whitelist on"
+    } else {
+        "whitelist off"
+    };
+    let interval = autosave.map_or_else(|| "off".to_owned(), |span| format!("{span:?}"));
+    println!("Rustolia 26.3 | {mode} | {policy} | autosave {interval}");
+    println!("Loading world {}", directory.display());
+    let server = LocalServer::with_properties(world, registry, settings)?;
+    let result = host::run(&server, autosave, &canvas.server.autosave);
+    println!("Stopping server and saving players and world");
+    server.shutdown()?;
+    result?;
+    Ok(())
+}
+
+fn registry() -> io::Result<Arc<RegistrySnapshot>> {
+    RegistrySnapshot::load(VANILLA_SNAPSHOT).map(Arc::new).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("Cannot load {VANILLA_SNAPSHOT} ({e}). Run scripts/start-rustolia.sh to prepare the vanilla data."),
+        )
+    })
+}
+
+fn configured(
+    root: &Path,
+    directory: &Path,
+    properties: &ServerProperties,
+    canvas: &rustolia::config::CanvasConfig,
+) -> io::Result<PlaySettings> {
+    let mut settings = PlaySettings::from_config_at(properties, canvas, root)?;
+    settings.apply_overworld_settings(root, directory, &properties.level_name)?;
+    Ok(settings)
+}
+
+pub fn play(
+    directory: &Path,
+    port: u16,
+    config_root: Option<&Path>,
+    terrain_seed: Option<i64>,
+) -> Result<(), Box<dyn Error>> {
+    let registry = registry()?;
+    let mut settings = match config_root {
+        Some(root) => {
+            if !root.is_dir() {
+                return Err("expected a configuration directory".into());
+            }
+            let properties = ServerProperties::load(root.join("server.properties"))?;
+            let canvas = rustolia::config::CanvasConfig::load(root)?;
+            let mut settings = configured(root, directory, &properties, &canvas)?;
+            settings.operators = Some(Arc::new(Operators::load(
+                root,
+                properties.op_permission_level,
+            )?));
+            settings
+        }
+        None => PlaySettings::default(),
+    };
+    settings.terrain_seed = terrain_seed;
+    assets::load(&mut settings, &registry, false)?;
+    let mode = if settings.verifier.is_some() {
+        "online"
+    } else {
+        "offline"
+    };
+    let server = LocalServer::with_settings(directory, port, registry, settings)?;
+    println!(
+        "Rustolia 26.3 | {mode} local test | {} | {} | type help for commands",
+        server.address(),
+        directory.display()
+    );
+    let input = play_console(&server, io::stdin().lock(), config_root.is_some());
+    Ok(input.and(server.shutdown())?)
+}
+
+// Only the trusted host's stdin reaches this dispatcher. In particular,
+// save-all must never be added to the local player's command tree.
+fn play_console(
+    server: &rustolia::play::LocalServer,
+    input: impl BufRead,
+    configured: bool,
+) -> io::Result<()> {
+    for line in input.lines() {
+        if dispatch(server, &line?, configured, None)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn dispatch(
+    server: &LocalServer,
+    line: &str,
+    configured: bool,
+    autosave_pearls: Option<bool>,
+) -> io::Result<bool> {
+    let max_players = server.max_players();
+    let line = line.trim();
+    let line = line.strip_prefix('/').unwrap_or(line);
+    if line == "data" || line.starts_with("data ") {
+        match server.storage_command(line) {
+            Ok(message) => println!("{message}"),
+            Err(error) => eprintln!("World command failed: {error}"),
+        }
+        return Ok(false);
+    }
+    let command: Vec<_> = line.split_whitespace().collect();
+    match command.as_slice() {
+        ["stop"] => return Ok(true),
+        [] => (),
+        ["status"] => println!("{}", server.runtime_summary()),
+        ["say", message @ ..] if !message.is_empty() => {
+            let text = message.join(" ");
+            match server.say(&text) {
+                Ok(()) => println!("[Server] {text}"),
+                Err(error) => eprintln!("Broadcast failed: {error}"),
+            }
+        }
+        ["transfer", ..] | ["kick" | "ban" | "pardon" | "op" | "deop", _, ..]
+            if command[0]=="transfer" || command[1].starts_with('@') => match server.world_command(line) {
+                Ok(message)=>println!("{message}"),
+                Err(error)=>eprintln!("Command failed: {error}"),
+            },
+        ["whitelist", "add"|"remove", name, ..] if name.starts_with('@')=>match server.world_command(line){
+            Ok(message)=>println!("{message}"),
+            Err(error)=>eprintln!("Whitelist change failed: {error}"),
+        },
+        ["kick", player, reason @ ..] => match server.kick(player, &reason.join(" ")) {
+            Ok(true) => println!("Kicked {player}"),
+            Ok(false) => println!("Player is not online"),
+            Err(error) => eprintln!("Kick failed: {error}"),
+        },
+        [
+            "setidletimeout" | "save-on" | "save-off" | "version" | "ban-ip" | "pardon-ip" | "gamemode" | "defaultgamemode" | "particle" | "random" | "worldborder" | "tag" | "kill" | "damage" | "ride" | "rotate" | "spectate" | "swing" | "posteffect" | "waypoint" | "canvas" | "canvas:regionbar" | "regionbar" | "canvas:tick" | "canvas:mobcaps" | "mobcaps"
+            | "setmaxplayers" | "canvas:setmaxplayers" | "worlddistance" | "canvas:worlddistance" | "weather" | "time" | "gamerule" | "seed"
+            | "locate" | "summon" | "stopwatch" | "difficulty" | "bossbar" | "team" | "spawnpoint"
+            | "scoreboard" | "setworldspawn" | "effect" | "enchant" | "experience" | "xp" | "clear"
+            | "give" | "loot" | "item" | "attribute" | "trigger" | "tp" | "teleport" | "execute" | "spreadplayers" | "fill"
+            | "fillbiome" | "place" | "forceload" | "clone" | "datapack" | "advancement" | "raid" | "recipe" | "playsound"
+            | "stopsound" | "tellraw" | "title" | "msg" | "tell" | "w" | "me" | "teammsg" | "tm",
+            ..,
+        ] => match server.world_command(line) {
+            Ok(message) if message.is_empty() => {}
+            Ok(message) => println!("{message}"),
+            Err(error) => eprintln!("World command failed: {error}"),
+        },
+        ["tick", args @ ..] => match server.tick_command(args) {
+            Ok(message) => println!("{message}"),
+            Err(error) => eprintln!("Tick command failed: {error}"),
+        },
+        ["whitelist", args @ ..] if server.has_admission() => {
+            match server.whitelist_command(args) {
+                Ok(message) => println!("{message}"),
+                Err(error) => eprintln!("Whitelist change failed: {error}"),
+            }
+        }
+        ["ban" | "banlist" | "pardon", ..] if server.has_admission() => {
+            match server.ban_command(&command) {
+                Ok(message) => println!("{message}"),
+                Err(error) => eprintln!("Ban command failed: {error}"),
+            }
+        }
+        ["list"] | ["list", "uuids"] => {
+            let names = server
+                .players()
+                .into_iter()
+                .map(|player| {
+                    if command.len() == 1 {
+                        return player.name;
+                    }
+                    format!("{} ({})", player.name, player.uuid_string())
+                })
+                .collect::<Vec<_>>();
+            println!(
+                "There are {} of a max of {max_players} players online: {}",
+                names.len(),
+                names.join(", ")
+            );
+        }
+        ["save-all"] | ["save-all", "flush"] => {
+            println!("Saving the game (this may take a moment!)");
+            let flush = command.len() == 2;
+            let result = match autosave_pearls {
+                Some(enabled) => server.save_all_console(flush, enabled),
+                None => server.save_all(flush),
+            };
+            match result {
+                Ok(()) => println!("Saved the game"),
+                Err(error) => eprintln!("Saving failed: {error}"),
+            }
+        }
+        [action @ ("op" | "deop"), name] if configured => {
+            let grant = *action == "op";
+            match server.set_operator(name, grant) {
+                Ok(Some(name)) if grant => println!("Made {name} a server operator"),
+                Ok(Some(name)) => println!("Made {name} no longer a server operator"),
+                Ok(None) if grant => {
+                    println!("Nothing changed. The player is already an operator")
+                }
+                Ok(None) => println!("Nothing changed. The player is not an operator"),
+                Err(error) => eprintln!("Operator change failed: {error}"),
+            }
+        }
+        _ => {
+            println!(
+                "list [uuids] | kick <targets> [reason] | transfer <hostname> [port] [players] | say <message> | status | version | setidletimeout <minutes> | save-on | save-off | save-all [flush] | stop"
+            );
+            println!(
+                "tick query [target] | tick rate <tps> | tick pause|play|walk <target> | tick sprint <ticks> <target>"
+            );
+            println!("target = global | server | <block-x> <block-z> | chunk <x> <z>");
+            println!(
+                "gamemode <mode> <targets> | defaultgamemode <mode> | place <feature|jigsaw|structure|template> ... | particle <name> [pos] [delta speed count] [force|normal] [viewers] | random <value|roll|reset> ... | worldborder <get|set|add|center|damage|warning> ... | tag <targets> <add|remove|list> [name] | kill [targets] | posteffect <add|remove|list|clear> <players> [posteffect] | waypoint <list|modify> ... | ride <target> <mount <vehicle>|dismount> | rotate <target> <yaw pitch|facing ...> | spectate <target> <player> | swing <targets> [mainhand|offhand] [animation] [duration] | damage <target> <amount> [damageType] [at <location>|by <entity> [from <cause>]] | difficulty [peaceful|easy|normal|hard] | summon <entity> [x y z [nbt]] | tp <player> <destination|x y z> | execute [as <player>|at <player>|in <dimension>] ... run <tp|spawnpoint|setworldspawn|forceload|fill|fillbiome|clone> ... | spawnpoint <player|@a> [x y z [yaw pitch]] | setworldspawn [x y z [yaw pitch]] | clone [from <dimension>] <begin> <end> [to <dimension>] <destination> [strict] [replace|masked|filtered <filter>] [force|move|normal] | fill <from> <to> <block> [replace [filter]|keep|outline|hollow|strict] | fillbiome <from> <to> <biome> [replace <filter>] | forceload <add|remove|query> [x z [x z]] | forceload remove all | spreadplayers <x> <z> <spreadDistance> <maxRange> [under <maxHeight>] <respectTeams> <targets> | effect <give|clear> <player|@a> ... | enchant <player> <enchantment> [level] | experience <add|set|query> <player> ... | xp <add|set|query> <player> ... | clear <player> [item] [maxCount] | give <player> <item> [count] | seed | locate structure <structure> | locate biome <biome> | time query <time|gametime|day> | time set <time> | stopwatch <create|query|restart|remove> <id> [scale] | team <list|add|remove|join|leave|modify> ... | bossbar <add|remove|list|set|get> ... | scoreboard <objectives|players> ... | regionbar <tps_bar|ram_bar> <players> [action_bar|boss_bar] | trigger <objective> [add|set <value>] | gamerule <rule> [value] | weather <clear|rain|thunder> [duration]"
+            );
+            println!("{}", data::USAGE);
+            println!("{}", crate::commands::item::USAGE);
+            println!("{}", crate::commands::loot::USAGE);
+            println!("{}", crate::commands::attribute::USAGE);
+            println!("datapack list [enabled]");
+            println!("recipe <give|take> <player|@a> <recipe|*>");
+            println!("playsound <sound> <source> <targets> [x y z] [volume] [pitch] [minVolume]");
+            println!("stopsound <targets> [source|*] [sound]");
+            println!("msg|tell|w <player|@a> <message>");
+            println!("tellraw <player|@a> <message>");
+            println!("title <player|@a> <clear|reset|title|subtitle|actionbar|times> ...");
+            println!(
+                "advancement <grant|revoke> <player|@a> <only|from|until|through|everything> [advancement] [criterion]"
+            );
+            if configured {
+                println!("op <player> | deop <player>");
+            }
+            if server.has_admission() {
+                println!(
+                    "ban <player> [uuid] [reason] | pardon <player> [uuid] | pardon <uuid> | ban-ip <target> [reason] | pardon-ip <ip> | banlist [players|ips]"
+                );
+                println!(
+                    "whitelist list | whitelist on|off | whitelist reload | whitelist add|remove <player> [uuid]"
+                );
+            }
+        }
+    }
+    Ok(false)
+}

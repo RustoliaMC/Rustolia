@@ -1,0 +1,322 @@
+//! The private world checkpoint carries the projectile's ordinary entity,
+//! Projectile and type-specific fields plus one bit of fluid
+//! contact for the next step. Session-local entity IDs never go to disk.
+use super::*;
+use crate::auxiliary::EntityRecord;
+use crate::nbt::{Compound, Tag};
+
+// Only values producible by vanilla projectile launch and deflection are
+// restorable. Breeze deflections repeatedly halve a fireball's power.
+fn valid_power(kind: Kind, power: f64) -> bool {
+    if kind.wind() {
+        return power.to_bits() == 0 || power == FIREBALL_POWER;
+    }
+    let mut expected = kind.power();
+    while expected > 0. && expected > power {
+        expected *= 0.5;
+    }
+    expected.to_bits() == power.to_bits()
+}
+
+impl Thrown {
+    pub(crate) fn save(&self, shooter: [u8; 16]) -> io::Result<Compound> {
+        let rocket = matches!(self.kind, Kind::Firework { .. });
+        if self.hit.is_some()
+            || self.witch && self.kind != Kind::Splash
+            || self.snow_golem && self.kind != Kind::Snowball
+            || self.villager && !rocket
+            || !self.show_effect
+            || !valid_power(self.kind, self.acceleration_power)
+            || self.unsupported_portal
+            || self.id <= 0
+            || self.uuid[6] >> 4 != 4
+            || self.uuid[8] >> 6 != 2
+            || shooter == [0; 16] && (self.owner != 0 || self.witch || self.snow_golem || self.villager || self.kind == Kind::Spit
+                || self.kind == Kind::Pearl || self.player_arrow())
+            || shooter == self.uuid
+            || (!rocket && self.pose.grounded)
+            || self.pose.rotation[1].abs() > 90.
+            || self
+                .pose
+                .motion
+                .into_iter()
+                .any(|n| n.abs() > MAX_COMPONENT)
+            || self.ticks < 0
+            || self.ticks == 0 && (self.left_owner || self.in_water)
+            || (!rocket && self.item.count != 1)
+            || !self.kind.matches_stack(&self.item)
+            || !crate::menu::supported(&self.item)
+        {
+            return Err(invalid("invalid in-flight projectile"));
+        }
+        let mut data = EntityRecord::create(self.kind.id(), self.uuid, self.pose)?;
+        self.scoreboard_tags.write(&mut data);
+        if shooter == [0; 16] {
+            data.insert("Rustolia.Ownerless", Tag::Byte(1));
+        } else {
+            data.insert(
+                "Owner",
+                Tag::IntArray(
+                    shooter
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(i32::from_be_bytes)
+                        .collect(),
+                ),
+            );
+        }
+        if self.villager {
+            data.insert("rustolia:villager", Tag::Byte(1));
+        }
+        if self.snow_golem {
+            data.insert("rustolia:snow_golem", Tag::Byte(1));
+        }
+        if self.witch {
+            // The same projectile entity and stack can be thrown by a
+            // player. Keep the type of UUID resolver across checkpoints.
+            data.insert("rustolia:witch", Tag::Byte(1));
+        }
+        if self.kind == Kind::Pearl {
+            // Canvas EnderPearls.Pearl records a dimension. Only the local
+            // overworld is restorable in the private checkpoint.
+            data.insert("level", Tag::String("minecraft:overworld".into()));
+        }
+        if self.portal_cooldown > 0 {
+            data.insert("PortalCooldown", Tag::Int(i32::from(self.portal_cooldown)));
+        }
+        if self.left_owner {
+            data.insert("LeftOwner", Tag::Byte(1));
+        }
+        data.insert("HasBeenShot", Tag::Byte((self.ticks > 0).into()));
+        if let Kind::Firework {
+            lifetime,
+            horizontal,
+            ..
+        } = self.kind
+        {
+            data.insert("Life", Tag::Int(self.ticks));
+            data.insert("LifeTime", Tag::Int(lifetime));
+            data.insert("FireworksItem", self.item.compound(None));
+            data.insert("ShotAtAngle", Tag::Byte(self.shot_at_angle.into()));
+            if let Some(owner) = data.get("Owner") {
+                data.insert("SpawningEntity", owner.clone());
+            }
+            if horizontal {
+                data.insert("Rustolia.HorizontalCollision", Tag::Byte(1));
+            }
+        } else if let Kind::Arrow(arrow) = self.kind {
+            arrow.save(&mut data, self)?;
+            if let Some(state) = self.last_state.as_deref() {
+                data.insert("inBlockState", state.clone().into_tag());
+            }
+        } else if self.kind.hurting() {
+            data.insert(
+                "acceleration_power",
+                Tag::Double(self.acceleration_power.to_bits()),
+            );
+            if let Kind::WitherSkull { dangerous } = self.kind {
+                data.insert("dangerous", Tag::Byte(dangerous.into()));
+            }
+            if let Kind::LargeFireball { power, reflected, .. } = self.kind {
+                data.insert("ExplosionPower", Tag::Byte(power));
+                if reflected {
+                    data.insert("Rustolia.Reflected", Tag::Byte(1));
+                }
+            }
+            if let Kind::SmallFireball { incendiary } | Kind::LargeFireball { incendiary, .. } = self.kind {
+                data.insert("Item", self.item.compound(None));
+                if !incendiary {
+                    data.insert("Rustolia.Incendiary", Tag::Byte(0));
+                }
+            }
+        } else if self.kind != Kind::Spit {
+            data.insert("Item", self.item.compound(None));
+        }
+        data.insert("Spigot.ticksLived", Tag::Int(self.ticks));
+        if self.in_water {
+            data.insert("Rustolia.InWater", Tag::Byte(1));
+        }
+        Ok(data)
+    }
+
+    /// Canvas serializes the entity under the suspended pearl's outer
+    /// UUID and dimension. Accept Bukkit entity metadata in that record,
+    /// then enforce the same invariants as a native suspended flight.
+    pub(crate) fn canvas_pearl(
+        id: i32,
+        shooter: [u8; 16],
+        uuid: [u8; 16],
+        fields: &Compound,
+    ) -> io::Result<Self> {
+        let mut data = fields.clone();
+        if data.get("id").is_none() {
+            data.insert("id", Tag::String(Kind::Pearl.id().into()));
+        }
+        let record = EntityRecord::read(&data)?;
+        if record.id != Kind::Pearl.id() || record.uuid != uuid || data.get("Passengers").is_some() {
+            return Err(invalid("invalid saved Canvas pearl entity"));
+        }
+        if let Some(value) = data.get("Owner") {
+            let Tag::IntArray(parts) = value else { return Err(invalid("invalid pearl owner")); };
+            if parts.len() != 4 || !parts.iter().flat_map(|n| n.to_be_bytes()).eq(shooter) {
+                return Err(invalid("inconsistent pearl owner"));
+            }
+        }
+        let item = match data.get("Item") {
+            Some(Tag::Compound(stack)) => Item::parse(stack)?,
+            None => Item::new(Kind::Pearl.id(), 1)?,
+            _ => return Err(invalid("invalid pearl item")),
+        };
+        let mut pose = record.pose;
+        pose.motion = pose.loaded_motion();
+        let mut shot = Self::with_uuid(id, uuid, 0, Kind::Pearl, item, pose);
+        shot.left_owner = data.get("LeftOwner") == Some(&Tag::Byte(1));
+        let launched = shot.left_owner || data.get("HasBeenShot") == Some(&Tag::Byte(1));
+        shot.ticks = record.ticks_lived.max(i32::from(launched));
+        shot.scoreboard_tags = crate::auxiliary::EntityTags::read(&data);
+        shot.portal_cooldown = u16::try_from(record.state.portal_cooldown)
+            .ok().filter(|n| *n <= 300).ok_or_else(|| invalid("invalid pearl portal cooldown"))?;
+        let _ = shot.save(shooter)?;
+        Ok(shot)
+    }
+
+    pub(crate) fn load(id: i32, fields: &Compound) -> io::Result<(Self, [u8; 16])> {
+        let record = EntityRecord::read(fields)?;
+        let shooter = match fields.get("Owner") {
+            None if fields.get("Rustolia.Ownerless") == Some(&Tag::Byte(1)) => [0; 16],
+            Some(Tag::IntArray(parts)) if parts.len() == 4 =>
+                std::array::from_fn(|i| parts[i / 4].to_be_bytes()[i % 4]),
+            _ => return Err(invalid("invalid projectile owner")),
+        };
+        let mut bow = None;
+        let (kind, item) = if record.id == crate::crafting::fireworks::ROCKET {
+            let (Some(Tag::Compound(stack)), Some(Tag::Int(lifetime))) =
+                (fields.get("FireworksItem"), fields.get("LifeTime"))
+            else {
+                return Err(invalid("missing firework data"));
+            };
+            let item = Item::parse(stack)?;
+            let horizontal = fields.get("Rustolia.HorizontalCollision") == Some(&Tag::Byte(1));
+            let kind = Kind::rocket(&item, *lifetime, horizontal)
+                .ok_or_else(|| invalid("invalid free firework"))?;
+            (kind, item)
+        } else if record.id == "minecraft:arrow"
+            || record.id == "minecraft:spectral_arrow"
+            || record.id == "minecraft:trident"
+        {
+            let arrow = Arrow::load(fields, record.id == "minecraft:trident")?;
+            let item = if arrow.trident || shooter == [0; 16] {
+                let Some(Tag::Compound(stack)) = fields.get("item") else {
+                    return Err(invalid("missing arrow or trident stack"));
+                };
+                Item::parse(stack)?
+            } else if arrow.pickup == 0 {
+                Item::new("minecraft:arrow", 1)?
+            } else {
+                let Some(Tag::Compound(ammo)) = fields.get("item") else {
+                    return Err(invalid("missing arrow item"));
+                };
+                if fields.get("Rustolia.OminousItemSpawner") != Some(&Tag::Byte(1)) {
+                    let Some(Tag::Compound(weapon)) = fields.get("weapon") else {
+                        return Err(invalid("missing player arrow weapon"));
+                    };
+                    bow = Some(Box::new(Item::parse(weapon)?));
+                }
+                Item::parse(ammo)?
+            };
+            (Kind::Arrow(arrow), item)
+        } else if record.id == "minecraft:wither_skull" {
+            let dangerous = match fields.get("dangerous") {
+                Some(Tag::Byte(n @ (0 | 1))) => *n != 0,
+                _ => return Err(invalid("invalid wither skull dangerous flag")),
+            };
+            (Kind::WitherSkull { dangerous }, Item::new(FIREBALL_PLACEHOLDER, 1)?)
+        } else if record.id == "minecraft:fireball" {
+            let power = match fields.get("ExplosionPower") {
+                None => 1,
+                Some(Tag::Byte(value)) => *value,
+                _ => return Err(invalid("invalid fireball power")),
+            };
+            let kind = Kind::LargeFireball {
+                incendiary: fields.get("Rustolia.Incendiary") != Some(&Tag::Byte(0)),
+                reflected: fields.get("Rustolia.Reflected") == Some(&Tag::Byte(1)),
+                power,
+            };
+            (kind, Item::new(FIREBALL_PLACEHOLDER, 1)?)
+        } else if record.id == "minecraft:small_fireball" {
+            let incendiary = fields.get("Rustolia.Incendiary") != Some(&Tag::Byte(0));
+            (
+                Kind::SmallFireball { incendiary },
+                Item::new(FIREBALL_PLACEHOLDER, 1)?,
+            )
+        } else if record.id == Kind::WindCharge.id() || record.id == Kind::BreezeWindCharge.id() {
+            let kind = if record.id == Kind::WindCharge.id() {
+                Kind::WindCharge
+            } else {
+                Kind::BreezeWindCharge
+            };
+            (kind, Item::new(Kind::WindCharge.id(), 1)?)
+        } else if record.id == Kind::DragonFireball.id() {
+            (Kind::DragonFireball, Item::new(FIREBALL_PLACEHOLDER, 1)?)
+        } else if record.id == Kind::Spit.id() {
+            (Kind::Spit, Item::new(FIREBALL_PLACEHOLDER, 1)?)
+        } else {
+            let Some(Tag::Compound(stack)) = fields.get("Item") else {
+                return Err(invalid("missing projectile item"));
+            };
+            let item = Item::parse(stack)?;
+            let kind =
+                Kind::for_item(&item.id).ok_or_else(|| invalid("unsupported projectile stack"))?;
+            (kind, item)
+        };
+        let shot = Self {
+            id,
+            uuid: record.uuid,
+            owner: 0,
+            witch: fields.get("rustolia:witch") == Some(&Tag::Byte(1)),
+            snow_golem: fields.get("rustolia:snow_golem") == Some(&Tag::Byte(1)),
+            villager: fields.get("rustolia:villager") == Some(&Tag::Byte(1)),
+            shot_at_angle: fields.get("ShotAtAngle") == Some(&Tag::Byte(1)),
+            bow,
+            kind,
+            item,
+            pose: record.pose,
+            ticks: record.ticks_lived,
+            hit: None,
+            show_effect: true,
+            impulse_revision: 0,
+            acceleration_power: match fields.get("acceleration_power") {
+                Some(Tag::Double(bits)) => f64::from_bits(*bits),
+                _ => kind.power(),
+            },
+            last_deflector: None,
+            left_owner: fields.get("LeftOwner") == Some(&Tag::Byte(1)),
+            last_state: match fields.get("inBlockState") {
+                None => None,
+                Some(Tag::String(name)) => {
+                    Some(Box::new(crate::chunk::BlockState::new(name.clone())))
+                }
+                Some(Tag::Compound(c)) => Some(Box::new(
+                    crate::chunk::BlockState::from_nbt(c.clone())
+                        .map_err(|_| invalid("invalid embedded arrow state"))?,
+                )),
+                _ => return Err(invalid("invalid embedded arrow state")),
+            },
+            in_water: fields.get("Rustolia.InWater") == Some(&Tag::Byte(1)),
+            scoreboard_tags: crate::auxiliary::EntityTags::read(fields),
+            portal_cooldown: u16::try_from(record.state.portal_cooldown)
+                .ok()
+                .filter(|v| *v <= 300)
+                .ok_or_else(|| invalid("invalid portal cooldown"))?,
+            unsupported_portal: false,
+        };
+        // Check all required tags, optional flag encodings, agreement of
+        // entity and item kind, and refusal of unsupported fields.
+        if &shot.save(shooter)? != fields {
+            return Err(invalid("noncanonical projectile checkpoint"));
+        }
+        Ok((shot, shooter))
+    }
+}

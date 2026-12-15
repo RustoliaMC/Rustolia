@@ -1,0 +1,487 @@
+use super::*;
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Dump {
+    format: u32,
+    protocol: u32,
+    data_version: u32,
+    item_tags: HashMap<String, Vec<String>>,
+    recipes: Vec<Value>,
+    #[serde(default)]
+    station_displays: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+struct StationHeader {
+    display_id: u16,
+    show_notification: Option<bool>,
+    unlock: Unlock,
+}
+
+impl RecipeBook {
+    /// Load a local export of RecipeManager and its resolved vanilla tags.
+    pub fn load(path: impl AsRef<Path>, registry: &RegistrySnapshot) -> io::Result<Self> {
+        const MAX_BYTES: u64 = 4 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        File::open(path)?
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(invalid("crafting snapshot too large"));
+        }
+        let dump: Dump = serde_json::from_slice(&bytes)?;
+        if dump.format != 1
+            || dump.protocol != registry.protocol_version()
+            || dump.data_version != registry.data_version()
+        {
+            return Err(invalid("incompatible crafting snapshot"));
+        }
+        if dump.recipes.is_empty()
+            || dump.recipes.len() > 8192
+            || dump.station_displays.len() > 2048
+        {
+            return Err(invalid("invalid crafting recipe count"));
+        }
+        let mut parser = Parser {
+            registry,
+            tags: HashMap::new(),
+        };
+        for (name, items) in dump.item_tags {
+            let tag = name
+                .strip_prefix('#')
+                .ok_or_else(|| invalid("invalid crafting tag name"))?;
+            let value = parser.choices(items.iter().map(String::as_str), Some(tag))?;
+            parser.tags.insert(name, value);
+        }
+        let mut book = Self {
+            recipes: Vec::new(),
+            by_count: Default::default(),
+            unavailable: Vec::new(),
+            displays: Default::default(),
+            unlocks: Default::default(),
+            stations: Default::default(),
+            station_unlocks: Default::default(),
+        };
+        let mut seen = HashSet::new();
+        for raw in &dump.recipes {
+            let id = text(&raw["recipe"])?;
+            if !seen.insert(id) || !id.starts_with("minecraft:") || id.len() <= 10 {
+                return Err(invalid("duplicate or invalid crafting recipe id"));
+            }
+            if let Some(rule) = parser.recipe(raw)? {
+                book.displays.add(registry, id, &rule, raw)?;
+                if let Some(data) = raw.get("unlock") {
+                    if book.displays_for(id).is_empty() {
+                        return Err(invalid("recipe trigger has no display"));
+                    }
+                    book.unlocks.add(id, Unlock::deserialize(data)?, registry)?;
+                }
+                for count in rule.counts() {
+                    book.by_count[count].push(book.recipes.len());
+                }
+                book.recipes.push(Recipe {
+                    name: id.to_owned(),
+                    rule,
+                });
+            } else {
+                book.unavailable.push(id.to_owned());
+            }
+        }
+        for raw in &dump.station_displays {
+            let name = text(&raw["recipe"])?;
+            let header = StationHeader::deserialize(raw)?;
+            let id = u32::from(header.display_id);
+            if !seen.insert(name)
+                || registry.id("minecraft:recipe", name).is_none()
+                || book.display(id).is_some()
+            {
+                return Err(invalid("duplicate or unknown station recipe"));
+            }
+            book.stations.add_station(
+                registry,
+                name,
+                id,
+                header.show_notification.unwrap_or(true),
+                parser.station(raw)?,
+            )?;
+            book.station_unlocks.add(name, header.unlock, registry)?;
+        }
+        if book.is_empty() {
+            return Err(invalid("no supported crafting recipes"));
+        }
+        Ok(book)
+    }
+}
+
+struct Parser<'a> {
+    registry: &'a RegistrySnapshot,
+    tags: HashMap<String, Ingredient>,
+}
+
+fn text(value: &Value) -> io::Result<&str> {
+    value
+        .as_str()
+        .ok_or_else(|| invalid("expected string in crafting snapshot"))
+}
+
+fn array(value: &Value) -> io::Result<&[Value]> {
+    value
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| invalid("expected crafting array"))
+}
+
+fn count(value: &Value) -> io::Result<u8> {
+    value
+        .as_u64()
+        .filter(|n| (1..=99).contains(n))
+        .map(|n| n as u8)
+        .ok_or_else(|| invalid("invalid crafting count"))
+}
+
+impl Parser<'_> {
+    fn choices<'a>(
+        &self,
+        items: impl Iterator<Item = &'a str>,
+        tag: Option<&str>,
+    ) -> io::Result<Ingredient> {
+        let mut ids = Vec::new();
+        for name in items {
+            if name == "minecraft:air" {
+                return Err(invalid("air in crafting ingredient"));
+            }
+            ids.push(
+                self.registry
+                    .id(ITEMS, name)
+                    .ok_or_else(|| invalid("unknown crafting ingredient"))?,
+            );
+        }
+        if ids.is_empty() {
+            return Err(invalid("empty crafting ingredient"));
+        }
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        Ok(Ingredient(Arc::new(Choices {
+            ids,
+            sorted,
+            tag: tag.map(str::to_owned),
+        })))
+    }
+
+    fn ingredient(&self, value: &Value) -> io::Result<Ingredient> {
+        if let Some(name) = value.as_str() {
+            if name.starts_with('#') {
+                return self
+                    .tags
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| invalid("missing crafting tag"));
+            }
+            return self.choices(std::iter::once(name), None);
+        }
+        let names = array(value)?
+            .iter()
+            .map(text)
+            .collect::<io::Result<Vec<_>>>()?;
+        self.choices(names.into_iter(), None)
+    }
+
+    fn station(&self, raw: &Value) -> io::Result<display::Station> {
+        use display::Station;
+        let result = || -> io::Result<Item> {
+            let output = raw["result"]
+                .as_object()
+                .ok_or_else(|| invalid("missing station result"))?;
+            if output
+                .keys()
+                .any(|key| !matches!(key.as_str(), "id" | "count"))
+            {
+                return Err(invalid("unsupported station result patch"));
+            }
+            let amount = output.get("count").map(count).transpose()?.unwrap_or(1);
+            let item = Item::new(text(&raw["result"]["id"])?, amount)?;
+            metadata(self.registry, &item)?;
+            Ok(item)
+        };
+        let smithing = || -> io::Result<[Ingredient; 3]> {
+            Ok([
+                self.ingredient(&raw["template"])?,
+                self.ingredient(&raw["base"])?,
+                self.ingredient(&raw["addition"])?,
+            ])
+        };
+        match text(&raw["type"])? {
+            "minecraft:stonecutting" => Ok(Station::Stonecut(
+                self.ingredient(&raw["ingredient"])?,
+                result()?,
+            )),
+            "minecraft:smithing_transform" => Ok(Station::Upgrade(smithing()?, result()?)),
+            "minecraft:smithing_trim" => {
+                let pattern = self
+                    .registry
+                    .id(crate::smithing::PATTERN, text(&raw["pattern"])?)
+                    .ok_or_else(|| invalid("unknown smithing trim pattern"))?;
+                Ok(Station::Trim(smithing()?, pattern))
+            }
+            _ => Err(invalid("unknown station recipe type")),
+        }
+    }
+
+    fn pattern(&self, raw: &Value) -> io::Result<Pattern> {
+        let rows = array(&raw["pattern"])?;
+        if !(1..=3).contains(&rows.len()) {
+            return Err(invalid("invalid crafting pattern height"));
+        }
+        let mut symbols = HashMap::new();
+        let keys = raw["key"]
+            .as_object()
+            .ok_or_else(|| invalid("missing crafting pattern key"))?;
+        for (name, value) in keys {
+            let mut chars = name.chars();
+            let Some(key) = chars.next() else {
+                return Err(invalid("empty crafting symbol"));
+            };
+            if key == ' ' || chars.next().is_some() {
+                return Err(invalid("invalid crafting pattern symbol"));
+            }
+            symbols.insert(key, self.ingredient(value)?);
+        }
+        let width = text(&rows[0])?.chars().count();
+        if !(1..=3).contains(&width) {
+            return Err(invalid("invalid crafting pattern width"));
+        }
+        let mut cells = Vec::new();
+        let (mut left, mut top, mut right, mut bottom) = (width, rows.len(), 0, 0);
+        let mut used = HashSet::new();
+        for (y, row) in rows.iter().enumerate() {
+            let row = text(row)?;
+            if row.chars().count() != width {
+                return Err(invalid("ragged crafting pattern"));
+            }
+            for (x, key) in row.chars().enumerate() {
+                if key == ' ' {
+                    cells.push(None);
+                    continue;
+                }
+                let entry = symbols
+                    .get(&key)
+                    .ok_or_else(|| invalid("unknown crafting pattern symbol"))?;
+                used.insert(key);
+                cells.push(Some(entry.clone()));
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x + 1);
+                bottom = bottom.max(y + 1);
+            }
+        }
+        if used.is_empty() || used.len() != symbols.len() {
+            return Err(invalid("unused crafting key or empty pattern"));
+        }
+        let mut slots = Vec::new();
+        for y in top..bottom {
+            slots.extend_from_slice(&cells[y * width + left..y * width + right]);
+        }
+        Ok(Pattern {
+            width: right - left,
+            height: bottom - top,
+            slots,
+        })
+    }
+
+    fn recipe(&self, raw: &Value) -> io::Result<Option<Rule>> {
+        let kind = text(&raw["type"])?;
+        if kind == "minecraft:crafting_special_repairitem" {
+            return Ok(Some(Rule::Repair));
+        }
+        let output = raw["result"]
+            .as_object()
+            .ok_or_else(|| invalid("missing recipe result"))?;
+        if output
+            .keys()
+            .any(|k| !matches!(k.as_str(), "id" | "count" | "components"))
+        {
+            return Err(invalid("unknown recipe result fields"));
+        }
+        let amount = output.get("count").map(count).transpose()?.unwrap_or(1);
+        let target = output.get("id").map(text).transpose()?;
+        let mut result = target.map(|name| Item::new(name, amount)).transpose()?;
+        if let Some(patch) = output.get("components") {
+            let fields = patch
+                .as_object()
+                .ok_or_else(|| invalid("invalid recipe components"))?;
+            if fields.len() != 1
+                || !fields.contains_key(stew::COMPONENT)
+                || kind != "minecraft:crafting_shapeless"
+            {
+                return Ok(None);
+            }
+            let effect = stew::StewEffect::recipe(&fields[stew::COMPONENT])?;
+            result
+                .as_mut()
+                .ok_or_else(|| invalid("missing stew result"))?
+                .set_stew_effect(effect)?;
+        }
+        if let Some(item) = &result {
+            metadata(self.registry, item)?;
+        }
+        if kind == "minecraft:crafting_special_mapextending" {
+            // The shipped TransmuteResult inherits the filled map's type.
+            if target.is_some_and(|id| id != "minecraft:filled_map") {
+                return Ok(None);
+            }
+            return Ok(Some(Rule::ExtendMap {
+                map: self.ingredient(&raw["map"])?,
+                material: self.ingredient(&raw["material"])?,
+                count: amount,
+            }));
+        }
+        if kind == "minecraft:crafting_transmute" {
+            let (min, max) = match raw.get("material_count") {
+                None => (1, 1),
+                Some(n) if n.is_number() => (count(n)?, count(n)?),
+                Some(range) => (count(&range["min"])?, count(&range["max"])?),
+            };
+            if min > max || max > 8 {
+                return Err(invalid("invalid crafting material count"));
+            }
+            let add_material = match raw.get("add_material_count_to_result") {
+                None => false,
+                Some(flag) => flag
+                    .as_bool()
+                    .ok_or_else(|| invalid("invalid material count flag"))?,
+            };
+            return Ok(Some(Rule::Transmute {
+                input: self.ingredient(&raw["input"])?,
+                material: self.ingredient(&raw["material"])?,
+                min: usize::from(min),
+                max: usize::from(max),
+                target: target.map(str::to_owned),
+                count: amount,
+                add_material,
+            }));
+        }
+        let result = result.ok_or_else(|| invalid("missing crafting result id"))?;
+        let rule = match kind {
+            "minecraft:crafting_shaped" => Rule::Shaped {
+                pattern: self.pattern(raw)?,
+                result,
+            },
+            "minecraft:crafting_shapeless" => {
+                let entries = array(&raw["ingredients"])?;
+                if !(1..=9).contains(&entries.len()) {
+                    return Err(invalid("invalid shapeless ingredient count"));
+                }
+                Rule::Shapeless {
+                    ingredients: entries
+                        .iter()
+                        .map(|entry| self.ingredient(entry))
+                        .collect::<io::Result<_>>()?,
+                    result,
+                }
+            }
+            "minecraft:crafting_dye" => Rule::Dye {
+                target: self.ingredient(&raw["target"])?,
+                dye: self.ingredient(&raw["dye"])?,
+                result,
+            },
+            "minecraft:crafting_special_bookcloning" => {
+                if result.id != crate::books::WRITTEN {
+                    return Ok(None);
+                }
+                Rule::BookCloning {
+                    source: self.ingredient(&raw["source"])?,
+                    material: self.ingredient(&raw["material"])?,
+                    allowed: books::generations(raw.get("allowed_generations"))?,
+                    result,
+                }
+            }
+            "minecraft:crafting_special_bannerduplicate" => {
+                if !crate::player_data::is_banner(&result.id) {
+                    return Ok(None);
+                }
+                Rule::BannerDuplicate {
+                    banner: self.ingredient(&raw["banner"])?,
+                    result,
+                }
+            }
+            "minecraft:crafting_special_shielddecoration" => {
+                if result.id != "minecraft:shield" {
+                    return Ok(None);
+                }
+                Rule::ShieldDecoration {
+                    banner: self.ingredient(&raw["banner"])?,
+                    target: self.ingredient(&raw["target"])?,
+                    result,
+                }
+            }
+            "minecraft:crafting_special_firework_star" => {
+                if result.id != fireworks::STAR {
+                    return Ok(None);
+                }
+                let entries = raw["shapes"]
+                    .as_object()
+                    .ok_or_else(|| invalid("missing firework star shapes"))?;
+                let mut shapes = Vec::with_capacity(entries.len());
+                for (name, value) in entries {
+                    let shape = fireworks::shape_id(name)
+                        .ok_or_else(|| invalid("unknown firework star shape"))?;
+                    shapes.push((shape, self.ingredient(value)?));
+                }
+                Rule::Star(firework_recipe::Star {
+                    shapes,
+                    trail: self.ingredient(&raw["trail"])?,
+                    twinkle: self.ingredient(&raw["twinkle"])?,
+                    fuel: self.ingredient(&raw["fuel"])?,
+                    dye: self.ingredient(&raw["dye"])?,
+                    result,
+                })
+            }
+            "minecraft:crafting_special_firework_star_fade" => {
+                if result.id != fireworks::STAR {
+                    return Ok(None);
+                }
+                Rule::Fade {
+                    target: self.ingredient(&raw["target"])?,
+                    dye: self.ingredient(&raw["dye"])?,
+                    result,
+                }
+            }
+            "minecraft:crafting_special_firework_rocket" => {
+                if result.id != fireworks::ROCKET {
+                    return Ok(None);
+                }
+                Rule::Rocket {
+                    shell: self.ingredient(&raw["shell"])?,
+                    fuel: self.ingredient(&raw["fuel"])?,
+                    star: self.ingredient(&raw["star"])?,
+                    result,
+                }
+            }
+            "minecraft:crafting_decorated_pot" => {
+                if result.id != pot::ITEM {
+                    return Ok(None);
+                }
+                let [back, left, right, front] = pot::SIDES.map(|name| self.ingredient(&raw[name]));
+                Rule::Pot {
+                    sides: [back?, left?, right?, front?],
+                    result,
+                }
+            }
+            "minecraft:crafting_imbue" => Rule::Imbue {
+                source: self.ingredient(&raw["source"])?,
+                material: self.ingredient(&raw["material"])?,
+                result,
+            },
+            _ => return Err(invalid("unsupported recipe serializer")),
+        };
+        Ok(Some(rule))
+    }
+}

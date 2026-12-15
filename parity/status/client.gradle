@@ -1,0 +1,15 @@
+// Run the protocol client on the patched server classpath without starting a server.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaStatusClient', JavaExec) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/status/StatusClient.java').absolutePath
+                args project.property('rustoliaPort')
+                timeout = java.time.Duration.ofSeconds(30)
+            }
+        }
+    }
+}

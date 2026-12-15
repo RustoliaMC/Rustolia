@@ -1,0 +1,15 @@
+// Create and read a current-version Anvil fixture.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaSaveFixture', JavaExec) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/copy/SaveFixture.java').absolutePath
+                args project.property('rustoliaWorld'), project.property('rustoliaVisit')
+                timeout = java.time.Duration.ofSeconds(90)
+            }
+        }
+    }
+}

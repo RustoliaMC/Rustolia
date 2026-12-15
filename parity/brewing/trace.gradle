@@ -1,0 +1,27 @@
+// Assemble the same generated vanilla server data as RegistryDump.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            def root = project.rootProject
+            def probe = project.tasks.register('compileRustoliaBrewing', JavaCompile) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath + project.configurations.testRuntimeClasspath
+                source root.file('parity/registry/RegistryDump.java'), root.file('parity/brewing/BrewingDump.java'), root.file('parity/brewing/BrewingTrace.java')
+                destinationDirectory = project.layout.buildDirectory.dir('rustolia/brewing')
+                options.release.set(25)
+            }
+            project.tasks.register('rustoliaBrewingDump', JavaExec) {
+                dependsOn probe
+                classpath = project.files(probe) + probe.get().classpath
+                workingDir = temporaryDir
+                mainClass = 'BrewingDump'
+                args root.file('target/registry/brewing.json').absolutePath
+                jvmArgs "-javaagent:${project.configurations.mockitoAgent.singleFile}"
+                if (project.hasProperty('rustoliaBrewingTrace')) {
+                    args root.file(project.property('rustoliaBrewingTrace')).absolutePath
+                }
+                timeout = java.time.Duration.ofSeconds(180)
+            }
+        }
+    }
+}

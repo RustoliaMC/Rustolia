@@ -1,0 +1,4 @@
+name: SchedulingProbe
+version: '1.0'
+main: fixture.SchedulingProbe
+api-version: '26.3'

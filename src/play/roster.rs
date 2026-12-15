@@ -1,0 +1,2611 @@
+//! Connection-side input is staged for the entity owner. Other clients only
+//! observe poses published by the scheduler on the entity's current region.
+mod cloud;
+mod camera;
+pub(in crate::play) mod combat;
+mod console;
+mod connection;
+mod channels;
+pub use connection::ConnectionInfo;
+pub(in crate::play) use connection::transfer_payload;
+mod criteria;
+mod distances;
+pub(super) mod feedback;
+pub use feedback::ClientFeedback;
+mod viewer;
+pub use viewer::ViewerChange;
+mod xp;
+pub use xp::ExperienceEdit;
+mod effects;
+mod statistics;
+pub(super) mod visibility;
+mod tags;
+pub(super) use effects::{RangedHit, TrialPlayer};
+mod ender;
+mod equip;
+mod handoff;
+pub(super) use ender::EnderChest;
+pub use ender::EnderSnapshot;
+pub(super) use handoff::BoardMember;
+mod player_list;
+pub(super) mod presentation;
+mod snow;
+mod splash;
+pub(super) use splash::{PotionDose, Splash};
+mod spawnpoint;
+mod warden;
+use super::game::command::mailbox;
+use super::*;
+use crate::entity::EntityHandle;
+use crate::level::BuiltinDimension;
+use crate::queue::Priority;
+use crate::random::{LegacyRandomSource, RandomSource};
+use crate::region::RegionId;
+use crate::scheduler::TickWorld;
+use crate::status::{ListedPlayer, StatusPlayers};
+pub(super) use snow::{SnowLift, snow_top};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::BTreeMap;
+use std::sync::{Weak, mpsc};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Pose {
+    pub pos: [f64; 3],
+    pub rotation: [f32; 2],
+    pub grounded: bool,
+}
+
+impl Default for Pose {
+    fn default() -> Self {
+        Self {
+            pos: SPAWN,
+            rotation: [0.; 2],
+            grounded: false,
+        }
+    }
+}
+
+impl Pose {
+    pub fn chunk(&self) -> ChunkPos {
+        ChunkPos::new(
+            self.pos[0].floor() as i32 >> 4,
+            self.pos[2].floor() as i32 >> 4,
+        )
+    }
+}
+
+/// Non-cancellable connection notifications begin after the first confirmed pose.
+/// A completed final profile write and the end of disconnect are distinct events.
+pub type PlayerEvents = Arc<dyn Fn(PlayerEvent) + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerEventKind {
+    Join,
+    Loaded { timeout: bool },
+    Quit,
+    Saved { quit: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerEvent {
+    pub kind: PlayerEventKind,
+    pub id: i32,
+    pub uuid: [u8; 16],
+    pub name: String,
+    pub chunk: ChunkPos,
+}
+
+/// Last pose observed by an entity owner, for local diagnostics.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerSnapshot {
+    pub name: String,
+    pub uuid: [u8; 16],
+    pub id: i32,
+    pub dimension: BuiltinDimension,
+    pub pos: [f64; 3],
+    pub region: RegionId,
+}
+
+pub(super) type Equipment = [Option<crate::player_data::Item>; 6];
+pub(super) const MOB_STRIKE_CAPACITY: usize = 32;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum MobContact {
+    Axolotl(crate::registry::CollisionBox),
+    Nautilus(bool),
+    Dolphin,
+    Fangs(i32, [u8; 16], crate::auxiliary::EntityPose),
+    Spit(i32, [u8; 16], crate::auxiliary::EntityPose),
+    Attack,
+    AttackKnockback(f64),
+    Thorns,
+    RavagerRoar,
+    SonicBoom([f64; 3]),
+    ElderAppearance,
+}
+pub(super) const THROWN_CAPACITY: usize = 32;
+// A stationary player's footprint spans at most four snow columns,
+// each with seven possible new collision layers.
+pub(super) const SNOW_CAPACITY: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ChatVisibility {
+    Full,
+    System,
+    Hidden,
+}
+
+impl ChatVisibility {
+    fn by_id(id: u32) -> Self {
+        // ChatVisiblity.STREAM_CODEC uses ByIdMap with WRAP.
+        match (id as i32).rem_euclid(3) {
+            1 => Self::System,
+            2 => Self::Hidden,
+            _ => Self::Full,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum Stance {
+    #[default]
+    Standing = 0,
+    FallFlying = 1,
+    Sleeping = 2,
+    Swimming = 3,
+    SpinAttack = 4,
+    Crouching = 5,
+}
+
+/// LivingEntity.getDimensions combines pose and scale. Sleeping dimensions
+/// are fixed even for an entity with a non-default scale.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PlayerGeometry {
+    pub stance: Stance,
+    pub scale: f32,
+}
+
+impl Stance {
+    pub(super) fn scaled(self, scale: f32) -> PlayerGeometry {
+        PlayerGeometry {
+            stance: self,
+            scale: if self == Stance::Sleeping { 1. } else { scale },
+        }
+    }
+}
+
+// One visible layer per active kind. Roster snapshots don't need the
+// durations, hidden layers or player-only status icon settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct EffectParticles {
+    pub kinds: [Option<crate::effects::Kind>; crate::effects::Kind::ALL.len()],
+    pub ambient_mask: u64,
+    pub all_ambient: bool,
+}
+
+impl Default for EffectParticles {
+    fn default() -> Self {
+        Self {
+            kinds: [None; crate::effects::Kind::ALL.len()],
+            ambient_mask: 0,
+            all_ambient: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct EffectAttributes {
+    pub living: crate::effects::LivingModifiers,
+    pub attack: crate::effects::AttackSpeed,
+    pub luck: crate::effects::luck::LuckModifiers,
+    pub health_boost: i32,
+}
+
+/// Server-side potion choice includes effects with hidden particles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct WitchTarget {
+    pub healthy: bool,
+    pub slowed: bool,
+    pub poisoned: bool,
+    pub weak: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Metadata {
+    pub witch: WitchTarget,
+    // Server-only input for Leashable.getHolderMovement.
+    pub movement: [u64; 3],
+    // Authoritative delta for pairing during flight, distinct from input.
+    pub flight_motion: [u64; 3],
+    pub riding: bool,
+    pub input: u8,
+    pub flying: bool,
+    // Server-side isOnFire, before Canvas masks the visible flame bit.
+    pub on_fire: bool,
+    // Hero status remains active even when effect particles are hidden.
+    pub hero: bool,
+    pub air: i32,
+    pub flags: u8,
+    pub frozen: i32,
+    pub stance: Stance,
+    pub scale_bits: u32,
+    pub living: u8,
+    pub dead: bool,
+    pub arrow_count: i32,
+    pub stinger_count: i32,
+    pub particles: EffectParticles,
+    pub attributes: EffectAttributes,
+    // Equipment overlay only. None for ordinary shield and food use.
+    pub blocking_sword: Option<u8>,
+    pub sleeping_pos: Option<[i32; 3]>,
+    pub absorption_bits: u32,
+    /// Wire OPTIONAL_UNSIGNED_INT values. Zero means no parrot.
+    pub shoulders: [u8; 2],
+}
+
+impl Metadata {
+    pub(super) fn geometry(&self) -> PlayerGeometry {
+        self.stance.scaled(f32::from_bits(self.scale_bits))
+    }
+}
+
+impl Default for Metadata {
+    fn default() -> Self {
+        Self {
+            movement: [0; 3],
+            flight_motion: [0; 3],
+            riding: false,
+            air: 300,
+            input: 0,
+            flying: false,
+            on_fire: false,
+            hero: false,
+            witch: WitchTarget::default(),
+            flags: 0,
+            frozen: 0,
+            stance: Stance::Standing,
+            scale_bits: 1f32.to_bits(),
+            living: 0,
+            dead: false,
+            arrow_count: 0,
+            stinger_count: 0,
+            particles: EffectParticles::default(),
+            attributes: EffectAttributes::default(),
+            blocking_sword: None,
+            sleeping_pos: None,
+            absorption_bits: 0,
+            shoulders: [0; 2],
+        }
+    }
+}
+
+pub(super) struct EntityEvent {
+    pub source: i32,
+    pub packet: u32,
+    pub data: Vec<u8>,
+    pub knockback: Option<Knockback>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Knockback {
+    pub send_delta: bool,
+    pub sync_velocity: bool,
+}
+
+impl Knockback {
+    // ServerEntity advances the shared baseline on needsSync or while
+    // fall-flying, even if Canvas suppresses the packet.
+    fn new(last: &Cell<[f64; 3]>, velocity: [f64; 3], filter: bool, sync_velocity: bool) -> Self {
+        let diff = last
+            .get()
+            .into_iter()
+            .zip(velocity)
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f64>();
+        let changed = diff > 1.0e-7 || (diff > 0. && velocity == [0.; 3]);
+        if changed {
+            last.set(velocity);
+        }
+        Self {
+            send_delta: changed && !filter,
+            sync_velocity,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Peer {
+    pub profile: Profile,
+    pub address: Option<std::net::IpAddr>,
+    connection: Option<Arc<ConnectionInfo>>,
+    pub visibility: Arc<visibility::Visibility>,
+    channels: Arc<Mutex<channels::Channels>>,
+    pub dimension: BuiltinDimension,
+    pub(super) live: Weak<TickWorld>,
+    owner_revision: u64,
+    // Entity id, UUID and level time of the last accepted mob hit in this life.
+    mob_threat: Option<(i32, [u8; 16], i64)>,
+    warden: Option<Arc<Mutex<crate::player_data::WardenTracker>>>,
+    counted_against_limit: bool,
+    ender: Option<Arc<ender::Access>>,
+    entity: EntityHandle,
+    staged: Weak<Mutex<Option<Staged>>>,
+    pub pose: Option<(Pose, RegionId)>,
+    pub(super) camera: Option<Arc<(i32, Option<crate::play::HitMob>)>>,
+    pub(super) waypoint: crate::protocol::waypoint::Icon,
+    scoreboard_tags: Arc<Mutex<crate::auxiliary::EntityTags>>,
+    presentation: Arc<presentation::Presentation>,
+    selector_level: i32,
+    pub pose_tick: i64,
+    body_revision: u64,
+    initial_latency: i32,
+    pub equipment: Equipment,
+    pub metadata: Metadata,
+    pub rockets: Option<Arc<[game::boost::Rocket]>>,
+    pub command_attributes: Option<Arc<[u8]>>,
+    pub(super) attribute_values: crate::attributes::Attributes,
+    pub mode: GameMode,
+    chat_visibility: ChatVisibility,
+    allow_listing: bool,
+    distances: Arc<distances::Distances>,
+    stat_awards: Arc<statistics::Pending>,
+    messages: mpsc::SyncSender<String>,
+    pub chat_session: Option<Arc<crate::protocol::chat::SessionKey>>,
+    player_chat: mpsc::SyncSender<crate::protocol::chat::Delivery>,
+    announcements: mpsc::SyncSender<Arc<[u8]>>,
+    command_send: mpsc::SyncSender<mailbox::Request>,
+    kick: Arc<console::KickSlot>,
+    events: mpsc::SyncSender<EntityEvent>,
+    mob_active: bool,
+    quitting: bool,
+    hit_epoch: Arc<std::sync::atomic::AtomicU64>,
+    hits: mpsc::SyncSender<combat::Request>,
+    mob_strikes: mpsc::SyncSender<(MobContact, crate::mobs::Strike)>,
+    thrown: mpsc::SyncSender<ThrownImpact>,
+    pearl: mpsc::SyncSender<PearlDelivery>,
+    splash: mpsc::SyncSender<Splash>,
+    snow: mpsc::SyncSender<SnowLift>,
+    effects: Arc<effects::Inbox>,
+    spawnpoint: Arc<Mutex<spawnpoint::Mailbox>>,
+}
+
+impl Peer {
+    fn mob_target(&self, id: i32) -> Option<crate::mobs::Target> {
+        if !self.mob_active || self.mode == GameMode::Spectator || self.kick.get().is_some() {
+            return None;
+        }
+        let pos = self.pose?.0.pos;
+        let stance = self.metadata.geometry();
+        let (lures, tempt_range) =
+            crate::mobs::Target::temptation(&self.equipment, self.metadata.flags);
+        Some(crate::mobs::Target {
+            id,
+            lures,
+            tempt_range,
+            pos,
+            eye: pos[1] + stance.eye(),
+            body: stance.body(pos),
+            vulnerable: matches!(self.mode, GameMode::Survival | GameMode::Adventure),
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Roster {
+    pub(super) limits: Arc<super::limits::Limits>,
+    pub checkpoints: Arc<checkpoint::Checkpoints>,
+    pub operators: Option<Arc<Operators>>,
+    pub admission: Option<Arc<Admission>>,
+    pub verified: bool,
+    controls: Option<PlayerControls>,
+    peers: Arc<Mutex<BTreeMap<i32, Peer>>>,
+    list: Arc<Mutex<player_list::PlayerList>>,
+}
+
+impl Default for Roster {
+    fn default() -> Self {
+        Self {
+            limits: Arc::new(super::limits::Limits::new(MAX_PLAYERS, 0, None, (crate::config::DEFAULT_SPAWN_CAPS, crate::config::DEFAULT_SPAWN_TICKS))),
+            checkpoints: Default::default(),
+            operators: None,
+            admission: None,
+            verified: false,
+            controls: None,
+            peers: Default::default(),
+            list: Default::default(),
+        }
+    }
+}
+
+/// A lookup for the current login's entity queue. An existing handle follows
+/// region transfers, but a subsequent login gets a different queue. Holding
+/// this lookup neither keeps the server alive nor delays player retirement.
+#[derive(Clone)]
+pub struct PlayerEntities {
+    pub(super) limits: Arc<super::limits::Limits>,
+    peers: Weak<Mutex<BTreeMap<i32, Peer>>>,
+    dimension: Option<BuiltinDimension>,
+}
+
+pub(in crate::play) struct VillagePlayer {
+    pub id: i32,
+    pub pos: [f64; 3],
+    pub eyes: [f64; 3],
+    pub range: f64,
+    pub hero: bool,
+}
+
+pub(super) struct PearlImpact {
+    pub projectile: i32,
+    pub uuid: [u8; 16],
+    pub destination: [f64; 3],
+}
+
+/// This mailbox belongs to a login, not the level holding the projectile.
+/// Include the landing dimension so a concurrent handoff cannot reinterpret
+/// the coordinates as a local target.
+pub(super) struct PearlDelivery {
+    pub dimension: BuiltinDimension,
+    pub projectile: i32,
+    pub uuid: [u8; 16],
+    pub destination: [f64; 3],
+}
+
+pub(super) struct ThrownImpact {
+    pub point: [f64; 3],
+    pub tick: i64,
+}
+
+impl ThrownImpact {
+    pub fn touches(&self, body: &crate::registry::CollisionBox) -> bool {
+        // ProjectileUtil expands by at most 0.3F, including the clipped face.
+        let margin = f64::from(0.3f32) + 1e-7;
+        (0..3)
+            .all(|i| self.point[i] >= body.min[i] - margin && self.point[i] <= body.max[i] + margin)
+    }
+}
+
+/// Absolute coordinates and yaw/pitch in the local world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerLocation {
+    pub pos: [f64; 3],
+    pub rotation: [f32; 2],
+}
+
+impl From<Pose> for PlayerLocation {
+    fn from(pose: Pose) -> Self {
+        Self {
+            pos: pose.pos,
+            rotation: pose.rotation,
+        }
+    }
+}
+
+/// The last completed player input. A plugin may veto a change to the
+/// sneaking flag without changing the raw client input.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerControlState {
+    /// The dimension and pose belong to the same staged snapshot.
+    pub dimension: BuiltinDimension,
+    pub location: PlayerLocation,
+    pub grounded: bool,
+    pub eye_height: f64,
+    pub mode: GameMode,
+    pub flying: bool,
+    pub input: u8,
+    pub flags: u8,
+    pub stance: u8,
+    pub air: i32,
+    pub frozen: i32,
+}
+
+/// Living-entity properties staged together with the player's pose.
+#[derive(Clone, Copy, Debug)]
+pub struct PlayerLivingState {
+    pub living: u8,
+    pub riding: bool,
+    pub arrows: i32,
+    pub stingers: i32,
+    pub absorption: f32,
+}
+
+/// Optional, detached per-login view. Inventory slots follow PlayerData
+/// order. An unchanged inventory is shared across consecutive snapshots.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerDetails {
+    pub inventory: Arc<crate::menu::Inventory>,
+    pub selected: usize,
+    pub vitals: crate::player_data::Vitals,
+    pub experience: crate::experience::Experience,
+    pub xp_delay: i32,
+    pub sleep_ticks: i32,
+}
+
+pub(super) struct DetailSource<'a> {
+    pub inventory: &'a crate::menu::Inventory,
+    pub selected: usize,
+    pub vitals: crate::player_data::Vitals,
+    pub experience: crate::experience::Experience,
+    pub xp_delay: i32,
+    pub sleep_ticks: i32,
+}
+
+impl DetailSource<'_> {
+    fn snapshot(self, previous: Option<Box<PlayerDetails>>) -> Box<PlayerDetails> {
+        let Some(mut current) = previous else {
+            return Box::new(PlayerDetails {
+                inventory: Arc::new(self.inventory.clone()),
+                selected: self.selected,
+                vitals: self.vitals,
+                experience: self.experience,
+                xp_delay: self.xp_delay,
+                sleep_ticks: self.sleep_ticks,
+            });
+        };
+        if current.inventory.as_ref() != self.inventory {
+            if let Some(items) = Arc::get_mut(&mut current.inventory) {
+                items.clone_from(self.inventory);
+            } else {
+                current.inventory = Arc::new(self.inventory.clone());
+            }
+        }
+        current.selected = self.selected;
+        current.vitals = self.vitals;
+        current.experience = self.experience;
+        current.xp_delay = self.xp_delay;
+        current.sleep_ticks = self.sleep_ticks;
+        current
+    }
+}
+
+impl PlayerEntities {
+    pub(super) fn operator_name(&self, id: i32, uuid: [u8; 16]) -> Option<String> {
+        let peers = self.peers.upgrade()?;
+        let peers = peers.lock().ok()?;
+        let peer = self.peer(&peers, id)?;
+        (peer.profile.id == uuid).then(|| peer.profile.name.clone())
+    }
+
+    pub fn max_players(&self) -> usize {
+        self.limits.maximum()
+    }
+
+    pub fn set_max_players(&self, count: i32) -> bool {
+        usize::try_from(count).ok().is_some_and(|n| self.limits.set_maximum(n, false).is_ok())
+    }
+
+    pub fn spawn_interval(&self, category: &str) -> Option<i32> {
+        let id = crate::commands::canvas::CATEGORIES.iter().position(|name| name.eq_ignore_ascii_case(category))?;
+        Some(self.limits.intervals[id])
+    }
+
+    pub fn spawn_limit(&self, category: &str) -> Option<i32> {
+        let id = crate::commands::canvas::CATEGORIES.iter().position(|name| name.eq_ignore_ascii_case(category))?;
+        Some(self.limits.limit(id))
+    }
+
+    // A region ID, chunk and position can all be identical in two loaded
+    // dimensions. Limit both direct lookups and scans before inspecting
+    // attachment, taking snapshots or queueing work for a world.
+    fn peer<'a>(&self, peers: &'a BTreeMap<i32, Peer>, id: i32) -> Option<&'a Peer> {
+        peers
+            .get(&id)
+            .filter(|peer| self.dimension.is_none_or(|dim| peer.dimension == dim))
+    }
+
+    fn iter<'a>(
+        &self,
+        peers: &'a BTreeMap<i32, Peer>,
+    ) -> impl Iterator<Item = (&'a i32, &'a Peer)> + use<'a> {
+        let dimension = self.dimension;
+        peers
+            .iter()
+            .filter(move |(_, peer)| dimension.is_none_or(|dim| peer.dimension == dim))
+    }
+
+    /// Queue a plugin teleport against one login. False means no callback
+    /// was retained. Accepted requests complete once, even on retirement.
+    pub fn teleport(
+        &self,
+        id: i32,
+        to: BuiltinDimension,
+        location: PlayerLocation,
+        cause: TeleportCause,
+        completion: Box<dyn FnOnce(bool) + Send>,
+    ) -> bool {
+        if !matches!(cause, TeleportCause::Api(_)) {
+            return false;
+        }
+        let Some((entity, sender)) = self.peers.upgrade().and_then(|players| {
+            let peers = players.lock().ok()?;
+            let peer = self.peer(&peers, id)?;
+            (peer.pose.is_some() && !peer.quitting && peer.kick.get().is_none())
+                .then(|| (peer.entity.clone(), peer.command_send.clone()))
+        }) else {
+            return false;
+        };
+        entity.attached_chunk().is_some()
+            && mailbox::Teleport::enqueue(&sender, to, location, cause, completion)
+    }
+
+    /// Queue callback replies for this login, even before the owner publishes
+    /// its first pose. A reconnect gets a different ID and a separate inbox.
+    pub fn plugin_messages(&self, id: i32, messages: Vec<String>) {
+        if messages.is_empty() {
+            return;
+        }
+        let sender = self.peers.upgrade().and_then(|players| {
+            let peers = players.lock().ok()?;
+            let peer = self.peer(&peers, id)?;
+            (peer.chat_visibility != ChatVisibility::Hidden && peer.kick.get().is_none())
+                .then(|| peer.messages.clone())
+        });
+        let Some(sender) = sender else {
+            return;
+        };
+        // Keep the roster unlocked. A full or closed inbox must never stall
+        // a region or change the result of the action that sent the message.
+        for message in messages {
+            if message.len() <= 8192 && sender.try_send(message).is_err() {
+                break;
+            }
+        }
+    }
+
+    // Projectile.getOwner only exposes a player still on this tick
+    // thread. Release the roster lock before inspecting their live owner.
+    /// Login IDs can change between ticks. Resolve stored shooter UUIDs
+    /// once per owner tick before collision tests and damage attribution.
+    pub(super) fn shot_owners(&self) -> std::collections::HashMap<[u8; 16], i32> {
+        let Some(players) = self.peers.upgrade() else {
+            return Default::default();
+        };
+        self.iter(&players.lock().unwrap())
+            .filter(|(_, p)| p.pose.is_some() && !p.quitting && p.kick.get().is_none())
+            .map(|(&id, p)| (p.profile.id, id))
+            .collect()
+    }
+
+    // ThrownEnderpearl.findOwnerIncludingDeadPlayer uses getEntityInAnyDimension
+    // and the server player list. Keep ordinary projectiles dimension-local.
+    pub(super) fn pearl_owners(&self) -> std::collections::HashMap<[u8; 16], i32> {
+        Self {
+            dimension: None,
+            ..self.clone()
+        }
+        .shot_owners()
+    }
+
+    pub(super) fn vibration_player(&self, id: i32) -> Option<bool> {
+        let players = self.peers.upgrade()?;
+        let peers = players.lock().ok()?;
+        let p = self.peer(&peers, id)?;
+        (p.mode != GameMode::Spectator && p.mob_active && !p.quitting)
+            .then_some(p.metadata.flags & 2 != 0)
+    }
+
+    pub(super) fn vibration_players(&self) -> Vec<(i32, [u8; 16], Pose, bool)> {
+        let Some(players) = self.peers.upgrade() else {
+            return Vec::new();
+        };
+        let peers = players.lock().unwrap();
+        self.iter(&peers)
+            .filter(|(_, p)| {
+                p.mode != GameMode::Spectator
+                    && p.mob_active
+                    && !p.quitting
+                    && p.kick.get().is_none()
+            })
+            .filter_map(|(&id, p)| Some((id, p.profile.id, p.pose?.0, p.metadata.flags & 2 != 0)))
+            .collect()
+    }
+
+    pub(super) fn shot_player(&self, id: i32, live: &TickWorld) -> Option<[u8; 16]> {
+        let (uuid, entity) = {
+            let players = self.peers.upgrade()?;
+            let peers = players.lock().ok()?;
+            let peer = self.peer(&peers, id)?;
+            if peer.quitting || peer.kick.get().is_some() {
+                return None;
+            }
+            (peer.profile.id, peer.entity.clone())
+        };
+        (!entity.is_retired() && live.owns(entity.attached_chunk()?)).then_some(uuid)
+    }
+
+    pub(super) fn return_owner(&self, id: i32, uuid: [u8; 16]) -> crate::thrown::ReturnOwner {
+        use crate::thrown::ReturnOwner::*;
+        let Some(players) = self.peers.upgrade() else {
+            return Unavailable;
+        };
+        let peers = players.lock().unwrap();
+        let Some(peer) = self
+            .peer(&peers, id)
+            .filter(|peer| peer.profile.id == uuid && !peer.quitting && peer.kick.get().is_none())
+        else {
+            return Unavailable;
+        };
+        if peer.metadata.dead || peer.mode == GameMode::Spectator {
+            return DeadOrSpectator;
+        }
+        let Some((pose, _)) = peer.pose.filter(|_| peer.mob_active) else {
+            return Unavailable;
+        };
+        let [x, y, z] = pose.pos;
+        Eye([x, y + peer.metadata.geometry().eye(), z])
+    }
+
+    pub(super) fn angler(&self, id: i32, uuid: [u8; 16], live: &TickWorld) -> Option<[f64; 3]> {
+        let (pos, entity) = {
+            let players = self.peers.upgrade()?;
+            let peers = players.lock().unwrap();
+            let peer = self.peer(&peers, id)?;
+            if peer.profile.id != uuid
+                || peer.quitting
+                || !peer.mob_active
+                || peer.mode == GameMode::Spectator
+                || peer.kick.get().is_some()
+                || !peer.equipment[..2]
+                    .iter()
+                    .flatten()
+                    .any(|item| item.id == "minecraft:fishing_rod")
+            {
+                return None;
+            }
+            (peer.pose?.0.pos, peer.entity.clone())
+        };
+        (!entity.is_retired() && live.owns(entity.attached_chunk()?)).then_some(pos)
+    }
+
+    pub(super) fn leash_holder(
+        &self,
+        uuid: [u8; 16],
+        id: Option<i32>,
+        live: &TickWorld,
+    ) -> Option<(crate::mobs::Target, [f64; 3], bool)> {
+        let (target, motion, entity) = {
+            let players = self.peers.upgrade()?;
+            let peers = players.lock().unwrap();
+            let (id, peer) = if let Some(id) = id {
+                (id, self.peer(&peers, id)?)
+            } else {
+                let (&id, peer) = self.iter(&peers).find(|(_, p)| p.profile.id == uuid)?;
+                (id, peer)
+            };
+            if peer.profile.id != uuid || peer.quitting {
+                return None;
+            }
+            (
+                peer.mob_target(id)?,
+                peer.metadata.movement.map(f64::from_bits),
+                peer.entity.clone(),
+            )
+        };
+        (!entity.is_retired()).then_some((target, motion, live.owns(entity.attached_chunk()?)))
+    }
+
+    pub(super) fn witch_target(
+        &self,
+        id: i32,
+        live: &TickWorld,
+    ) -> Option<(WitchTarget, [f64; 3])> {
+        let (target, motion, entity) = {
+            let players = self.peers.upgrade()?;
+            let peers = players.lock().ok()?;
+            let p = self.peer(&peers, id)?;
+            if p.quitting || !p.mob_target(id)?.vulnerable {
+                return None;
+            }
+            (
+                p.metadata.witch,
+                p.metadata.movement.map(f64::from_bits),
+                p.entity.clone(),
+            )
+        };
+        (!entity.is_retired() && live.owns(entity.attached_chunk()?)).then_some((target, motion))
+    }
+
+    pub(super) fn chest_viewer(&self, id: i32, uuid: [u8; 16]) -> Option<([f64; 3], bool)> {
+        let players = self.peers.upgrade()?;
+        let peers = players.lock().unwrap();
+        let peer = self.peer(&peers, id)?;
+        if peer.profile.id != uuid
+            || peer.quitting
+            || !peer.mob_active
+            || peer.mode == GameMode::Spectator
+            || peer.kick.get().is_some()
+        {
+            return None;
+        }
+        let mut eye = peer.pose?.0.pos;
+        eye[1] += peer.metadata.geometry().eye();
+        Some((eye, peer.mode == GameMode::Creative))
+    }
+
+    pub(in crate::play) fn current_id(&self, uuid: [u8; 16]) -> Option<i32> {
+        let players = self.peers.upgrade()?;
+        let peers = players.lock().unwrap();
+        peers.iter().find_map(|(&id, p)| {
+            (p.profile.id == uuid && !p.quitting && self.dimension.is_none_or(|d| d == p.dimension))
+                .then_some(id)
+        })
+    }
+
+    pub(super) fn kill_gear(&self, id: i32, uuid: [u8; 16]) -> Option<(String, u8)> {
+        let players = self.peers.upgrade()?;
+        let peers = players.lock().unwrap();
+        let peer = self.peer(&peers, id)?;
+        if peer.profile.id != uuid || peer.quitting {
+            return None;
+        }
+        let looting = peer.equipment[0]
+            .as_ref()
+            .map_or(0, |item| item.enchantment("looting"));
+        Some((peer.profile.name.clone(), looting))
+    }
+
+    pub(super) fn mob_target_name(&self, id: i32) -> Option<String> {
+        let players = self.peers.upgrade()?;
+        let peers = players.lock().unwrap();
+        let peer = self.peer(&peers, id)?;
+        (!peer.quitting && peer.mob_target(id)?.vulnerable).then(|| peer.profile.name.clone())
+    }
+
+    pub(super) fn piglin_player(&self, id: i32) -> Option<([u8;16], bool)> {
+        let players = self.peers.upgrade()?;
+        let peers = players.lock().unwrap();
+        let player = self.peer(&peers, id)?;
+        let safe = player.equipment[2..].iter().flatten().any(|piece| {
+            matches!(piece.id.as_str(),
+                "minecraft:golden_boots" | "minecraft:golden_leggings" |
+                "minecraft:golden_chestplate" | "minecraft:golden_helmet")
+        });
+        (!player.quitting).then_some((player.profile.id, safe))
+    }
+
+    pub(super) fn enderman_peaceful_player(&self, uuid: [u8; 16]) -> bool {
+        let Some(players) = self.peers.upgrade() else {
+            return false;
+        };
+        self.iter(&players.lock().unwrap()).any(|(_, peer)| {
+            peer.profile.id == uuid && matches!(peer.mode, GameMode::Creative | GameMode::Spectator)
+        })
+    }
+
+    pub(super) fn mob_view(&self, id: i32) -> Option<([f32; 2], Option<[i32; 3]>)> {
+        let players = self.peers.upgrade()?;
+        let peers = players.lock().unwrap();
+        let peer = self.peer(&peers, id)?;
+        (peer.mob_active && !peer.quitting)
+            .then_some((peer.pose?.0.rotation, peer.metadata.sleeping_pos))
+    }
+
+    pub(super) fn enderman_view(&self, id: i32) -> Option<([u8; 16], [f32; 2], bool)> {
+        let players = self.peers.upgrade()?;
+        let peers = players.lock().unwrap();
+        let peer = self.peer(&peers, id)?;
+        let rotation = peer.pose?.0.rotation;
+        let mask = peer.equipment[5]
+            .as_ref()
+            .is_some_and(|helmet| helmet.id == "minecraft:carved_pumpkin");
+        Some((peer.profile.id, rotation, mask))
+    }
+
+    pub(super) fn owner_threat(&self, owner: i32, now: i64) -> Option<(i32, [u8; 16])> {
+        let players = self.peers.upgrade()?;
+        let peers = players.lock().unwrap();
+        let (id, uuid, tick) = self.peer(&peers, owner)?.mob_threat?;
+        (0..=100)
+            .contains(&now.saturating_sub(tick))
+            .then_some((id, uuid))
+    }
+
+    // RegionizedWorldData.getRandomLocalPlayer selects living players,
+    // including spectators. Drop the roster lock before resolving ownership.
+    pub(super) fn spawner_players(&self, live: &TickWorld) -> Vec<[i32; 3]> {
+        let Some(players) = self.peers.upgrade() else {
+            return Vec::new();
+        };
+        let mut positions: Vec<_> = self
+            .iter(&players.lock().unwrap())
+            .filter(|(_, p)| p.mob_active && !p.quitting && p.kick.get().is_none())
+            .filter_map(|(_, p)| Some(p.pose?.0.pos.map(|n| n.floor() as i32)))
+            .collect();
+        positions.retain(|&[x, _, z]| live.owns(ChunkPos::new(x >> 4, z >> 4)));
+        positions
+    }
+
+    // PatrolSpawner chooses from local players before the spectator check.
+    // Release the roster lock before querying region ownership.
+    pub(super) fn patrol_players(&self, live: &TickWorld, out: &mut Vec<([i32; 3], bool)>) {
+        out.clear();
+        if let Some(players) = self.peers.upgrade() {
+            let peers = players.lock().unwrap();
+            out.extend(
+                self.iter(&peers)
+                    .filter(|(_, p)| p.mob_active && !p.quitting && p.kick.get().is_none())
+                    .filter_map(|(_, p)| {
+                        Some((
+                            p.pose?.0.pos.map(|v| v.floor() as i32),
+                            p.mode == GameMode::Spectator,
+                        ))
+                    }),
+            );
+        }
+        out.retain(|&([x, _, z], _)| live.owns(ChunkPos::new(x >> 4, z >> 4)));
+    }
+
+    pub(in crate::play) fn is_hero(&self, id: i32) -> bool {
+        let Some(players) = self.peers.upgrade() else {
+            return false;
+        };
+        self.peer(&players.lock().unwrap(), id).is_some_and(|p| {
+            p.metadata.hero
+                && p.mob_active
+                && !p.quitting
+                && p.kick.get().is_none()
+                && p.mode != GameMode::Spectator
+                && p.pose.is_some()
+        })
+    }
+
+    // PlayerSensor first selects the nearest visible player, who need
+    // not be a hero. Skip the whole scan when no gift is possible.
+    pub(in crate::play) fn village_players(&self) -> Vec<VillagePlayer> {
+        let Some(players) = self.peers.upgrade() else {
+            return Vec::new();
+        };
+        let peers = players.lock().unwrap();
+        if !self.iter(&peers).any(|(_, p)| p.metadata.hero) {
+            return Vec::new();
+        }
+        self.iter(&peers)
+            .filter_map(|(&id, p)| {
+                if !p.mob_active
+                    || p.quitting
+                    || p.kick.get().is_some()
+                    || p.mode == GameMode::Spectator
+                {
+                    return None;
+                }
+                let pos = p.pose?.0.pos;
+                let mut range: f64 = 16.;
+                if p.metadata.flags & 2 != 0 {
+                    range *= 0.8;
+                }
+                if p.metadata.flags & 32 != 0 {
+                    let armor = p.equipment[2..].iter().flatten().count() as f32 / 4.;
+                    range *= 0.7 * f64::from(armor.max(0.1));
+                }
+                Some(VillagePlayer {
+                    id,
+                    pos,
+                    eyes: [pos[0], pos[1] + p.metadata.geometry().eye(), pos[2]],
+                    hero: p.metadata.hero,
+                    range: range.max(2.),
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn dead_mob_targets(&self, live: &TickWorld) -> std::collections::HashSet<i32> {
+        let Some(players) = self.peers.upgrade() else { return Default::default() };
+        let peers = players.lock().unwrap();
+        self.iter(&peers)
+            .filter(|(_, p)| p.metadata.dead && p.entity.attached_chunk().is_some_and(|pos| live.owns(pos)))
+            .map(|(&id, _)| id)
+            .collect()
+    }
+
+    pub(super) fn mob_targets(&self) -> Vec<crate::mobs::Target> {
+        let Some(players) = self.peers.upgrade() else {
+            return Vec::new();
+        };
+        self.iter(&players.lock().unwrap())
+            .filter_map(|(&id, peer)| peer.mob_target(id))
+            .collect()
+    }
+
+    pub(super) fn swimmers(&self, live: &TickWorld) -> std::collections::HashSet<i32> {
+        let Some(players) = self.peers.upgrade() else { return Default::default() };
+        let peers = players.lock().unwrap();
+        self.iter(&peers)
+            .filter(|(_, p)| p.metadata.flags & 16 != 0 && p.mob_active
+                && p.mode != GameMode::Spectator && p.entity.attached_chunk().is_some_and(|pos| live.owns(pos)))
+            .map(|(&id, _)| id)
+            .collect()
+    }
+
+    // The flight may be several regions from its owner. Hand off to the
+    // same login whose UUID was resolved before the step. Never block an
+    // owner waiting for the player, a chunk load or a plugin callback.
+    pub(super) fn land_pearl(&self, id: i32, shooter: [u8; 16], impact: PearlImpact) -> bool {
+        let Some(players) = self.peers.upgrade() else {
+            return false;
+        };
+        players.lock().unwrap().get(&id).is_some_and(|peer| {
+            peer.profile.id == shooter
+                && !peer.quitting
+                && peer.kick.get().is_none()
+                && peer
+                    .pearl
+                    .try_send(PearlDelivery {
+                        dimension: self.dimension.unwrap_or(peer.dimension),
+                        projectile: impact.projectile,
+                        uuid: impact.uuid,
+                        destination: impact.destination,
+                    })
+                    .is_ok()
+        })
+    }
+
+    pub(super) fn thrown_impact(&self, id: i32, point: [f64; 3]) {
+        let Some(players) = self.peers.upgrade() else {
+            return;
+        };
+        let peers = players.lock().unwrap();
+        if let Some(peer) = self.peer(&peers, id)
+            && peer.mob_active
+            && peer.mode != GameMode::Spectator
+            && peer.kick.get().is_none()
+            && let Some((pose, _)) = peer.pose
+        {
+            // Canvas applies this independently of zero-damage hurt and
+            // creative immunity. Delivery stays bounded to this login.
+            let hit = ThrownImpact {
+                point,
+                tick: peer.pose_tick,
+            };
+            if hit.touches(&peer.metadata.geometry().body(pose.pos)) {
+                let _ = peer.thrown.try_send(hit);
+            }
+        }
+    }
+
+    pub(super) fn mob_strike(&self, strike: crate::mobs::Strike) {
+        self.mob_contact(MobContact::Attack, strike);
+    }
+
+    pub(super) fn mob_contact(&self, contact: MobContact, strike: crate::mobs::Strike) {
+        let Some(players) = self.peers.upgrade() else {
+            return;
+        };
+        let peers = players.lock().unwrap();
+        if let Some(peer) = self.peer(&peers, strike.target)
+            && peer.mob_target(strike.target).is_some_and(|t| {
+                t.vulnerable || matches!(contact, MobContact::Axolotl(_) | MobContact::Dolphin | MobContact::Nautilus(_))
+            })
+        {
+            // A slow or retiring connection must never stall a region.
+            let _ = peer.mob_strikes.try_send((contact, strike));
+        }
+    }
+
+    pub fn get(&self, uuid: [u8; 16]) -> Option<EntityHandle> {
+        let players = self.peers.upgrade()?;
+        let players = players.lock().ok()?;
+        let (_, peer) = self
+            .iter(&players)
+            .find(|(_, peer)| peer.profile.id == uuid)?;
+        Some(peer.entity.clone())
+    }
+
+    // Slot::set_mob_active also tracks death, loading and teleport waits.
+    // Never hold the roster lock while checking the entity or its pose.
+    pub(super) fn block_user(
+        &self,
+        id: i32,
+        view: Option<ChunkPos>,
+        pos: [i32; 3],
+        buffer: f64,
+    ) -> Option<GameMode> {
+        let entity = {
+            let players = self.peers.upgrade()?;
+            let peers = players.lock().ok()?;
+            let peer = self.peer(&peers, id)?;
+            if !peer.mob_active || peer.kick.get().is_some() {
+                return None;
+            }
+            peer.entity.clone()
+        };
+        let state = self.state(id)?;
+        let [x, _, z] = state.location.pos;
+        let center = ChunkPos::new(x.floor() as i32 >> 4, z.floor() as i32 >> 4);
+        if view.is_some_and(|k| k != center) || state.mode == GameMode::Spectator {
+            return None;
+        }
+        // Player.isWithinBlockInteractionRange tests eye to nearest point
+        // of the block's unit cube, including the menu-specific buffer.
+        let reach = buffer
+            + if state.mode == GameMode::Creative {
+                5.
+            } else {
+                4.5
+            };
+        let distance = [x, state.location.pos[1] + state.eye_height, z]
+            .into_iter()
+            .zip(pos)
+            .map(|(eye, cell)| {
+                let min = f64::from(cell);
+                (eye - eye.clamp(min, min + 1.)).powi(2)
+            })
+            .sum::<f64>();
+        if distance < reach * reach {
+            entity.while_attached(center, || state.mode)
+        } else {
+            None
+        }
+    }
+
+    fn staged(&self, id: i32) -> Option<Arc<Mutex<Option<Staged>>>> {
+        // The publisher takes the staging lock before the roster lock.
+        let players = self.peers.upgrade()?;
+        let peers = players.lock().ok()?;
+        self.peer(&peers, id)?.staged.upgrade()
+    }
+
+    /// Requires PlaySettings.player_details. The handle cannot outlive the
+    /// roster, but a copy of a previous snapshot remains safe to inspect.
+    pub fn details(&self, id: i32) -> Option<PlayerDetails> {
+        let staged = self.staged(id)?;
+        let staged = staged.lock().ok()?;
+        staged.as_ref()?.in_view(self)?.details.as_deref().cloned()
+    }
+
+    pub fn living_state(&self, id: i32) -> Option<PlayerLivingState> {
+        let staged = self.staged(id)?;
+        let staged = staged.lock().ok()?;
+        let data = staged.as_ref()?.in_view(self)?.metadata;
+        Some(PlayerLivingState {
+            living: data.living,
+            riding: data.riding,
+            arrows: data.arrow_count,
+            stingers: data.stinger_count,
+            absorption: f32::from_bits(data.absorption_bits),
+        })
+    }
+
+    /// Read the latest staged snapshot, including changes not published to
+    /// other connections until the next entity tick. IDs are per login.
+    pub(super) fn dimensions(&self, id: i32) -> Option<[f64; 2]> {
+        let staged = self.staged(id)?;
+        let staged = staged.lock().ok()?;
+        Some(staged.as_ref()?.in_view(self)?.metadata.geometry().dimensions())
+    }
+
+    pub fn state(&self, id: i32) -> Option<PlayerControlState> {
+        let staged = self.staged(id)?;
+        let staged = staged.lock().ok()?;
+        let player = staged.as_ref()?.in_view(self)?;
+        let data = player.metadata;
+        Some(PlayerControlState {
+            dimension: player.dimension,
+            location: player.pose.into(),
+            grounded: player.pose.grounded,
+            eye_height: data.geometry().eye(),
+            mode: player.mode,
+            flying: data.flying,
+            input: data.input,
+            flags: data.flags,
+            stance: data.stance as u8,
+            air: data.air,
+            frozen: data.frozen,
+        })
+    }
+}
+
+impl Roster {
+    pub(in crate::play) fn announce_component(&self,message:Vec<u8>){
+        let message: Arc<[u8]> = message.into();
+        for peer in self.peers.lock().unwrap().values() {
+            if peer.pose.is_some() && peer.chat_visibility != ChatVisibility::Hidden {
+                let _ = peer.announcements.try_send(message.clone());
+            }
+        }
+    }
+
+    /// Bound concurrent sessions by the number of distinct bypass UUIDs at
+    /// startup. Console grants always start without a bypass. The advertised
+    /// player limit stays unchanged and lab sessions retain their hard cap.
+    pub(super) fn configure_limit(&mut self, max_players: usize, root: Option<&std::path::Path>, caps: ([i32; 7], [i32; 7])) -> usize {
+        let extra = if root.is_some() {
+            self.operators.as_ref().map_or(0, |ops| ops.bypass_count())
+        } else {
+            0
+        };
+        self.limits = Arc::new(super::limits::Limits::new(max_players, extra, root, caps));
+        self.limits.capacity()
+    }
+
+    pub fn entities(&self) -> PlayerEntities {
+        PlayerEntities {
+            limits: self.limits.clone(),
+            peers: Arc::downgrade(&self.peers),
+            dimension: None,
+        }
+    }
+
+    pub fn entities_for(&self, dimension: BuiltinDimension) -> PlayerEntities {
+        PlayerEntities {
+            dimension: Some(dimension),
+            ..self.entities()
+        }
+    }
+
+    /// Resolve command targets by login identity. A connecting caller
+    /// can see itself before the first pose has been published.
+    pub(super) fn waypoints(&self, dimension: BuiltinDimension, sender: Option<i32>)
+        -> Vec<(String, [f64; 3], Option<i32>)>
+    {
+        let peers = self.peers.lock().unwrap();
+        let viewer = sender.and_then(|id| peers.get(&id));
+        peers.iter().filter_map(|(&id, peer)| {
+            let (pose, _) = peer.pose?;
+            if peer.dimension != dimension || peer.kick.get().is_some()
+                || viewer.is_some_and(|v| !v.visibility.sees(id, &peer.visibility))
+                || (!peer.transmits() && peer.waypoint.revision == 0)
+            {
+                return None;
+            }
+            Some((peer.profile.name.clone(), pose.pos, peer.waypoint.color))
+        }).collect()
+    }
+
+    pub(super) fn boss_targets(&self, sender: Option<[u8; 16]>) -> Vec<([u8; 16], String)> {
+        self.peers
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|peer| {
+                (peer.pose.is_some() || Some(peer.profile.id) == sender)
+                    && peer.kick.get().is_none()
+            })
+            .map(|peer| (peer.profile.id, peer.profile.name.clone()))
+            .collect()
+    }
+
+    // EntityReference resolves the currently connected player by UUID.
+    // Return a handle so ownership can be checked outside the roster lock.
+    pub(super) fn credit_player(
+        &self,
+        uuid: [u8; 16],
+        dimension: BuiltinDimension,
+    ) -> Option<(String, EntityHandle)> {
+        let peers = self.peers.lock().unwrap();
+        let peer = peers.values().find(|p| {
+            p.dimension == dimension
+                && p.profile.id == uuid
+                && p.pose.is_some()
+                && p.kick.get().is_none()
+        })?;
+        Some((peer.profile.name.clone(), peer.entity.clone()))
+    }
+
+    pub(super) fn team_targets(&self) -> Vec<(String, BoardMember)> {
+        self.peers
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|peer| peer.pose.is_some())
+            .map(|peer| self.board_member(peer))
+            .collect()
+    }
+
+    /// Bind each target to its current login. Reconnecting never inherits
+    /// queued messages or pending teleports.
+    pub(super) fn command_targets(
+        &self,
+        sender: Option<i32>,
+        target: &str,
+    ) -> Vec<(String, mpsc::SyncSender<mailbox::Request>)> {
+        self.peers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, peer)| {
+                peer.pose.is_some()
+                    && peer.kick.get().is_none()
+                    && !peer.quitting
+                    && match target {
+                        "@a" => true,
+                        "@s" => sender == Some(**id),
+                        name => name.eq_ignore_ascii_case(&peer.profile.name),
+                    }
+            })
+            .map(|(_, peer)| (peer.profile.name.clone(), peer.command_send.clone()))
+            .collect()
+    }
+
+    pub(super) fn chat_targets(&self, sender: i32, target: &str) -> Vec<(i32, String)> {
+        self.peers.lock().unwrap().iter().filter(|(id, peer)| {
+            peer.pose.is_some() && peer.kick.get().is_none() && !peer.quitting
+                && match target {
+                    "@a" => true,
+                    "@s" => sender == **id,
+                    name => name.eq_ignore_ascii_case(&peer.profile.name),
+                }
+        }).map(|(&id, p)| (id, p.profile.name.clone())).collect()
+    }
+
+    pub(super) fn command_recipients(
+        &self,
+        except: Option<i32>,
+    ) -> Vec<mpsc::SyncSender<mailbox::Request>> {
+        self.peers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, peer)| {
+                Some(**id) != except && peer.pose.is_some() && peer.kick.get().is_none()
+            })
+            .map(|(_, peer)| peer.command_send.clone())
+            .collect()
+    }
+
+    // TeleportUtils captures the destination on its owner. Never retain
+    // the roster lock across dispatch, bind a new login, or use coordinates
+    // from one level with the identity of another.
+    pub(super) fn teleport_destination(&self, name: &str) -> Option<mailbox::Action> {
+        if TickWorld::is_worker() {
+            return None;
+        }
+        let (name, dimension, owner, entity, staged, kick) = {
+            let peers = self.peers.lock().unwrap();
+            let peer = peers
+                .values()
+                .find(|p| p.pose.is_some() && p.profile.name.eq_ignore_ascii_case(name))?;
+            (
+                peer.profile.name.clone(),
+                peer.dimension,
+                peer.live.upgrade()?,
+                peer.entity.clone(),
+                peer.staged.upgrade()?,
+                peer.kick.clone(),
+            )
+        };
+        let chunk = entity.attached_chunk()?;
+        Slot::on_region(&owner, chunk, move || {
+            let state = staged.lock().unwrap();
+            let player = state.as_ref()?;
+            if player.dimension != dimension || player.pose.chunk() != chunk || kick.get().is_some()
+            {
+                return None;
+            }
+            entity.while_attached(chunk, || {
+                mailbox::Action::Teleport(Some(name), dimension, player.pose.into())
+            })
+        })
+        .ok()?
+    }
+
+    pub(super) fn command_target(&self, name: &str) -> Option<mpsc::SyncSender<mailbox::Request>> {
+        self.peers
+            .lock()
+            .unwrap()
+            .values()
+            .find(|peer| {
+                peer.pose.is_some()
+                    && peer.kick.get().is_none()
+                    && peer.profile.name.eq_ignore_ascii_case(name)
+            })
+            .map(|peer| peer.command_send.clone())
+    }
+
+    pub fn online(&self) -> usize {
+        self.peers
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|peer| peer.pose.is_some())
+            .count()
+    }
+
+    pub fn status(&self, limit: usize) -> StatusPlayers {
+        if limit == 0 {
+            return StatusPlayers {
+                maximum: self.limits.maximum(),
+                online: self.online(),
+                sample: Vec::new(),
+            };
+        }
+        // MinecraftServer.buildPlayerStatus chooses a contiguous window,
+        // substitutes anonymous profiles, then shuffles that window.
+        let mut random = LegacyRandomSource::new(getrandom::u64().unwrap_or_default() as i64);
+        let peers = self.peers.lock().unwrap();
+        let published = peers.values().filter(|peer| peer.pose.is_some());
+        let online = published.clone().count();
+        let size = online.min(limit);
+        let offset = if online > size {
+            random.next_bounded((online - size + 1) as i32) as usize
+        } else {
+            0
+        };
+        let mut sample: Vec<_> = published
+            .skip(offset)
+            .take(size)
+            .map(|peer| {
+                if peer.allow_listing {
+                    ListedPlayer {
+                        id: operators::format_uuid(peer.profile.id),
+                        name: peer.profile.name.clone(),
+                    }
+                } else {
+                    ListedPlayer {
+                        id: operators::format_uuid([0; 16]),
+                        name: "Anonymous Player".into(),
+                    }
+                }
+            })
+            .collect();
+        drop(peers);
+        for n in (2..=size).rev() {
+            sample.swap(n - 1, random.next_bounded(n as i32) as usize);
+        }
+        StatusPlayers { maximum: self.limits.maximum(), online, sample }
+    }
+
+    pub(super) fn attribute_values(&self, id: i32, uuid: [u8; 16]) -> Option<crate::attributes::Attributes> {
+        let peers = self.peers.lock().unwrap();
+        let peer = peers.get(&id).filter(|p| p.profile.id == uuid && !p.quitting)?;
+        Some(peer.attribute_values.clone())
+    }
+
+    pub(super) fn selector_state(&self, id: i32, uuid: [u8;16])
+        -> Option<(GameMode, i32, [f32;2], Arc<Mutex<crate::auxiliary::EntityTags>>)> {
+        let peers = self.peers.lock().unwrap();
+        let p = peers.get(&id).filter(|p| p.profile.id == uuid && !p.quitting)?;
+        Some((p.mode,p.selector_level,p.pose?.0.rotation,p.scoreboard_tags.clone()))
+    }
+
+    pub(super) fn command_tags<R: Send + 'static>(
+        &self, id:i32, uuid:[u8;16],
+        op: impl FnOnce(&mut crate::auxiliary::EntityTags) -> R + Send + 'static,
+    ) -> Option<R> {
+        let (entity,live,tags) = {
+            let peers = self.peers.lock().unwrap();
+            let peer = peers.get(&id).filter(|p| p.profile.id == uuid && !p.quitting)?;
+            (peer.entity.clone(), peer.live.upgrade()?, peer.scoreboard_tags.clone())
+        };
+        let key = entity.attached_chunk()?;
+        Slot::on_region(&live, key, move || {
+            entity.while_attached(key, || op(&mut tags.lock().unwrap()))
+        }).ok()?
+    }
+
+    pub fn snapshots(&self) -> Vec<PlayerSnapshot> {
+        self.peers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(&id, peer)| {
+                let (pose, region) = peer.pose?;
+                Some(PlayerSnapshot {
+                    name: peer.profile.name.clone(),
+                    uuid: peer.profile.id,
+                    id,
+                    dimension: peer.dimension,
+                    pos: pose.pos,
+                    region,
+                })
+            })
+            .collect()
+    }
+
+    pub(in crate::play) fn address_names(&self, address:std::net::IpAddr)->Vec<String>{
+        self.peers.lock().unwrap().values().filter(|p|p.pose.is_some() && p.address==Some(address))
+            .map(|p|p.profile.name.clone()).collect()
+    }
+
+    pub(in crate::play) fn player_address(&self,name:&str)->Option<std::net::IpAddr>{
+        self.peers.lock().unwrap().values()
+            .find(|p|p.pose.is_some() && p.profile.name.eq_ignore_ascii_case(name))?.address
+    }
+
+    pub fn reserve(&self, world: &World, profile: &Profile) -> io::Result<Option<Slot>> {
+        self.reserve_from(world,profile,None)
+    }
+
+    pub(in crate::play) fn reserve_from(&self, world:&World,profile:&Profile,handshake:Option<crate::status::Handshake>)->io::Result<Option<Slot>>{
+        let mut peers = self.peers.lock().unwrap();
+        if peers.len() >= self.limits.capacity() {
+            return Ok(None);
+        }
+        // PlayerList.countConnection uses an ordinary slot first. A login
+        // admitted above the limit stays uncounted until it disconnects.
+        let mut counted = 0;
+        for peer in peers.values() {
+            if peer.profile.id == profile.id
+                || peer.profile.name.eq_ignore_ascii_case(&profile.name)
+            {
+                return Ok(None);
+            }
+            counted += usize::from(peer.counted_against_limit);
+        }
+        let counted_against_limit = counted < self.limits.maximum();
+        if !counted_against_limit
+            && !self
+                .operators
+                .as_ref()
+                .is_some_and(|ops| ops.can_bypass_player_limit(profile.id))
+        {
+            return Ok(None);
+        }
+        let (entity, region_samples) = world
+            .live
+            .spawn_player(world.spawn().chunk(), NonZeroUsize::new(32).unwrap())
+            .map_err(io::Error::other)?;
+        let id = i32::try_from(entity.id()).map_err(io::Error::other)?;
+        let (events, notifications) = mpsc::sync_channel(128);
+        let (hits, incoming_hits) = mpsc::sync_channel(combat::CAPACITY);
+        let (strikes, mob_strikes) = mpsc::sync_channel(MOB_STRIKE_CAPACITY);
+        let (pearl, pearls) = mpsc::sync_channel(THROWN_CAPACITY);
+        let (thrown, thrown_impacts) = mpsc::sync_channel(THROWN_CAPACITY);
+        let (splash, splashes) = mpsc::sync_channel(THROWN_CAPACITY);
+        let (snow, snow_lifts) = mpsc::sync_channel(SNOW_CAPACITY);
+        let effects = Arc::new(effects::Inbox::default());
+        let spawnpoint = Arc::new(Mutex::new(spawnpoint::Mailbox::default()));
+        let distances = Arc::new(distances::Distances::new(world));
+        let visibility = Arc::new(visibility::Visibility::default());
+        let channels = Arc::new(Mutex::new(channels::Channels::default()));
+        let presentation = Arc::new(presentation::Presentation::default());
+        let stat_awards = Arc::new(statistics::Pending::default());
+        let (latency_tx, latency) = mpsc::sync_channel(1);
+        let (messages, inbox) = mpsc::sync_channel(128);
+        let (player_chat, chat_inbox) = mpsc::sync_channel(128);
+        let (announcements, received) = mpsc::sync_channel(128);
+        let (command_send, command_requests) = mpsc::sync_channel(mailbox::CAPACITY);
+        let kick = Arc::new(console::KickSlot::default());
+        let staged = Arc::new(Mutex::new(None));
+        peers.insert(
+            id,
+            Peer {
+                visibility: visibility.clone(),
+                channels: channels.clone(),
+                address: handshake.as_ref().map(|h| h.remote.ip().to_canonical()),
+                connection: handshake.map(|h|Arc::new(ConnectionInfo::from(h))),
+                profile: profile.clone(),
+                dimension: world.dimension(),
+                live: Arc::downgrade(&world.live),
+                owner_revision: 0,
+                mob_threat: None,
+                warden: None,
+                counted_against_limit,
+                ender: None,
+                entity: entity.clone(),
+                staged: Arc::downgrade(&staged),
+                pose: None,
+                scoreboard_tags: Default::default(),
+                camera: None,
+                waypoint: Default::default(),
+                selector_level: 0,
+                pose_tick: 0,
+                body_revision: 0,
+                initial_latency: 0,
+                equipment: Default::default(),
+                metadata: Metadata::default(),
+                rockets: None,
+                command_attributes: None,
+                attribute_values: Default::default(),
+                mode: GameMode::Creative,
+                chat_visibility: ChatVisibility::Full,
+                allow_listing: false,
+                distances: distances.clone(),
+                presentation: presentation.clone(),
+                stat_awards: stat_awards.clone(),
+                messages,
+                chat_session: None,
+                player_chat,
+                announcements,
+                command_send,
+                kick: kick.clone(),
+                events,
+                mob_active: false,
+                quitting: false,
+                hit_epoch: Arc::default(),
+                hits,
+                mob_strikes: strikes,
+                thrown,
+                pearl,
+                splash,
+                snow,
+                effects: effects.clone(),
+                spawnpoint: spawnpoint.clone(),
+            },
+        );
+        drop(peers);
+        let slot = Slot {
+            visibility,
+            channels,
+            distances,
+            presentation,
+            stat_awards,
+            profile_id: profile.id,
+            dimension: Cell::new(world.dimension()),
+            live: RefCell::new(world.live.clone()),
+            name: profile.name.clone(),
+            id,
+            entity,
+            region_samples,
+            inbox,
+            chat_inbox,
+            announcements: received,
+            command_requests,
+            kick,
+            latency,
+            notifications,
+            last_knockback: Cell::default(),
+            mob_active: Cell::new(false),
+            combat: Cell::new(!world.visual_settings().dont_track_players_in_entity_tracking),
+            incoming_hits,
+            mob_strikes,
+            thrown_impacts,
+            pearls,
+            splashes,
+            snow_lifts,
+            effects: effects::Receiver(RefCell::new(effects)),
+            spawnpoint,
+            roster: self.clone(),
+            staged,
+            lifecycle: OnceCell::new(),
+            quit: OnceCell::new(),
+        };
+        let staged = slot.staged.clone();
+        // The roster now holds a queue producer. Keep the queue's publisher
+        // from retaining the roster through its repeating callback.
+        let roster = Arc::downgrade(&self.peers);
+        let list = self.list.clone();
+        slot.entity
+            .add(
+                1,
+                Some(1),
+                move |_, tick| {
+                    let staged = staged.lock().unwrap();
+                    let Some(Staged {
+                        pose: next,
+                        body_revision,
+                        equipment,
+                        mode,
+                        metadata,
+                        ..
+                    }) = &*staged
+                    else {
+                        return;
+                    };
+                    if next.chunk() == tick.chunk
+                        && let Some(roster) = roster.upgrade()
+                        && let Some(peer) = roster.lock().unwrap().get_mut(&id)
+                    {
+                        if peer.pose.is_none() {
+                            list.lock().unwrap().add_visible(
+                                peer.visibility.clone(),
+                                id,
+                                peer.profile.id,
+                                peer.initial_latency,
+                                latency_tx.clone(),
+                            );
+                        }
+                        peer.pose = Some((*next, tick.region.region));
+                        peer.pose_tick = tick.number;
+                        peer.body_revision = *body_revision;
+                        peer.mode = *mode;
+                        peer.metadata = *metadata;
+                        if peer.equipment != *equipment {
+                            peer.equipment.clone_from(equipment);
+                        }
+                    }
+                },
+                None,
+            )
+            .map_err(io::Error::other)?;
+        Ok(Some(slot))
+    }
+}
+
+struct Staged {
+    dimension: BuiltinDimension,
+    pose: Pose,
+    body_revision: u64,
+    equipment: Equipment,
+    mode: GameMode,
+    metadata: Metadata,
+    details: Option<Box<PlayerDetails>>,
+    xp_edits: Vec<ExperienceEdit>,
+    mends: Vec<xp::Mend>,
+}
+
+pub(super) struct Slot {
+    pub visibility: Arc<visibility::Visibility>,
+    channels: Arc<Mutex<channels::Channels>>,
+    pub presentation: Arc<presentation::Presentation>,
+    pub profile_id: [u8; 16],
+    distances: Arc<distances::Distances>,
+    stat_awards: Arc<statistics::Pending>,
+    dimension: Cell<BuiltinDimension>,
+    live: RefCell<Arc<TickWorld>>,
+    pub name: String,
+    pub id: i32,
+    entity: EntityHandle,
+    pub region_samples: Arc<crate::scheduler::RegionSamples>,
+    pub inbox: mpsc::Receiver<String>,
+    pub chat_inbox: mpsc::Receiver<crate::protocol::chat::Delivery>,
+    pub announcements: mpsc::Receiver<Arc<[u8]>>,
+    pub command_requests: mpsc::Receiver<mailbox::Request>,
+    kick: Arc<console::KickSlot>,
+    pub latency: mpsc::Receiver<Arc<[u8]>>,
+    pub notifications: mpsc::Receiver<EntityEvent>,
+    last_knockback: Cell<[f64; 3]>,
+    mob_active: Cell<bool>,
+    combat: Cell<bool>,
+    pub incoming_hits: mpsc::Receiver<combat::Request>,
+    pub mob_strikes: mpsc::Receiver<(MobContact, crate::mobs::Strike)>,
+    pub thrown_impacts: mpsc::Receiver<ThrownImpact>,
+    pub pearls: mpsc::Receiver<PearlDelivery>,
+    pub splashes: mpsc::Receiver<Splash>,
+    pub snow_lifts: mpsc::Receiver<SnowLift>,
+    pub effects: effects::Receiver,
+    spawnpoint: Arc<Mutex<spawnpoint::Mailbox>>,
+    pub(super) roster: Roster,
+    staged: Arc<Mutex<Option<Staged>>>,
+    lifecycle: OnceCell<PlayerEvents>,
+    quit: OnceCell<()>,
+}
+
+impl Slot {
+    pub fn dimension(&self) -> BuiltinDimension {
+        self.dimension.get()
+    }
+
+    pub(super) fn rocket_contacts(&self) -> Vec<crate::registry::CollisionBox> {
+        let dimension = self.dimension();
+        let peers = self.roster.peers.lock().unwrap();
+        peers
+            .iter()
+            .filter(|(id, peer)| **id != self.id && peer.dimension == dimension)
+            .filter_map(|(&id, peer)| peer.mob_target(id).map(|target| target.body))
+            .collect()
+    }
+
+    pub(super) fn remember_waypoint(&self, icon: &crate::protocol::waypoint::Icon) {
+        if let Some(peer) = self.roster.peers.lock().unwrap().get_mut(&self.id) {
+            peer.waypoint = icon.clone();
+        }
+    }
+
+    pub(super) fn remember_attributes(&self, values: &crate::attributes::Attributes) {
+        if let Some(peer) = self.roster.peers.lock().unwrap().get_mut(&self.id) {
+            peer.attribute_values = values.clone();
+        }
+    }
+
+    pub(super) fn publish_attributes(&self, packet: Arc<[u8]>) {
+        if let Some(peer) = self.roster.peers.lock().unwrap().get_mut(&self.id) {
+            peer.command_attributes = Some(packet);
+        }
+    }
+
+    pub(super) fn publish_rockets(&self, rockets: &[game::boost::Rocket]) {
+        let view = (!rockets.is_empty()).then(|| Arc::from(rockets));
+        if let Some(peer) = self.roster.peers.lock().unwrap().get_mut(&self.id) {
+            peer.rockets = view;
+        }
+    }
+
+    pub(super) fn record_mob_threat(&self, id: i32, uuid: [u8; 16], tick: i64) {
+        if let Some(peer) = self.roster.peers.lock().unwrap().get_mut(&self.id)
+            && peer.mob_active
+        {
+            peer.mob_threat = Some((id, uuid, tick));
+        }
+    }
+
+    /// The connection owns loading and death state even when detailed
+    /// player snapshots are disabled. Only transitions need the roster lock.
+    pub fn set_mob_active(&self, active: bool) {
+        if self.mob_active.replace(active) == active {
+            return;
+        }
+        if let Some(peer) = self.roster.peers.lock().unwrap().get_mut(&self.id) {
+            peer.mob_active = active;
+            if !active {
+                peer.mob_threat = None;
+                peer.rockets = None;
+                self.invalidate_hits(peer);
+            }
+        }
+        if !active {
+            // No sender can enqueue after deactivation. A subsequent life
+            // or teleport must not inherit hits or lifts from the previous one.
+            while self.mob_strikes.try_recv().is_ok() {}
+            while self.thrown_impacts.try_recv().is_ok() {}
+            while self.splashes.try_recv().is_ok() {}
+            while self.snow_lifts.try_recv().is_ok() {}
+            if let Some(staged) = self.staged.lock().unwrap().as_mut() {
+                staged.body_revision = staged.body_revision.wrapping_add(1);
+            }
+        }
+    }
+
+    pub fn max_players(&self) -> usize {
+        self.roster.limits.maximum()
+    }
+
+    /// None is the unrestricted, unconfigured lab. Otherwise absence
+    /// from the UUID list is Minecraft's ALL level.
+    pub fn operator_level(&self) -> Option<u8> {
+        self.roster
+            .operators
+            .as_ref()
+            .map(|ops| ops.level(self.profile_id).unwrap_or(0))
+    }
+
+    pub fn register_saves(&self) -> checkpoint::Session<'_> {
+        self.roster.checkpoints.register()
+    }
+
+    pub fn join(&self, world: &World, events: &PlayerEvents) -> io::Result<()> {
+        if self.lifecycle.get().is_some() {
+            return Err(invalid("duplicate player join"));
+        }
+        self.notify(&world.live, events.clone(), PlayerEventKind::Join)?;
+        self.lifecycle
+            .set(events.clone())
+            .map_err(|_| invalid("duplicate player join"))
+    }
+
+    pub fn notify_loaded(&self, timeout: bool) -> io::Result<()> {
+        if let Some(events) = self.lifecycle.get() {
+            self.notify(
+                &self.live.borrow(),
+                events.clone(),
+                PlayerEventKind::Loaded { timeout },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// PlayerList.save notifies after writing the profile, statistics and
+    /// advancements. PlayerList.remove then sends a separate quit notification.
+    pub fn notify_saved(&self, quit: bool) {
+        // An End-credits save can occur while this entity is detached.
+        // No region may lend the host a live handle until it is attached.
+        if let Some(events) = self.lifecycle.get()
+            && self.entity.attached_chunk().is_some()
+            && let Err(error) = self.notify(
+                &self.live.borrow(),
+                events.clone(),
+                PlayerEventKind::Saved { quit },
+            )
+        {
+            eprintln!("Player save notification failed: {error}");
+        }
+    }
+
+    // The connection thread serializes transfers with these calls. Use an
+    // owner task, independent of the bounded entity scheduler, so a plugin
+    // filling its task queue cannot suppress the disconnect notification.
+    fn notify(
+        &self,
+        world: &TickWorld,
+        callback: PlayerEvents,
+        kind: PlayerEventKind,
+    ) -> io::Result<()> {
+        let event = PlayerEvent {
+            kind,
+            id: self.id,
+            uuid: self.profile_id,
+            name: self.name.clone(),
+            chunk: self.entity.chunk(),
+        };
+        self.on_owner(world, move || callback(event))
+    }
+
+    pub fn on_owner<T: Send + 'static>(
+        &self,
+        world: &TickWorld,
+        callback: impl FnOnce() -> T + Send + 'static,
+    ) -> io::Result<T> {
+        if !std::ptr::eq(self.live.borrow().as_ref(), world) {
+            return Err(invalid("player no longer belongs to this world"));
+        }
+        Self::on_region(world, self.entity.chunk(), callback)
+    }
+
+    pub fn detach_for_respawn(
+        &self,
+        world: &TickWorld,
+    ) -> io::Result<crate::entity::DetachedEntity> {
+        let entity = self.entity.clone();
+        let detached = self
+            .on_owner(world, move || entity.detach())?
+            .ok_or_else(|| invalid("player could not be detached for respawn"))?;
+        self.set_mob_active(false);
+        self.last_knockback.set([0.; 3]);
+        Ok(detached)
+    }
+
+    pub fn on_region<T: Send + 'static>(
+        world: &TickWorld,
+        chunk: ChunkPos,
+        callback: impl FnOnce() -> T + Send + 'static,
+    ) -> io::Result<T> {
+        if TickWorld::is_worker() && !world.owns(chunk) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let (send, receipt) = mpsc::channel();
+        let pending = world
+            .queue_or_execute(chunk, Priority::Normal, move || {
+                let _ = send.send(callback());
+            })
+            .map_err(io::Error::other)?;
+        match receipt.recv_timeout(Duration::from_secs(5)) {
+            Ok(result) => Ok(result),
+            Err(error) => {
+                if let Some(task) = pending {
+                    task.cancel();
+                }
+                Err(io::Error::other(error))
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn stage(&self, pose: Pose, equipment: Equipment, mode: GameMode, metadata: Metadata) {
+        self.publish(pose, equipment, mode, metadata, None);
+    }
+
+    pub fn publish(
+        &self,
+        pose: Pose,
+        equipment: Equipment,
+        mode: GameMode,
+        metadata: Metadata,
+        source: Option<DetailSource<'_>>,
+    ) {
+        self.set_loading_mode(mode);
+        let mut staged = self.staged.lock().unwrap();
+        // Keep rotation-only packets from invalidating a contact, but
+        // distinguish a return to the same coordinates after movement.
+        let body_revision = staged.as_ref().map_or(0, |prior| {
+            let changed = prior.pose.pos != pose.pos
+                || prior.metadata.stance != metadata.stance
+                || prior.metadata.scale_bits != metadata.scale_bits;
+            prior.body_revision.wrapping_add(u64::from(changed))
+        });
+        let mends = staged.as_mut().map(|s| std::mem::take(&mut s.mends)).unwrap_or_default();
+        let xp_edits = staged.as_mut().map(|s| std::mem::take(&mut s.xp_edits)).unwrap_or_default();
+        let details = source.map(|input| {
+            let mut current = input.snapshot(staged.as_mut().and_then(|s| s.details.take()));
+            xp::project(&xp_edits, &mends, &mut current);
+            current
+        });
+        *staged = Some(Staged {
+            dimension: self.dimension(),
+            pose,
+            body_revision,
+            equipment,
+            mode,
+            metadata,
+            details,
+            xp_edits,
+            mends,
+        });
+    }
+
+    pub(super) fn attach_tags(&self, tags: Arc<Mutex<crate::auxiliary::EntityTags>>, level: i32) {
+        if let Some(peer) = self.roster.peers.lock().unwrap().get_mut(&self.id) {
+            peer.scoreboard_tags = tags;
+            peer.selector_level = level;
+        }
+    }
+
+    pub(super) fn selector_level(&self, level: i32) {
+        if let Some(peer) = self.roster.peers.lock().unwrap().get_mut(&self.id) {
+            peer.selector_level = level;
+        }
+    }
+
+    pub fn refresh_details(&self, source: DetailSource<'_>) {
+        let mut staged = self.staged.lock().unwrap();
+        if let Some(current) = staged.as_mut() {
+            let mut details = source.snapshot(current.details.take());
+            xp::project(&current.xp_edits, &current.mends, &mut details);
+            current.details = Some(details);
+        }
+    }
+
+    pub fn move_to(&self, target: ChunkPos) -> io::Result<()> {
+        if target == self.entity.chunk() {
+            return Ok(());
+        }
+        if TickWorld::is_worker() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let receipt = self
+            .entity
+            .move_player(target)
+            .ok_or_else(|| invalid("entity transfer already pending"))?;
+        if let Some(peer) = self.roster.peers.lock().unwrap().get(&self.id) {
+            self.invalidate_hits(peer);
+        }
+        if receipt
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(io::Error::other)?
+            != target
+        {
+            return Err(invalid("entity did not reach destination"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn entity_handle(&self) -> EntityHandle {
+        self.entity.clone()
+    }
+
+    pub(super) fn team_targets(&self) -> Vec<(String, BoardMember)> {
+        self.roster.team_targets()
+    }
+
+    /// Only the connection worker initiates a transfer. A stale view must
+    /// never consume drops on the owner's behalf after that transfer.
+    pub fn require_location(&self, center: ChunkPos) -> io::Result<()> {
+        if self.entity.is_retired() || self.entity.chunk() != center {
+            return Err(invalid("player no longer belongs to this view"));
+        }
+        Ok(())
+    }
+
+    pub fn tick(&self) -> i64 {
+        self.entity.current_tick()
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.roster
+            .peers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, peer)| **id == self.id || (peer.pose.is_some() && self.visibility.sees(**id,&peer.visibility)))
+            .map(|(_, peer)| peer.profile.name.clone())
+            .collect()
+    }
+
+    pub fn set_client_info(&self, chat_visibility: u32, allow_listing: bool) {
+        let mut peers = self.roster.peers.lock().unwrap();
+        if let Some(peer) = peers.get_mut(&self.id) {
+            peer.chat_visibility = ChatVisibility::by_id(chat_visibility);
+            peer.allow_listing = allow_listing;
+        }
+    }
+
+    pub fn chat_visibility(&self) -> ChatVisibility {
+        self.roster.peers.lock().unwrap()[&self.id].chat_visibility
+    }
+
+    pub fn set_chat_key(&self, key: Arc<crate::protocol::chat::SessionKey>) {
+        if let Some(peer) = self.roster.peers.lock().unwrap().get_mut(&self.id) {
+            peer.chat_session = Some(key);
+        }
+    }
+
+    pub fn queue_chat(&self, target: Option<i32>, delivery: crate::protocol::chat::Delivery) {
+        let peers = self.roster.peers.lock().unwrap();
+        let enqueue = |id, peer: &Peer| {
+            if peer.chat_visibility == ChatVisibility::Full
+                && (id == self.id || peer.pose.is_some()) && !peer.quitting
+            {
+                let _ = peer.player_chat.try_send(delivery.clone());
+            }
+        };
+        if let Some(id) = target {
+            if let Some(peer) = peers.get(&id) { enqueue(id, peer); }
+        } else {
+            for (&id, peer) in peers.iter() { enqueue(id, peer); }
+        }
+    }
+
+    /// Local unsigned player chat travels as system text on the wire.
+    /// Apply player visibility before queuing it, including for the sender.
+    pub fn chat(&self, text: &str, events: Option<&ChatEvents>) {
+        // Plugin code may query the roster. Never call it under the lock.
+        let rendered = events.map(|callback| callback(self.id, text));
+        let peers = self.roster.peers.lock().unwrap();
+        let send = |id: i32, peer: &Peer, message: &str| {
+            if peer.chat_visibility == ChatVisibility::Full
+                && (id == self.id || peer.pose.is_some())
+                && message.len() <= 8192
+            {
+                let _ = peer.messages.try_send(message.to_owned());
+            }
+        };
+        if let Some(deliveries) = rendered {
+            for (id, message) in deliveries {
+                if let Some(peer) = peers.get(&id) {
+                    send(id, peer, &message);
+                }
+            }
+        } else {
+            let message = format!("<{}> {text}", self.name);
+            for (&id, peer) in peers.iter() {
+                send(id, peer, &message);
+            }
+        }
+    }
+
+    pub fn announce_advancement(&self, message: Vec<u8>) {
+        self.roster.announce_component(message);
+    }
+
+    pub fn notify_death(&self, text: &str, visible: impl Fn(&str) -> bool) {
+        for (&id, peer) in self.roster.peers.lock().unwrap().iter() {
+            if id != self.id
+                && peer.pose.is_some()
+                && peer.chat_visibility != ChatVisibility::Hidden
+                && visible(&peer.profile.name)
+            {
+                let _ = peer.messages.try_send(text.to_owned());
+            }
+        }
+    }
+
+    pub fn entity_event(&self, source: ChunkPos, packet: u32, data: &[u8]) {
+        self.notify_trackers(source, packet, data, None);
+    }
+
+    pub(super) fn publish_glide(&self, source: ChunkPos, velocity: [f64; 3], filter: bool) {
+        let update = Knockback::new(&self.last_knockback, velocity, filter, false);
+        if update.send_delta {
+            self.notify_trackers(
+                source,
+                crate::drops::wire::SET_ENTITY_MOTION,
+                &crate::drops::wire::motion(self.id, velocity),
+                Some(update),
+            );
+        }
+    }
+
+    pub fn knockback(
+        &self,
+        source: ChunkPos,
+        velocity: [f64; 3],
+        filter: bool,
+        data: &[u8],
+        sync_velocity: bool,
+    ) {
+        let update = Knockback::new(&self.last_knockback, velocity, filter, sync_velocity);
+        self.notify_trackers(
+            source,
+            crate::drops::wire::SET_ENTITY_MOTION,
+            data,
+            Some(update),
+        );
+    }
+
+    // Sample only owner-confirmed coordinates, never the connection's
+    // staged movement or a teleport waiting for acknowledgement.
+    pub fn tracked_pose(&self, id: i32) -> Option<(Pose, i64)> {
+        let peers = self.roster.peers.lock().unwrap();
+        let peer = peers
+            .get(&id)
+            .filter(|peer| peer.dimension == self.dimension())?;
+        Some((peer.pose?.0, peer.pose_tick))
+    }
+
+    fn notify_trackers(
+        &self,
+        source: ChunkPos,
+        packet: u32,
+        data: &[u8],
+        knockback: Option<Knockback>,
+    ) {
+        for (&id, peer) in self.roster.peers.lock().unwrap().iter() {
+            if id != self.id
+                && peer.dimension == self.dimension()
+                && peer.pose.is_some_and(|(pose, _)| {
+                    let p = pose.chunk();
+                    let send = u32::from(peer.distances.applied()[1]);
+                    p.x.abs_diff(source.x).max(p.z.abs_diff(source.z)) <= send
+                })
+            {
+                let _ = peer.events.try_send(EntityEvent {
+                    source: self.id,
+                    packet,
+                    data: data.to_vec(),
+                    knockback,
+                });
+            }
+        }
+    }
+
+    pub fn say(&self, text: &str) {
+        let message = format!("[{}] {text}", self.name);
+        let _ = self.roster.announce(Some(self.id), &message);
+    }
+
+    pub fn others(&self) -> BTreeMap<i32, Peer> {
+        self.other_peers(true)
+    }
+
+    // Take only the IDs intersecting this step. Never hold the roster
+    // across a spin event or while waiting for another connection's hit.
+    pub(super) fn spin_contacts(&self, bounds: crate::registry::CollisionBox) -> Vec<i32> {
+        let dimension = self.dimension();
+        self.roster
+            .peers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(&id, peer)| {
+                if id == self.id
+                    || peer.dimension != dimension
+                    || !peer.mob_active
+                    || peer.metadata.dead
+                    || peer.quitting
+                    || peer.mode == GameMode::Spectator
+                    || peer.kick.get().is_some()
+                {
+                    return None;
+                }
+                let body = peer.metadata.geometry().body(peer.pose?.0.pos);
+                bounds.intersects_entity(&body).then_some(id)
+            })
+            .collect()
+    }
+
+    pub fn listed_peers(&self) -> BTreeMap<i32, Peer> {
+        self.other_peers(false)
+    }
+
+    fn other_peers(&self, local: bool) -> BTreeMap<i32, Peer> {
+        self.roster
+            .peers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, peer)| {
+                **id != self.id
+                    && peer.pose.is_some()
+                    && self.visibility.sees(**id,&peer.visibility)
+                    && (!local || peer.dimension == self.dimension())
+            })
+            .map(|(&id, peer)| (id, peer.clone()))
+            .collect()
+    }
+}
+
+impl Slot {
+    /// Deliver quit before the final player save so owner edits persist.
+    /// Drop still covers early exits from the network handler.
+    pub fn notify_quit(&self) {
+        self.set_mob_active(false);
+        if self.quit.set(()).is_err() {
+            return;
+        }
+        // Suspend pearls before the final checkpoint. The slot and its
+        // published pose remain present until the quit callback and saves
+        // finish, but this connection no longer polls landing requests.
+        if let Some(peer) = self.roster.peers.lock().unwrap().get_mut(&self.id) {
+            peer.quitting = true;
+        }
+        if let Some(events) = self.lifecycle.get()
+            && let Err(error) =
+                self.notify(&self.live.borrow(), events.clone(), PlayerEventKind::Quit)
+        {
+            eprintln!("Player quit notification failed: {error}");
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.notify_quit();
+        {
+            let mut peers=self.roster.peers.lock().unwrap();
+            peers.remove(&self.id);
+            for peer in peers.values(){peer.visibility.forget(self.id)}
+        }
+        self.roster.list.lock().unwrap().remove(self.id);
+        self.entity.request_retire();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thrown_impacts_require_active_contact_and_expire_on_deactivation() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap())?;
+        let roster = Roster::default();
+        let players = roster.entities();
+        let profile = Profile {
+            name: "Target".into(),
+            id: [1; 16],
+            properties: Vec::new(),
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        let impact = || players.thrown_impact(slot.id, SPAWN);
+        {
+            let mut peers = roster.peers.lock().unwrap();
+            let peer = peers.get_mut(&slot.id).unwrap();
+            peer.pose = Some((Pose::default(), 1));
+            peer.mode = GameMode::Creative;
+        }
+        impact();
+        slot.set_mob_active(true);
+        players.thrown_impact(slot.id, [f64::NAN; 3]);
+        players.thrown_impact(slot.id, [0.; 3]);
+        assert!(slot.thrown_impacts.try_recv().is_err());
+        impact();
+        assert_eq!(slot.thrown_impacts.try_recv().unwrap().point, SPAWN);
+        impact();
+        slot.set_mob_active(false);
+        slot.set_mob_active(true);
+        assert!(slot.thrown_impacts.try_recv().is_err());
+        assert_eq!(players.shot_owners().get(&profile.id), Some(&slot.id));
+        slot.notify_quit();
+        assert!(!players.shot_owners().contains_key(&profile.id));
+        assert!(!players.land_pearl(
+            slot.id,
+            profile.id,
+            PearlImpact {
+                projectile: 99,
+                uuid: [2; 16],
+                destination: SPAWN
+            },
+        ));
+        drop(slot);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn knockback_velocity_uses_the_last_changed_vector_even_when_filtered() {
+        let last = Cell::default();
+        let hit = [0.4, 0.4, 0.];
+        let delta = |velocity, filter| Knockback::new(&last, velocity, filter, true).send_delta;
+        assert!(delta(hit, false));
+        assert!(!delta(hit, false));
+        assert!(!delta([0.4002, 0.4, 0.], false));
+        assert!(delta([0.4004, 0.4, 0.], false));
+        assert!(!delta(hit, true));
+        assert!(!delta(hit, false));
+    }
+
+    #[test]
+    fn plugin_messages_follow_one_login_and_respect_visibility_and_backpressure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (world, executor) = World::open(dir.path(), TickRate::new(200.).unwrap()).unwrap();
+        let roster = Roster::default();
+        let lookup = roster.entities();
+        let profile = Profile {
+            name: "Gardener".into(),
+            id: [1; 16],
+            properties: Vec::new(),
+        };
+        let first = roster.reserve(&world, &profile).unwrap().unwrap();
+        let id = first.id;
+        first.stage(
+            Pose::default(),
+            Default::default(),
+            GameMode::Survival,
+            Metadata::default(),
+        );
+        first.set_client_info(1, false);
+        let max = "🌱".repeat(2048);
+        lookup.plugin_messages(id, vec![max.clone(), format!("{max}!"), "done".into()]);
+        assert_eq!(
+            first.inbox.try_iter().collect::<Vec<_>>(),
+            [max, "done".into()]
+        );
+        first.set_client_info(2, false);
+        lookup.plugin_messages(id, vec!["hidden".into()]);
+        assert!(first.inbox.try_recv().is_err());
+        first.set_client_info(0, false);
+        lookup.plugin_messages(id, (0..130).map(|n| n.to_string()).collect());
+        assert!(first.inbox.try_iter().eq((0..128).map(|n| n.to_string())));
+        drop(first);
+        let second = roster.reserve(&world, &profile).unwrap().unwrap();
+        lookup.plugin_messages(id, vec!["stale".into()]);
+        lookup.plugin_messages(second.id, vec!["new".into()]);
+        assert!(second.inbox.try_iter().eq(["new"]));
+        drop(second);
+        executor.shutdown().unwrap();
+    }
+
+    #[test]
+    fn unsigned_chat_follows_visibility_and_allows_per_viewer_plugin_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let (world, executor) = World::open(dir.path(), TickRate::new(200.).unwrap()).unwrap();
+        let roster = Roster::default();
+        let login = |id: u8, name: &str| {
+            let profile = Profile {
+                name: name.into(),
+                id: [id; 16],
+                properties: Vec::new(),
+            };
+            roster.reserve(&world, &profile).unwrap().unwrap()
+        };
+        let a = login(1, "A");
+        let b = login(2, "B");
+        a.chat("early", None);
+        assert_eq!(a.inbox.try_recv().unwrap(), "<A> early");
+        assert!(b.inbox.try_recv().is_err());
+        for peer in roster.peers.lock().unwrap().values_mut() {
+            peer.pose = Some((Pose::default(), 1));
+        }
+        a.chat("hi 🌱", None);
+        for player in [&a, &b] {
+            assert_eq!(player.inbox.try_recv().unwrap(), "<A> hi 🌱");
+        }
+        b.set_client_info(4, false);
+        assert_eq!(b.chat_visibility(), ChatVisibility::System);
+        a.chat("no", None);
+        a.say("yes");
+        assert_eq!(b.inbox.try_recv().unwrap(), "[A] yes");
+        b.set_client_info(u32::MAX, false);
+        assert_eq!(b.chat_visibility(), ChatVisibility::Hidden);
+        a.say("no");
+        assert!(b.inbox.try_recv().is_err());
+        b.set_client_info(0, false);
+        let other = b.id;
+        let roster_copy = roster.clone();
+        let handler: ChatEvents = Arc::new(move |id, text| {
+            assert_eq!(roster_copy.online(), 2);
+            vec![
+                (0, "unknown".into()),
+                (id, "!".repeat(8193)),
+                (other, text.into()),
+            ]
+        });
+        let _ = a.inbox.try_iter().count();
+        a.chat("rendered", Some(&handler));
+        assert_eq!(b.inbox.try_recv().unwrap(), "rendered");
+        assert!(a.inbox.try_recv().is_err());
+        drop((a, b));
+        executor.shutdown().unwrap();
+    }
+
+    #[test]
+    fn lifecycle_notifies_current_owner_once_even_with_a_full_entity_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let (world, executor) = World::open(dir.path(), TickRate::new(200.).unwrap()).unwrap();
+        let roster = Roster::default();
+        let lookup = roster.entities();
+        let scheduler = world.live.clone();
+        let profile = Profile {
+            name: "Lifecycle".into(),
+            id: [7; 16],
+            properties: Vec::new(),
+        };
+        let (send, receive) = mpsc::channel();
+        let events: PlayerEvents = Arc::new(move |event| {
+            let player = lookup.get(event.uuid).unwrap();
+            assert_eq!(player.id(), event.id as u64);
+            assert_eq!(player.chunk(), event.chunk);
+            assert!(scheduler.owns(event.chunk));
+            assert!(!player.is_retired());
+            send.send(event).unwrap();
+        });
+        let slot = roster.reserve(&world, &profile).unwrap().unwrap();
+        let id = slot.id;
+        slot.join(&world, &events).unwrap();
+        assert!(slot.join(&world, &events).is_err());
+        let destination = ChunkPos::new(98, 2);
+        slot.move_to(destination).unwrap();
+        while slot.entity.add(12_000, None, |_, _| {}, None).is_ok() {}
+        drop(slot);
+        let received: Vec<_> = receive.try_iter().collect();
+        assert_eq!(received.len(), 2);
+        for (event, kind, chunk) in [
+            (&received[0], PlayerEventKind::Join, CENTER),
+            (&received[1], PlayerEventKind::Quit, destination),
+        ] {
+            assert_eq!(event.kind, kind);
+            assert_eq!(event.id, id);
+            assert_eq!(event.name, profile.name);
+            assert_eq!(event.uuid, profile.id);
+            assert_eq!(event.chunk, chunk);
+        }
+        executor.shutdown().unwrap();
+    }
+
+    #[test]
+    fn entity_lookup_tracks_login_lifetime_and_never_rebinds_an_old_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let (world, executor) = World::open(dir.path(), TickRate::new(200.).unwrap()).unwrap();
+        let roster = Roster::default();
+        let lookup = roster.entities();
+        let profile = Profile {
+            id: [9; 16],
+            name: "EntityTest".to_owned(),
+            properties: Vec::new(),
+        };
+        let first = roster.reserve(&world, &profile).unwrap().unwrap();
+        let old = lookup.get(profile.id).unwrap();
+        assert_eq!(old.id(), first.entity.id());
+        assert!(lookup.get([8; 16]).is_none());
+        let id = first.id;
+        assert_eq!(lookup.state(id), None);
+        assert_eq!(lookup.details(id), None);
+        first.stage(
+            Pose::default(),
+            Default::default(),
+            GameMode::Survival,
+            Metadata {
+                input: 32,
+                flags: 8,
+                air: -2,
+                frozen: 27,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            lookup.state(id),
+            Some(PlayerControlState {
+                dimension: BuiltinDimension::Overworld,
+                location: Pose::default().into(),
+                grounded: false,
+                eye_height: f64::from(1.62_f32),
+                mode: GameMode::Survival,
+                flying: false,
+                input: 32,
+                flags: 8,
+                air: -2,
+                frozen: 27,
+                stance: 0,
+            })
+        );
+        assert_eq!(lookup.details(id), None);
+        let mut inventory: crate::menu::Inventory = std::array::from_fn(|_| None);
+        inventory[3] = Some(crate::player_data::Item::new("apple", 3).unwrap());
+        let publish = |inventory: &crate::menu::Inventory, health, level| {
+            first.refresh_details(DetailSource {
+                inventory,
+                selected: 3,
+                xp_delay: 2,
+                sleep_ticks: 0,
+                vitals: crate::player_data::Vitals {
+                    health,
+                    ..Default::default()
+                },
+                experience: crate::experience::Experience {
+                    level,
+                    ..Default::default()
+                },
+            });
+        };
+        publish(&inventory, 17., 5);
+        let before = lookup.details(id).unwrap();
+        assert_eq!(before.selected, 3);
+        publish(&inventory, 18., 6);
+        let healed = lookup.details(id).unwrap();
+        assert!(Arc::ptr_eq(&before.inventory, &healed.inventory));
+        assert_eq!(before.vitals.health, 17.);
+        assert_eq!(healed.vitals.health, 18.);
+        assert_eq!(healed.experience.level, 6);
+        inventory[3].as_mut().unwrap().count -= 1;
+        publish(&inventory, 18., 6);
+        let after = lookup.details(id).unwrap();
+        assert!(!Arc::ptr_eq(&before.inventory, &after.inventory));
+        assert_eq!(after.inventory[3].as_ref().unwrap().count, 2);
+        drop(first);
+        assert_eq!(lookup.state(id), None);
+        assert_eq!(lookup.details(id), None);
+        assert_eq!(before.inventory[3].as_ref().unwrap().count, 3);
+        assert!(lookup.get(profile.id).is_none());
+        let second = roster.reserve(&world, &profile).unwrap().unwrap();
+        let current = lookup.get(profile.id).unwrap();
+        assert_eq!(lookup.state(id), None);
+        assert_eq!(lookup.details(second.id), None);
+        assert_ne!(current.id(), old.id());
+        assert!(old.is_retired());
+        assert!(!old.execute(1, |_| panic!("stale queue executed"), None));
+        assert!(!current.is_retired());
+        drop(second);
+        drop(roster);
+        assert!(lookup.peers.upgrade().is_none());
+        executor.shutdown().unwrap();
+    }
+}

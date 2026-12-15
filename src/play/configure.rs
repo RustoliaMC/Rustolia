@@ -1,0 +1,65 @@
+//! The login owns a reserved roster slot during configuration. Its plugin
+//! connection is created before brand delivery and adopted by the play join.
+use super::{Profile, World, roster::Slot};
+use crate::protocol::{ConfigurationRequest, Packet, invalid};
+use std::{io, sync::Arc};
+
+#[derive(Clone)]
+pub enum ConfigureEvent {
+    Open(Profile),
+    Links(Option<String>),
+    Payload(String, Vec<u8>),
+    Cookie(String, Option<Vec<u8>>),
+    Close,
+}
+pub type ConfigureEvents = Arc<dyn Fn(i32, ConfigureEvent) -> bool + Send + Sync>;
+
+pub(super) struct Login<'a> {
+    pub world: &'a World,
+    pub slot: &'a Slot,
+    pub profile: &'a Profile,
+    pub events: &'a ConfigureEvents,
+}
+
+impl Login<'_> {
+    pub(super) fn handle(&self, request: ConfigurationRequest) -> io::Result<Vec<Packet>> {
+        let action = match request {
+            ConfigurationRequest::Open => ConfigureEvent::Open(self.profile.clone()),
+            ConfigurationRequest::Links(link) => ConfigureEvent::Links(link),
+            ConfigurationRequest::Client(info) => {
+                self.slot.update_client_options(&info);
+                return Ok(self.slot.take_configuration_packets());
+            }
+            ConfigurationRequest::Message(packet) => {
+                if let Some(brand) = packet.brand()? {
+                    self.slot.set_brand(brand);
+                }
+                ConfigureEvent::Payload(packet.channel, packet.data)
+            }
+            ConfigurationRequest::Cookie(key, value) => {
+                if !self.slot.take_cookie(&key) {
+                    return Err(invalid("unexpected configuration cookie"));
+                }
+                ConfigureEvent::Cookie(key, value)
+            }
+        };
+        let event = self.events.clone();
+        let id = self.slot.id;
+        let time = self
+            .world
+            .time
+            .as_ref()
+            .ok_or_else(|| invalid("missing level clock"))?;
+        if !time.on_global(self.world, move |_| Ok(event(id, action.clone())))? {
+            return Err(invalid("configuration callback rejected packet"));
+        }
+        Ok(self.slot.take_configuration_packets())
+    }
+}
+
+impl Drop for Login<'_> {
+    fn drop(&mut self) {
+        // Also release unadopted sessions if an acknowledgement never arrives.
+        (self.events)(self.slot.id, ConfigureEvent::Close);
+    }
+}

@@ -1,0 +1,280 @@
+//! Vanilla boat and raft entity types encode the material in their ID.
+//! AbstractBoat saves a leash holder UUID or knot position. Its player
+//! seats belong to the live connections.
+use super::*;
+use crate::auxiliary::EntityRecord;
+use crate::loot::treasure::{ChestRoll, ChestTable};
+use crate::player_data::Item;
+
+const MINESHAFT: &str = "minecraft:chests/abandoned_mineshaft";
+
+impl Boat {
+    pub(in crate::play::world::mobs) fn read_display(
+        tag: Option<&Tag>,
+    ) -> io::Result<Option<Arc<crate::chunk::BlockState>>> {
+        use crate::chunk::BlockState;
+        let state = match tag {
+            None => return Ok(None),
+            Some(Tag::String(id)) => BlockState::new(id.clone()),
+            Some(Tag::Compound(fields))
+                if fields.len() == 2 && fields.get("id").is_some()
+                    && fields.get("properties").is_some() =>
+            {
+                BlockState::from_nbt(fields.clone())
+                    .map_err(|_| invalid("invalid minecart display block"))?
+            }
+            _ => return Err(invalid("invalid minecart display state")),
+        };
+        Ok(Some(Arc::new(state)))
+    }
+
+    pub(in crate::play::world::mobs) fn cart_loot(fields: &Compound) -> io::Result<ChestRoll> {
+        if !matches!(fields.get("LootTable"), Some(Tag::String(id)) if *id == MINESHAFT) {
+            return Err(invalid("unsupported minecart loot"));
+        }
+        let seed = match fields.get("LootTableSeed") {
+            Some(&Tag::Long(seed)) => seed,
+            None => 0,
+            _ => return Err(invalid("invalid minecart loot seed")),
+        };
+        let table = ChestTable::all()
+            .find(|table| table.key() == MINESHAFT)
+            .ok_or_else(|| invalid("missing mineshaft loot table"))?;
+        Ok(ChestRoll { table, seed })
+    }
+
+    fn saved_kind(name: &str) -> Option<&'static str> {
+        Self::cart_item(name).or_else(|| Self::for_item(name))
+    }
+
+    pub(in crate::play) fn saved_vehicle(&self) -> io::Result<Compound> {
+        save(self)
+    }
+}
+
+fn save(boat: &Boat) -> io::Result<Compound> {
+    if boat.id <= 0
+        || boat.uuid[6] >> 4 != 4
+        || boat.uuid[8] >> 6 != 2
+        || boat.ticks < 0
+        || Boat::saved_kind(boat.kind) != Some(boat.kind)
+        || Boat::container_size(boat.kind) != boat.chest.as_ref().map(|s| s.len())
+    {
+        return Err(invalid("invalid native boat"));
+    }
+    let mut fields = EntityRecord::create(boat.kind, boat.uuid, boat.pose)?;
+    boat.scoreboard_tags.write(&mut fields);
+    if let Some(name) = boat.name.as_deref() {
+        fields.insert("CustomName", Tag::String(name.into()));
+    }
+    if boat.name_visible {
+        fields.insert("CustomNameVisible", Tag::Byte(1));
+    }
+    if boat.fire_ticks != 0 {
+        fields.insert("Fire", Tag::Short(boat.fire_ticks));
+    }
+    fields.insert("Spigot.ticksLived", Tag::Int(boat.ticks));
+    if boat.portal_cooldown != 0 {
+        fields.insert("PortalCooldown", Tag::Int(boat.portal_cooldown));
+    }
+    if let Some(link) = boat.leash {
+        if boat.is_cart() {
+            return Err(invalid("invalid minecart leash"));
+        }
+        link.save(&mut fields);
+    }
+    if boat.is_cart() {
+        if let Some(display) = boat.display.as_deref() {
+            fields.insert("DisplayState", display.clone().into_tag());
+        }
+        if boat.display_offset != Boat::default_offset(boat.kind) {
+            fields.insert("DisplayOffset", Tag::Int(boat.display_offset));
+        }
+        fields.insert("FlippedRotation", Tag::Byte(i8::from(boat.flipped)));
+        fields.insert("HasTicked", Tag::Byte(i8::from(boat.ticks == 0)));
+    }
+    if boat.kind == Boat::HOPPER_CART {
+        fields.insert("Enabled", Tag::Byte(i8::from(boat.enabled)));
+    }
+    boat.save_engine(&mut fields)?;
+    boat.save_charge(&mut fields)?;
+    if let Some(loot) = boat.loot {
+        if boat.kind != Boat::CHEST_CART
+            || loot.table.key() != MINESHAFT
+            || boat
+                .chest
+                .iter()
+                .flat_map(|slots| slots.iter())
+                .any(Option::is_some)
+        {
+            return Err(invalid("invalid unopened minecart"));
+        }
+        fields.insert("LootTable", Tag::String(loot.table.key().into()));
+        if loot.seed != 0 {
+            fields.insert("LootTableSeed", Tag::Long(loot.seed));
+        }
+    }
+    // Paper's ContainerEntity writes Items even with a deferred loot table.
+    if let Some(chest) = &boat.chest {
+        let items = chest
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| slot.as_ref().map(|item| item.compound(Some(index))))
+            .collect();
+        fields.insert("Items", Tag::List(items));
+    }
+    Ok(fields)
+}
+
+pub(super) fn write(
+    root: &mut Compound,
+    mut boats: Vec<Boat>,
+    mobs: &[Mob],
+    nested: &HashSet<i32>,
+) -> io::Result<()> {
+    if !boats.is_empty() {
+        boats.sort_unstable_by_key(|boat| boat.uuid);
+        let mut tags = boats.iter().map(save).collect::<io::Result<Vec<_>>>()?;
+        // A vehicle persists its non-player passenger exactly once. If a
+        // rider died or vanished since the last vehicle tick, never revive
+        // it from the cached collision snapshot.
+        let seats = boats
+            .iter()
+            .enumerate()
+            .filter_map(|(index, b)| {
+                let (id, actor) = b.occupant.as_deref()?;
+                Some(((b.id, *id, actor.uuid), index))
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        if !seats.is_empty() {
+            let Some(Tag::List(entities)) = root.get_mut("Entities") else {
+                return Err(invalid("missing resident list"));
+            };
+            if entities.len() + nested.len() != mobs.len() {
+                return Err(invalid("resident count changed during checkpoint"));
+            }
+            let unmounted = mobs.iter().filter(|mob| !nested.contains(&mob.id));
+            for (mob, tag) in unmounted.zip(std::mem::take(entities)) {
+                if let Some(cart) = mob.brain.cart
+                    && let Some(&index) = seats.get(&(cart, mob.id, mob.uuid))
+                    && passenger_nearby(&boats[index], mob)
+                {
+                    tags[index].insert("Passengers", Tag::List(vec![tag]));
+                } else {
+                    entities.push(tag);
+                }
+            }
+        }
+        root.insert(
+            "Boats",
+            Tag::List(tags.into_iter().map(Tag::Compound).collect()),
+        );
+    }
+    Ok(())
+}
+
+fn passenger_nearby(boat: &Boat, mob: &Mob) -> bool {
+    if boat.is_cart() {
+        mob.pose.chunk() == boat.pose.chunk()
+    } else {
+        // A rear attachment can be across the edge of the vehicle's column.
+        [0, 2].into_iter().all(|i| (mob.pose.pos[i] - boat.pose.pos[i]).abs() <= 1.)
+    }
+}
+
+pub(super) fn read(
+    boats: Option<&Tag>,
+    mobs: &mut Vec<Mob>,
+    uuids: &mut HashSet<[u8; 16]>,
+    allocate: &mut impl FnMut() -> io::Result<i32>,
+) -> io::Result<Vec<Boat>> {
+    let Some(boats) = boats else {
+        return Ok(Vec::new());
+    };
+    let Tag::List(entries) = boats else {
+        return Err(invalid("invalid checkpoint boat list"));
+    };
+    let mut restored = Vec::new();
+    for entry in entries {
+        let Tag::Compound(fields) = entry else {
+            return Err(invalid("invalid boat record"));
+        };
+        let record = EntityRecord::read(fields)?;
+        let kind = Boat::saved_kind(&record.id).ok_or_else(|| invalid("unsupported boat type"))?;
+        if !uuids.insert(record.uuid) {
+            return Err(invalid("duplicate boat or entity UUID"));
+        }
+        // Recreate transient paddle, bubble and damage state at defaults.
+        let mut boat = Boat::new(allocate()?, record.uuid, kind, record.pose);
+        boat.name = Boat::read_name(fields.get("CustomName"))?;
+        boat.name_visible = record.state.custom_name_visible;
+        boat.fire_ticks = record.state.fire_ticks as i16;
+        if fields.get("LootTable").is_some() {
+            boat.loot = Some(Boat::cart_loot(fields)?);
+        }
+        boat.scoreboard_tags = crate::auxiliary::EntityTags::read(fields);
+        boat.ticks = record.ticks_lived;
+        boat.portal_cooldown = record.state.portal_cooldown;
+        if let Some(link) = fields.get("leash") {
+            boat.leash = Some(crate::mobs::Leash::read(link, boat.uuid)?);
+        }
+        boat.load_engine(fields)?;
+        boat.load_charge(fields)?;
+        if boat.is_cart() {
+            boat.display = Boat::read_display(fields.get("DisplayState"))?;
+            if let Some(&Tag::Int(offset)) = fields.get("DisplayOffset") {
+                boat.display_offset = offset;
+            }
+            boat.flipped = fields.get("FlippedRotation") == Some(&Tag::Byte(1));
+        }
+        if boat.kind == Boat::HOPPER_CART {
+            boat.enabled = fields.get("Enabled") == Some(&Tag::Byte(1));
+        }
+        if let Some(chest) = &mut boat.chest {
+            let malformed = || invalid("invalid chest boat inventory");
+            let Some(Tag::List(items)) = fields.get("Items") else {
+                return Err(malformed());
+            };
+            if items.len() > chest.len() {
+                return Err(malformed());
+            }
+            let slots = Arc::make_mut(chest);
+            for entry in items {
+                let Tag::Compound(item) = entry else {
+                    return Err(malformed());
+                };
+                let Some(&Tag::Byte(index)) = item.get("Slot") else {
+                    return Err(malformed());
+                };
+                let slot = slots.get_mut(index as usize).ok_or_else(malformed)?;
+                if slot.replace(Item::parse(item)?).is_some() {
+                    return Err(malformed());
+                }
+            }
+        }
+        let mut canonical = save(&boat)?;
+        if let Some(Tag::List(passengers)) = fields.get("Passengers") {
+            let [Tag::Compound(rider)] = passengers.as_slice() else {
+                return Err(invalid("invalid vehicle passenger list"));
+            };
+            let mut mob = Mob::load(allocate()?, rider)?;
+            if (boat.is_cart() && kind != Boat::CART)
+                || mob.kind == crate::mobs::Kind::Shulker
+                || !passenger_nearby(&boat, &mob)
+                || !uuids.insert(mob.uuid)
+            {
+                return Err(invalid("invalid vehicle rider"));
+            }
+            mob.brain.cart = Some(boat.id);
+            boat.set_occupant(&mob);
+            mobs.push(mob);
+            canonical.insert("Passengers", Tag::List(passengers.clone()));
+        }
+        if &canonical != fields {
+            return Err(invalid("noncanonical boat record"));
+        }
+        boat.pose.motion = boat.pose.loaded_motion();
+        restored.push(boat);
+    }
+    Ok(restored)
+}

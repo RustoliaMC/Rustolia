@@ -1,0 +1,14 @@
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaDifficultyTrace', JavaExec) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/level/DifficultyTrace.java').absolutePath
+                args project.property('rustoliaTrace'), project.property('rustoliaPhase')
+                timeout = java.time.Duration.ofSeconds(90)
+            }
+        }
+    }
+}

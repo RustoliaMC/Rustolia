@@ -1,0 +1,14 @@
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaAbandonedCampsDump', JavaExec) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/terrain/AbandonedCampsDump.java').absolutePath
+                args project.rootProject.file('target/registry/abandoned_camps.bin').absolutePath
+                timeout = java.time.Duration.ofSeconds(90)
+            }
+        }
+    }
+}

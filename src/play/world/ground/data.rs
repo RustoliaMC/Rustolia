@@ -1,0 +1,194 @@
+//! EntityDataAccessor for already materialized item stacks and XP orbs.
+use super::*;
+use crate::commands::data::{Candidate, Selector};
+
+impl Ground {
+    pub(in crate::play::world) fn camera_ground(&self, center:Option<ChunkPos>, id:i32, uuid:Option<[u8;16]>)
+        ->Option<(&'static str,[u8;16],crate::auxiliary::EntityPose)> {
+        let center=center?;
+        let state=self.state.lock().unwrap();
+        for key in grid(center) {
+            if let Some(item)=state.items.get(&key).and_then(|list|list.iter().find(|i|!i.is_removed()
+                && i.id()==id && uuid.is_none_or(|u|i.uuid()==u))) {
+                return Some(("minecraft:item",item.uuid(),item.tracking_pose().pose));
+            }
+            if let Some(orb)=state.orbs.get(&key).and_then(|list|list.iter().find(|o|!o.is_removed()
+                && o.id()==id && uuid.is_none_or(|u|o.uuid()==u))) {
+                return Some(("minecraft:experience_orb",orb.uuid(),orb.tracking_pose().pose));
+            }
+        }
+        None
+    }
+
+    pub(in crate::play::world) fn turn_ground(&self,key:ChunkPos,target:Candidate,turn:crate::commands::view::Turn)->bool {
+        let mut state=self.state.lock().unwrap();
+        macro_rules! rotate {
+            ($groups:ident) => {{
+                let Some(list)=state.$groups.get_mut(&key) else{return false};
+                let Some(index)=list.iter().position(|v|!v.is_removed() && v.id()==target.id && v.uuid()==target.uuid) else{return false};
+                Arc::make_mut(list)[index].rotate_command(turn);
+                true
+            }};
+        }
+        if target.kind=="minecraft:item"{ rotate!(items) }else{ rotate!(orbs) }
+    }
+
+    pub(in crate::play::world) fn data_candidates(
+        &self,
+        selector: &Selector,
+        origin: [f64; 3],
+        best: &mut impl crate::commands::data::CandidateSink,
+    ) {
+        let state = self.state.lock().unwrap();
+        for group in state.items.values() {
+            for item in group.iter().filter(|i| !i.is_removed()) {
+                selector.consider(
+                    best,
+                    origin,
+                    item.pos(),
+                    item.id(),
+                    item.uuid(),
+                    "minecraft:item",
+                    None,
+                );
+            }
+        }
+        for group in state.orbs.values() {
+            for orb in group.iter().filter(|o| !o.is_removed()) {
+                selector.consider(
+                    best,
+                    origin,
+                    orb.pos(),
+                    orb.id(),
+                    orb.uuid(),
+                    "minecraft:experience_orb",
+                    None,
+                );
+            }
+        }
+    }
+
+    pub(in crate::play::world) fn command_hurt(
+        &self, chunks: &Chunks, sim: &mobs::Simulation, key: ChunkPos,
+        target: Candidate, cause: &str, amount: f32
+    ) -> Option<bool> {
+        if target.kind != "minecraft:item" {
+            let _guard = sim.rewards.read().unwrap();
+            let mut state = self.state.lock().unwrap();
+            let list = state.orbs.get_mut(&key)?;
+            let index = list.iter().position(|orb| orb.id() == target.id
+                && orb.uuid() == target.uuid && !orb.is_removed())?;
+            let list = Arc::make_mut(list);
+            let result = list[index].command_hurt(cause, amount);
+            if list[index].is_removed() {
+                list.remove(index);
+                state.slices.remove(target.id);
+            }
+            return Some(result);
+        }
+        let settings = self.drop_rules();
+        if settings.explosion_immune && crate::armor::tags::is_explosion(cause)
+            || settings.lightning_immune && cause == "minecraft:lightning_bolt"
+        {
+            return Some(false);
+        }
+        // A lethal command can unpack a container. Run drop listeners off
+        // both locks, then recheck the exact source before publication.
+        let source = self.state.lock().unwrap().items.get(&key)?.iter()
+            .find(|item| item.id() == target.id && item.uuid() == target.uuid && !item.is_removed())?
+            .clone();
+        let mut item = source.clone();
+        if !item.command_hurt(cause, amount) {
+            return Some(false);
+        }
+        let drops = if item.is_removed()
+            && source.item().is_some_and(|stack| stack.spills_contents())
+        {
+            self.spill_container(&source, &item, Some(chunks)).ok()?
+        } else {
+            Vec::new()
+        };
+        let _guard = sim.rewards.read().unwrap();
+        let mut state = self.state.lock().unwrap();
+        let list = state.items.get_mut(&key)?;
+        let index = list.iter().position(|old| old == &source)?;
+        if item.is_removed() {
+            Arc::make_mut(list).remove(index);
+            state.publish(drops);
+            state.slices.remove(target.id);
+        } else {
+            Arc::make_mut(list)[index] = item;
+        }
+        Some(true)
+    }
+
+    pub(in crate::play::world) fn actor_tags(
+        &self, key: ChunkPos, actor: Candidate, next: Option<crate::auxiliary::EntityTags>
+    ) -> Option<crate::auxiliary::EntityTags> {
+        let mut state = self.state.lock().unwrap();
+        macro_rules! tags {
+            ($groups:ident) => {{
+                let list = state.$groups.get_mut(&key)?;
+                let index = list.iter().position(|v| !v.is_removed() && v.id()==actor.id && v.uuid()==actor.uuid)?;
+                if let Some(tags)=next { Arc::make_mut(list)[index].scoreboard_tags=tags; }
+                Some(list[index].scoreboard_tags.clone())
+            }};
+        }
+        if actor.kind=="minecraft:item" { tags!(items) } else { tags!(orbs) }
+    }
+
+    pub(in crate::play::world) fn data_fields(
+        &self,
+        key: ChunkPos,
+        target: Candidate,
+    ) -> io::Result<nbt::Compound> {
+        let state = self.state.lock().unwrap();
+        if target.kind == "minecraft:item" {
+            let item = state
+                .items
+                .get(&key)
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .find(|i| i.id() == target.id && i.uuid() == target.uuid && !i.is_removed())
+                })
+                .cloned();
+            drop(state);
+            item.ok_or_else(|| invalid("No entity was found"))?.to_nbt()
+        } else {
+            let orb = state
+                .orbs
+                .get(&key)
+                .and_then(|orbs| {
+                    orbs.iter()
+                        .find(|o| o.id() == target.id && o.uuid() == target.uuid && !o.is_removed())
+                })
+                .cloned();
+            drop(state);
+            orb.ok_or_else(|| invalid("No entity was found"))?.to_nbt()
+        }
+    }
+
+    pub(in crate::play::world) fn data_item(
+        &self,
+        key: ChunkPos,
+        target: Candidate,
+        edit: impl FnOnce(&mut GroundItem) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let list = state
+            .items
+            .get_mut(&key)
+            .ok_or_else(|| invalid("No entity was found"))?;
+        let index = list
+            .iter()
+            .position(|item| {
+                item.id() == target.id && item.uuid() == target.uuid && !item.is_removed()
+            })
+            .ok_or_else(|| invalid("No entity was found"))?;
+        let mut item = list[index].clone();
+        edit(&mut item)?;
+        Arc::make_mut(list)[index] = item;
+        Ok(())
+    }
+}

@@ -1,0 +1,22 @@
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            def root = project.rootProject
+            def probe = project.tasks.register('compileRustoliaBastionBrutes', JavaCompile) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath + project.configurations.testRuntimeClasspath
+                source root.file('parity/terrain/TemplateDump.java'), root.file('parity/terrain/FortressDump.java'), root.file('parity/terrain/BastionBrutes.java')
+                destinationDirectory = project.layout.buildDirectory.dir('rustolia/bastion_brutes')
+                options.release.set(25)
+            }
+            project.tasks.register('rustoliaBastionBrutes', JavaExec) {
+                dependsOn probe
+                classpath = project.files(probe) + probe.get().classpath
+                workingDir = temporaryDir
+                mainClass = 'BastionBrutes'
+                jvmArgs "-javaagent:${project.configurations.mockitoAgent.singleFile}"
+                timeout = java.time.Duration.ofSeconds(120)
+            }
+        }
+    }
+}

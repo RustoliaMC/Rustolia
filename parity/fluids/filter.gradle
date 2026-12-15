@@ -1,0 +1,22 @@
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            def root = project.rootProject
+            def probe = project.tasks.register('compileRustoliaFluidFilter', JavaCompile) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                source root.file('parity/registry/RegistryDump.java'), root.file('parity/fluids/FluidFilter.java')
+                destinationDirectory = project.layout.buildDirectory.dir('rustolia/fluidFilter')
+                options.release.set(25)
+            }
+            project.tasks.register('rustoliaFluidFilter', JavaExec) {
+                dependsOn probe
+                classpath = project.files(probe) + probe.get().classpath
+                workingDir = temporaryDir
+                mainClass = 'FluidFilter'
+                args project.property('rustoliaTrace')
+                timeout = java.time.Duration.ofSeconds(120)
+            }
+        }
+    }
+}

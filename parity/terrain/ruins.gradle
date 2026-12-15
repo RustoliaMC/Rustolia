@@ -1,0 +1,20 @@
+// Mock the ServerLevel seed accessor used by CappedProcessor.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaRuinDump', JavaExec) {
+                dependsOn 'classes'
+                def agent = project.configurations.mockitoAgent
+                def mockito = project.configurations.detachedConfiguration(
+                    project.dependencies.create("org.mockito:mockito-core:${agent.dependencies.first().version}"))
+                classpath = project.sourceSets.main.runtimeClasspath + mockito
+                jvmArgs "-javaagent:${agent.singleFile.absolutePath}"
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/terrain/RuinDump.java').absolutePath
+                args project.rootProject.file('target/registry/ruins.bin').absolutePath
+                if (project.hasProperty('rustoliaRuinTrace')) args 'trace'
+                timeout = java.time.Duration.ofSeconds(120)
+            }
+        }
+    }
+}

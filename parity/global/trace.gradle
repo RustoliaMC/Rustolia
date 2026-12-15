@@ -1,0 +1,14 @@
+// Run the probe against the compiled Paper implementation used by Canvas.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            project.tasks.register('rustoliaGlobalTrace', JavaExec) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                mainClass = project.rootProject.file('parity/global/GlobalTrace.java').absolutePath
+                timeout = java.time.Duration.ofSeconds(30)
+            }
+        }
+    }
+}

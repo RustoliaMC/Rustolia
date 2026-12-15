@@ -1,0 +1,1689 @@
+//! Per-observer baselines for mobs in the current chunk view.
+use super::*;
+use crate::auxiliary::EntityPose;
+use crate::drops::wire;
+use crate::mobs::{ChickenVariant, Kind, Mob};
+use effects::{Appearance, Modifiers};
+use std::collections::{BTreeMap, btree_map::Entry};
+use tracking::movement::{delta, position_changed, relative};
+
+mod effects;
+
+pub(super) fn resend_mob(session: &mut Session<'_>, entity: i32) -> io::Result<()> {
+    let groups = session.world.mob_snapshot(session.view.center);
+    let hidden = session.slot.visibility.hidden_mobs();
+    if let Some(mob) = groups.iter().flat_map(|group| group.iter()).find(|mob| mob.id == entity)
+        && !hidden.contains(&mob.uuid)
+        && session.sent_chunk(mob.pose.chunk())
+    {
+        let data = Metadata::of(mob, &session.world.visual_settings(), Metadata::INITIAL, session.registry);
+        data.send(session.conn, mob, Metadata::INITIAL, session.registry)?;
+    }
+    Ok(())
+}
+
+pub(super) fn send_link(conn: &mut Socket, id: i32, holder: Option<i32>) -> io::Result<()> {
+    // ClientboundSetEntityLinkPacket uses two signed ints.
+    let mut body = [0; 8];
+    body[..4].copy_from_slice(&id.to_be_bytes());
+    body[4..].copy_from_slice(&holder.unwrap_or_default().to_be_bytes());
+    conn.send(102, &body)
+}
+
+#[derive(Default)]
+pub(super) struct Tracker {
+    withers: crate::protocol::boss::Tracker,
+    knots: BTreeMap<i32, [u8; 16]>,
+    known: BTreeMap<i32, Observed>,
+    filter_velocity: bool,
+    was_dead: bool,
+}
+
+struct Observed {
+    kind: Kind,
+    uuid: [u8; 16],
+    base: EntityPose,
+    in_cart: bool,
+    head_yaw: u8,
+    metadata: Metadata,
+    modifiers: Modifiers,
+    command_attributes: Option<Vec<u8>>,
+    worn: [Option<Box<crate::player_data::Item>>; 2],
+    gear: crate::mobs::Gear,
+    crossbow: Option<(u16, bool)>,
+    carried_item: Option<Box<crate::player_data::Item>>,
+    offhand: Option<Box<crate::player_data::Item>>,
+    witch_particles: u32,
+    passengers: [Option<i32>; 4],
+    sent_passengers: [Option<i32>; 4],
+    leash: Option<i32>,
+    sent_leash: Option<i32>,
+    damage_sequence: u32,
+    resurrection_sequence: u32,
+    protection_teleport: u32,
+    graze_sequence: u32,
+    rabbit_jumps: u32,
+    armadillo_peeks: u32,
+    lowering_head: bool,
+    fox_chew: u32,
+    treasure_sequence: u32,
+    heart_sequence: u32,
+    command_swing: u32,
+    wolf_events: [u32; 3],
+    villager_events: [u32; 3],
+    golem_swings: u32,
+    creaking_events: [u32;2],
+    boar_attacks: u32,
+    ravager_events: [u32; 3],
+    warden_events: [u32; 3],
+    beam_sequence: u32,
+    squid_sequence: u32,
+    cure_sequence: u32,
+    wolf_teleports: u32,
+    teleports: u32,
+    impulse_revision: u32,
+    ticks: i32,
+    clock: u64,
+    delay: u64,
+}
+
+impl Tracker {
+    pub(super) fn shown(&self, id: i32) -> bool {
+        self.known.contains_key(&id)
+    }
+
+    pub(super) fn leash_target(&self, id: i32) -> bool {
+        self.shown(id) || self.knots.contains_key(&id)
+    }
+
+    // A passenger packet referencing a player before that player's pairing
+    // would be ignored by the client. Also respect viewer-specific hiding.
+    pub(super) fn passengers(
+        &mut self,
+        conn: &mut Socket,
+        me: i32,
+        peers: &tracking::Tracker,
+        boats: &tracking::boats::Tracker,
+    ) -> io::Result<()> {
+        // Holder and follower can arrive in either order in the pairing pass.
+        let holders: std::collections::BTreeSet<_> = self
+            .known
+            .values()
+            .flat_map(|seen| seen.passengers.into_iter().flatten().chain(seen.leash))
+            .filter(|id| self.known.contains_key(id))
+            .collect();
+        for (&vehicle, seen) in &mut self.known {
+            let holder = seen.leash.filter(|id| {
+                *id == me || peers.shown(*id) || boats.shown(*id) || self.knots.contains_key(id) || holders.contains(id)
+            });
+            if holder != seen.sent_leash {
+                send_link(conn, vehicle, holder)?;
+                seen.sent_leash = holder;
+            }
+            let riders = seen.passengers.map(|rider| {
+                rider.filter(|id| *id == me || peers.shown(*id) || holders.contains(id))
+            });
+            if riders != seen.sent_passengers {
+                let mut body = wire::header(vehicle);
+                body.push(riders.iter().flatten().count() as u8);
+                for id in riders.into_iter().flatten() {
+                    put_varint(&mut body, id as usize);
+                }
+                conn.send(109, &body)?;
+                seen.sent_passengers = riders;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn new(filter_velocity: bool) -> Self {
+        Self {
+            filter_velocity,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn sync(&mut self, session: &mut Session<'_>, player: &Player) -> io::Result<()> {
+        let center = session.view.center;
+        let ranges = session.world.tracking;
+        let distance = session.send_distance();
+        let blocks = ranges
+            .monster
+            .horizontal
+            .max(ranges.animal.horizontal)
+            .min(i32::from(distance) * 16);
+        let groups = session
+            .world
+            .tracked_mobs(center, blocks, |p| session.sent_chunk(p));
+        let hidden = session.slot.visibility.hidden_mobs();
+        let snapshot: BTreeMap<_, _> = groups
+            .iter()
+            .flat_map(|g| g.iter().map(|mob| (mob.id, mob)))
+            .filter(|(_, mob)| hidden.is_empty() || !hidden.contains(&mob.uuid))
+            .collect();
+        let in_range = |kind: Kind, pos: [f64; 3]| {
+            let policy = if kind.hostile() {
+                ranges.monster
+            } else {
+                ranges.animal
+            };
+            policy.contains(player.pose.pos, pos, distance)
+        };
+        let respawn = self.was_dead && !player.dead();
+        self.was_dead = player.dead();
+        let mut knots = BTreeMap::new();
+        for knot in snapshot
+            .values()
+            .filter_map(|mob| mob.leash.and_then(crate::mobs::Leash::knot))
+            .chain(session.world.boat_knots(session.tracking_view()))
+        {
+            let [x, _, z] = knot.pos;
+            if !session.sent_chunk(ChunkPos::new(x >> 4, z >> 4))
+                || knots.insert(knot.entity, knot.uuid).is_some()
+            {
+                continue;
+            }
+            if respawn || self.knots.get(&knot.entity) != Some(&knot.uuid) {
+                let kind = session
+                    .registry
+                    .id("minecraft:entity_type", "minecraft:leash_knot")
+                    .ok_or_else(|| invalid("missing leash knot type"))?;
+                // LeashFenceKnotEntity#getAddEntityPacket uses its integer block position.
+                let pose = EntityPose {
+                    pos: knot.pos.map(f64::from),
+                    rotation: [0.; 2],
+                    motion: [0.; 3],
+                    grounded: false,
+                };
+                session.conn.send(0, &[])?;
+                session.conn.send(
+                    wire::ADD_ENTITY,
+                    &wire::spawn(knot.entity, knot.uuid, pose, kind),
+                )?;
+                session.conn.send(0, &[])?;
+            }
+        }
+        for &id in self.knots.keys() {
+            if !knots.contains_key(&id) {
+                session
+                    .conn
+                    .send(wire::REMOVE_ENTITIES, &wire::remove(id))?;
+            }
+        }
+        self.knots = knots;
+        // Re-pair even overlapping chunks when the client reloads its view.
+        for (id, mut seen) in self.known.extract_if(.., |id, seen| {
+            respawn
+                || snapshot
+                    .get(id)
+                    .is_none_or(|mob| mob.uuid != seen.uuid || !in_range(mob.kind, mob.pose.pos))
+        }) {
+            if !respawn
+                && !hidden.contains(&seen.uuid)
+                && !snapshot.contains_key(&id)
+                && session.sent_chunk(seen.base.chunk())
+                && in_range(seen.kind, seen.base.pos)
+            {
+                // With removeRedDeathAnimation the owner can retire the mob
+                // on the first dying tick, between two observer snapshots.
+                if seen.metadata.health > 0.
+                    && let Some(dead) = session.world.removed_mob(id)
+                    && dead.uuid == seen.uuid
+                    && dead.health <= 0.
+                    && session.sent_chunk(dead.pose.chunk())
+                    && in_range(dead.kind, dead.pose.pos)
+                {
+                    seen.update(session, &dead, self.filter_velocity)?;
+                }
+                if seen.metadata.health <= 0. {
+                    // Canvas checks disableDeathParticles in handleEntityEvent.
+                    // The server still broadcasts POOF before removing the mob.
+                    event(session.conn, id, 60)?;
+                }
+            }
+            session
+                .conn
+                .send(wire::REMOVE_ENTITIES, &wire::remove(id))?;
+            session.slot.visibility.untrack(id, seen.uuid);
+        }
+        let mut bars = Vec::new();
+        for (id, mob) in snapshot {
+            if !in_range(mob.kind, mob.pose.pos) {
+                continue;
+            }
+            if let Some(state) = &mob.wither {
+                use crate::nbt::Tag;
+                use crate::protocol::boss::{Bar,Color};
+                let title = mob.custom_name.as_ref().map_or_else(
+                    || Tag::Compound([("translate",Tag::String("entity.minecraft.wither".into()))].into_iter().collect()),
+                    |name| Tag::String(name.to_string()),
+                );
+                let mut id = mob.uuid;
+                id[15] ^= 0x80;
+                let mut bar = Bar::new(id, title);
+                bar.color = Color::Purple;
+                bar.darken = true;
+                bar.progress = if state.invulnerable > 0 {
+                    1. - state.invulnerable as f32 / 220.
+                } else {
+                    mob.health / mob.max_health()
+                }.clamp(0.,1.);
+                bars.push(bar);
+            }
+            match self.known.entry(id) {
+                Entry::Vacant(entry) => {
+                    entry.insert(Observed::pair(session, mob)?);
+                    session.slot.visibility.track(id, mob.uuid);
+                }
+                Entry::Occupied(mut entry) => {
+                    entry.get_mut().update(session, mob, self.filter_velocity)?;
+                }
+            }
+        }
+        self.withers.sync(&bars, |id, body| session.conn.send(id,body))
+    }
+}
+
+fn long_metadata(data: &mut Vec<u8>, index: u8, value: i64) {
+    data.extend([index, 2]);
+    // VarLong, including the ten-byte -1 sentinel on expiry.
+    let mut bits = value as u64;
+    while bits >= 128 {
+        data.push((bits as u8) | 128);
+        bits >>= 7;
+    }
+    data.push(bits as u8);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct WolfData {
+    parrot: Option<u8>,
+    nautilus: Option<(bool, u8)>,
+    cat: bool,
+    lying: bool,
+    relaxing: bool,
+    owner: Option<[u8; 16]>,
+    seated: bool,
+    interested: bool,
+    collar: u8,
+    anger_end: i64,
+    coat: &'static str,
+    sound: &'static str,
+}
+
+impl WolfData {
+    const INITIAL: Self = Self {
+        parrot: None,
+        nautilus: None,
+        cat: false,
+        lying: false,
+        relaxing: false,
+        owner: None,
+        seated: false,
+        interested: false,
+        collar: 14,
+        anger_end: -1,
+        coat: "minecraft:pale",
+        sound: "minecraft:classic",
+    };
+    fn of(mob: &Mob) -> Self {
+        let wolf = &mob.wolf;
+        let cat = mob.kind == Kind::Cat;
+        Self {
+            parrot: (mob.kind == Kind::Parrot).then_some(mob.parrot_variant),
+            nautilus: mob.kind.nautilus().then_some((mob.nautilus.dash >= 34, mob.nautilus.variant)),
+            cat,
+            lying: mob.cat.rest.as_ref().is_some_and(|r| r.lying),
+            relaxing: mob.cat.rest.as_ref().is_some_and(|r| r.relaxing),
+            owner: if mob.kind.nautilus() { mob.horse.owner } else { wolf.owner },
+            seated: wolf.seated,
+            interested: wolf.interested,
+            collar: wolf.collar,
+            anger_end: wolf.anger_end,
+            coat: if cat { mob.cat.variant } else { wolf.variant },
+            sound: if cat { mob.cat.sound } else { wolf.sound },
+        }
+    }
+
+    fn append(self, old: Self, data: &mut Vec<u8>, registry: &RegistrySnapshot) -> io::Result<()> {
+        if self == old {
+            return Ok(());
+        }
+        let flags = |v: Self| u8::from(v.seated) | (u8::from(v.owner.is_some()) << 2);
+        if flags(self) != flags(old) {
+            data.extend([18, 0, flags(self)]);
+        }
+        if self.owner != old.owner {
+            data.extend([19, 13, u8::from(self.owner.is_some())]); // optional EntityReference
+            if let Some(owner) = self.owner {
+                data.extend(owner);
+            }
+        }
+        if let Some((dash, variant)) = self.nautilus {
+            let (old_dash, old_variant) = old.nautilus.unwrap_or_default();
+            if dash != old_dash {
+                data.extend([20, 8, u8::from(dash)]);
+            }
+            if variant != old_variant {
+                let name = if variant == 1 { "minecraft:warm" } else { "minecraft:temperate" };
+                let id = registry.id("minecraft:zombie_nautilus_variant", name)
+                    .ok_or_else(|| invalid("missing zombie nautilus variant"))?;
+                data.extend([21, 32]);
+                put_varint(data, id as usize);
+            }
+            return Ok(());
+        }
+        if let Some(variant) = self.parrot {
+            if variant != old.parrot.unwrap_or_default() {
+                data.extend([20, 1, variant]);
+            }
+            return Ok(());
+        }
+        if self.cat {
+            let previous = if old.cat { old.coat } else { "minecraft:black" };
+            if self.coat != previous {
+                let id = registry
+                    .id("minecraft:cat_variant", self.coat)
+                    .ok_or_else(|| invalid("missing cat variant"))?;
+                data.extend([20, 21]);
+                put_varint(data, id as usize);
+            }
+            if self.lying != old.lying {
+                data.extend([21, 8, u8::from(self.lying)]);
+            }
+            if self.relaxing != old.relaxing {
+                data.extend([22, 8, u8::from(self.relaxing)]);
+            }
+            if self.collar != old.collar {
+                data.extend([23, 1, self.collar]);
+            }
+            if self.sound != old.sound {
+                let id = registry
+                    .id("minecraft:cat_sound_variant", self.sound)
+                    .ok_or_else(|| invalid("missing cat sound variant"))?;
+                data.extend([24, 22]);
+                put_varint(data, id as usize);
+            }
+            return Ok(());
+        }
+        if self.interested != old.interested {
+            data.extend([20, 8, u8::from(self.interested)]);
+        }
+        if self.collar != old.collar {
+            data.extend([21, 1, self.collar]);
+        }
+        if self.anger_end != old.anger_end {
+            long_metadata(data, 22, self.anger_end);
+        }
+        for (slot, serializer, table, new, previous) in [
+            (23, 25, "minecraft:wolf_variant", self.coat, old.coat),
+            (
+                24,
+                26,
+                "minecraft:wolf_sound_variant",
+                self.sound,
+                old.sound,
+            ),
+        ] {
+            if new != previous {
+                let id = registry
+                    .id(table, new)
+                    .ok_or_else(|| invalid("missing wolf variant"))?;
+                data.extend([slot, serializer]);
+                put_varint(data, id as usize);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct VillagerData {
+    kind: &'static str,
+    profession: &'static str,
+    level: i32,
+    unhappy: i32,
+}
+
+impl VillagerData {
+    fn append(self, previous: Option<Self>, data: &mut Vec<u8>, zombie: bool) -> io::Result<()> {
+        use crate::mobs::Villager;
+        let old = previous.unwrap_or(Self {
+            kind: "minecraft:plains",
+            profession: "minecraft:none",
+            level: 1,
+            unhappy: 0,
+        });
+        if self.unhappy != old.unhappy {
+            data.extend([18, 1]); // AbstractVillager.DATA_UNHAPPY_COUNTER
+            put_varint(data, self.unhappy as usize);
+        }
+        // ZombieVillager defines a randomly selected initial profession on both sides.
+        if zombie && previous.is_none()
+            || self.kind != old.kind
+            || self.profession != old.profession
+            || self.level != old.level
+        {
+            // VillagerData.STREAM_CODEC uses the two static registries, then a VarInt.
+            let biome = Villager::TYPES
+                .iter()
+                .position(|&name| name == self.kind)
+                .ok_or_else(|| invalid("unknown villager type"))?;
+            let job = Villager::JOBS
+                .iter()
+                .position(|&name| name == self.profession)
+                .ok_or_else(|| invalid("unknown villager profession"))?;
+            data.extend([19 + u8::from(zombie), 18]);
+            put_varint(data, biome);
+            put_varint(data, job);
+            put_varint(data, self.level as usize);
+        }
+        if previous.is_none() {
+            data.extend([20 + u8::from(zombie), 8, 1]);
+        } // DATA_VILLAGER_DATA_FINALIZED
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Metadata {
+    effects: Appearance,
+    air: i16,
+    frozen: i32,
+    health: f32,
+    arrows: u32,
+    baby: bool,
+    age_locked: bool,
+    nether: [bool; 3],
+    carried: u32,
+    wool: u8,
+    bogged_sheared: bool,
+    pumpkin: bool,
+    copper: [u8; 2],
+    slime_size: u8,
+    phantom_size: u8,
+    charging: bool,
+    drawing_bow: bool,
+    swell_dir: i32,
+    powered: bool,
+    ignited: bool,
+    shulker_face: u8,
+    creepy: bool,
+    stared: bool,
+    wither: [i32;4],
+    creaking: [bool;3],
+    creaking_home: Option<[i32;3]>,
+    peek: u8,
+    chicken_variant: ChickenVariant,
+    converting: bool,
+    cold: bool,
+    boost: u16,
+    species_flags: u8,
+    guardian: (bool, i32),
+    celebrating: bool,
+    drinking: bool,
+    fish_bucket: bool,
+    turtle_eggs: [bool; 2],
+    got_fish: bool,
+    moisture: i32,
+    named: bool,
+    name_revision: u32,
+    name_visible: bool,
+    silent: bool,
+    no_gravity: bool,
+    no_ai: bool,
+    fish_variant: Option<i32>,
+    playing_dead: bool,
+    frog_variant: &'static str,
+    rabbit_variant: u8,
+    animal_pose: bool,
+    shell: u8,
+    goat: [bool; 3],
+    fox: (bool, u8, [Option<[u8; 16]>; 2]),
+    panda: ([i32; 3], [u8; 3]),
+    tongue: Option<i32>,
+    spell: u8,
+    vex: bool,
+    ghast_charging: bool,
+    ghast_holder: bool,
+    ghast_still: bool,
+    allay: (bool, bool),
+    crouching: bool,
+    aggressive: bool,
+    left_handed: bool,
+    wolf: WolfData,
+    villager: Option<VillagerData>,
+    special_pose: u8,
+    warden_anger: i32,
+    sleeping: Option<[i32; 3]>,
+    bee_flags: u8,
+    bee_anger: i64,
+    horse_flags: u8,
+    horse_variant: i32,
+    camel_dash: bool,
+    camel_pose: i64,
+    llama: [u8; 2],
+    chest: bool,
+}
+
+impl Metadata {
+    // Entity and LivingEntity defaults before the constructor sets health.
+    const INITIAL: Self = Self {
+        effects: Appearance::INITIAL,
+        air: 300,
+        frozen: 0,
+        health: 1.,
+        arrows: 0,
+        baby: false,
+        age_locked: false,
+        nether: [false; 3],
+        carried: 0,
+        wool: 0,
+        bogged_sheared: false,
+        pumpkin: true,
+        copper: [0; 2],
+        slime_size: 1,
+        phantom_size: 0,
+        charging: false,
+        drawing_bow: false,
+        swell_dir: -1,
+        powered: false,
+        ignited: false,
+        shulker_face: 0,
+        creepy: false,
+        stared: false,
+        wither: [0;4],
+        creaking: [true,false,false],
+        creaking_home: None,
+        peek: 0,
+        chicken_variant: ChickenVariant::Temperate,
+        converting: false,
+        cold: false,
+        boost: 0,
+        species_flags: 0,
+        guardian: (false, 0),
+        celebrating: false,
+        drinking: false,
+        fish_bucket: false,
+        turtle_eggs: [false; 2],
+        got_fish: false,
+        moisture: 2400,
+        named: false,
+        name_revision: 0,
+        name_visible: false,
+        silent: false,
+        no_gravity: false,
+        no_ai: false,
+        fish_variant: None,
+        playing_dead: false,
+        frog_variant: "minecraft:temperate",
+        rabbit_variant: 0,
+        animal_pose: false,
+        shell: 0,
+        goat: [false, true, true],
+        fox: (false, 0, [None; 2]),
+        panda: ([0; 3], [0; 3]),
+        tongue: None,
+        spell: 0,
+        vex: false,
+        ghast_charging: false,
+        ghast_holder: false,
+        ghast_still: false,
+        allay: (false, true),
+        crouching: false,
+        aggressive: false,
+        left_handed: false,
+        wolf: WolfData::INITIAL,
+        villager: None,
+        special_pose: 0,
+        warden_anger: 0,
+        sleeping: None,
+        bee_flags: 0,
+        bee_anger: -1,
+        horse_flags: 0,
+        horse_variant: 0,
+        camel_dash: false,
+        camel_pose: 0,
+        llama: [0; 2],
+        chest: false,
+    };
+
+    fn of(
+        mob: &Mob,
+        visuals: &crate::config::Visuals,
+        previous: Self,
+        registry: &RegistrySnapshot,
+    ) -> Self {
+        use crate::chunk_wire::ChunkIds;
+        let mut effects = Appearance::of(mob, visuals, previous.effects);
+        if mob.brain.drowned.swimming {
+            effects.flags |= 16;
+        }
+        if (mob.cat.fleeing || mob.kind == Kind::Ocelot && mob.brain.pursuing)
+            && mob.cat.running && !mob.brain.path.is_empty() {
+            effects.flags |= 8;
+        }
+        Self {
+            effects,
+            crouching: matches!(mob.kind, Kind::Cat | Kind::Ocelot)
+                && (mob.brain.tempted.is_some() || mob.cat.stalking)
+                && !mob.brain.path.is_empty(),
+            air: mob.air,
+            frozen: mob.frozen,
+            health: mob.health,
+            arrows: mob.brain.arrows,
+            baby: mob.baby(),
+            age_locked: mob.age_locked,
+            nether: mob.nether.as_ref().map_or([false; 3], |n| [n.immune, n.charging, n.dancing > 0]),
+            converting: mob.conversion_time.is_some(),
+            cold: mob.brain.cold,
+            boost: mob.brain.boost_total,
+            guardian: (mob.brain.guardian.moving, mob.brain.guardian.target),
+            celebrating: mob.brain.raid.is_some()
+                && mob.brain.march.as_ref().is_some_and(|g| g.celebrating),
+            drinking: mob.witch_drinking(),
+            // Tadpole.fromBucket() always returns true, but overrides the
+            // setter and leaves AbstractFish's synchronized field untouched.
+            fish_bucket: mob.fish.from_bucket && mob.kind != Kind::Tadpole,
+            turtle_eggs: mob.turtle.as_ref().map_or([false; 2], |t| [t.has_egg, t.digging > 0]),
+            got_fish: mob.dolphin.as_ref().is_some_and(|d| d.got_fish),
+            moisture: mob.dolphin.as_ref().map_or(2400, |d| d.moistness),
+            frog_variant: mob.frog.as_ref().map_or("minecraft:temperate", |f| f.variant),
+            rabbit_variant: mob.rabbit.variant,
+            animal_pose: mob.bear_standing || mob.cat.trusting,
+            shell: mob.armadillo.as_ref().map_or(0, |a| a.state as u8),
+            goat: mob.goat.as_ref().map_or([false, true, true], |g| [g.screaming, g.horns[0], g.horns[1]]),
+            fox: mob.fox.as_ref().map_or((false, 0, [None; 2]), |f| (f.snow, f.flags, f.trusted)),
+            panda: mob.panda.as_ref().map_or(([0; 3], [0; 3]), |p| {
+                ([p.unhappy, p.sneeze, p.eat], [p.genes[0], p.genes[1], p.flags])
+            }),
+            tongue: mob.frog.as_ref().and_then(|f| f.tongue),
+            named: mob.custom_name.is_some(),
+            name_revision: mob.name_revision,
+            name_visible: mob.name_visible,
+            silent: mob.silent,
+            no_gravity: mob.no_gravity || (mob.kind == Kind::Vex && mob.ticks > 0),
+            no_ai: mob.no_ai,
+            playing_dead: mob.fish.playing_dead != 0,
+            fish_variant: match mob.kind {
+                Kind::Axolotl if mob.fish.axolotl != 0 => Some(mob.fish.axolotl.into()),
+                Kind::GlowSquid => mob.squid.as_ref().filter(|s| s.dark != 0).map(|s| s.dark.into()),
+                Kind::Salmon if mob.fish.salmon != 1 => Some(i32::from(mob.fish.salmon)),
+                Kind::TropicalFish if mob.fish.tropical != 0 => Some(mob.fish.tropical),
+                Kind::Pufferfish if mob.fish.puff != 0 => Some(i32::from(mob.fish.puff)),
+                _ => None,
+            },
+            spell: mob.brain.casting.spell,
+            vex: mob.brain.vex.charging,
+            ghast_charging: mob.kind == Kind::Ghast && mob.brain.ghast.charge > 10,
+            ghast_holder: mob.brain.ghast.holder_ticks > 0,
+            ghast_still: mob.brain.ghast.still > 0,
+            allay: (mob.allay.dancing, mob.allay.cooldown == 0),
+            species_flags: match mob.kind {
+                Kind::Bat => mob.bat_flags as u8,
+                Kind::Spider | Kind::CaveSpider => u8::from(mob.brain.climbing),
+                Kind::Blaze => u8::from(mob.brain.blaze_charged),
+                Kind::IronGolem => u8::from(mob.golem.player_created),
+                _ => 0,
+            },
+            left_handed: mob.gear.left,
+            wolf: WolfData::of(mob),
+            villager: matches!(mob.kind, Kind::Villager | Kind::ZombieVillager).then_some(
+                VillagerData {
+                    kind: mob.villager.biome,
+                    profession: mob.villager.profession,
+                    level: mob.villager.level,
+                    unhappy: mob.villager.unhappy_ticks,
+                },
+            ),
+            special_pose: if mob.goat.as_ref().is_some_and(|g| g.airborne) { 6 } else { mob
+                .warden
+                .as_ref()
+                .map_or_else(|| mob.frog.as_ref().map_or_else(|| mob.breeze_pose(), |f| f.pose), |w| w.pose) },
+            warden_anger: mob.warden.as_ref().map_or(0, |w| w.anger),
+            sleeping: mob.villager.ai.sleeping,
+            bee_flags: mob.bee.flags(),
+            bee_anger: mob.bee.anger_end,
+            // Camel.isTamed is always true, but the inherited tame bit is
+            // only set by AbstractHorse.readAdditionalSaveData on reload.
+            horse_flags: if mob.kind.camel() && !mob.camel.synced_tame {
+                mob.horse.flags() & !2
+            } else {
+                mob.horse.flags()
+            },
+            camel_dash: mob.camel.dashing,
+            camel_pose: mob.camel.last_pose_tick,
+            horse_variant: if mob.kind == Kind::Horse {
+                mob.horse.variant
+            } else {
+                0
+            },
+            llama: if mob.kind.llama() {
+                [mob.horse.strength, mob.horse.variant as u8]
+            } else {
+                [0; 2]
+            },
+            chest: mob.horse.chested,
+            aggressive: mob.brain.drowned.aiming && mob.health > 0.
+                || mob.kind.nether() && mob.brain.prey.is_some()
+                || matches!(
+                    mob.kind,
+                    Kind::Wolf
+                        | Kind::Ravager
+                        | Kind::IronGolem
+                        | Kind::Skeleton
+                        | Kind::WitherSkeleton
+                        | Kind::Vindicator
+                        | Kind::Stray
+                        | Kind::Bogged
+                        | Kind::Parched
+                        | Kind::Spider
+                        | Kind::CaveSpider
+                        | Kind::Enderman
+                        | Kind::Endermite
+                        | Kind::Creaking
+                        | Kind::Silverfish
+                ) && mob.brain.pursuing,
+            chicken_variant: mob.chicken_variant,
+            shulker_face: mob.brain.shulker_face,
+            creepy: mob.kind == Kind::Enderman && mob.brain.prey.is_some(),
+            stared: mob.brain.enderman.stared_at,
+            creaking: [!mob.brain.creaking.frozen, mob.brain.creaking.active, mob.brain.creaking.tearing],
+            wither: mob.wither.as_ref().map_or([0;4], |state|state.data()),
+            creaking_home: mob.creaking_home,
+            peek: mob.brain.peek,
+            slime_size: mob.kind.cube_size().unwrap_or(1),
+            phantom_size: if let Kind::Phantom(size) = mob.kind { size } else { 0 },
+            charging: mob.charging_crossbow(),
+            drawing_bow: mob.charging_crossbow()
+                || mob.nether.as_ref().is_some_and(|n| n.charging)
+                || (mob.brain.drowned.aiming || mob.brain.bow.drawing != 0) && mob.health > 0.,
+            swell_dir: mob.swell_dir,
+            powered: mob.powered,
+            ignited: mob.ignited,
+            carried: mob
+                .carried_block
+                .as_ref()
+                .and_then(|block| registry.block_id(block))
+                .unwrap_or(0),
+            bogged_sheared: mob.kind == Kind::Bogged && mob.sheared,
+            pumpkin: mob.kind != Kind::SnowGolem || !mob.sheared,
+            copper: mob.copper.as_ref().map_or([0; 2], |c| [c.weather, c.action]),
+            wool: if mob.kind == Kind::Sheep {
+                (mob.wool_color & 15) | (u8::from(mob.sheared) << 4)
+            } else {
+                0
+            },
+        }
+    }
+
+    fn send(
+        self,
+        conn: &mut Socket,
+        mob: &Mob,
+        previous: Self,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<()> {
+        if self == previous {
+            return Ok(());
+        }
+        let mut data = wire::header(mob.id);
+        if self.effects.flags != previous.effects.flags {
+            data.extend([0, 0, self.effects.flags]); // DATA_SHARED_FLAGS_ID, BYTE
+        }
+        if self.air != previous.air {
+            data.extend([1, 1]); // DATA_AIR_SUPPLY_ID, INT
+            put_varint(&mut data, self.air as u32 as usize);
+        }
+        if previous.named != self.named || previous.name_revision != self.name_revision {
+            data.extend([2, 6, u8::from(self.named)]);
+            if let Some(name) = mob.custom_name.as_deref() {
+                data.extend(
+                    crate::nbt::write_network(&crate::nbt::Tag::String(name.into()))
+                        .map_err(|_| invalid("invalid mob name"))?,
+                );
+            }
+        }
+        for (index, old, new) in [
+            (3, previous.name_visible, self.name_visible),
+            (4, previous.silent, self.silent),
+            (5, previous.no_gravity, self.no_gravity),
+        ] {
+            if old != new {
+                data.extend([index, 8, u8::from(new)]);
+            }
+        }
+        let pose = |v: Self| {
+            if v.health <= 0. {
+                7
+            } else if v.camel_pose < 0 {
+                10 // Pose.SITTING
+            } else if v.special_pose != 0 {
+                v.special_pose
+            } else if v.sleeping.is_some() {
+                2
+            } else if v.crouching {
+                5
+            } else {
+                0
+            }
+        };
+        if pose(self) != pose(previous) {
+            data.extend([6, 20, pose(self)]);
+        }
+        if self.frozen != previous.frozen {
+            data.extend([7, 1]); // DATA_TICKS_FROZEN, INT
+            put_varint(&mut data, self.frozen as usize);
+        }
+        if self.charging != previous.charging {
+            data.extend([17, 8, u8::from(self.charging)]);
+        }
+        if self.drawing_bow != previous.drawing_bow {
+            // LivingEntity.DATA_LIVING_ENTITY_FLAGS, use main hand.
+            data.extend([8, 0, u8::from(self.drawing_bow)]);
+        }
+        if self.health != previous.health {
+            data.extend([9, 3]); // LivingEntity.DATA_HEALTH_ID, FLOAT
+            data.extend(self.health.to_be_bytes());
+        }
+        if self.arrows != previous.arrows {
+            data.extend([12, 1]); // LivingEntity.DATA_ARROW_COUNT_ID, INT
+            put_varint(&mut data, self.arrows as usize);
+        }
+        self.effects
+            .append(&mut data, previous.effects, mob, registry)?;
+        if self.sleeping != previous.sleeping {
+            data.extend([14, 11, u8::from(self.sleeping.is_some())]);
+            if let Some(pos) = self.sleeping {
+                data.extend(crate::protocol::pack_position(pos).to_be_bytes());
+            }
+        }
+        if self.aggressive != previous.aggressive
+            || self.left_handed != previous.left_handed
+            || self.no_ai != previous.no_ai
+        {
+            data.extend([
+                15,
+                0,
+                (u8::from(self.aggressive) << 2) | (u8::from(self.left_handed) << 1)
+                    | u8::from(self.no_ai),
+            ]); // Mob.DATA_MOB_FLAGS_ID
+        }
+        if self.warden_anger != previous.warden_anger {
+            data.extend([16, 1]); // Warden.CLIENT_ANGER_LEVEL, INT
+            put_varint(&mut data, self.warden_anger as usize);
+        }
+        if self.vex != previous.vex {
+            data.extend([16, 0, u8::from(self.vex)]);
+        }
+        if self.ghast_holder != previous.ghast_holder {
+            data.extend([17, 8, u8::from(self.ghast_holder)]);
+        }
+        if self.ghast_still != previous.ghast_still {
+            data.extend([18, 8, u8::from(self.ghast_still)]);
+        }
+        if self.ghast_charging != previous.ghast_charging {
+            data.extend([16, 8, u8::from(self.ghast_charging)]);
+        }
+        if self.celebrating != previous.celebrating {
+            data.extend([16, 8, u8::from(self.celebrating)]);
+        }
+        if self.drinking != previous.drinking {
+            data.extend([17, 8, u8::from(self.drinking)]);
+        }
+        if self.fish_bucket != previous.fish_bucket && mob.kind.fish() {
+            data.extend([16, 8, u8::from(self.fish_bucket)]);
+        }
+        // Salmon's default size is medium. Its wire default differs from
+        // the packed variant of tropical fish and the deflated puff state.
+        if self.fish_variant != previous.fish_variant && mob.kind.fish() {
+            let variant = self.fish_variant.unwrap_or(i32::from(mob.kind == Kind::Salmon));
+            data.extend([17, 1]);
+            put_varint(&mut data, variant as usize);
+        }
+        if self.spell != previous.spell {
+            data.extend([17, 0, self.spell]); // Raider.DATA_CELEBRATING precedes this byte
+        }
+        if self.allay.0 != previous.allay.0 {
+            data.extend([16, 8, u8::from(self.allay.0)]);
+        }
+        if self.allay.1 != previous.allay.1 {
+            data.extend([17, 8, u8::from(self.allay.1)]);
+        }
+        if self.guardian.0 != previous.guardian.0 {
+            data.extend([16, 8, u8::from(self.guardian.0)]);
+        }
+        if self.guardian.1 != previous.guardian.1 {
+            data.extend([17, 1]);
+            put_varint(&mut data, self.guardian.1 as usize);
+        }
+        if self.carried != previous.carried {
+            data.extend([16, 15]); // Enderman.DATA_CARRY_STATE, OPTIONAL_BLOCK_STATE
+            put_varint(&mut data, self.carried as usize);
+        }
+        // These are distinct subclasses sharing the first data index after Mob.
+        if self.nether[0] != previous.nether[0] && mob.kind != Kind::Hoglin {
+            data.extend([16, 8, u8::from(self.nether[0])]);
+        }
+        if self.baby != previous.baby {
+            let index = if mob.kind == Kind::Piglin { 17 } else { 16 };
+            data.extend([index, 8, u8::from(self.baby)]);
+        }
+        if self.rabbit_variant != previous.rabbit_variant {
+            data.extend([17, 1, self.rabbit_variant]);
+        }
+        // PolarBear.DATA_STANDING_ID and Ocelot.DATA_TRUSTING
+        // both follow the two age fields.
+        if self.animal_pose != previous.animal_pose {
+            data.extend([17, 8, u8::from(self.animal_pose)]);
+        }
+        if self.shell != previous.shell {
+            data.extend([17, 36, self.shell]);
+        }
+        for (i, flag) in self.goat.iter().enumerate() {
+            if *flag != previous.goat[i] {
+                data.extend([17 + i as u8, 8, u8::from(*flag)]);
+            }
+        }
+        if self.fox != previous.fox {
+            if self.fox.0 != previous.fox.0 {
+                data.extend([17, 1, self.fox.0.into()]);
+            }
+            if self.fox.1 != previous.fox.1 {
+                data.extend([18, 0, self.fox.1]);
+            }
+            for (i, uuid) in self.fox.2.into_iter().enumerate() {
+                if uuid != previous.fox.2[i] {
+                    data.extend([19 + i as u8, 13, u8::from(uuid.is_some())]);
+                    if let Some(id) = uuid { data.extend(id); }
+                }
+            }
+        }
+        if self.panda != previous.panda {
+            for (i, n) in self.panda.0.into_iter().enumerate() {
+                if n != previous.panda.0[i] {
+                    data.extend([17 + i as u8, 1]);
+                    put_varint(&mut data, n as usize);
+                }
+            }
+            for (i, n) in self.panda.1.into_iter().enumerate() {
+                if n != previous.panda.1[i] {
+                    data.extend([20 + i as u8, 0, n]);
+                }
+            }
+        }
+        if self.converting != previous.converting {
+            if mob.kind == Kind::ZombieVillager {
+                data.extend([19, 8]);
+            } else {
+                data.extend(mob.kind.conversion().expect("conversion metadata").metadata);
+            }
+            data.push(u8::from(self.converting));
+        } else if self.species_flags != previous.species_flags {
+            data.extend([16, 0, self.species_flags]); // Species DATA_FLAGS_ID, BYTE
+        }
+        if self.shulker_face != previous.shulker_face {
+            data.extend([16, 12, self.shulker_face]); // Shulker.DATA_ATTACH_FACE_ID, DIRECTION
+        }
+        if self.creepy != previous.creepy {
+            data.extend([17, 8, u8::from(self.creepy)]);
+        }
+        if mob.kind == Kind::Wither {
+            for (index, value) in self.wither.into_iter().enumerate() {
+                if value != previous.wither[index] {
+                    data.extend([16 + index as u8, 1]);
+                    put_varint(&mut data, value as u32 as usize);
+                }
+            }
+        }
+        if mob.kind == Kind::Creaking {
+            for (index, value) in self.creaking.into_iter().enumerate() {
+                if value != previous.creaking[index] {
+                    data.extend([16 + index as u8, 8, u8::from(value)]);
+                }
+            }
+            if self.creaking_home != previous.creaking_home {
+                data.extend([19, 11, u8::from(self.creaking_home.is_some())]);
+                if let Some(pos) = self.creaking_home {
+                    data.extend(crate::protocol::pack_position(pos).to_be_bytes());
+                }
+            }
+        }
+        if self.stared != previous.stared {
+            data.extend([18, 8, u8::from(self.stared)]);
+        }
+        if self.peek != previous.peek {
+            data.extend([17, 0, self.peek]); // Shulker.DATA_PEEK_ID, BYTE
+        }
+        if self.age_locked != previous.age_locked {
+            data.extend([17, 8, u8::from(self.age_locked)]); // AgeableMob.AGE_LOCKED, BOOLEAN
+        }
+        if mob.kind == Kind::Hoglin && self.nether[0] != previous.nether[0] {
+            data.extend([18, 8, u8::from(self.nether[0])]);
+        }
+        for (index, field) in [(18, 1), (19, 2)] {
+            if self.nether[field] != previous.nether[field] {
+                data.extend([index, 8, u8::from(self.nether[field])]);
+            }
+        }
+        if self.frog_variant != previous.frog_variant {
+            let id = registry.id("minecraft:frog_variant", self.frog_variant)
+                .ok_or_else(|| invalid("missing frog variant"))?;
+            data.extend([18, 27]);
+            put_varint(&mut data, id as usize);
+        }
+        if self.tongue != previous.tongue {
+            data.extend([19, 19]);
+            put_varint(&mut data, self.tongue.map_or(0, |id| id as usize + 1));
+        }
+        for i in 0..2 {
+            if self.turtle_eggs[i] != previous.turtle_eggs[i] {
+                data.extend([18 + i as u8, 8, u8::from(self.turtle_eggs[i])]);
+            }
+        }
+        if self.got_fish != previous.got_fish {
+            data.extend([18, 8, self.got_fish.into()]);
+        }
+        if self.moisture != previous.moisture {
+            data.extend([19, 1]);
+            put_varint(&mut data, self.moisture as u32 as usize);
+        }
+        // AgeableMob uses two fields before GlowSquid's dark countdown
+        // and Axolotl's variant, play-dead pose and bucket origin.
+        if self.fish_variant != previous.fish_variant && !mob.kind.fish() {
+            data.extend([18, 1]);
+            put_varint(&mut data, self.fish_variant.unwrap_or(0) as usize);
+        }
+        if self.playing_dead != previous.playing_dead {
+            data.extend([19, 8, self.playing_dead.into()]);
+        }
+        if self.fish_bucket != previous.fish_bucket && mob.kind == Kind::Axolotl {
+            data.extend([20, 8, self.fish_bucket.into()]);
+        }
+        if let Some(v) = self.villager {
+            v.append(
+                previous.villager,
+                &mut data,
+                mob.kind == Kind::ZombieVillager,
+            )?;
+        }
+        self.wolf.append(previous.wolf, &mut data, registry)?;
+        if self.bee_flags != previous.bee_flags {
+            data.extend([18, 0, self.bee_flags]);
+        }
+        if self.bee_anger != previous.bee_anger {
+            long_metadata(&mut data, 19, self.bee_anger);
+        }
+        if self.horse_flags != previous.horse_flags {
+            data.extend([18, 0, self.horse_flags]); // AbstractHorse.DATA_ID_FLAGS
+        }
+        if self.camel_dash != previous.camel_dash {
+            data.extend([19, 8, u8::from(self.camel_dash)]);
+        }
+        if self.camel_pose != previous.camel_pose {
+            long_metadata(&mut data, 20, self.camel_pose);
+        }
+        if self.horse_variant != previous.horse_variant {
+            data.extend([19, 1]); // Horse.DATA_ID_TYPE_VARIANT
+            put_varint(&mut data, self.horse_variant as usize);
+        } else if self.chest != previous.chest {
+            data.extend([19, 8, u8::from(self.chest)]); // AbstractChestedHorse.DATA_ID_CHEST
+        }
+        // Llama strength (1..=5) and coat (0..=3) are single-byte VarInts.
+        for (i, value) in self.llama.into_iter().enumerate() {
+            if value != previous.llama[i] {
+                data.extend([20 + i as u8, 1, value]);
+            }
+        }
+        if self.swell_dir != previous.swell_dir {
+            data.extend([16, 1]);
+            crate::protocol::put_varint(&mut data, self.swell_dir as u32 as usize);
+        }
+        if self.powered != previous.powered {
+            data.extend([17, 8, u8::from(self.powered)]);
+        }
+        if self.ignited != previous.ignited {
+            data.extend([18, 8, u8::from(self.ignited)]);
+        }
+        if self.slime_size != previous.slime_size {
+            data.extend([18, 1, self.slime_size]); // AbstractCubeMob.ID_SIZE, INT
+        }
+        if self.phantom_size != previous.phantom_size {
+            data.extend([16, 1, self.phantom_size]); // Phantom.ID_SIZE, 0..64
+        }
+        if self.bogged_sheared != previous.bogged_sheared {
+            data.extend([16, 8, u8::from(self.bogged_sheared)]);
+        }
+        if self.pumpkin != previous.pumpkin {
+            data.extend([16, 0, u8::from(self.pumpkin) << 4]);
+        }
+        if self.copper[0] != previous.copper[0] {
+            data.extend([16, 38, self.copper[0]]);
+        }
+        if self.copper[1] != previous.copper[1] {
+            data.extend([17, 37, self.copper[1]]);
+        }
+        if self.wool != previous.wool {
+            // AgeableMob uses 16 and 17 for baby and age lock in protocol 777.
+            data.extend([18, 0, self.wool]); // Sheep.DATA_WOOL_ID, BYTE
+        }
+        if self.chicken_variant != previous.chicken_variant {
+            let variant = registry
+                .id("minecraft:chicken_variant", self.chicken_variant.id())
+                .ok_or_else(|| invalid("missing chicken variant"))?;
+            data.extend([18, 30]); // Chicken.DATA_VARIANT_ID, CHICKEN_VARIANT
+            put_varint(&mut data, variant as usize);
+        }
+        if self.boost != previous.boost {
+            data.extend([18, 1]); // Pig and Strider DATA_BOOST_TIME, INT
+            put_varint(&mut data, usize::from(self.boost));
+        }
+        if self.cold != previous.cold {
+            data.extend([19, 8, u8::from(self.cold)]); // Strider.DATA_SUFFOCATING
+        }
+        data.push(0xff);
+        conn.send(wire::SET_ENTITY_DATA, &data)
+    }
+}
+
+fn event(conn: &mut Socket, id: i32, event: u8) -> io::Result<()> {
+    let mut body = id.to_be_bytes().to_vec();
+    body.push(event);
+    conn.send(34, &body)
+}
+
+fn damage(session: &mut Session<'_>, mob: &Mob) -> io::Result<()> {
+    let kind = session
+        .registry
+        .id("minecraft:damage_type", mob.damage_type)
+        .ok_or_else(|| invalid("missing mob damage type"))?;
+    let mut data = wire::header(mob.id);
+    put_varint(&mut data, kind as usize);
+    for entity in [mob.attacker, mob.damage_projectile.or(mob.attacker)] {
+        put_varint(&mut data, entity.map_or(0, |id| id as usize + 1));
+    }
+    data.push(0); // No separate source position for an entity hit.
+    session.conn.send(25, &data)
+}
+
+fn equipment_slots(mob: &Mob) -> [Option<&crate::player_data::Item>; 2] {
+    if mob.health <= 0. {
+        return [None, None];
+    }
+    [
+        mob.horse.armor.as_ref().or(mob.wolf.armor.as_ref()),
+        mob.saddle.as_ref(),
+    ]
+}
+
+fn mount_gear(
+    conn: &mut Socket,
+    registry: &RegistrySnapshot,
+    mob: &Mob,
+    prior: &mut [Option<Box<crate::player_data::Item>>; 2],
+) -> io::Result<()> {
+    let next = equipment_slots(mob);
+    let changed = [0usize, 1].map(|i| prior[i].as_deref() != next[i]);
+    if !changed.contains(&true) {
+        return Ok(());
+    }
+    let mut data = wire::header(mob.id);
+    if changed[0] {
+        data.push(if changed[1] { 0x86 } else { 6 }); // BODY
+        crate::menu::write_stack(&mut data, registry, next[0])?;
+    }
+    if changed[1] {
+        data.push(7); // SADDLE
+        crate::menu::write_stack(&mut data, registry, next[1])?;
+    }
+    conn.send(104, &data)?;
+    *prior = next.map(|item| item.cloned().map(Box::new));
+    Ok(())
+}
+
+// ClientboundSetEquipmentPacket uses ordinal slots and a continuation
+// bit on each entry except the last. Only helmets wear out on these mobs.
+fn equipment(
+    conn: &mut Socket,
+    registry: &RegistrySnapshot,
+    mob: &Mob,
+    pair: bool,
+) -> io::Result<()> {
+    let mut data = wire::header(mob.id);
+    let mut previous = None;
+    let mut entry = |slot: u8, item: Option<crate::player_data::Item>| -> io::Result<()> {
+        if let Some(index) = previous {
+            data[index] |= 0x80;
+        }
+        previous = Some(data.len());
+        data.push(slot);
+        crate::menu::write_stack(&mut data, registry, item.as_ref())
+    };
+    if pair {
+        if let Some(item) = mob.hand_item(0).cloned().or_else(|| mob.main_hand()) {
+            entry(0, Some(item))?;
+        }
+        if let Some(item) = mob.hand_item(1).cloned().or_else(|| mob.offhand()) {
+            entry(1, Some(item))?;
+        }
+        if mob.captain() {
+            entry(5, Some(crate::player_data::Item::ominous_banner()))?;
+        }
+        for index in 0..4 {
+            if let Some(piece) = mob.gear.piece(index) {
+                entry(2 + index as u8, Some(piece))?;
+            }
+        }
+    } else {
+        entry(5, mob.gear.piece(3))?;
+    }
+    if previous.is_some() {
+        conn.send(104, &data)?;
+    }
+    Ok(())
+}
+
+impl Observed {
+    fn pair(session: &mut Session<'_>, mob: &Mob) -> io::Result<Self> {
+        let kind = session
+            .registry
+            .id("minecraft:entity_type", mob.kind.id())
+            .ok_or_else(|| invalid("missing mob entity type"))?;
+        let head_yaw = wire::pack_degrees(mob.brain.head_yaw);
+        let emerging = mob.warden.as_ref().is_some_and(|w| w.pose == 13);
+        let spawn = wire::spawn_with_data(
+            mob.id,
+            mob.uuid,
+            mob.pose,
+            kind,
+            head_yaw,
+            i32::from(emerging),
+        );
+        let modifiers = Modifiers::of(mob);
+        let attributes = modifiers.packet(mob, session.registry, None)?;
+        let command_attributes = mob.attribute_packet(session.registry)?;
+        let metadata = Metadata::of(
+            mob,
+            &session.world.visual_settings(),
+            Metadata::INITIAL,
+            session.registry,
+        );
+        let conn = &mut *session.conn;
+        conn.send(0, &[])?; // ClientboundBundleDelimiterPacket
+        conn.send(wire::ADD_ENTITY, &spawn)?;
+        metadata.send(conn, mob, Metadata::INITIAL, session.registry)?;
+        conn.send(crate::armor::UPDATE_ATTRIBUTES, &attributes)?;
+        if let Some(data) = &command_attributes {
+            conn.send(crate::armor::UPDATE_ATTRIBUTES, data)?;
+        }
+        let mut worn = [None, None];
+        if equipment_slots(mob).iter().any(Option::is_some) {
+            mount_gear(conn, session.registry, mob, &mut worn)?;
+            if mob.protectors.is_some() {
+                equipment(conn, session.registry, mob, true)?;
+            }
+        } else {
+            equipment(conn, session.registry, mob, true)?;
+        }
+        conn.send(0, &[])?;
+        // Paper forces an absolute baseline when adding an observer.
+        conn.send(
+            wire::ENTITY_POSITION_SYNC,
+            &wire::position(mob.id, mob.pose),
+        )?;
+        if mob.kind == Kind::Villager && mob.ticks == 0 && mob.villager.ai.hearts != 0 {
+            event(session.conn, mob.id, 12)?;
+        }
+        if mob.brain.creaking.poof { event(session.conn, mob.id, 60)?; }
+        if mob.brain.spawn_animation {
+            // Mob.spawnAnim sends SILVERFISH_MERGE_ANIM after the level
+            // event. Wait for pairing so the client can resolve the id.
+            session.flush_effects(false)?;
+            event(session.conn, mob.id, 20)?;
+        }
+        Ok(Self {
+            uuid: mob.uuid,
+            kind: mob.kind,
+            base: mob.pose,
+            in_cart: mob.brain.cart.is_some() || mob.brain.mob_mount.is_some(),
+            head_yaw,
+            metadata,
+            modifiers,
+            command_attributes,
+            worn,
+            gear: mob.gear,
+            crossbow: mob.crossbow_state(),
+            carried_item: mob.hand_item(0).cloned().map(Box::new),
+            offhand: mob.hand_item(1).cloned().map(Box::new),
+            witch_particles: mob.brain.witch.as_deref().map_or(0, |w| w.particles),
+            passengers: mob.rider_ids(),
+            sent_passengers: [None; 4],
+            leash: mob.leash_holder(),
+            sent_leash: None,
+            damage_sequence: mob.damage_sequence,
+            resurrection_sequence: mob.brain.resurrection_sequence,
+            protection_teleport: mob.brain.protection_teleport,
+            graze_sequence: mob.brain.graze_sequence,
+            rabbit_jumps: mob.rabbit.jumps,
+            fox_chew: mob.fox.as_ref().map_or(0, |f| f.chew),
+            armadillo_peeks: mob.armadillo.as_ref().map_or(0, |a| a.peeks),
+            lowering_head: mob.goat.as_ref().is_some_and(|g| g.lower_head()),
+            treasure_sequence: mob.dolphin.as_ref().map_or(0, |d| d.treasure_sequence),
+            // Pairing sends persistent state only, never earlier feed or birth events.
+            heart_sequence: mob.brain.heart_sequence,
+            command_swing: mob.brain.command_swing.sequence,
+            wolf_teleports: mob.wolf.teleports,
+            villager_events: [
+                mob.villager.ai.hearts,
+                mob.villager.ai.unhappy,
+                mob.villager.ai.happy,
+            ],
+            golem_swings: mob.golem.swings,
+            creaking_events: [mob.brain.creaking.attacks, mob.brain.creaking.shakes],
+            boar_attacks: mob.nether.as_ref().map_or(0, |n| n.attacks),
+            ravager_events: mob.ravager.as_ref().map_or([0; 3], |r| r.events),
+            warden_events: mob.warden.as_ref().map_or([0; 3], |w| w.events),
+            beam_sequence: mob.brain.guardian.beam_sequence,
+            squid_sequence: mob.squid.as_ref().map_or(0, |s| s.sync),
+            cure_sequence: mob.villager.cure_sequence,
+            wolf_events: [
+                mob.wolf.tame_sequence,
+                mob.wolf.smoke_sequence,
+                mob.wolf.broken_sequence,
+            ],
+            teleports: mob.brain.enderman.teleports,
+            impulse_revision: mob.brain.impulse_revision,
+            ticks: mob.ticks,
+            clock: 0,
+            delay: 0,
+        })
+    }
+
+    fn update(
+        &mut self,
+        session: &mut Session<'_>,
+        mob: &Mob,
+        filter_velocity: bool,
+    ) -> io::Result<()> {
+        let metadata = Metadata::of(mob, &session.world.visual_settings(), self.metadata, session.registry);
+        let modifiers = Modifiers::of(mob);
+        // A stronger hit during the damage cooldown can change health
+        // without another ClientboundDamageEventPacket.
+        let hit = mob.damage_sequence != self.damage_sequence;
+        self.damage_sequence = mob.damage_sequence;
+        if let Some(a) = &mob.armadillo && self.armadillo_peeks != a.peeks {
+            event(session.conn, mob.id, 64)?;
+            self.armadillo_peeks = a.peeks;
+        }
+        if let Some(goat) = &mob.goat && self.lowering_head != goat.lower_head() {
+            self.lowering_head = goat.lower_head();
+            event(session.conn, mob.id, if self.lowering_head { 58 } else { 59 })?;
+        }
+        if let Some(fox) = &mob.fox && self.fox_chew != fox.chew {
+            self.fox_chew = fox.chew;
+            event(session.conn, mob.id, 45)?; // EntityEvent.FOX_EAT
+        }
+        if self.rabbit_jumps != mob.rabbit.jumps {
+            event(session.conn, mob.id, 1)?; // EntityEvent.JUMP
+            self.rabbit_jumps = mob.rabbit.jumps;
+        }
+        if self.graze_sequence != mob.brain.graze_sequence {
+            event(session.conn, mob.id, 10)?; // EntityEvent.EAT_GRASS
+            self.graze_sequence = mob.brain.graze_sequence;
+        }
+        if let Some(dolphin) = &mob.dolphin
+            && self.treasure_sequence != dolphin.treasure_sequence
+        {
+            event(session.conn, mob.id, 38)?;
+            self.treasure_sequence = dolphin.treasure_sequence;
+        }
+        if self.heart_sequence != mob.brain.heart_sequence {
+            event(session.conn, mob.id, 18)?; // EntityEvent.IN_LOVE_HEARTS
+            self.heart_sequence = mob.brain.heart_sequence;
+        }
+        let swing = mob.brain.command_swing;
+        if swing.sequence != self.command_swing {
+            self.command_swing = swing.sequence;
+            if let Some(animation) = swing.animation {
+                session.conn.send(123, &animation.body(mob.id))?;
+            }
+        }
+        if matches!(mob.kind, Kind::Wolf | Kind::Cat | Kind::Ocelot | Kind::Parrot) || mob.kind.nautilus() {
+            let ocelot = mob.kind == Kind::Ocelot;
+            for (index, (revision, code)) in [
+                (mob.wolf.tame_sequence, if ocelot {41} else {7}),
+                (mob.wolf.smoke_sequence, if ocelot {40} else {6}),
+                (mob.wolf.broken_sequence, 65),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if self.wolf_events[index] != revision {
+                    event(session.conn, mob.id, code)?;
+                    self.wolf_events[index] = revision;
+                }
+            }
+        }
+        if mob.kind == Kind::Villager {
+            for (i, n) in [
+                mob.villager.ai.hearts,
+                mob.villager.ai.unhappy,
+                mob.villager.ai.happy,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if self.villager_events[i] != n {
+                    event(session.conn, mob.id, 12 + i as u8)?;
+                    self.villager_events[i] = n;
+                }
+            }
+        }
+        if self.cure_sequence != mob.villager.cure_sequence {
+            event(session.conn, mob.id, 16)?; // EntityEvent.ZOMBIE_CONVERTING
+            self.cure_sequence = mob.villager.cure_sequence;
+        }
+        if let Some(squid) = &mob.squid && self.squid_sequence != squid.sync {
+            event(session.conn, mob.id, 19)?; // EntityEvent.SQUID_ANIM_SYNCH
+            self.squid_sequence = squid.sync;
+        }
+        if self.beam_sequence != mob.brain.guardian.beam_sequence {
+            event(session.conn, mob.id, 21)?; // GUARDIAN_ATTACK_SOUND
+            self.beam_sequence = mob.brain.guardian.beam_sequence;
+        }
+        if let Some(warden) = &mob.warden {
+            // TENDRILS_SHIVER, START_ATTACKING, SONIC_CHARGE
+            for (i, code) in [61, 4, 62].into_iter().enumerate() {
+                if self.warden_events[i] != warden.events[i] {
+                    event(session.conn, mob.id, code)?;
+                }
+            }
+            self.warden_events = warden.events;
+        }
+        if let Some(ravager) = &mob.ravager {
+            for (i, code) in [4, 39, 69].into_iter().enumerate() {
+                if self.ravager_events[i] != ravager.events[i] {
+                    event(session.conn, mob.id, code)?;
+                }
+            }
+            self.ravager_events = ravager.events;
+        }
+        if mob.kind == Kind::Creaking {
+            let current = [mob.brain.creaking.attacks, mob.brain.creaking.shakes];
+            for (index, event_id) in [4, 66].into_iter().enumerate() {
+                if current[index] != self.creaking_events[index] {
+                    event(session.conn, mob.id, event_id)?;
+                }
+            }
+            self.creaking_events = current;
+        }
+        if self.golem_swings != mob.golem.swings {
+            event(session.conn, mob.id, 4)?;
+            self.golem_swings = mob.golem.swings;
+        }
+        if let Some(state) = &mob.nether && self.boar_attacks != state.attacks {
+            event(session.conn, mob.id, 4)?;
+            self.boar_attacks = state.attacks;
+        }
+        let enderman_teleported = self.teleports != mob.brain.enderman.teleports;
+        let teleported = enderman_teleported || self.wolf_teleports != mob.wolf.teleports
+            || self.protection_teleport != mob.brain.protection_teleport;
+        self.wolf_teleports = mob.wolf.teleports;
+        if enderman_teleported {
+            event(session.conn, mob.id, 46)?; // EntityEvent.TELEPORT
+            self.teleports = mob.brain.enderman.teleports;
+        }
+        let interval = if mob.kind == Kind::Allay { 2 } else { 3 };
+        if let Some(w) = mob.brain.witch.as_deref()
+            && self.witch_particles != w.particles
+        {
+            event(session.conn, mob.id, 15)?; // WITCH_HAT_MAGIC
+            self.witch_particles = w.particles;
+        }
+        let offhand = mob.hand_item(1);
+        if self.offhand.as_deref() != offhand {
+            let mut body = wire::header(mob.id);
+            body.push(1);
+            crate::menu::write_stack(&mut body, session.registry, offhand)?;
+            session.conn.send(104, &body)?;
+            self.offhand = offhand.cloned().map(Box::new);
+        }
+        if self.carried_item.as_deref() != mob.hand_item(0) {
+            let mut body = wire::header(mob.id);
+            body.push(0);
+            crate::menu::write_stack(&mut body, session.registry, mob.hand_item(0))?;
+            session.conn.send(104, &body)?;
+            self.carried_item = mob.hand_item(0).cloned().map(Box::new);
+        }
+        let previous = self.clock;
+        self.clock += u64::from(mob.ticks.wrapping_sub(self.ticks) as u32);
+        self.ticks = mob.ticks;
+        let periods = self.clock / interval - previous / interval;
+        self.passengers = mob.rider_ids();
+        self.leash = mob.leash_holder();
+        let pushed = self.impulse_revision != mob.brain.impulse_revision;
+        self.impulse_revision = mob.brain.impulse_revision;
+        let in_cart = mob.brain.cart.is_some() || mob.brain.mob_mount.is_some();
+        let exited = self.in_cart && !in_cart;
+        self.in_cart = in_cart;
+        let command_attributes = mob.attribute_packet(session.registry)?;
+        if !exited
+            && metadata == self.metadata
+            && modifiers == self.modifiers
+            && command_attributes == self.command_attributes
+            && self.worn.each_ref().map(|item| item.as_deref()) == equipment_slots(mob)
+            && self.gear == mob.gear
+            && self.crossbow == mob.crossbow_state()
+            && !hit
+            && self.resurrection_sequence == mob.brain.resurrection_sequence
+            && !pushed
+            && !teleported
+            && periods == 0
+        {
+            return Ok(());
+        }
+        if hit {
+            damage(session, mob)?;
+        }
+        if self.protection_teleport != mob.brain.protection_teleport {
+            self.protection_teleport = mob.brain.protection_teleport;
+            event(session.conn, mob.id, crate::consumption::chorus::TELEPORT)?;
+        }
+        if self.resurrection_sequence != mob.brain.resurrection_sequence {
+            self.resurrection_sequence = mob.brain.resurrection_sequence;
+            event(session.conn, mob.id, 35)?;
+        }
+        if mob.health <= 0. && self.metadata.health > 0. {
+            event(session.conn, mob.id, 3)?; // EntityEvent.DEATH
+        }
+
+        self.delay += periods.max(1);
+        let pose = mob.pose;
+        let force = teleported || self.delay > 400 || self.base.grounded != pose.grounded
+            || (mob.kind == Kind::HappyGhast && mob.brain.ghast.still > 0
+                && (!self.metadata.ghast_still || self.base.pos != pose.pos));
+        // The client positions passengers from their vehicle. On release
+        // restart with an absolute baseline before ordinary relative moves.
+        let moved = !in_cart
+            && (self.clock / 60 != previous / 60 || position_changed(self.base.pos, pose.pos));
+        let before = wire::angles(self.base);
+        let after = wire::angles(pose);
+        let rotated = before != after;
+        let axes = moved.then(|| delta(self.base.pos, pose.pos)).flatten();
+        let absolute = exited || (!in_cart && (force || (moved && axes.is_none())));
+
+        // None of these kinds is an exception to Canvas's velocity filter.
+        let conn = &mut *session.conn;
+        if !in_cart && !filter_velocity && mob.kind != Kind::Bat {
+            let diff = self
+                .base
+                .motion
+                .into_iter()
+                .zip(pose.motion)
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum::<f64>();
+            if diff > 1.0e-7 || (diff > 0. && pose.motion == [0.; 3]) {
+                self.base.motion = pose.motion;
+                conn.send(wire::SET_ENTITY_MOTION, &wire::motion(mob.id, pose.motion))?;
+            }
+        }
+        if absolute {
+            conn.send(wire::ENTITY_POSITION_SYNC, &wire::position(mob.id, pose))?;
+            if force {
+                self.delay = 0;
+            }
+        } else if moved || rotated {
+            let (kind, body) = relative(mob.id, pose.grounded, axes, rotated.then_some(after));
+            conn.send(kind, &body)?;
+        }
+        metadata.send(conn, mob, self.metadata, session.registry)?;
+        self.metadata = metadata;
+        mount_gear(conn, session.registry, mob, &mut self.worn)?;
+        if self.crossbow != mob.crossbow_state() {
+            let mut data = wire::header(mob.id);
+            data.push(0);
+            crate::menu::write_stack(&mut data, session.registry, mob.main_hand().as_ref())?;
+            conn.send(104, &data)?;
+            self.crossbow = mob.crossbow_state();
+        }
+        if self.gear != mob.gear {
+            if self.gear.helmet() && !mob.gear.helmet() {
+                event(conn, mob.id, 49)?; // BREAK_HEAD
+            }
+            equipment(conn, session.registry, mob, false)?;
+            self.gear = mob.gear;
+        }
+        let modifiers_changed = self.modifiers != modifiers;
+        if modifiers_changed {
+            let attributes = modifiers.packet(mob, session.registry, Some(self.modifiers))?;
+            conn.send(crate::armor::UPDATE_ATTRIBUTES, &attributes)?;
+            self.modifiers = modifiers;
+        }
+        if modifiers_changed || self.command_attributes != command_attributes {
+            if let Some(data) = &command_attributes {
+                conn.send(crate::armor::UPDATE_ATTRIBUTES, data)?;
+            }
+            self.command_attributes = command_attributes;
+        }
+        let head_yaw = wire::pack_degrees(mob.brain.head_yaw);
+        if head_yaw != self.head_yaw {
+            let mut head = wire::header(mob.id);
+            head.push(head_yaw);
+            conn.send(85, &head)?;
+            self.head_yaw = head_yaw;
+        }
+        // markHurt sets syncVelocity on a full hit outside #no_impact (drown).
+        // ServerEntity flushes it after the independently filtered pass.
+        if hit && mob.damage_type != "minecraft:drown" {
+            conn.send(wire::SET_ENTITY_MOTION, &wire::motion(mob.id, pose.motion))?;
+        }
+        if absolute || moved || in_cart {
+            self.base.pos = pose.pos;
+        }
+        if absolute || rotated {
+            self.base.rotation = pose.rotation;
+        }
+        self.base.grounded = pose.grounded;
+        Ok(())
+    }
+}

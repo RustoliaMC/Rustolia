@@ -1,0 +1,26 @@
+// A loopback client on Canvas's runtime classpath. All scratch files stay in Gradle's build directory.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            // Many visits run in different JVMs. Reuse only the class files
+            // and let Gradle invalidate them on changes to Canvas or the peer.
+            def peer = project.tasks.register('compileRustoliaLocalClient', JavaCompile) {
+                dependsOn 'classes'
+                classpath = project.sourceSets.main.runtimeClasspath
+                source project.rootProject.file('parity/play/LocalClient.java')
+                source project.rootProject.file('parity/play/PortalClient.java')
+                destinationDirectory = project.layout.buildDirectory.dir('rustolia/local-client')
+                options.release.set(25)
+            }
+            project.tasks.register('rustoliaLocalClient', JavaExec) {
+                dependsOn peer
+                classpath = project.files(peer) + project.sourceSets.main.runtimeClasspath
+                workingDir = temporaryDir
+                def visit = project.property('rustoliaVisit').toString()
+                mainClass = (visit.startsWith('portalRoundtrip,') || visit.startsWith('endRoundtrip,')) ? 'PortalClient' : 'LocalClient'
+                args project.property('rustoliaPort'), project.property('rustoliaVisit')
+                timeout = java.time.Duration.ofSeconds(90)
+            }
+        }
+    }
+}

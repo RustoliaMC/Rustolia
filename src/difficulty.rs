@@ -1,0 +1,313 @@
+//! PaperLevelOverrides for the disposable Overworld. The Java copy can seed
+//! the settings, but only the outer lab owns the writable paper namespace.
+use crate::chunk::DATA_VERSION;
+use crate::level::saved::{data, lab_is_copy};
+use crate::level::{
+    Dimension, LevelMetadata, LevelOverrides, LevelSave, LevelSource, check_directory,
+};
+use crate::nbt::{self, Compound, Tag};
+use crate::properties::Difficulty;
+use crate::protocol::invalid;
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
+use tempfile::NamedTempFile;
+
+const OVERWORLD: &str = "minecraft:overworld";
+const LEVELS: [(Difficulty, &str); 4] = [
+    (Difficulty::Peaceful, "peaceful"),
+    (Difficulty::Easy, "easy"),
+    (Difficulty::Normal, "normal"),
+    (Difficulty::Hard, "hard"),
+];
+
+#[derive(Debug)]
+pub(crate) struct SavedDifficulty {
+    target: Dimension,
+    template: LevelOverrides,
+    current: AtomicU8,
+    persisted: Mutex<Option<(Difficulty, bool)>>,
+}
+
+impl SavedDifficulty {
+    /// The caller holds the disposable world lock. An existing local override
+    /// takes precedence over both the copied dimension and server.properties.
+    pub(crate) fn open_disposable(
+        root: &Path,
+        initial: (Difficulty, bool),
+        hardcore: bool,
+    ) -> io::Result<Self> {
+        let copy = lab_is_copy(root)?;
+        let target = Dimension {
+            id: OVERWORLD.into(),
+            path: root.canonicalize()?,
+        };
+        let template = match target.level_overrides()? {
+            Some(saved) => saved,
+            None if copy => imported(&target.path.join("world"))?,
+            None => defaults(LEVELS[initial.0 as usize].1, initial.1, hardcore, None)?,
+        };
+        data(template.as_nbt())?;
+        let &(difficulty, _) = LEVELS
+            .iter()
+            .find(|(_, name)| *name == template.difficulty)
+            .ok_or_else(|| invalid("invalid saved difficulty"))?;
+        let locked = template.difficulty_locked;
+        Ok(Self {
+            target,
+            template,
+            current: AtomicU8::new(difficulty as u8 | (u8::from(locked) << 2)),
+            persisted: Mutex::new(Some((difficulty, locked))),
+        })
+    }
+
+    pub(crate) fn get(&self) -> (Difficulty, bool) {
+        // The lock and level form one snapshot for persistence and notifications.
+        let state = self.current.load(Ordering::Acquire);
+        (LEVELS[(state & 3) as usize].0, state & 4 != 0)
+    }
+
+    pub(crate) fn set_locked(&self, locked: bool) {
+        if locked {
+            self.current.fetch_or(4, Ordering::AcqRel);
+        } else {
+            self.current.fetch_and(!4, Ordering::AcqRel);
+        }
+    }
+
+    pub(crate) fn set(&self, difficulty: Difficulty) {
+        // DifficultyCommand calls MinecraftServer.setDifficulty with
+        // ignoreLock=true. Hardcore is enforced on change, not on load.
+        let effective = if self.template.hardcore {
+            Difficulty::Hard
+        } else {
+            difficulty
+        };
+        let _ = self.current.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+            Some((old & 4) | effective as u8)
+        });
+    }
+
+    pub(crate) fn save(&self) -> io::Result<()> {
+        // Serialize writers only. The dirty check compares the current value
+        // to the exact snapshot published, including after concurrent sets.
+        let mut persisted = self.persisted.lock().unwrap();
+        let (difficulty, locked) = self.get();
+        if *persisted == Some((difficulty, locked)) {
+            return Ok(());
+        }
+        lab_is_copy(&self.target.path)?;
+        let previous = self.target.level_overrides()?;
+        let mut root = previous.as_ref().unwrap_or(&self.template).as_nbt().clone();
+        data(&root)?;
+        let Some(Tag::Compound(fields)) = root.get_mut("data") else {
+            unreachable!("validated level overrides")
+        };
+        let Some(Tag::Compound(settings)) = fields.get_mut("difficulty_settings") else {
+            unreachable!("validated difficulty settings")
+        };
+        settings.insert(
+            "difficulty",
+            Tag::String(LEVELS[difficulty as usize].1.into()),
+        );
+        settings.insert("locked", Tag::Byte(locked.into()));
+        if fields.get("Canvas.Distance").is_none() {
+            fields.insert("Canvas.Distance", Tag::Compound(Compound::new()));
+        }
+        let bytes = nbt::encode_gzip_save(&root)?;
+        let path = self.target.level_overrides_path();
+        let directory = path.parent().unwrap();
+        for dir in [self.target.data_dir().as_path(), directory] {
+            match fs::create_dir(dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => check_directory(dir)?,
+                Err(e) => return Err(e),
+            }
+        }
+        let mut stage = NamedTempFile::new_in(directory)?;
+        stage.write_all(&bytes)?;
+        stage.as_file().sync_all()?;
+        // If the rename succeeds but the directory sync fails, even a
+        // concurrent return to the old difficulty still needs a retry.
+        *persisted = None;
+        if previous.is_some() {
+            stage.persist(&path)?;
+        } else {
+            stage.persist_noclobber(&path)?;
+        }
+        #[cfg(unix)]
+        fs::File::open(directory)?.sync_all()?;
+        *persisted = Some((difficulty, locked));
+        Ok(())
+    }
+}
+
+fn imported(world: &Path) -> io::Result<LevelOverrides> {
+    let level = LevelSave::inspect(world)?;
+    level.metadata.require_current()?;
+    if level.source != LevelSource::Primary {
+        return Err(invalid(
+            "missing primary level metadata for difficulty import",
+        ));
+    }
+    let dimension = level
+        .dimensions
+        .iter()
+        .find(|d| d.id == OVERWORLD)
+        .ok_or_else(|| invalid("missing copied overworld"))?;
+    if let Some(saved) = dimension.level_overrides()? {
+        return Ok(saved);
+    }
+    let info = &level.metadata;
+    defaults(
+        &info.difficulty,
+        info.difficulty_locked,
+        info.hardcore,
+        Some(info),
+    )
+}
+
+fn nested<const N: usize>(fields: [(&str, Tag); N]) -> Tag {
+    Tag::Compound(fields.into_iter().collect())
+}
+
+// PaperLevelOverrides.createFromRawLevelData and the empty constructor.
+// Native spawn and clocks have their own stores outside this file.
+fn defaults(
+    name: &str,
+    locked: bool,
+    hardcore: bool,
+    source: Option<&LevelMetadata>,
+) -> io::Result<LevelOverrides> {
+    let spawn = source.map(|s| s.spawn.clone()).unwrap_or_default();
+    let spawn = nested([
+        ("pos", Tag::IntArray(spawn.pos.into())),
+        ("yaw", Tag::Float(spawn.yaw.to_bits())),
+        ("pitch", Tag::Float(spawn.pitch.to_bits())),
+    ]);
+    let settings = nested([
+        ("difficulty", Tag::String(name.into())),
+        ("hardcore", Tag::Byte(hardcore.into())),
+        ("locked", Tag::Byte(locked.into())),
+    ]);
+    let distance = source
+        .and_then(|s| match s.as_nbt().get("Data") {
+            Some(Tag::Compound(fields)) => fields.get("Canvas.Distance").cloned(),
+            _ => None,
+        })
+        .unwrap_or_else(|| Tag::Compound(Compound::new()));
+    let fields = nested([
+        ("spawn", spawn),
+        ("game_time", Tag::Long(source.map_or(0, |s| s.game_time))),
+        (
+            "initialized",
+            Tag::Byte(source.is_some_and(|s| s.initialized).into()),
+        ),
+        ("game_type", Tag::Int(source.map_or(0, |s| s.game_type))),
+        ("difficulty_settings", settings),
+        ("Canvas.Distance", distance),
+    ]);
+    LevelOverrides::from_nbt(
+        OVERWORLD,
+        [("DataVersion", Tag::Int(DATA_VERSION)), ("data", fields)]
+            .into_iter()
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod comparison;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::level::{ANVIL_VERSION, COPY_MARKER, dimension_path, read_gzip};
+    use Difficulty::*;
+
+    #[test]
+    fn difficulty_only_saves_changes_and_retries_after_a_version_error() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let file = root.join("data/paper/level_overrides.dat");
+        assert!(SavedDifficulty::open_disposable(root, (Easy, false), false).is_err());
+        fs::write(
+            root.join("rustolia.flat"),
+            b"Rustolia disposable flat world v1\n",
+        )?;
+        let live = SavedDifficulty::open_disposable(root, (Easy, false), false)?;
+        live.set(Easy);
+        live.save()?;
+        assert!(!file.try_exists()?);
+        live.set(Hard);
+        live.save()?;
+        let original = fs::read(&file)?;
+        let mut future = read_gzip(&file)?;
+        future.insert("DataVersion", Tag::Int(DATA_VERSION + 1));
+        let future = nbt::encode_gzip_save(&future)?;
+        fs::write(&file, &future)?;
+        live.save()?; // Already saved, so the file stays untouched.
+        live.set(Peaceful);
+        assert!(live.save().is_err());
+        assert_eq!(fs::read(&file)?, future);
+        fs::write(&file, original)?;
+        live.save()?;
+        let loaded = SavedDifficulty::open_disposable(root, (Normal, true), true)?;
+        assert_eq!(loaded.get(), (Peaceful, false));
+        loaded.set(Easy);
+        assert_eq!(loaded.get(), (Easy, false));
+        Ok(())
+    }
+
+    #[test]
+    fn difficulty_keeps_copied_hardcore_lock_and_unrelated_overrides() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let world = root.join("world");
+        let paper = dimension_path(&world, OVERWORLD)?.join("data/paper");
+        fs::create_dir_all(&paper)?;
+        fs::write(root.join("rustolia.copy"), COPY_MARKER)?;
+        let metadata = nested([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("Version", nested([("Id", Tag::Int(DATA_VERSION))])),
+            ("version", Tag::Int(ANVIL_VERSION)),
+        ]);
+        fs::write(
+            world.join("level.dat"),
+            nbt::encode_gzip_save(&[("Data", metadata)].into_iter().collect())?,
+        )?;
+        let mut expected = defaults("easy", true, true, None)?.as_nbt().clone();
+        let Some(Tag::Compound(fields)) = expected.get_mut("data") else {
+            unreachable!()
+        };
+        fields.insert("game_time", Tag::Long(721));
+        fields.insert("Canvas.Distance", nested([("ViewDistance", Tag::Int(11))]));
+        fields.insert("custom", Tag::LongArray(vec![1, 2, 3]));
+        let original = nbt::encode_gzip_save(&expected)?;
+        let source = paper.join("level_overrides.dat");
+        fs::write(&source, &original)?;
+        let live = SavedDifficulty::open_disposable(root, (Normal, false), false)?;
+        assert_eq!(live.get(), (Easy, true));
+        live.set(Peaceful);
+        assert_eq!(live.get(), (Hard, true));
+        live.save()?;
+        assert_eq!(fs::read(&source)?, original);
+        let Some(Tag::Compound(fields)) = expected.get_mut("data") else {
+            unreachable!()
+        };
+        let Some(Tag::Compound(settings)) = fields.get_mut("difficulty_settings") else {
+            unreachable!()
+        };
+        settings.insert("difficulty", Tag::String("hard".into()));
+        assert_eq!(
+            read_gzip(&root.join("data/paper/level_overrides.dat"))?,
+            expected
+        );
+        assert_eq!(
+            SavedDifficulty::open_disposable(root, (Easy, false), false)?.get(),
+            (Hard, true)
+        );
+        Ok(())
+    }
+}

@@ -1,0 +1,34 @@
+[package]
+name = "rustolia"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+description = "Incremental Rust port of Canvas region threading"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[workspace]
+members = ["parity/jvm"]
+resolver = "3"
+
+[dependencies]
+ctrlc = { version = "3.5.4", features = ["termination"] }
+flate2 = "1"
+getrandom = "0.4"
+lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-decode", "safe-encode"] }
+md5 = "0.8"
+mio = { version = "1.2.4", default-features = false, features = ["net", "os-poll"] }
+openssl = { version = "0.10.82", features = ["vendored"] }
+png = "0.18.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde-saphyr = { version = "3.1.0", default-features = false, features = ["deserialize", "serialize"] }
+serde_json = { version = "1.0.157", features = ["preserve_order", "arbitrary_precision"] }
+tempfile = "3"
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls"] }
+xxhash-rust = { version = "0.8.21", features = ["xxh32"] }
+zeroize = "1.9.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.32.0", features = ["fs"] }

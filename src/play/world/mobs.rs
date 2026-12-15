@@ -1,0 +1,3237 @@
+//! Living entities are mutated only on the region that owns their chunk.
+//! Readers see an immutable slice per chunk. A move replaces both slices in
+//! a single publication, including on the tick before a split or unload.
+use super::*;
+use crate::auxiliary::EntityPose;
+use crate::chunk_wire::ChunkIds;
+use crate::fluids::Fluids;
+use crate::mobs::{BeforeExtinguish, Kind, Mob};
+use crate::properties::Difficulty;
+use std::collections::HashSet;
+use std::sync::atomic::AtomicI32;
+
+mod alerts;
+mod allays;
+mod armor_stands;
+mod attributes;
+mod view;
+mod command_ride;
+mod waypoints;
+mod spyglass;
+mod reinforcement;
+mod bat;
+mod phantom;
+mod harm;
+mod protection;
+mod summon;
+pub(crate) use summon::can_summon;
+pub(in crate::play) use armor_stands::{ArmorStand, StandAction, StandReply};
+mod arrows;
+pub(in crate::play) use arrows::ArrowReply;
+pub use arrows::ArrowSource;
+mod bees;
+mod blaze;
+mod breeze;
+mod construct;
+mod copper;
+mod statue;
+mod dispensed;
+mod cure_effect;
+pub(in crate::play) mod pick;
+mod piglin;
+mod nether;
+pub(super) mod portal;
+mod portal_piglin;
+pub use blaze::FireballHit;
+mod boats;
+pub(in crate::play) use boats::Boat;
+mod breeding;
+mod bullets;
+mod merchant;
+mod vault;
+pub(in crate::play) use bullets::{Bullet, BulletHit};
+pub(super) mod cauldrons;
+mod cloud;
+pub(in crate::play) use cloud::{CloudPulse, CloudSnapshot};
+mod cloud_apply;
+mod cloud_overlap;
+mod contact;
+mod conversion;
+mod creeper;
+mod creeper_blast;
+mod crystals;
+mod cure;
+mod reputation;
+pub(in crate::play) use crystals::Crystal;
+mod eggs;
+mod enderman;
+mod creaking;
+mod wither;
+mod egg_goal;
+mod endermite;
+mod equine;
+mod exposure;
+mod eyes;
+mod falling;
+mod fang_damage;
+mod fangs;
+mod ominous;
+pub(super) mod tnt;
+mod placed_crystals;
+pub(in crate::play) use falling::Falling;
+mod falling_damage;
+mod family;
+mod fireworks;
+mod raids;
+mod village;
+mod wandering;
+pub(super) use village::Sites;
+mod frames;
+mod cushions;
+mod name_tag;
+mod decorations;
+mod paintings;
+pub(in crate::play) use paintings::Painting;
+pub(in crate::play) use cushions::{Cushion, CushionPlacement};
+mod residents;
+pub(in crate::play) use frames::{Frame, FrameAction, FrameResult};
+mod ghastling;
+mod grazing;
+mod hearts;
+pub(super) use hearts::{Hearts, heart_protects};
+mod hives;
+pub(super) use hives::Hives;
+mod growth;
+mod hatch;
+mod husbandry;
+mod illagers;
+mod infestation;
+mod ravager;
+mod jockey;
+mod skeleton_trap;
+mod shrieker;
+mod warden;
+pub(in crate::play) use husbandry::{AnimalAction, AnimalUse, PetReply};
+mod fishing;
+mod landing;
+mod leads;
+mod trader_llama;
+pub(in crate::play) use leads::{KnotAction, LeadUse};
+mod lightning;
+mod mounts;
+pub(in crate::play) use mounts::Parked;
+mod natural;
+pub(super) use natural::{Claim, Fortress, claims, fortresses};
+mod oozing;
+mod pearl_log;
+mod pearl_save;
+mod piston;
+mod population;
+mod powder;
+mod shulker;
+mod shulker_support;
+mod silverfish;
+mod snow;
+mod sulfur;
+mod sonic;
+mod sounds;
+mod spawner;
+mod splash;
+mod splash_hook;
+pub(super) use spawner::Spawners;
+mod store;
+mod sweep;
+mod tempt;
+mod thrown;
+mod thrown_mobs;
+use sweep::Impact;
+pub(in crate::play) use sweep::Sweep;
+mod enderman_blocks;
+mod weaving;
+mod wind;
+mod wither_break;
+mod wind_event;
+mod witch_potion;
+mod puffer_state;
+mod fish;
+mod fish_bucket;
+mod shoulder;
+mod conduit;
+pub(in crate::play) use wind::Gust;
+pub(super) use wind::rays as explosion_rays;
+mod targeting;
+mod wolf;
+mod wolf_event;
+mod wool;
+mod xp_bottle;
+
+const FIRST_ID: i32 = 1 << 28;
+const END_ID: i32 = 1 << 29; // Ground items and XP orbs start here.
+
+#[derive(Default)]
+struct State {
+    waypoints: waypoints::Catalog,
+    by_chunk: HashMap<ChunkPos, Arc<Vec<Mob>>>,
+    portal_arrivals: HashMap<ChunkPos, (u16, Arc<Subscribers>)>,
+    parked: HashMap<[u8; 16], Parked>,
+    processed: HashSet<ChunkPos>,
+    populated: HashSet<ChunkPos>,
+    // Retain terminal metadata briefly for observers that missed the
+    // death tick, particularly with remove-red-death-animation enabled.
+    removed: VecDeque<Mob>,
+}
+
+impl State {
+    fn insert(&mut self, mob: Mob) {
+        if mob.attributes.has(crate::attributes::Key::Transmit) {
+            self.waypoints.changed(true);
+        }
+        Arc::make_mut(self.by_chunk.entry(mob.pose.chunk()).or_default()).push(mob);
+    }
+}
+
+/// None skips this stage. An empty batch records that a pass generated no
+/// residents, so it must not run again when the chunk comes back into view.
+pub(super) struct Population {
+    cell: ChunkPos,
+    structure: Option<Vec<Mob>>,
+    carts: Vec<Boat>,
+    stands: Vec<ArmorStand>,
+    animals: Option<Vec<Mob>>,
+}
+
+pub(super) struct Simulation {
+    pub(super) dimension: crate::level::BuiltinDimension,
+    pub(super) border: Arc<super::border::Live>,
+    pub(super) registry: Arc<RegistrySnapshot>,
+    biomes: exposure::Biomes,
+    thunder_chance: i32,
+    skeleton_horse_chance: f64,
+    baby_zombie_movement_modifier: f64,
+    wandering_trader: crate::config::WanderingTrader,
+    hanging_tick_frequency: u32,
+    zombie_villager_infection_chance: Option<f64>,
+    zombie_aggressive_towards_villager: bool,
+    enable_zombie_pigmen_portal_spawns: bool,
+    nerf_pigmen_from_nether_portals: bool,
+    mob_spawn_range: i8,
+    monster_spawn_max_light_level: u8,
+    pub(super) disable_creeper_lingering_effect: bool,
+    zombies_target_turtle_eggs: bool,
+    piglins_guard_chests: bool,
+    parrots_are_unaffected_by_player_movement: bool,
+    animal_foods: Option<Arc<crate::consumption::Consumables>>,
+    pub(super) piglin_guarded: Vec<u32>,
+    phantoms: crate::config::Phantoms,
+    pub(super) seed: i64,
+    world_spawn: Arc<save::WorldSpawn>,
+    wool: wool::Wool,
+    pub(super) dirty: Arc<Dirty>,
+    pub(super) circuit: Weak<std::sync::OnceLock<circuit::Simulation>>,
+    pub(super) targeting: Option<Arc<crate::targeting::Targeting>>,
+    forage: grazing::Forage,
+    pub(super) spawner: crate::config::Spawner,
+    pub(super) farming: crate::config::Farming,
+    combat: crate::config::Combat,
+    projectiles: std::sync::RwLock<Arc<thrown::Loading>>,
+    default_mode: Arc<Mutex<GameMode>>,
+    shots: Mutex<thrown::Shots>,
+    clouds: Mutex<cloud::Groups>,
+    pub(super) boats: Mutex<HashMap<ChunkPos, Vec<Boat>>>,
+    bullets: Mutex<HashMap<ChunkPos, Vec<Bullet>>>,
+    eyes: Mutex<HashMap<ChunkPos, Arc<Vec<eyes::Eye>>>>,
+    fangs: Mutex<Vec<fangs::Fang>>,
+    warden_signals: Mutex<HashMap<ChunkPos, Vec<warden::Noise>>>,
+    raids: Mutex<raids::Raids>,
+    ominous: Mutex<Vec<ominous::Spawner>>,
+    dispensing: Mutex<ominous::Cache>,
+    falls: Mutex<falling::Groups>,
+    tnt: Mutex<tnt::Groups>,
+    spikes: Mutex<Option<crystals::Spikes>>,
+    frames: Mutex<frames::Frames>,
+    cushions: Mutex<cushions::Cushions>,
+    paintings: Mutex<paintings::Paintings>,
+    painting_variants: paintings::Variants,
+    cushion_events: Option<crate::play::CushionEvents>,
+    name_entity_events: Option<crate::play::NameEntityEvents>,
+    decoration_events: Option<crate::play::DecorationEvents>,
+    stands: Mutex<HashMap<ChunkPos, Vec<ArmorStand>>>,
+    maps: Option<Arc<crate::maps::MapStore>>,
+    placed_crystals: Mutex<placed_crystals::Placed>,
+    chain_end_crystal_explosions: bool,
+    crystal_chain: Mutex<VecDeque<(Crystal, i32)>>,
+    potions: Option<Arc<crate::brewing::Brewing>>,
+    pub(super) trees: farming::TreeRules,
+    pub(super) aquatic: farming::AquaticRules,
+    pub(super) garden: farming::GardenRules,
+    pub(super) wither_blocks: farming::WitherBlocks,
+    pub(super) lava_barriers: Vec<bool>,
+    pub(super) cactus_check_survival_before_growth: bool,
+    pub(super) disable_grass_light_checks: bool,
+    pub(super) disable_snow_light_checks: bool,
+    pub(super) decay_events: Option<DecayEvents>,
+    breed_events: Option<events::BreedEvents>,
+    fertilize_events: Option<events::FertilizeEvents>,
+    turtle_events: Option<events::TurtleEvents>,
+    bat_events: Option<events::BatEvents>,
+    piglin_barter_events: Option<events::PiglinBarterEvents>,
+    phantom_events: Option<events::PhantomEvents>,
+    career_events: Option<events::CareerEvents>,
+    pub(super) village_defense_events: Option<events::VillageDefenseEvents>,
+    villager_item_events: Option<events::VillagerItemEvents>,
+    trade_events: Option<crate::play::TradeEvents>,
+    villagers: crate::config::Villagers,
+    enter_hive_events: Option<events::EnterHiveEvents>,
+    regain_events: Option<events::MobRegainEvents>,
+    golem_events: Option<events::GolemEvents>,
+    copper_sort_events: Option<events::CopperSortEvents>,
+    shear_entity_events: Option<events::ShearEntityEvents>,
+    cure_effect_events: Option<events::CureEffectEvents>,
+    conversion_events: Option<ConversionEvents>,
+    slime_split_events: Option<SlimeSplitEvents>,
+    slime_spawn_events: Option<SlimeSpawnEvents>,
+    creeper_events: Option<events::CreeperEvents>,
+    difficulty: Option<Arc<crate::difficulty::SavedDifficulty>>,
+    fallback_difficulty: Difficulty,
+    pub(super) fire_events: Option<FireEvents>,
+    pub(super) form_events: Option<FormEvents>,
+    pub(super) block_destroy_events: Option<crate::play::BlockDestroyEvents>,
+    pub(super) block_explode_events: Option<events::BlockExplodeEvents>,
+    pub(super) crystal_hit_events: Option<events::CrystalHitEvents>,
+    boat_damage_events: Option<events::BoatDamageEvents>,
+    vehicle_events: Option<events::VehicleEvents>,
+    pub(super) entity_explode_events: Option<events::EntityExplodeEvents>,
+    pub(super) entity_change_block_events: Option<EntityChangeBlockEvents>,
+    pub(super) enderman_attack_events: Option<events::EndermanAttackPlayerEvents>,
+    pub(super) pig_zombie_anger_events: Option<events::PigZombieAngerEvents>,
+    pub(super) warden_anger: Option<events::WardenAngerEvents>,
+    witch_events: Option<events::WitchEvents>,
+    pub(super) fish_bucket_events: Option<events::FishBucketEvents>,
+    puffer_state_events: Option<events::PufferStateEvents>,
+    pub(super) enderman_escape_events: Option<events::EndermanEscapeEvents>,
+    pub(super) creeper_prime_events: Option<events::CreeperPrimeEvents>,
+    pub(super) entity_teleport_events: Option<events::EntityTeleportEvents>,
+    creature_spawn_events: Option<events::CreatureSpawnEvents>,
+    mob_resurrect_events: Option<events::MobResurrectEvents>,
+    spell_events: Option<events::SpellEvents>,
+    fang_spawn_events: Option<events::FangSpawnEvents>,
+    pub(super) compost_events: Option<events::CompostEvents>,
+    shulker_duplicate_events: Option<events::ShulkerDuplicateEvents>,
+    pub(super) growth_events: Option<GrowthEvents>,
+    pub(super) harvest_events: Option<crate::play::HarvestEvents>,
+    egg_hatch_events: Option<EggHatchEvents>,
+    water_bottle_events: Option<PotionSplashEvents>,
+    potion_splash_events: Option<PotionSplashEvents>,
+    cloud_apply_events: Option<CloudApplyEvents>,
+    xp_bottle_events: Option<XpBottleEvents>,
+    pub(super) gateway_world: std::sync::OnceLock<Weak<World>>,
+    portals: portal::Routes,
+    block_gateways: bool,
+    lightning: Mutex<Vec<lightning::Bolt>>,
+    hooks: Mutex<HashMap<i32, fishing::Hook>>,
+    fishing_events: Option<FishingEvents>,
+    leash_events: Option<crate::play::LeashEvents>,
+    knot_events: Option<crate::play::KnotEvents>,
+    armor_stand_events: Option<crate::play::ArmorStandEvents>,
+    horse_events: Option<HorseEvents>,
+    wolf_events: Option<WolfEvents>,
+    wolf_sit_events: Option<WolfSitEvents>,
+    pub(super) piston_events: Option<PistonEvents>,
+    pub(super) piston_break_events: Option<PistonBreakEvents>,
+    pub(super) plate_events: Option<PlateEvents>,
+    pub(super) game_events: Option<GameEvents>,
+    pub(super) geyser_events: Option<crate::play::GeyserEvents>,
+    pub(super) tnt_events: Option<crate::play::TntEvents>,
+    pub(super) raid_events: Option<RaidEvents>,
+    pub(super) trial_spawn_events: Option<events::TrialSpawnEvents>,
+    pub(super) vault_events: Option<events::VaultEvents>,
+    pub(super) sculk_bloom_events: Option<events::SculkBloomEvents>,
+    pub(super) sculk: crate::sculk::Rules,
+    ride_events: Option<RideEvents>,
+    lightning_events: Option<LightningEvents>,
+    skeleton_trap_events: Option<events::SkeletonTrapEvents>,
+    pub(super) ground_damage_events: Option<GroundDamageEvents>,
+    gateway_events: Option<GatewayEvents>,
+    projectile_hit_events: Option<ProjectileHitEvents>,
+    firework_events: Option<FireworkEvents>,
+    arrow_events: Option<events::ArrowEvents>,
+    wind_launch_events: Option<events::WindLaunchEvents>,
+    wind_prime_events: Option<events::WindPrimeEvents>,
+    arrow_pickup_events: Option<events::ArrowPickupEvents>,
+    uncertainty: i32,
+    pub(super) small_fireball_events: Option<events::SmallFireballEvents>,
+    pub(super) fireball_prime_events: Option<events::FireballPrimeEvents>,
+    bell_events: Option<BellEvents>,
+    target_hit_events: Option<TargetHitEvents>,
+    pub(super) dispense_events: Option<DispenseEvents>,
+    pub(super) inventory_move_events: Option<InventoryMoveEvents>,
+    pub(super) hopper_settings: crate::hopper::Settings,
+    tnt_settings: crate::config::TntSettings,
+    pub(super) inventory_search_events: Option<InventorySearchEvents>,
+    pub(super) inventory_prepare_events: Option<InventoryPrepareEvents>,
+    pub(super) inventory_pickup_events: Option<InventoryPickupEvents>,
+    pub(super) cauldron_events: Option<events::CauldronEvents>,
+    pub(super) owner: Weak<TickWorld>,
+    published: super::Index,
+    pub(super) dragon: Weak<super::dragon::Runtime>,
+    pub(super) fluids: Option<Arc<Fluids>>,
+    pub(super) loot: Option<Arc<crate::loot::LootTables>>,
+    pub(super) players: PlayerEntities,
+    spawn_limits: Arc<crate::play::limits::WorldLimits>,
+    remove_red_death_animation: bool,
+    collision_mode: crate::config::EntityCollisionMode,
+    pub(super) vanilla_fixes: crate::config::VanillaFixes,
+    pub(super) reload: Arc<super::reload::LiveConfig>,
+    pub(super) beacon_events: Option<events::BeaconEvents>,
+    pub(super) anvil_damage_events: Option<events::AnvilDamageEvents>,
+    pub(super) grindstone_events: Option<events::GrindstoneEvents>,
+    pub(super) note_events: Option<events::NoteEvents>,
+    pub(super) target_events: Option<events::TargetEvents>,
+    pub(super) crystal_prime_events: Option<events::CrystalPrimeEvents>,
+    pub(super) crafter_events: Option<events::CrafterEvents>,
+    pub(super) flower_pot_events: Option<events::FlowerPotEvents>,
+    pub(super) campfire_events: Option<events::CampfireEvents>,
+    mc30391: bool,
+    mc227337: bool,
+    mc245394: bool,
+    pub(super) visuals: crate::config::Visuals,
+    sea_level: i32,
+    populate: bool,
+    pub(super) clock: super::super::time::Time,
+    sound_seed: Mutex<crate::random::LegacyRandomSource>,
+    // Item and XP drops publish concurrently across regions. Only a paired
+    // ground and mob snapshot needs exclusive access.
+    pub(super) rewards: std::sync::RwLock<()>,
+    next: AtomicI32,
+    state: Mutex<State>,
+    store: Mutex<store::Store>,
+}
+
+impl Mob {
+    fn contact_entity(&self) -> crate::play::PlateEntity {
+        crate::play::PlateEntity::Mob(self.id, crate::play::HitMob {
+            uuid: self.uuid, kind: self.kind.id(), pose: self.pose, health: self.health,
+        })
+    }
+}
+
+impl Simulation {
+    pub(super) fn configure_projectiles(&self, settings: &crate::config::Projectiles) {
+        *self.projectiles.write().unwrap() = Arc::new(thrown::Loading::new(settings));
+    }
+
+    pub(super) fn spawner_settings(&self) -> crate::config::Spawner {
+        self.reload.current().as_deref().map_or(&self.spawner, |s| &s.spawner).clone()
+    }
+
+    fn combat_settings(&self) -> crate::config::Combat {
+        self.reload.current().as_deref().map_or(&self.combat, |s| &s.combat).clone()
+    }
+
+    // Take a small snapshot by persistent shooter ID, including suspended
+    // shots restored ahead of login. Never hold the shot lock over chunk I/O.
+    pub(super) fn ticket_centers(
+        &self,
+        shooter: [u8; 16],
+        owner: i32,
+    ) -> Vec<pearl_tickets::TicketRequest> {
+        let mut centers = Vec::new();
+        let shots = self.shots.lock().unwrap();
+        for (&center, group) in shots.iter() {
+            for flight in group.iter() {
+                if flight.shooter == shooter
+                    && let Some(request) = flight.request(owner, center)
+                {
+                    centers.push(request);
+                }
+            }
+        }
+        self.portals.pending_tickets(shooter, owner, &mut centers);
+        centers
+    }
+
+    // Snapshot nearby actors without retaining the mob lock during events.
+    pub(super) fn vibration_actors(
+        &self,
+        chunks: &Chunks,
+        listeners: &mut Vec<ChunkPos>,
+    ) -> Vec<Arc<Vec<Mob>>> {
+        let state = self.state.lock().unwrap();
+        for key in chunks.keys() {
+            if state.by_chunk.get(key).is_some_and(|group| {
+                group
+                    .iter()
+                    .any(|mob| mob.health > 0. && mob.kind.id() == "minecraft:warden")
+            }) {
+                listeners.push(*key);
+            }
+        }
+        if listeners.is_empty() && self.game_events.is_none() {
+            return Vec::new();
+        }
+        let mut groups: Vec<_> = chunks
+            .keys()
+            .filter(|key| {
+                self.game_events.is_some()
+                    || listeners
+                        .iter()
+                        .any(|pos| key.x.abs_diff(pos.x) <= 1 && key.z.abs_diff(pos.z) <= 1)
+            })
+            .filter_map(|key| state.by_chunk.get(key).filter(|v| !v.is_empty()).cloned())
+            .collect();
+        groups.sort_unstable_by_key(|group| group[0].pose.chunk());
+        groups
+    }
+
+    pub(super) fn plate_contacts(&self, keys: &[ChunkPos], scan: &mut circuit::PlateScan<'_>) {
+        // Copy only event subjects which intersect a plate. Each collection
+        // lock is released before reading the next or invoking any listener.
+        {
+            let groups = self.state.lock().unwrap();
+            for group in keys.iter().filter_map(|k| groups.by_chunk.get(k)) {
+                for mob in group.iter().filter(|m| m.health > 0. && m.kind != Kind::Bat) {
+                    scan.visit(mob.body(mob.pose.pos), true, || {
+                        Some(crate::play::PlateEntity::Mob(
+                            mob.id,
+                            crate::play::HitMob {
+                                uuid: mob.uuid,
+                                kind: mob.kind.id(),
+                                pose: mob.pose,
+                                health: mob.health,
+                            },
+                        ))
+                    });
+                }
+            }
+        }
+        {
+            let stands = self.stands.lock().unwrap();
+            for stand in keys.iter().filter_map(|k| stands.get(k)).flatten() {
+                if stand.appearance.marker() {
+                    continue;
+                }
+                scan.visit(stand.body(), true, || Some(stand.contact_actor()));
+            }
+        }
+        {
+            let boats = self.boats.lock().unwrap();
+            for boat in keys.iter().filter_map(|k| boats.get(k)).flatten() {
+                scan.vehicle(boat.body(), boat.is_cart(), || boat.snapshot());
+            }
+        }
+        {
+            let falls = self.falls.lock().unwrap();
+            for group in keys.iter().filter_map(|k| falls.get(k)) {
+                for fall in group.iter() {
+                    scan.visit(fall.body(), false, || fall.contact_actor(&self.registry));
+                }
+            }
+        }
+        {
+            let groups = self.tnt.lock().unwrap();
+            for primed in keys.iter().filter_map(|k| groups.get(k)).flatten() {
+                scan.visit(primed.body(), false, || primed.contact_actor());
+            }
+        }
+        {
+            // Arrow actors may resolve their living shooter. Release the
+            // flight index before looking at any other entity collection.
+            let flights = {
+                let shots = self.shots.lock().unwrap();
+                keys.iter().filter_map(|k| shots.get(k).cloned()).collect::<Vec<_>>()
+            };
+            for group in flights {
+                for flight in group
+                    .iter()
+                    .filter(|f| f.shot.hit.is_none() && !f.pending_launch)
+                {
+                    scan.visit(flight.shot.body(), false, || {
+                        self.arrow_source(&flight.shot, flight.shooter)
+                            .map(|source| crate::play::PlateEntity::Arrow(Box::new(source)))
+                    });
+                }
+            }
+        }
+        {
+            let clouds = self.clouds.lock().unwrap();
+            for group in keys.iter().filter_map(|k| clouds.get(k)) {
+                for cloud in group.iter() {
+                    scan.visit(cloud.body(), false, || None);
+                }
+            }
+        }
+        let bullets = self.bullets.lock().unwrap();
+        for bullet in keys.iter().filter_map(|k| bullets.get(k)).flatten() {
+            scan.visit(bullet.body(), false, || None);
+        }
+    }
+
+    // ChestBlock.isCatSittingOnChest checks the entire unit cube above a
+    // lid. A sitting cat near a seam can block either neighboring chest.
+    pub(super) fn sitting_cat(&self, [x, y, z]: [i32; 3]) -> bool {
+        let lid = crate::registry::CollisionBox {
+            min: [0., 1., 0.],
+            max: [1., 2., 1.],
+        }
+        .translated([x, y, z].map(f64::from));
+        let range = |n: i32| (n.saturating_sub(1) >> 4)..=(n.saturating_add(1) >> 4);
+        let state = self.state.lock().unwrap();
+        range(z).any(|cz| {
+            range(x).any(|cx| {
+                state
+                    .by_chunk
+                    .get(&ChunkPos::new(cx, cz))
+                    .is_some_and(|group| {
+                        group.iter().any(|mob| {
+                            mob.kind == Kind::Cat
+                                && mob.wolf.seated
+                                && mob.body(mob.pose.pos).intersects_entity(&lid)
+                        })
+                    })
+            })
+        })
+    }
+
+    /// Retain immutable groups without copying every mob's navigation path
+    /// or building a player-specific index under the region publication lock.
+    pub(super) fn mob_snapshot(&self, center: ChunkPos) -> Vec<Arc<Vec<Mob>>> {
+        let state = self.state.lock().unwrap();
+        if state.by_chunk.is_empty() {
+            return Vec::new();
+        }
+        grid(center)
+            .filter_map(|pos| state.by_chunk.get(&pos))
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn dragon_id(&self) -> io::Result<i32> {
+        // Client replicas derive each multipart ID from its parent's ID.
+        self.next
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+                (id <= END_ID - 9).then_some(id + 9)
+            })
+            .map_err(|_| invalid("dragon entity ID range exhausted"))
+    }
+
+    fn allocate(&self) -> io::Result<i32> {
+        self.next
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+                (id < END_ID).then_some(id + 1)
+            })
+            .map_err(|_| invalid("mob entity ID range exhausted"))
+    }
+
+    pub(super) fn difficulty(&self) -> Difficulty {
+        self.difficulty
+            .as_ref()
+            .map_or(self.fallback_difficulty, |saved| saved.get().0)
+    }
+
+    pub(super) fn allowed(&self, kind: Kind) -> bool {
+        !kind.hostile() || self.difficulty() != Difficulty::Peaceful
+    }
+
+    fn creative_damage(&self, player: i32) -> bool {
+        self.players.state(player).is_some_and(|p| p.mode == crate::properties::GameMode::Creative)
+    }
+
+    fn player_damage(&self, mob: &mut Mob, damage: f32, knockback: [f64; 2], player: i32) -> bool {
+        if mob.invulnerable && self.creative_damage(player) {
+            mob.creative_hit(damage, knockback, player)
+        } else {
+            mob.hurt(damage, knockback, Some(player))
+        }
+    }
+
+    pub(super) fn spawners_enabled(&self) -> bool {
+        self.clock.rules().spawner_blocks_work
+    }
+
+    fn equip(
+        &self,
+        mob: &mut Mob,
+        random: &mut impl crate::random::RandomSource,
+        group: Option<bool>,
+    ) {
+        let difficulty = self.difficulty();
+        mob.roll_gear(
+            random,
+            self.clock.effective_difficulty(difficulty),
+            difficulty == Difficulty::Hard,
+            group,
+        );
+        if mob.kind.zombie() {
+            mob.zombie_attributes(self.clock.effective_difficulty(difficulty));
+        }
+    }
+
+    fn spawn(&self, kind: Kind, pos: [f64; 3], persistent: bool) -> io::Result<Mob> {
+        self.spawn_at(
+            kind,
+            EntityPose {
+                pos,
+                ..Default::default()
+            },
+            persistent,
+        )
+    }
+
+    fn spawn_at(&self, kind: Kind, pose: EntityPose, persistent: bool) -> io::Result<Mob> {
+        if self
+            .registry
+            .id("minecraft:entity_type", kind.id())
+            .is_none()
+        {
+            return Err(invalid("entity type absent from active registry"));
+        }
+        let mut mob = Mob::new(
+            self.allocate()?,
+            kind,
+            pose,
+            persistent || kind == Kind::ElderGuardian,
+        )?;
+        mob.baby_speed = self.baby_zombie_movement_modifier;
+        if kind.nautilus() {
+            use crate::random::RandomSource;
+            let mut random = mob.brain.rng();
+            mob.nautilus.hunt = random.next_int_inclusive(2400, 3600);
+            mob.brain.random = random.state().seed;
+        }
+        if kind.fish() || kind == Kind::Axolotl {
+            use crate::random::RandomSource;
+            let mut random = mob.brain.rng();
+            mob.fish.initialize(kind, &mut random);
+            mob.brain.random = random.state().seed;
+        }
+        if kind == Kind::ZombieVillager {
+            use crate::random::RandomSource;
+            let mut random = mob.brain.rng();
+            mob.villager.roll_profession(&mut random);
+            mob.brain.random = random.state().seed;
+        }
+        if matches!(kind, Kind::Villager | Kind::ZombieVillager) {
+            mob.villager.set_dimension(self.dimension)?;
+        }
+        Ok(mob)
+    }
+
+    // The loader owns immutable terrain. Resolve all requests, including
+    // occasional lighting and neighboring biome queries, off the tick worker.
+    // Even a malformed final chunk must leave the entire view unpublished.
+    pub(super) fn plan(
+        &self,
+        prepared: &[save::Prepared],
+        save: &Save,
+    ) -> io::Result<Vec<Population>> {
+        use crate::level::BuiltinDimension;
+        // End noise settings disable original mob generation. Structure
+        // marker spawns are independent of that pass and the mob-spawn rule.
+        let generator = save
+            .generator()
+            .filter(|_| self.populate && self.dimension != BuiltinDimension::End);
+        let mut plan = Vec::new();
+        for chunk in prepared.iter().filter(|c| c.editable) {
+            let cell = chunk.data.pos();
+            let requests = match self.dimension {
+                BuiltinDimension::Overworld => {
+                    let mut requests = chunk.data.hut_spawns()?;
+                    if !save.is_copy() {
+                        requests.extend(chunk.data.elder_spawns()?);
+                        requests.extend(chunk.data.template_resident_spawns()?);
+                    }
+                    requests
+                }
+                BuiltinDimension::End => chunk.data.sentry_spawns()?,
+                BuiltinDimension::Nether => Vec::new(),
+            };
+            let templates = match self.dimension {
+                BuiltinDimension::Overworld if !save.is_copy() => chunk.data.village_spawns()?,
+                BuiltinDimension::Nether if !save.is_copy() => chunk.data.bastion_residents()?,
+                _ => Vec::new(),
+            };
+            let markers = !requests.is_empty() || !templates.is_empty();
+            if !markers && (!chunk.generated || generator.is_none()) {
+                continue;
+            }
+            let (structure, generate) = {
+                let state = self.state.lock().unwrap();
+                (
+                    markers && !state.processed.contains(&cell),
+                    generator.filter(|_| chunk.generated && !state.populated.contains(&cell)),
+                )
+            };
+            if !structure && generate.is_none() {
+                continue;
+            }
+            let mut batch = Population {
+                cell,
+                structure: None,
+                carts: Vec::new(),
+                stands: Vec::new(),
+                animals: None,
+            };
+            if structure {
+                let mut residents = Vec::with_capacity(requests.len());
+                for (name, pos) in requests {
+                    // The hut explicitly sets persistence. EndCityPiece creates
+                    // an ordinary, naturally persistent AbstractGolem.
+                    let kind = if name == "minecraft:shulker" {
+                        Kind::Shulker
+                    } else {
+                        Kind::from_id(name).ok_or_else(|| invalid("unknown structure mob"))?
+                    };
+                    if kind == Kind::Allay {
+                        use crate::random::RandomSource;
+                        let count = 1 + reward_random()?.next_bounded(3);
+                        for _ in 0..count {
+                            residents.push(self.spawn(kind, pos, true)?);
+                        }
+                        continue;
+                    }
+                    let mut mob = self.spawn(kind, pos, kind != Kind::Shulker)?;
+                    if kind == Kind::Drowned {
+                        // OceanRuinPiece supplies persistence and calls finalizeSpawn.
+                        self.equip(&mut mob, &mut reward_random()?, None);
+                    }
+                    if kind == Kind::Cat {
+                        mob.cat.initialize_in_hut(&mut reward_random()?);
+                        mob.spawn_origin = Some(crate::mobs::SpawnOrigin::ChunkGen);
+                    }
+                    residents.push(mob);
+                }
+                if !templates.is_empty() {
+                    self.template_entities(
+                        &chunk.data,
+                        save,
+                        templates,
+                        &mut residents,
+                        &mut batch,
+                    )?;
+                }
+                batch.structure = Some(residents);
+            }
+            if let Some(source) = generate {
+                let animals = population::animals(
+                    &chunk.data,
+                    &self.registry,
+                    source.seed(),
+                    self.dimension,
+                    || self.biomes.population_biome(&chunk.data, source),
+                )?;
+                batch.animals = Some(self.generated_animals(&chunk.data, source, animals)?);
+            }
+            if batch
+                .structure
+                .iter()
+                .chain(&batch.animals)
+                .flatten()
+                .any(|mob| mob.pose.chunk() != cell)
+            {
+                return Err(invalid("generated spawn outside source chunk"));
+            }
+            plan.push(batch);
+        }
+        Ok(plan)
+    }
+
+    // A competing loader may have already installed some chunks. Only
+    // the region owner can commit a generation pass, with no fallible steps
+    // between updating the markers and inserting the corresponding residents.
+    pub(super) fn activate(
+        &self,
+        chunks: &Chunks,
+        plan: Vec<Population>,
+        prepared: &[save::Prepared],
+    ) {
+        let peaceful = self.difficulty() == Difficulty::Peaceful;
+        if plan.is_empty() && !peaceful {
+            return;
+        }
+        let spawn_mobs = !plan.is_empty() && self.clock.rules().spawn_mobs;
+        // The checkpoint collects stand, vehicle and processed marker
+        // snapshots separately. Publish every part of the group together
+        // even if a cart leaves its original chunk by the next save.
+        let _checkpoint = plan
+            .iter()
+            .any(|batch| !batch.carts.is_empty() || !batch.stands.is_empty())
+            .then(|| self.rewards.read().unwrap());
+        let mut vehicles = Vec::new();
+        let mut displays = Vec::new();
+        let mut state = self.state.lock().unwrap();
+        // ChunkEntitySlices uses EntityType.canSpawn even for LOAD. Only
+        // discard saved monsters in chunks this owner is actually loading.
+        if peaceful {
+            for chunk in prepared.iter().filter(|c| c.editable) {
+                let cell = chunk.data.pos();
+                if !chunks.contains_key(&cell)
+                    && let Some(group) = state.by_chunk.get_mut(&cell)
+                    && group.iter().any(|m| m.kind.hostile())
+                {
+                    Arc::make_mut(group).retain(|m| !m.kind.hostile());
+                    if group.is_empty() {
+                        state.by_chunk.remove(&cell);
+                    }
+                }
+            }
+        }
+        for Population {
+            cell,
+            structure,
+            carts,
+            stands,
+            animals,
+        } in plan
+        {
+            if chunks.contains_key(&cell) {
+                continue;
+            }
+            if let Some(mobs) = structure
+                && state.processed.insert(cell)
+            {
+                if !carts.is_empty() {
+                    vehicles.push((cell, carts));
+                }
+                if !stands.is_empty() {
+                    displays.push((cell, stands));
+                }
+                for mob in mobs {
+                    // Difficulty can change while the loader prepares this view.
+                    if !peaceful || !mob.kind.hostile() {
+                        state.insert(mob);
+                    }
+                }
+            }
+            if let Some(mobs) = animals
+                && state.populated.insert(cell)
+                && spawn_mobs
+            {
+                for mob in mobs {
+                    state.insert(mob);
+                }
+            }
+        }
+        drop(state);
+        if !vehicles.is_empty() {
+            let mut boats = self.boats.lock().unwrap();
+            for (cell, carts) in vehicles {
+                boats.entry(cell).or_default().extend(carts);
+            }
+        }
+        if !displays.is_empty() {
+            let mut active = self.stands.lock().unwrap();
+            for (cell, stands) in displays {
+                active.entry(cell).or_default().extend(stands);
+            }
+        }
+    }
+
+    pub(super) fn checkpoint<T>(
+        &self,
+        save: &save::Save,
+        pearls: PearlSave,
+        ground: impl FnOnce() -> T,
+    ) -> io::Result<T> {
+        // Serialize checkpoints before taking a snapshot. Never hold a
+        // publication lock during encoding, file syncs or replacement.
+        let store = self.store.lock().unwrap();
+        let (
+            snapshot,
+            raids,
+            groups,
+            parked,
+            processed,
+            populated,
+            flights,
+            owners,
+            clouds,
+            mut residents,
+        ) = {
+            let _rewards = self.rewards.write().unwrap();
+            let snapshot = ground();
+            let raids = self.raids.lock().unwrap().clone();
+            let owners = (pearls == PearlSave::Suspended).then(|| self.players.pearl_owners());
+            // Match boat destruction and its item publication at the same
+            // checkpoint boundary, including boats in suspended chunks.
+            let boats = self
+                .boats
+                .lock()
+                .unwrap()
+                .values()
+                .flatten()
+                .cloned()
+                .collect();
+            let state = self.state.lock().unwrap();
+            let mut groups = state.by_chunk.values().cloned().collect::<Vec<_>>();
+            self.portals.snapshot(&mut groups);
+            (
+                snapshot,
+                raids,
+                groups,
+                state.parked.clone(),
+                state.processed.clone(),
+                state.populated.clone(),
+                self.checkpoint_flights(),
+                owners,
+                self.clouds
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                self.portals.checkpoint_objects(store::ResidentGroups {
+                    riders: Default::default(),
+                    falls: self.falls.lock().unwrap().values().cloned().collect(),
+                    tnt: self.tnt.lock().unwrap().values().flatten().copied().collect(),
+                    frames: self.frames.lock().unwrap().clone(),
+                    cushions: self.cushions.lock().unwrap().clone(),
+                    paintings: self.paintings.lock().unwrap().clone(),
+                    stands: self
+                        .stands
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .flatten()
+                        .cloned()
+                        .collect(),
+                    eyes: self.eyes.lock().unwrap().values().cloned().collect(),
+                    fangs: self.fangs.lock().unwrap().clone(),
+                    ominous: self.ominous.lock().unwrap().clone(),
+                    bullets: self
+                        .bullets
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .flatten()
+                        .cloned()
+                        .collect(),
+                    boats,
+                }),
+            )
+        };
+        let mut mobs: Vec<_> = groups
+            .iter()
+            .flat_map(|group| group.iter())
+            .filter(|mob| mob.health > 0.)
+            .cloned()
+            .collect();
+        let tickets = village::memory_tickets(mobs.iter());
+        residents.riders = mounts::capture(&mut mobs, &mut residents.boats, parked);
+        mobs.sort_unstable_by_key(|mob| mob.uuid);
+        // Never consult the cached runtime owner ID: a suspended pearl may
+        // still carry the ID of a login that ended since its last tick.
+        let mut shots = flights
+            .iter()
+            .flat_map(|group| group.iter())
+            .filter(|f| {
+                f.shot.kind != crate::thrown::Kind::Pearl
+                    || pearls == PearlSave::All
+                    || owners
+                        .as_ref()
+                        .is_some_and(|players| !players.contains_key(&f.shooter))
+            })
+            .map(|f| (&f.shot, f.shooter))
+            .collect::<Vec<_>>();
+        let previous;
+        if pearls == PearlSave::KeepPrevious {
+            previous = store.saved_pearls()?;
+            shots.extend(previous.iter().map(|(shot, shooter)| (shot, *shooter)));
+        }
+        let clouds = clouds
+            .iter()
+            .flat_map(|group| group.iter())
+            .collect::<Vec<_>>();
+        self.save_raids(save, raids)?;
+        store.stage_residents(residents);
+        store.save(&mobs, &processed, &populated, &shots, &clouds)?;
+        save.record_tickets(tickets);
+        Ok(snapshot)
+    }
+
+    pub(super) fn tick(
+        &self,
+        chunks: &mut Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        flow: Option<&liquid::Simulation>,
+    ) -> io::Result<()> {
+        // The same fence can have both animals and boats tied to it. Check
+        // support, allocate its transient ID and fire a break event once.
+        let mut knots = leads::Knots::default();
+        self.tick_residents(chunks, live, ground, flow, &mut knots)?;
+        self.tick_boats(chunks, live, ground, flow, &mut knots)
+    }
+
+    fn tick_residents(
+        &self,
+        chunks: &mut Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        flow: Option<&liquid::Simulation>,
+        knots: &mut leads::Knots,
+    ) -> io::Result<()> {
+        let fluids = flow.map(|s| s.tables.as_ref());
+        self.tick_crystal_chain(chunks, live, ground, flow)?;
+        self.restore_objects(chunks, live);
+        self.tick_hooks(chunks, live, ground)?;
+        self.tick_stands(chunks, live, ground)?;
+        let signals = self.warden_signals(chunks);
+        let mut groups = {
+            let mut state = self.state.lock().unwrap();
+            self.portals.resume(&mut state, chunks, live);
+            if state.by_chunk.is_empty() {
+                return Ok(());
+            }
+            chunks
+                .keys()
+                .filter_map(|key| state.by_chunk.get(key).map(|v| (*key, v.clone())))
+                .collect::<Vec<_>>()
+        };
+        if groups.is_empty() {
+            return Ok(());
+        }
+        groups.sort_unstable_by_key(|(pos, _)| *pos);
+        let players = self.players.mob_targets();
+        let leash_holders = self.quad_leashes(&groups, chunks);
+        let mut village = village::Village::begin(self, chunks, &groups, ground)?;
+        let mut strikes = Vec::new();
+        let mut knockback = HashMap::new();
+        let mut elders = Vec::new();
+        let mut wither_actions = Vec::new();
+        let terrain: HashMap<_, _> = chunks
+            .iter()
+            .filter(|(_, loaded)| loaded.editable)
+            .map(|(&pos, loaded)| (pos, loaded.chunk.read().unwrap().clone()))
+            .collect();
+        let climate = self.climate().with_neighbors(&terrain);
+        let block = |x: i32, y: i32, z: i32| {
+            let chunk = terrain.get(&ChunkPos::new(x >> 4, z >> 4))?;
+            self.registry.block_id(chunk.block(x, y, z)?)
+        };
+        let (mut lid_boxes, lid_pushes) = chunks.moving_lids();
+        let mut sentries = shulker::Lids::default();
+        sentries.collect(&groups, &mut lid_boxes);
+        let mut alerts = alerts::Batch::default();
+        let decisions = targeting::Decisions::new(self, live, &terrain, &players, &groups);
+        let filter = |mob: &Mob, old, next, reason| decisions.decide(mob, old, next, reason);
+        let hunt = enderman::Hunt::new(&groups, &players);
+        let mut fish = fish::Schools::new(self, live, &groups, &players, &block);
+        let mut illagers = illagers::Goals::new(self, live, &groups, &players, &block);
+        let mut pickups = nether::Pickups::new(chunks, ground, self.clock.rules().mob_griefing
+            && groups.iter().any(|(_, members)| members.iter().any(|m| matches!(m.kind, Kind::Piglin | Kind::Fox | Kind::Panda))));
+        let wolves = wolf::Pack::new(self, chunks, live, &block, &players, &groups);
+        let mut caravans = wolf::Caravans::default();
+        let residents = groups.iter().any(|(_, group)| {
+            group
+                .iter()
+                .any(|m| matches!(m.kind, Kind::Villager | Kind::IronGolem))
+        });
+        let bees = bees::Flight::new(self, chunks, &terrain, &block);
+        let mut couriers = allays::Couriers::new(self, live, ground, &players, &block);
+        let mut infestation = infestation::Goals::default();
+        let mut carry = Vec::new();
+        let mut grazing = grazing::Batch::default();
+        let mut bee_actions = Vec::new();
+        let mut animal_events = Vec::new();
+        let mut cauldrons = cauldrons::Batch::default();
+        let mut melting = Vec::new();
+        let mut snow_trails = Vec::new();
+        let mut copper_golems = Vec::new();
+        let mut sonic_hits = Vec::new();
+        let mut ravagers = ravager::Batch::default();
+        let mut riding = false;
+        let mut landings = Vec::new();
+        let mut stepped_eggs = Vec::new();
+        let mut egg_goals = egg_goal::Targets::default();
+        let mut hissing_cats = Vec::new();
+        let mut staged_drops = Vec::new();
+        let mut deaths = Vec::new();
+        let mut silverfish = Vec::new();
+        let mut removed = Vec::new();
+        let mut removals = Vec::new();
+        let mut detonations = Vec::new();
+        let mut departures = Vec::new();
+        let mut next = HashMap::<ChunkPos, Vec<Mob>>::new();
+        let mut horsemen = Vec::new();
+        let peaceful = self.difficulty() == Difficulty::Peaceful;
+        let mut mates = breeding::Mates::collect(&groups, live);
+        let parents = family::Parents::collect(&groups, live);
+        let mut food = tempt::Foods::collect(&players, |pos| terrain.contains_key(&pos));
+        food.filter = Some(&filter);
+        let live_settings = self.reload.current();
+        let fixes = live_settings.as_deref().map_or(&self.vanilla_fixes, |s| &s.vanilla_fixes);
+        let skip_death = live_settings.as_deref().map_or(self.remove_red_death_animation, |s| s.combat.remove_red_death_animation);
+        for &(pos, ref group) in &groups {
+            debug_assert!(live.owns(pos));
+            next.entry(pos).or_default();
+            let ticking = live
+                .tick_readiness(pos)
+                .is_some_and(|s| s.status == FullChunkStatus::EntityTicking);
+            for source in group.iter() {
+                // Mob.checkDespawn precedes ticking, including for persistent
+                // monsters. Discard without death animation, loot or XP.
+                if ticking && source.warden.as_ref().is_some_and(|w| w.discard) {
+                    continue;
+                }
+                if ticking && peaceful && source.kind.hostile() {
+                    continue;
+                }
+                riding |=
+                    source.brain.mob_mount.is_some() || source.mob_passenger().is_some();
+                let mut mob = source.clone();
+                // Aerial goals may cross empty sections without a palette.
+                // Missing chunks still stop movement at the loaded boundary.
+                let airborne = matches!(mob.kind, Kind::Bat | Kind::Parrot | Kind::Ghast | Kind::HappyGhast | Kind::Wither) || mob.phantom.is_some();
+                let block = |x, y, z| {
+                    block(x, y, z).or_else(|| {
+                        if !airborne || !self.dimension.build_range().contains(&y) {
+                            return None;
+                        }
+                        let chunk = terrain.get(&ChunkPos::new(x >> 4, z >> 4))?;
+                        if chunk.block(x, y, z).is_some() {
+                            return None;
+                        }
+                        self.registry.default_block_state("minecraft:air")
+                    })
+                };
+                if ticking {
+                    if mob.kind == Kind::HappyGhast && leash_holders.contains(&mob.uuid) {
+                        mob.brain.ghast.holder_ticks = 5;
+                    }
+                    if mob.kind == Kind::HappyGhast && mob.health > 0.
+                        && mob.tick_ghast_seats(&players) && !mob.silent
+                    {
+                        self.play_sound("minecraft:entity.happy_ghast.harness_goggles_up", 6, mob.pose.pos, 1., 1.);
+                    }
+                    if mob.kind == Kind::Creaking {
+                        self.creaking_life(live, chunks, &mut mob);
+                    }
+                    mob.brain.mc94054 = fixes.mc94054;
+                    mob.brain.mc121706 = fixes.mc121706;
+                    if mob.kind == Kind::Bat {
+                        self.disturb_bat(chunks, &mut mob);
+                    }
+                    mob.brain.boarding_cooldown = mob.brain.boarding_cooldown.saturating_sub(1);
+                    if let Some(id) = mob.brain.cart
+                        && !self.has_cart_seat(pos, id, &mob)
+                    {
+                        mob.brain.cart = None;
+                        mob.brain.boarding_cooldown = 60;
+                    }
+                    if mob.brain.cart.is_none()
+                        && mob.brain.mob_mount.is_none()
+                        && (mob.brain.piglin.portal
+                            || mob.chicken_jockey
+                            || mob.kind == Kind::Bat
+                            || mob.kind.aquatic() && !mob.persistent && !mob.fish.from_bucket
+                            || mob.spawn_origin.is_some()
+                                && (mob.kind.hostile()
+                                    || matches!(mob.kind, Kind::ZombieHorse | Kind::CamelHusk)
+                                    || (mob.kind == Kind::Cat && mob.wolf.owner.is_none()
+                                        || mob.kind == Kind::Ocelot && !mob.cat.trusting)
+                                        && mob.ticks > 2400)
+                            || mob.kind == Kind::Vex && mob.brain.vex.life.is_some()
+                            || mob.kind == Kind::Enderman
+                                && self.dimension == crate::level::BuiltinDimension::End)
+                        && mob.kind != Kind::Wither
+                        && natural::despawn(&mut mob, &players, &terrain, self, &climate)?
+                    {
+                        continue;
+                    }
+                    if mob.kind == Kind::SkeletonHorse && mob.health > 0. && mob.horse.trap {
+                        if !self.skeleton_trap(chunks, &mut mob, &players, &mut horsemen)? {
+                            continue;
+                        }
+                    }
+                    if mob.kind == Kind::Creeper && mob.health > 0. {
+                        if self.creeper_fuse(&mut mob) {
+                            // Publish the completed fuse in place. The blast
+                            // needs the state and reward locks to be free.
+                            detonations.push(mob.clone());
+                            next.entry(pos).or_default().push(mob);
+                            continue;
+                        }
+                        mob.brain.nearby_cat = creeper::nearby_cat(&mob, &groups);
+                    }
+                    // ZombieVillager.tick advances an existing cure before super.tick.
+                    if mob.kind == Kind::ZombieVillager
+                        && mob.health > 0.
+                        && self.cure_due(&mut mob, &block)
+                    {
+                        if self.convert_mob(&mob, chunks, &mut next)? {
+                            continue;
+                        }
+                        // A veto ends this attempt instead of firing every tick.
+                        mob.conversion_time = None;
+                        mob.villager.curer = None;
+                        let strength = crate::effects::Kind::Strength;
+                        if mob.effects.get(strength).is_some()
+                            && self.cure_effect(chunks, &mob, strength, None)
+                        {
+                            mob.effects.remove(strength);
+                        }
+                    }
+                    if mob.health > 0. && mob.zombifies(self.dimension != crate::level::BuiltinDimension::Nether) {
+                        let mut cargo = mob.nether.as_ref().unwrap().inventory.clone();
+                        cargo.extend(mob.offhand());
+                        let loose = if cargo.is_empty() { Vec::new() } else {
+                            ground.prepare(chunks, ground::Source::Mob(mob.pose.pos), cargo)?
+                        };
+                        if self.convert_mob(&mob, chunks, &mut next)? {
+                            staged_drops.extend(loose);
+                            continue;
+                        }
+                    }
+                    // Skeleton.tick checks the previous contact before super.tick.
+                    if mob.kind == Kind::Skeleton
+                        && mob.conversion_due()
+                        && self.convert_mob(&mob, chunks, &mut next)?
+                    {
+                        continue;
+                    }
+                    mob.ticks = mob.ticks.wrapping_add(1);
+                    if mob.kind == Kind::Parrot {
+                        mob.brain.shoulder_ticks = mob.brain.shoulder_ticks.saturating_add(1);
+                    }
+                    if mob.ticks >= 2 {
+                        mob.brain.spawn_animation = false;
+                    }
+                    mob.advance_damage();
+                    mob.kill_credit = mob
+                        .kill_credit
+                        .and_then(|(uuid, ticks)| (ticks > 1).then(|| (uuid, ticks - 1)));
+                    mob.tick_effects();
+                    if mob.kind == Kind::Bee && mob.health > 0. {
+                        let wet = mob.immersion(&self.registry, &block)[0] > 0.;
+                        mob.tick_bee(wet);
+                    }
+                    let mut sequence = source.damage_sequence;
+                    if mob.brain.infested_hits > 0 || !mob.brain.reinforcement_targets.is_empty() || mob.health <= 0. {
+                        // A timed effect hit uses the victim's pre-AI pose.
+                        self.hurt_effects(chunks, &mut mob, sequence, &mut silverfish)?;
+                        sequence = mob.damage_sequence;
+                    }
+                    let living = source.health > 0. && mob.health > 0.;
+                    if source.health <= 0. {
+                        let tearing = mob.brain.creaking.tearing;
+                        mob.death_ticks = if skip_death && !tearing {
+                            20
+                        } else {
+                            mob.death_ticks + 1
+                        };
+                        if mob.death_ticks >= if tearing { 46 } else { 20 } {
+                            if mob.creaking_home.is_some() && (tearing || source.death_ticks >= 20) {
+                                self.crumble_creaking(&mob);
+                            }
+                            // LivingEntity.tickDeath precedes tickEffects. Test the
+                            // snapshot before decrementing the final duration.
+                            if !source.effects.is_empty()
+                                || matches!(source.kind.cube_size(), Some(2 | 4))
+                            {
+                                removals.push(source);
+                            }
+                            removed.push(mob);
+                            continue;
+                        }
+                    } else if mob.health <= 0. {
+                        // A lethal effect skips AI. Death time begins next tick.
+                        deaths.push(mob.clone());
+                        mob.leash = None;
+                    } else if !mob.no_ai {
+                        if mob.kind.camel() {
+                            self.camel_before_travel(&mut mob, chunks, &block);
+                        }
+                        if mob.kind == Kind::Drowned {
+                            mob.brain.drowned.water = mob.immersion(&self.registry, &block)[0] > 0.;
+                            mob.brain.drowned.bright = climate.bright_outside();
+                            mob.brain.drowned.sea_level = self.sea_level;
+                        }
+                        if mob.kind.guardian() {
+                            mob.brain.guardian.water =
+                                mob.immersion(&self.registry, &block)[0] > 0.;
+                        }
+                        self.ambient(&mut mob);
+                        decisions.base_tick(&mut mob);
+                        if mob.kind.spider()
+                            && let Some(chunk) = terrain.get(&pos)
+                        {
+                            climate.eye_light(&mut mob, chunk, &self.registry, false)?;
+                        }
+                        // Blaze.aiStep damps descent before the normal goal,
+                        // travel and gravity passes, including during a chase.
+                        if mob.kind == Kind::Blaze && !mob.pose.grounded && mob.pose.motion[1] < 0.
+                        {
+                            mob.pose.motion[1] *= 0.6;
+                        }
+                        if mob.kind == Kind::Strider {
+                            mob.strider_temperature(&self.registry, &block);
+                        }
+                        if mob.kind == Kind::Enderman
+                            && let Some(intent) =
+                                enderman_blocks::select(&mut mob, self.clock.rules().mob_griefing)
+                        {
+                            carry.push(intent);
+                        }
+                        let following = if mob.leash.is_some() {
+                            self.lead_goal(
+                                chunks,
+                                ground,
+                                &mut mob,
+                                &block,
+                                &mut staged_drops,
+                                knots,
+                            )?
+                        } else {
+                            None
+                        };
+                        if mob.kind == Kind::Armadillo {
+                            wolves.armadillo(&mut mob, ground, &mut staged_drops, &mut animal_events)?;
+                        }
+                        let previous_prey = mob.brain.prey;
+                        let caravan = if mob.kind.llama() {
+                            caravans.follow(&wolves, &mut mob)
+                        } else { None };
+                        let ocelot_goal = if mob.kind == Kind::Ocelot {
+                            mob.cat.stalking = false;
+                            wolves.stray(&mut mob, true)
+                        } else {None};
+                        let mut opponent = if mob.kind == Kind::SnowGolem {
+                            wolves.snow_target(&mut mob)
+                        } else if mob.kind.llama() {
+                            wolves.llama_target(&mut mob)
+                        } else if matches!(mob.kind, Kind::IronGolem | Kind::PolarBear | Kind::Ocelot) {
+                            wolves.opponent(&mut mob, None)
+                        } else if matches!(mob.kind, Kind::Fox | Kind::Panda) {
+                            wolves.wild_animal(
+                                &mut mob, climate.bright_outside(), ground, &mut staged_drops,
+                            )?
+                        } else if residents
+                            && matches!(
+                                mob.kind,
+                                Kind::Zombie | Kind::ZombieVillager | Kind::Drowned | Kind::Husk
+                            )
+                        {
+                            wolves.resident_target(&mut mob)
+                        } else {
+                            None
+                        };
+                        let pet_goal = if matches!(mob.kind, Kind::Wolf | Kind::Cat | Kind::Parrot) {
+                            wolves.goal(&mut mob, &mut opponent)
+                        } else {
+                            None
+                        };
+                        opponent = decisions.opponent(&mut mob, previous_prey, opponent);
+                        let mate = if mob.wolf.following
+                            || caravan.is_some()
+                            || mob.cat.threat.is_some()
+                            || mob.cat.rest.as_ref().is_some_and(|r| r.target.is_some())
+                            || mob.brain.tempted.is_some() && matches!(mob.kind, Kind::Cat | Kind::Ocelot)
+                            || opponent.is_some()
+                            || mob.wolf.sit_goal == Some(true)
+                            || mob.wolf.teleport.is_some()
+                        {
+                            mob.brain.mate = None;
+                            mob.brain.love_ticks = 0;
+                            None
+                        } else {
+                            mates.approach(&mut mob)
+                        };
+                        let lure = if mob.kind.llama() && (opponent.is_some() || caravan.is_some()) {
+                            mob.brain.tempted = None;
+                            None
+                        } else {
+                            food.approach(&mut mob)
+                        };
+                        let goal = if matches!(mob.kind, Kind::Wolf | Kind::Cat) {
+                            pet_goal.or(mate)
+                        } else if mob.kind == Kind::Ocelot {
+                            ocelot_goal.or(mate)
+                        } else if mob.kind.farm_animal() && mob.kind != Kind::Rabbit
+                            && mob.baby()
+                            && mob.brain.tempted.is_none()
+                            && mob.brain.panic <= 0
+                            && mob.hurt_ticks != 9
+                        {
+                            parents.follow(&mut mob)
+                        } else {
+                            mob.brain.parent = None;
+                            mate.or(lure)
+                        };
+                        let goal = if mob.kind == Kind::Rabbit {
+                            grazing.rabbit_goal(self, chunks, &mut mob, &players, &groups, &block, goal)?
+                        } else if matches!(mob.kind, Kind::Fox | Kind::Panda) {
+                            if mob.brain.avoiding || mob.brain.avoid_target.is_some()
+                                || mob.brain.panic > 0 || mob.brain.prey.is_some()
+                                || mob.fox.as_ref().is_some_and(|f| f.sleeping())
+                                || mob.panda.as_ref().is_some_and(|p| p.blocked())
+                                || following.is_some() || goal.is_some()
+                            {
+                                following.or(goal)
+                            } else {
+                                let pickup = pickups.mouth_item(self, &mob).map(|p| (p, p));
+                                if mob.kind == Kind::Fox {
+                                    grazing.berries(
+                                        self, chunks, &mut mob, &block, ground, &mut staged_drops,
+                                    )?.or(pickup)
+                                } else {
+                                    pickup
+                                }
+                            }
+                        } else if mob.kind == Kind::Villager {
+                            village.goal(self, chunks, &block, &mut mob)?
+                        } else if let Some(copper) = &mob.copper {
+                            following.or_else(|| copper.target.map(|p| {
+                                let center = p.map(|v| f64::from(v) + 0.5);
+                                (center, center)
+                            }))
+                        } else if mob.kind == Kind::WanderingTrader {
+                            self.trader_goal(&mut mob, &groups)?
+                        } else if self.zombies_target_turtle_eggs
+                            && matches!(
+                                mob.kind,
+                                Kind::Zombie | Kind::Husk | Kind::Drowned
+                                    | Kind::ZombieVillager | Kind::ZombifiedPiglin
+                            )
+                            && !mob.brain.piglin.unaware
+                            && !mob.no_ai
+                        {
+                            following.or(egg_goals.tick(self, &terrain, &mut mob)?)
+                        } else {
+                            following.or(goal)
+                        };
+                        let sleeping =
+                            mob.kind == Kind::Villager && mob.villager.ai.sleeping.is_some();
+                        let trading = matches!(mob.kind, Kind::Villager | Kind::WanderingTrader)
+                            && mob.villager.trades.customer().is_some();
+                        let resting_or_ordered_to_sit = mob.wolf.sit_goal == Some(true)
+                            || (mob.leash.is_none() && mob.copper.as_ref().is_some_and(|c| c.waiting || c.action != 0))
+                            || mob.in_shell()
+                            || mob.cat.still()
+                            || mob.panda.as_ref().is_some_and(|p| p.blocked())
+                            || mob.fox.as_ref().is_some_and(|f| f.sleeping() || f.flags & 4 != 0)
+                            || sleeping
+                            || mob.kind == Kind::WanderingTrader && mob.trader.drinking > 0
+                            || trading;
+                        let (input, jump, strike) =
+                            if resting_or_ordered_to_sit || mob.wolf.teleport.is_some() {
+                                ([0.; 2], false, None)
+                            } else if mob.kind == Kind::Wither {
+                                self.tick_wither(chunks, live, &mut mob, &players, &groups, &block,
+                                    &filter, &mut wither_actions)?;
+                                ([0.; 2], false, None)
+                            } else if mob.kind == Kind::Creaking {
+                                self.creaking_ai(&mut mob, &block, &players, &filter)
+                            } else if mob.kind == Kind::Warden {
+                                self.warden_ai(
+                                    chunks,
+                                    live,
+                                    &mut mob,
+                                    &block,
+                                    &players,
+                                    &groups,
+                                    &signals,
+                                    &mut sonic_hits,
+                                )?
+                            } else if let Some(enemy) = opponent {
+                                mob.steer(&self.registry, &block, &[enemy], None)
+                            } else if matches!(
+                                mob.kind,
+                                Kind::Evoker
+                                    | Kind::Pillager
+                                    | Kind::Vindicator
+                                    | Kind::Vex
+                                    | Kind::Ravager
+                                    | Kind::Witch
+                            ) {
+                                illagers.tick(&mut mob, chunks, &village, &decisions)?
+                            } else if mob.kind.nether() {
+                                illagers.nether_tick(&mut mob, chunks, &decisions, goal, &mut pickups, ground, &mut staged_drops)?
+                            } else if mob.kind == Kind::Allay {
+                                let (input, jump) = couriers.steer(chunks, &mut mob);
+                                (input, jump, None)
+                            } else if mob.kind == Kind::Bee {
+                                bees.steer(&mut mob, goal, &players, live, &decisions)
+                            } else if mob.kind == Kind::Parrot {
+                                let input = bees.parrot(&mut mob, pet_goal, &groups)?;
+                                (input, false, None)
+                            } else if mob.kind == Kind::Bat {
+                                let input = self.bat_ai(chunks, &block, &players, &mut mob);
+                                (input, false, None)
+                            } else if mob.phantom.is_some() {
+                                let attack = self.phantom_ai(
+                                    &mut mob, chunks, &players, &groups, &filter,
+                                    &block, &mut hissing_cats,
+                                )?;
+                                ([0.; 2], false, attack)
+                            } else if mob.armed_archer() {
+                                let (steering, shot) = mob.bow_attack(
+                                    &self.registry,
+                                    &block,
+                                    &players,
+                                    self.difficulty() == Difficulty::Hard,
+                                    &filter,
+                                );
+                                if let Some(target) = shot
+                                    && self.mob_projectile(chunks, live, &mut mob, target)?
+                                {
+                                    self.play_sound(
+                                        "minecraft:entity.skeleton.shoot",
+                                        5,
+                                        mob.pose.pos,
+                                        1.,
+                                        mob.bow_pitch(),
+                                    );
+                                }
+                                steering
+                            } else if mob.kind == Kind::Turtle {
+                                fish.turtle(&mut mob, chunks, goal)
+                            } else if mob.kind == Kind::Frog {
+                                fish.frog(&mut mob, goal)
+                            } else if mob.kind == Kind::Goat {
+                                wolves.goat(&mut mob, goal, &fish, ground, &mut staged_drops)?
+                            } else if let Some(goal) = caravan {
+                                mob.steer(&self.registry, &block, &players, Some(goal))
+                            } else if mob.kind == Kind::SnowGolem
+                                || (mob.kind.llama() && opponent.is_some() && mob.passenger().is_none()
+                                    && (mob.kind != Kind::TraderLlama || mob.brain.panic <= 0))
+                            {
+                                wolves.ranged_attack(&mut mob, opponent)?
+                            } else if mob.kind.aquatic() {
+                                fish.steer(&mut mob, chunks, goal)
+                            } else if mob.kind.guardian() {
+                                // ElderGuardian.customServerAiStep staggers pulses by entity id.
+                                if mob.kind == Kind::ElderGuardian
+                                    && mob.ticks.wrapping_add(mob.id) % 1200 == 0
+                                {
+                                    elders.push(mob.guardian_strike(0));
+                                }
+                                fish.guardian(&mut mob)
+                            } else if mob.kind == Kind::Breeze {
+                                let (input, jump) = self
+                                    .breeze_ai(chunks, live, &mut mob, &block, &players, &groups)?;
+                                (input, jump, None)
+                            } else if mob.kind == Kind::HappyGhast {
+                                let height = self.dimension.build_range();
+                                let input = mob.happy_flight(&self.registry, &block, &players, goal.map(|g| g.0), |point| {
+                                    let [x, y, z] = point.map(|v| v.floor() as i32);
+                                    terrain.get(&ChunkPos::new(x >> 4, z >> 4))
+                                        .and_then(|chunk| chunk.heightmap("MOTION_BLOCKING", x, z, height.len() as u32).ok().flatten())
+                                        .is_some_and(|top| height.start < top && top < y)
+                                })?;
+                                (input, false, None)
+                            } else if mob.kind == Kind::Ghast {
+                                let (warn, shot) =
+                                    mob.ghast_attack(&self.registry, &block, &players, &filter);
+                                if (warn || shot.is_some()) && !mob.silent {
+                                    let at = mob.pose.pos.map(|v| v.floor() as i32);
+                                    if let Some(cell) = chunks.get(&mob.pose.chunk()) {
+                                        cell.effects.level_event_data(at, if warn { 1015 } else { 1016 }, 0);
+                                    }
+                                }
+                                if let Some(volley) = shot {
+                                    self.launch_fireball(chunks, live, &mob, volley)?;
+                                }
+                                let height = self.dimension.build_range();
+                                mob.ghast_float(&self.registry, &block, |point| {
+                                    let [x, y, z] = point.map(|v| v.floor() as i32);
+                                    terrain.get(&ChunkPos::new(x >> 4, z >> 4))
+                                        .and_then(|chunk| chunk.heightmap("MOTION_BLOCKING", x, z, height.len() as u32).ok().flatten())
+                                        .is_some_and(|top| height.start < top && top < y)
+                                })?;
+                                ([0.; 2], false, None)
+                            } else if mob.kind == Kind::Blaze {
+                                let (steering, shot) =
+                                    mob.blaze_attack(&self.registry, &block, &players, &filter);
+                                if let Some(volley) = shot {
+                                    self.launch_fireball(chunks, live, &mob, volley)?;
+                                }
+                                steering
+                            } else if mob.kind == Kind::Shulker {
+                                self.shulker_ai(&mut mob, chunks, &block, &players, peaceful, &filter)?;
+                                ([0.; 2], false, None)
+                            } else if mob.kind == Kind::Enderman {
+                                let light = terrain.get(&pos).map_or(0., |chunk| {
+                                    climate.enderman_daylight(&mob, chunk, &self.registry)
+                                });
+                                self.enderman_ai(&mut mob, chunks, live, &block, &hunt, light, &decisions)
+                            } else if mob.kind == Kind::Endermite
+                                && let Some(enemy) = hunt.retaliation(&mob)
+                            {
+                                mob.steer(&self.registry, &block, &[enemy], None)
+                            } else if mob.brain.piglin.unaware {
+                                // Paper nerfed portal mobs still experience gravity,
+                                // pushes and hazards, but skip Mob.serverAiStep.
+                                ([0.; 2], false, None)
+                            } else if mob.kind == Kind::ZombifiedPiglin {
+                                self.piglin_ai(&mut mob, chunks, &block, &players, &decisions);
+                                mob.steer(&self.registry, &block, &players, goal)
+                            } else if mob.kind == Kind::Silverfish {
+                                infestation.steer(self, &mut mob, &block, &players, &filter)
+                            } else if (mob.kind.undead_horse() || mob.kind == Kind::CamelHusk)
+                                && let Some(rider) = mob.mob_passenger()
+                                && let Some(prey) = group.iter()
+                                    .find(|m| m.id == rider && m.health > 0.)
+                                    .and_then(|r| r.brain.prey)
+                                && let Some(enemy) = players.iter().find(|p| p.id == prey && p.vulnerable)
+                            {
+                                // Navigate with the mount's dimensions. The passenger keeps
+                                // its own melee cooldown or bow draw and visibility checks.
+                                let [x, _, z] = enemy.pos;
+                                let pursue = matches!(mob.kind, Kind::ZombieHorse | Kind::CamelHusk) ||
+                                    (mob.pose.pos[0] - x).hypot(mob.pose.pos[2] - z) > 15.;
+                                mob.brain.tempted = None;
+                                if pursue {
+                                    mob.steer(&self.registry, &block, &players, Some((enemy.pos, [x, enemy.eye, z])))
+                                } else {
+                                    mob.brain.path.clear();
+                                    ([0.; 2], false, None)
+                                }
+                            } else if mob.kind.horse_family() {
+                                self.equine_ai(&mut mob, chunks, &block, &players, goal)
+                            } else if mob.saddle.is_some() && mob.steer_rider() {
+                                ([0., 1.], false, None)
+                            } else if mob.kind == Kind::Sheep
+                                && mob.brain.mate.is_none()
+                                && mob.brain.parent.is_none()
+                                && mob.brain.tempted.is_none()
+                                && grazing.tick(self, chunks, &mut mob, &block)?
+                            {
+                                ([0., 0.], false, None)
+                            } else {
+                                mob.steer_with_merge(&self.registry, &block, &players, goal, None, Some(&filter))
+                            };
+                        let (input, jump) = if mob.kind == Kind::Rabbit {
+                            let [water, lava] = mob.immersion(&self.registry, &block);
+                            mob.rabbit_jump(input, jump, water > mob.fluid_jump_threshold() || lava > 0.)
+                        } else { (input, jump) };
+                        if std::mem::take(&mut mob.brain.drowned.release)
+                            && let Some(id) = mob.brain.prey
+                            && let Some(target) = opponent
+                                .filter(|t| t.id == id)
+                                .or_else(|| players.iter().copied().find(|t| t.id == id))
+                        {
+                            self.mob_projectile(chunks, live, &mut mob, target)?;
+                            self.play_sound(
+                                "minecraft:entity.drowned.shoot",
+                                5,
+                                mob.pose.pos,
+                                1.,
+                                mob.bow_pitch(),
+                            );
+                        }
+                        alerts.observe(source, &mob);
+                        if mob.kind == Kind::PolarBear {
+                            mob.bear_warning = mob.bear_warning.saturating_sub(1);
+                            if !mob.brain.pursuing || mob.brain.prey.is_none() {
+                                mob.bear_standing = false;
+                            }
+                            if mob.bear_standing && mob.bear_warning == 0 {
+                                if !mob.silent {
+                                    self.play_sound("minecraft:entity.polar_bear.warning", 6, mob.pose.pos, 1., 1.);
+                                }
+                                mob.bear_warning = 40;
+                            }
+                        }
+                        if let Some(strike) = strike {
+                            if mob.panda.as_ref().is_some_and(|p| p.variant() != 6) {
+                                // The non-aggressive PandaHurtByTargetGoal
+                                // stops at the next selector update after a bite.
+                                mob.brain.prey = None;
+                                mob.brain.pursuing = false;
+                                mob.brain.path.clear();
+                            }
+                            if strike.kind == Kind::Warden {
+                                self.voice(&mut mob, "attack_impact");
+                            } else if strike.kind == Kind::IronGolem {
+                                self.play_sound(
+                                    "minecraft:entity.iron_golem.attack",
+                                    6,
+                                    mob.pose.pos,
+                                    1.,
+                                    1.,
+                                );
+                            }
+                            if let Some(goat) = &mob.goat {
+                                knockback.insert(mob.id, goat.impulse);
+                            } else if let Some(level) = mob.attack_knockback() {
+                                knockback.insert(mob.id, level);
+                            }
+                            strikes.push(strike);
+                        }
+                        if mob.kind.cube_size().is_some() && jump && mob.pose.grounded {
+                            self.voice(&mut mob, "jump");
+                        }
+                        if mob.brain.cart.is_some() || mob.brain.mob_mount.is_some() {
+                            // Entity.rideTick leaves positioning to the vehicle.
+                            mob.pose.pos = source.pose.pos;
+                            mob.pose.motion = [0.; 3];
+                            mob.pose.grounded = false;
+                            mob.fall_distance = 0.;
+                        } else if mob.kind == Kind::Shulker {
+                            // Shulker.move handles a block lid by attempting a teleport.
+                            if lid_pushes
+                                .iter()
+                                .any(|(strip, _)| mob.body(mob.pose.pos).intersects_entity(strip))
+                            {
+                                self.teleport_shulker(&mut mob, chunks, live);
+                            }
+                            self.shulker_attachment(&mut mob, chunks, live)?;
+                            sentries.animate(&mut mob, &mut lid_boxes);
+                        } else if mob.kind == Kind::Vex {
+                            illagers.fly(&mut mob);
+                        } else if sleeping {
+                            mob.pose.motion = [0.; 3];
+                        } else if lid_boxes.is_empty() {
+                            mob.travel(&self.registry, fluids, &block, input, jump)?;
+                        } else {
+                            for &(strip, delta) in &lid_pushes {
+                                if mob.body(mob.pose.pos).intersects_entity(&strip) {
+                                    mob.push_lid(&self.registry, &block, delta, &lid_boxes)?;
+                                }
+                            }
+                            mob.travel_among_lids(
+                                &self.registry,
+                                fluids,
+                                &block,
+                                input,
+                                jump,
+                                &lid_boxes,
+                            )?;
+                        }
+                        if mob.kind == Kind::Rabbit && mob.rabbit.jumps != source.rabbit.jumps && !mob.silent {
+                            use crate::random::RandomSource;
+                            let mut rng = mob.brain.rng();
+                            let pitch = ((rng.next_float() - rng.next_float()) * 0.2 + 1.) * 0.8;
+                            mob.brain.random = rng.state().seed;
+                            self.play_sound("minecraft:entity.rabbit.jump", 6, source.pose.pos, 1., pitch);
+                        }
+                        mob.pose.validate()?;
+                        if !terrain.contains_key(&mob.pose.chunk()) {
+                            // No implicit ticket acquisition or cross-owner edit.
+                            mob.pose = source.pose;
+                        }
+                        if mob.kind.cube_size().is_some() {
+                            if mob.pose.grounded && !mob.brain.was_on_ground {
+                                self.voice(&mut mob, "squish");
+                            }
+                            mob.brain.was_on_ground = mob.pose.grounded;
+                        }
+                        if mob.kind == Kind::Ravager {
+                            ravagers.tick(self, &mut mob);
+                        }
+                        if mob.kind != Kind::Shulker && mob.phantom.is_none() {
+                            mob.turn_body(source.pose.pos);
+                        }
+                        if mob.kind == Kind::Breeze
+                            && mob.pose.grounded
+                            && source.fall_distance > 3.
+                        {
+                            self.play_sound(
+                                "minecraft:entity.breeze.land",
+                                5,
+                                mob.pose.pos,
+                                1.,
+                                1.,
+                            );
+                        }
+                        if let Some(pos) = self.landing(&mut mob, source, &block) {
+                            landings.push((mob.pose.chunk(), mob.id, pos));
+                        }
+                        if !matches!(mob.kind, Kind::Turtle | Kind::Bat)
+                            && mob.pose.grounded
+                            && mob.pose.pos != source.pose.pos
+                            && let Some(pos) = farming::turtle::support(
+                                &self.registry,
+                                mob.body(mob.pose.pos),
+                                mob.pose.pos,
+                                source.pose.pos,
+                                &block,
+                            )
+                            && self.clock.rules().mob_griefing
+                        {
+                            let fall = (source.fall_distance > 0.
+                                || (!source.pose.grounded && source.pose.pos[1] > mob.pose.pos[1]))
+                                && !matches!(
+                                    mob.kind,
+                                    Kind::Zombie | Kind::Drowned | Kind::Husk
+                                        | Kind::ZombieVillager | Kind::ZombifiedPiglin
+                                );
+                            let entity = crate::play::PlateEntity::Mob(
+                                mob.id,
+                                crate::play::HitMob {
+                                    uuid: mob.uuid,
+                                    kind: mob.kind.id(),
+                                    pose: mob.pose,
+                                    health: mob.health,
+                                },
+                            );
+                            stepped_eggs.push((pos, entity, fall));
+                        }
+                    } else {
+                        // LivingEntity.aiStep gates serverAiStep and travel on
+                        // isEffectiveAi. A controlling player still runs travelRidden.
+                        self.ambient(&mut mob);
+                        if mob.kind.camel() {
+                            self.camel_before_travel(&mut mob, chunks, &block);
+                        }
+                        if mob.saddle.is_some() && mob.steer_rider() {
+                            let input = if mob.kind.equine() { mob.ridden_input() } else { [0., 1.] };
+                            mob.travel_among_lids(&self.registry, fluids, &block, input, false, &lid_boxes)?;
+                            if !terrain.contains_key(&mob.pose.chunk()) {
+                                mob.pose = source.pose;
+                            }
+                        }
+                    }
+                    if living {
+                        if mob.kind.camel() && mob.health > 0. {
+                            self.camel_after_travel(&mut mob, chunks, &block);
+                        }
+                        if mob.kind == Kind::Bat {
+                            bat::after_travel(&mut mob);
+                        }
+                        mob.fish.rain = matches!(mob.kind, Kind::Axolotl | Kind::Dolphin)
+                            && terrain.get(&mob.pose.chunk()).is_some_and(|chunk| {
+                                climate.in_rain(&mob, chunk, &self.registry)
+                            });
+                        mob.environment(
+                            &self.registry,
+                            fluids,
+                            &block,
+                            source,
+                            |mob, pos, kind| match kind {
+                                BeforeExtinguish::Column(column) => farming::bubble::inside(
+                                    self, chunks, column, || mob.contact_entity()
+                                ),
+                                BeforeExtinguish::Powder => {
+                                    melting.push((pos, powder::source(mob)));
+                                    Ok(false)
+                                }
+                                BeforeExtinguish::Cauldron => cauldrons.extinguish(
+                                    self,
+                                    chunks,
+                                    mob,
+                                    pos,
+                                    mob.body(mob.pose.pos),
+                                ),
+                            },
+                        )?;
+                        if mob.kind.sensitive_to_water()
+                            && mob.health > 0.
+                            && let Some(chunk) = terrain.get(&mob.pose.chunk())
+                            && climate.in_rain(&mob, chunk, &self.registry)
+                        {
+                            mob.hurt_water();
+                        }
+                        if mob.kind == Kind::SnowGolem && mob.health > 0. {
+                            let pos = mob.pose.pos.map(|v| v.floor() as i32);
+                            if self.dimension == crate::level::BuiltinDimension::Nether
+                                || natural::habitat::biome(self, &terrain, pos).is_some_and(|biome| {
+                                    matches!(biome.to_string_lossy().as_ref(),
+                                        "minecraft:desert" | "minecraft:badlands" | "minecraft:eroded_badlands"
+                                        | "minecraft:wooded_badlands" | "minecraft:savanna"
+                                        | "minecraft:windswept_savanna" | "minecraft:savanna_plateau")
+                                })
+                            {
+                                mob.melt_snow();
+                            }
+                            if self.clock.rules().mob_griefing {
+                                snow_trails.push((mob.id, events::HitMob {
+                                    uuid: mob.uuid, kind: mob.kind.id(), pose: mob.pose, health: mob.health,
+                                }));
+                            }
+                        }
+                        if self.outside_world(mob.pose.pos[1]) {
+                            mob.hurt_void();
+                        }
+                        self.hurt_effects(chunks, &mut mob, sequence, &mut silverfish)?;
+                        if mob.health <= 0. {
+                            deaths.push(mob.clone());
+                            mob.leash = None;
+                        } else if mob.endermite_expired()
+                            || mob.trader_expired()
+                            || self.trader_llama_expired(&mut mob)
+                        {
+                            continue;
+                        } else if let Some(chunk) = terrain.get(&mob.pose.chunk()) {
+                            climate.apply(&mut mob, chunk, &self.registry)?;
+                            if mob.kind == Kind::HappyGhast && climate.ghast_healing(&mob, chunk) {
+                                self.regain(chunks, &mut mob, 1., "CUSTOM");
+                            }
+                            if mob.kind == Kind::Villager {
+                                mob.villager.decay_gossip(self.clock.game_time());
+                            }
+                            if mob.kind == Kind::Turtle && mob.age == -1 && !mob.age_locked
+                                && self.clock.rules().mob_drops
+                            {
+                                staged_drops.extend(ground.prepare(
+                                    chunks,
+                                    ground::Source::Mob(mob.pose.pos),
+                                    vec![crate::player_data::Item::new("minecraft:turtle_scute", 1)?],
+                                )?);
+                            }
+                            mob.age_tick();
+                            if mob.kind == Kind::Tadpole && !mob.age_locked {
+                                mob.age += 1;
+                                if mob.age >= 24_000 {
+                                    if self.convert_mob(&mob, chunks, &mut next)? {
+                                        continue;
+                                    }
+                                    // A vetoed metamorphosis restarts the growth clock.
+                                    mob.age = 0;
+                                }
+                            }
+                            self.horse_tick(chunks, &mut mob);
+                            self.growth_particles(&mut mob)?;
+                            if mob.kind == Kind::Chicken {
+                                staged_drops.extend(self.lay_egg(&mut mob, chunks, ground)?);
+                            }
+                        }
+                    }
+                }
+                // Zombie.tick runs drowningTracker after super.tick.
+                if ticking
+                    && matches!(mob.kind, Kind::Husk | Kind::Zombie)
+                    && mob.conversion_due()
+                    && self.convert_mob(&mob, chunks, &mut next)?
+                {
+                    continue;
+                }
+                if ticking && !mob.no_ai && mob.kind == Kind::Allay && mob.health > 0. && mob.allay.held.is_some()
+                {
+                    couriers.reached(&mob);
+                }
+                if ticking && !mob.no_ai && mob.kind == Kind::Bee && (mob.bee.request_entry || mob.bee.grow_crops)
+                {
+                    bee_actions.push((mob.pose.chunk(), mob.id));
+                }
+                if ticking && !mob.no_ai && mob.kind == Kind::Villager {
+                    village.check_doors(&mut mob, &block, &self.registry);
+                    village.check_bed(&mut mob, &block, &self.registry);
+                    village.collect_meal(&mut mob);
+                }
+                if ticking && mob.kind == Kind::CopperGolem && mob.health > 0. {
+                    copper_golems.push((mob.pose.chunk(), mob.id));
+                }
+                if ticking && let Some(request) = self.portal_contact(&mut mob, source, &terrain, chunks) {
+                    departures.push(request);
+                }
+                next.entry(mob.pose.chunk()).or_default().push(mob);
+            }
+        }
+        sentries.push_mobs(&mut next, &self.registry, &block, &lid_boxes, live)?;
+        let released = wolves.resolve(&mut next, &mut strikes, &mut deaths, &mut silverfish)?;
+        hunt.resolve(chunks, self, &mut next, &mut strikes, &mut deaths, &mut silverfish)?;
+        self.sonic_impacts(chunks, sonic_hits, &mut next, &mut deaths, &mut silverfish)?;
+        ravagers.roar(chunks, self, &mut next, &mut deaths, &mut silverfish)?;
+        for (pos, entity, fall) in stepped_eggs {
+            let contact = farming::turtle::Contact::Step([fall, true]);
+            farming::turtle::touch(self, chunks, ground, flow, pos, entity, contact)?;
+        }
+        egg_goals.finish(self, &mut next, chunks, ground, flow)?;
+        for id in hissing_cats {
+            if let Some(cat) = next.values_mut().flatten().find(|m| m.id == id && m.health > 0.) {
+                self.voice(cat, "hiss");
+            }
+        }
+        fish.lay_eggs(&mut next, chunks, ground, flow)?;
+        fish.lay_spawn(&mut next, chunks, ground, flow)?;
+        fish.resolve(chunks, &mut next, &mut strikes, &mut deaths, &mut silverfish)?;
+        let raid_doors = std::mem::take(&mut illagers.doors);
+        illagers.finish(&mut next);
+        if residents {
+            self.village_gossip(&mut next, live, &block);
+        }
+        alerts.publish(self, &mut next, &decisions);
+        for mob in horsemen {
+            riding = true;
+            next.entry(mob.pose.chunk()).or_default().push(mob);
+        }
+        if riding {
+            ravager::position_riders(&mut next);
+        }
+        crate::mobs::push_groups(
+            &mut next,
+            self.reload.get(self.collision_mode, |s| s.entity_collision_mode),
+            self.reload.get(self.spawner.spawned_entities_have_no_collision, |s| s.spawner.spawned_entities_have_no_collision),
+            |pos| {
+                live.tick_readiness(pos)
+                    .is_some_and(|state| state.status == FullChunkStatus::EntityTicking)
+            },
+        );
+        village.queue_defense(&mut next, live);
+        village.births(self, chunks, &mut next, &terrain, &block, live)?;
+        let breeding = mates.finish(self, &mut next, &terrain, live)?;
+        let publication = if deaths.is_empty() && staged_drops.is_empty() && breeding.is_empty() {
+            None
+        } else {
+            let guard = self.rewards.read().unwrap();
+            ground.award_breeding(chunks, &breeding)?;
+            if !deaths.is_empty() {
+                self.loot(chunks, ground, &deaths, false)?;
+            }
+            if !staged_drops.is_empty() {
+                ground.publish(staged_drops);
+            }
+            Some(guard)
+        };
+        grazing.publish(self, chunks);
+        for (cell, id, pos) in landings {
+            if farming::trample_soil(self, chunks, ground, pos)?
+                && let Some(mob) = next
+                    .get_mut(&cell)
+                    .and_then(|members| members.iter_mut().find(|m| m.id == id))
+            {
+                // pushEntitiesUp raises an entity standing on farmland's 15/16 top.
+                mob.pose.pos[1] = mob.pose.pos[1].max(f64::from(pos[1] + 1));
+            }
+        }
+        cauldrons.publish(self, chunks)?;
+        let mut state = self.state.lock().unwrap();
+        for mut mob in removed {
+            if let Some(copper) = &mut mob.copper {
+                copper.stop();
+            }
+            if state.removed.len() == 512 {
+                state.removed.pop_front();
+            }
+            state.removed.push_back(mob);
+        }
+        for (pos, members) in next {
+            debug_assert!(live.owns(pos));
+            if members.is_empty() {
+                state.by_chunk.remove(&pos);
+            } else {
+                state.by_chunk.insert(pos, Arc::new(members));
+            }
+        }
+        self.portals.depart(&mut state, departures);
+        self.publish_silverfish(state, silverfish);
+        drop(publication);
+        for action in wither_actions {
+            self.wither_action(chunks, live, ground, flow, action)?;
+        }
+        village.defend(self, chunks, live)?;
+        village.update_doors(self, chunks, live, ground)?;
+        raid_doors.apply(self, chunks, live, ground, flow)?;
+        village.update_beds(self, chunks, live, ground, &released)?;
+        infestation.publish(self, chunks, live, ground, flow)?;
+        sentries.push_vehicles(self, chunks, live, &lid_boxes);
+        sentries.push_players(&self.players, live);
+        // The hook can inspect both mob and block state. Finish earlier block
+        // edits first and hold no rewards or publication locks over listeners.
+        if !animal_events.is_empty() && let Some(shared) = self.circuit.upgrade()
+            && let Some(circuit) = shared.get() {
+            for (origin, event, actor) in animal_events {
+                circuit.contact_event_at(chunks, self, origin, event, Some(&actor));
+            }
+        }
+        for (key, id) in bee_actions {
+            self.bee_action(chunks, key, id)?;
+        }
+        village.apply_meals(self, chunks, live, ground, flow)?;
+        pickups.collect(self, chunks, ground)?;
+        couriers.deliver(chunks)?;
+        for (key, id) in copper_golems {
+            self.copper_sort(chunks, ground, live, key, id)?;
+            self.copper_weather(chunks, ground, live, key, id)?;
+        }
+        for intent in carry {
+            self.enderman_block(chunks, live, ground, flow, intent)?;
+        }
+        ravagers.publish(self, chunks, live, ground, flow, &players)?;
+        for (pos, source) in melting {
+            self.melt_powder(chunks, live, ground, flow, source, pos)?;
+        }
+        if !snow_trails.is_empty() {
+            farming::golem::trail(self, chunks, live, ground, flow, snow_trails)?;
+        }
+        for creeper in &detonations {
+            if self.detonate_creeper(creeper, chunks, live, ground, flow)? {
+                self.creeper_cloud(creeper)?;
+                removals.push(creeper);
+            }
+        }
+        for victim in removals {
+            // AbstractCubeMob splits before delegating to LivingEntity.remove.
+            if let Some(size @ (2 | 4)) = victim.kind.cube_size() {
+                self.split_slime(victim, size / 2, chunks, live)?;
+            }
+            for effect in victim.effects.iter() {
+                use crate::effects::Kind as Effect;
+                match effect.kind {
+                    Effect::Weaving => self.weave(victim, chunks, live, ground, flow)?,
+                    Effect::WindCharged => self.wind_charged(victim, chunks, live, ground, flow)?,
+                    Effect::Oozing => self.ooze(victim, chunks, live)?,
+                    _ => {}
+                }
+            }
+        }
+        for mut elder in elders {
+            // MobEffectUtil.addEffectToPlayersAround requires the player to
+            // belong to the same ticking region, but does not check sight.
+            let teams = self.clock.teams();
+            let allied = teams.by_member(&crate::play::operators::format_uuid(elder.uuid));
+            for player in &players {
+                if !player.vulnerable
+                    || (0..3)
+                        .map(|i| (elder.pose.pos[i] - player.pos[i]).powi(2))
+                        .sum::<f64>()
+                        >= 2500.
+                    || self.players.shot_player(player.id, live).is_none()
+                    || allied.is_some_and(|team| {
+                        self.players.mob_target_name(player.id).is_some_and(|name| {
+                            teams
+                                .by_member(&name)
+                                .is_some_and(|other| std::ptr::eq(team, other))
+                        })
+                    })
+                {
+                    continue;
+                }
+                elder.target = player.id;
+                self.players
+                    .mob_contact(crate::play::roster::MobContact::ElderAppearance, elder);
+            }
+        }
+        for strike in strikes {
+            if let Some(&value) = knockback.get(&strike.source) {
+                self.players.mob_contact(crate::play::roster::MobContact::AttackKnockback(value), strike);
+            } else {
+                self.players.mob_strike(strike);
+            }
+        }
+        Ok(())
+    }
+
+    /// The dispatch owns the viewed chunks until publication. Readers of
+    /// other regions share only the short snapshot lock.
+    fn target(
+        &self,
+        chunks: &Chunks,
+        center: ChunkPos,
+        entity: i32,
+        eye: [f64; 3],
+        reach: f64,
+    ) -> Option<(ChunkPos, usize, Mob)> {
+        if !(FIRST_ID..END_ID).contains(&entity) || !eye.into_iter().all(f64::is_finite) {
+            return None;
+        }
+        let state = self.state.lock().unwrap();
+        grid(center).find_map(|pos| {
+            let group = state.by_chunk.get(&pos)?;
+            if !chunks.get(&pos).is_some_and(|c| c.editable) {
+                return None;
+            }
+            let (index, mob) = group
+                .iter()
+                .enumerate()
+                .find(|(_, m)| m.id == entity && m.health > 0.)?;
+            let bounds = mob.body(mob.pose.pos);
+            let distance_squared = (0..3)
+                .map(|i| (eye[i] - eye[i].clamp(bounds.min[i], bounds.max[i])).powi(2))
+                .sum::<f64>();
+            (game::allowed(mob.pose.pos) && distance_squared < reach * reach)
+                .then(|| (pos, index, mob.clone()))
+        })
+    }
+
+    // Melee and projectile hits share one reward and publication path.
+    // The collector has already released every borrowed group.
+    fn commit_impacts(
+        &self,
+        chunks: &Chunks,
+        ground: Option<&ground::Ground>,
+        uuid: Option<[u8; 16]>,
+        mut impacts: Vec<Impact>,
+    ) -> io::Result<usize> {
+        if impacts.is_empty() {
+            return Ok(0);
+        }
+        if let Some(uuid) = uuid {
+            for impact in &mut impacts {
+                impact.mob.credit_player_hit(uuid);
+            }
+        }
+        let silverfish = self.prepare_impacts(chunks, &mut impacts)?;
+        let mut deaths = impacts
+            .iter()
+            .map(|e| &e.mob)
+            .filter(|mob| mob.health <= 0.)
+            .peekable();
+        let _death = if deaths.peek().is_some() {
+            let guard = self.rewards.read().unwrap();
+            self.loot(
+                chunks,
+                ground.ok_or_else(|| invalid("missing ground store"))?,
+                deaths,
+                true,
+            )?;
+            Some(guard)
+        } else {
+            None
+        };
+        Ok(self.publish_witnessed(chunks, impacts, silverfish))
+    }
+
+    // Allocate all triggered spawns before awarding any loot.
+    fn prepare_impacts(&self, chunks: &Chunks, impacts: &mut [Impact]) -> io::Result<Vec<Mob>> {
+        let mut silverfish = Vec::new();
+        for impact in impacts {
+            self.check_mob_protection(chunks, &mut impact.mob);
+            if impact.mob.brain.infested_hits > 0 || !impact.mob.brain.reinforcement_targets.is_empty() {
+                self.hurt_effects(chunks, &mut impact.mob, impact.sequence, &mut silverfish)?;
+                // The hurt sound has already consumed its pitch draws.
+                impact.sequence = impact.mob.damage_sequence;
+            }
+        }
+        Ok(silverfish)
+    }
+
+    // A fatal impact must publish under the same rewards guard as its
+    // loot. tick_shots already holds that guard for the entire flight pass.
+    fn publish_impacts(&self, mut impacts: Vec<Impact>, silverfish: Vec<Mob>) -> usize {
+        for impact in &mut impacts {
+            if impact.mob.health <= 0. {
+                impact.mob.leash = None;
+            }
+            if impact.sequence != impact.mob.damage_sequence {
+                self.hit_sound(&mut impact.mob);
+            }
+        }
+        // The region dispatch owns all groups for the entire hit,
+        // including reward allocation outside the publication lock.
+        let mut kills = 0;
+        let mut state = self.state.lock().unwrap();
+        for Impact {
+            pos, index, mob, ..
+        } in impacts
+        {
+            kills += usize::from(mob.health <= 0.);
+            let members = state.by_chunk.get_mut(&pos).unwrap();
+            Arc::make_mut(members)[index] = mob;
+        }
+        self.publish_silverfish(state, silverfish);
+        kills
+    }
+
+    fn loot<'a>(
+        &self,
+        chunks: &Chunks,
+        ground: &ground::Ground,
+        deaths: impl IntoIterator<Item = &'a Mob>,
+        direct: bool,
+    ) -> io::Result<()> {
+        use crate::experience::OrbOrigin;
+        let mob_drops = self.clock.rules().mob_drops;
+        let mut drops = Vec::new();
+        let mut awards = Vec::new();
+        let mut captures = Vec::new();
+        let mut credits = Vec::new();
+        for mob in deaths {
+            if let Some((uuid, _)) = mob.kill_credit {
+                credits.push((
+                    uuid,
+                    mob.kind.id(),
+                    mob.brain.raid.filter(|_| direct),
+                    direct && mob.brain.raid.is_none() && mob.captain(),
+                    mob.brain.ghast.killed_by_fireball,
+                ));
+            }
+            if mob.leash.is_some() {
+                self.death_lead(chunks, ground, mob, &mut drops)?;
+            }
+            let captured = if let Some(bloom) = self.mob_bloom(chunks, mob)? {
+                captures.push(bloom);
+                true
+            } else {
+                false
+            };
+            if !mob_drops {
+                continue;
+            }
+            let (items, xp) = if matches!(
+                mob.kind,
+                Kind::ZombifiedPiglin
+                    | Kind::Piglin
+                    | Kind::PiglinBrute
+                    | Kind::Hoglin
+                    | Kind::Zoglin
+                    | Kind::Parrot
+                    | Kind::Creeper
+                    | Kind::Blaze
+                    | Kind::Ghast
+                    | Kind::Breeze
+                    | Kind::Spider
+                    | Kind::CaveSpider
+                    | Kind::Guardian
+                    | Kind::ElderGuardian
+                    | Kind::Pillager
+                    | Kind::Vindicator
+                    | Kind::Evoker
+                    | Kind::WitherSkeleton
+                    | Kind::Zombie
+                    | Kind::ZombieVillager
+                    | Kind::Drowned
+                    | Kind::Husk
+                    | Kind::Skeleton
+                    | Kind::Stray
+                    | Kind::Bogged
+                    | Kind::Parched
+                    | Kind::Enderman
+                    | Kind::MagmaCube(_)
+            ) && direct
+                && let Some((uuid, _)) = mob.kill_credit
+                && let Some(attacker) = mob.attacker
+                && let Some((_, level)) = self.players.kill_gear(attacker, uuid)
+            {
+                mob.loot_with_enchantment(&mut reward_random()?, true, level)?
+            } else {
+                mob.death_drops(&mut reward_random()?, mob.kill_credit.is_some())?
+            };
+            let mut batch = ground.prepare(chunks, ground::Source::Mob(mob.pose.pos), items)?;
+            if mob.kind == Kind::Wither {
+                for item in &mut batch {
+                    if item.item().is_some_and(|stack|stack.id == "minecraft:nether_star") {
+                        item.set_age(-6000);
+                    }
+                }
+            }
+            drops.extend(batch);
+            if !captured
+                && xp > 0
+                && let Some((trigger, _)) = mob.kill_credit
+            {
+                let origin = if direct {
+                    OrbOrigin::MobDeath {
+                        source: mob.uuid,
+                        trigger,
+                    }
+                } else {
+                    OrbOrigin::EnvironmentalDeath(mob.uuid)
+                };
+                awards.push((mob.pose.pos, xp, origin));
+            }
+        }
+        if !awards.is_empty() {
+            ground.award_many(chunks, &awards)?;
+        }
+        for bloom in captures {
+            bloom.enqueue(self, chunks)?;
+        }
+        ground.publish(drops);
+        for (uuid, kind, member, captain, reflected) in credits {
+            self.players.credit_mob(uuid, kind);
+            if kind == "minecraft:ghast" {
+                self.players.ghast_kill(uuid, reflected, self.dimension == crate::level::BuiltinDimension::Overworld);
+            }
+            if captain {
+                self.players.raid_captain(uuid);
+            }
+            if let Some(raid) = member {
+                self.raid_credit(raid, uuid);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::play) struct Hit {
+    pub entity: i32,
+    pub player: i32,
+    pub uuid: [u8; 16],
+    pub eye: [f64; 3],
+    pub reach: f64,
+    pub damage: f32,
+    pub knockback: [f64; 2],
+    pub sweep: Option<Sweep>,
+    pub critical: bool,
+    pub cooled: f32,
+    pub disable_shield: bool,
+}
+
+pub(in crate::play) struct HitOutcome {
+    pub hurt: bool,
+    pub lost: f32,
+    pub center: [f64; 3],
+    pub bounds: crate::registry::CollisionBox,
+    pub keep_charge: bool,
+    pub grounded: bool,
+}
+
+impl World {
+    // Used only when active player inventories excluded a normal world save.
+    pub(in crate::play) fn autosave_pearls(&self) -> io::Result<()> {
+        let Some(sim) = self.mobs.get() else {
+            return Ok(());
+        };
+        let store = sim.store.lock().unwrap();
+        let (owners, flights) = {
+            let _rewards = sim.rewards.write().unwrap();
+            let owners = sim.players.pearl_owners();
+            let flights = sim.checkpoint_flights();
+            (owners, flights)
+        };
+        let pearls = flights
+            .iter()
+            .flat_map(|group| group.iter())
+            .filter(|f| {
+                f.shot.kind == crate::thrown::Kind::Pearl
+                    && f.shot.hit.is_none()
+                    && !owners.contains_key(&f.shooter)
+            })
+            .map(|f| (&f.shot, f.shooter))
+            .collect::<Vec<_>>();
+        store.save_pearls(&pearls)
+    }
+
+    pub(in crate::play) fn hit_mob(
+        &self,
+        view: &View,
+        hit: Hit,
+    ) -> io::Result<Option<(HitOutcome, usize)>> {
+        if !(FIRST_ID..END_ID).contains(&hit.entity) || !hit.eye.into_iter().all(f64::is_finite) {
+            return Ok(None);
+        }
+        let center = view.center;
+        let simulation = self.mobs.clone();
+        let ground = self.ground.clone();
+        self.call(center, move |chunks| {
+            let Some(sim) = simulation.get() else {
+                return Ok(None);
+            };
+            let Some((pos, index, mut mob)) =
+                sim.target(chunks, center, hit.entity, hit.eye, hit.reach)
+            else {
+                return Ok(None);
+            };
+            if mob.likes(hit.uuid) {
+                return Ok(None);
+            }
+            let bounds = mob.body(mob.pose.pos);
+            let [x, _, z] = mob.pose.pos;
+            let (dx, dz) = (x - hit.eye[0], z - hit.eye[2]);
+            let norm = dx.hypot(dz);
+            let mut kb = hit.knockback;
+            if norm > 1e-5 {
+                kb[0] += 0.4 * dx / norm;
+                kb[1] += 0.4 * dz / norm;
+            }
+            let before = mob.health;
+            let sequence = mob.damage_sequence;
+            if hit.damage > 0. && mob.kind.guardian() && !mob.brain.guardian.moving {
+                // Reflected damage precedes the guardian's own immunity check.
+                sim.players.mob_contact(
+                    crate::play::roster::MobContact::Thorns,
+                    mob.guardian_strike(hit.player),
+                );
+            }
+            let hurt = hit.damage > 0. && sim.player_damage(&mut mob, hit.damage, kb, hit.player);
+            let result = HitOutcome {
+                keep_charge: false,
+                hurt,
+                lost: before - mob.health,
+                center: [x, (bounds.min[1] + bounds.max[1]) * 0.5, z],
+                bounds,
+                grounded: mob.pose.grounded,
+            };
+            let kills = if hurt {
+                let mut impacts = vec![Impact {
+                    pos,
+                    index,
+                    mob,
+                    sequence,
+                }];
+                if let Some(sweep) = &hit.sweep {
+                    sweep.collect(sim, chunks, center, &hit, bounds, &mut impacts);
+                }
+                sim.commit_impacts(chunks, ground.get(), Some(hit.uuid), impacts)?
+            } else {
+                0
+            };
+            Ok(Some((result, kills)))
+        })?
+    }
+
+    /// Called only after the receiving player has accepted the primary
+    /// hit. Use their actual stance bounds, including on a lethal hit. No
+    /// player locks are held while the region resolves nearby mobs.
+    pub(in crate::play) fn sweep_mobs(
+        &self,
+        view: &View,
+        hit: &Hit,
+        bounds: crate::registry::CollisionBox,
+    ) -> io::Result<usize> {
+        if hit.sweep.is_none() || self.combat_settings().disable_sweeping_edge || self.mobs.get().is_none() {
+            return Ok(0);
+        }
+        let center = view.center;
+        let simulation = self.mobs.clone();
+        let ground = self.ground.clone();
+        let hit = hit.clone();
+        self.call(center, move |chunks| {
+            let sim = simulation.get().unwrap();
+            let mut impacts = Vec::new();
+            hit.sweep
+                .as_ref()
+                .unwrap()
+                .collect(sim, chunks, center, &hit, bounds, &mut impacts);
+            sim.commit_impacts(chunks, ground.get(), Some(hit.uuid), impacts)
+        })?
+    }
+
+    pub(in crate::play) fn install_mobs(
+        &self,
+        directory: &Path,
+        registry: Arc<RegistrySnapshot>,
+        players: PlayerEntities,
+        settings: &PlaySettings,
+        dedicated: bool,
+    ) -> io::Result<()> {
+        if self.copied() {
+            return Ok(());
+        }
+        let dimension = self.dimension();
+        let mut sim = Simulation {
+            spawn_limits: self.spawn_limits.clone().unwrap_or_else(|| Arc::new(
+                crate::play::limits::WorldLimits::new(players.limits.clone())
+            )),
+            dimension,
+            border: self.border.clone(),
+            biomes: exposure::Biomes::load(&registry, self.seed().unwrap_or_default())?,
+            seed: self.seed().unwrap_or_default(),
+            world_spawn: self.world_spawn.clone(),
+            wool: wool::Wool::load(&registry)?,
+            painting_variants: paintings::Variants::load(&registry)?,
+            paintings: Mutex::default(),
+            thunder_chance: settings.thunder_chance,
+            skeleton_horse_chance: settings.skeleton_horse_chance,
+            baby_zombie_movement_modifier: settings.baby_zombie_movement_modifier,
+            wandering_trader: settings.wandering_trader,
+            hanging_tick_frequency: settings.hanging_tick_frequency.max(1),
+            zombie_villager_infection_chance: settings.zombie_villager_infection_chance,
+            zombie_aggressive_towards_villager: settings.zombie_aggressive_towards_villager,
+            enable_zombie_pigmen_portal_spawns: settings.enable_zombie_pigmen_portal_spawns,
+            nerf_pigmen_from_nether_portals: settings.nerf_pigmen_from_nether_portals,
+            mob_spawn_range: settings.mob_spawn_range,
+            monster_spawn_max_light_level: settings.monster_spawn_max_light_level.unwrap_or(
+                if dimension == crate::level::BuiltinDimension::Nether {
+                    15
+                } else {
+                    0
+                },
+            ),
+            disable_creeper_lingering_effect: settings.disable_creeper_lingering_effect,
+            zombies_target_turtle_eggs: settings.zombies_target_turtle_eggs,
+            piglins_guard_chests: settings.piglins_guard_chests,
+            parrots_are_unaffected_by_player_movement: settings.parrots_are_unaffected_by_player_movement,
+            animal_foods: settings.consumables.clone(),
+            piglin_guarded: registry
+                .tag_ids("minecraft:block", "minecraft:guarded_by_piglins")?
+                .unwrap_or_default(),
+            phantoms: settings.phantoms,
+            targeting: settings.targeting.clone(),
+            forage: grazing::Forage::load(&registry)?,
+            dirty: self.dirty.clone(),
+            circuit: Arc::downgrade(&self.circuit),
+            spawner: settings.spawner.clone(),
+            farming: settings.farming.clone(),
+            combat: settings.combat.clone(),
+            projectiles: std::sync::RwLock::new(Arc::new(thrown::Loading::new(&settings.projectiles))),
+            default_mode: self.default_mode.clone(),
+            shots: Mutex::default(),
+            clouds: Mutex::default(),
+            boats: Mutex::default(),
+            bullets: Mutex::default(),
+            eyes: Mutex::default(),
+            fangs: Mutex::default(),
+            warden_signals: Mutex::default(),
+            raids: Mutex::default(),
+            ominous: Mutex::default(),
+            dispensing: Mutex::default(),
+            falls: Mutex::default(),
+            tnt: Mutex::default(),
+            spikes: Mutex::default(),
+            frames: Mutex::default(),
+            cushions: Mutex::default(),
+            cushion_events: settings.cushion_events.clone(),
+            name_entity_events: settings.name_entity_events.clone(),
+            decoration_events: settings.decoration_events.clone(),
+            stands: Mutex::default(),
+            maps: self.maps.clone(),
+            placed_crystals: Mutex::default(),
+            chain_end_crystal_explosions: settings.chain_end_crystal_explosions,
+            crystal_chain: Mutex::default(),
+            potions: settings.brewing.clone(),
+            trees: farming::TreeRules::load(&registry)?,
+            aquatic: farming::AquaticRules::load(&registry)?,
+            garden: farming::GardenRules::load(&registry)?,
+            wither_blocks: farming::WitherBlocks::load(&registry)?,
+            lava_barriers: farming::lava_barriers(&registry)?,
+            cactus_check_survival_before_growth: settings.cactus_check_survival_before_growth,
+            disable_grass_light_checks: settings.disable_grass_light_checks,
+            disable_snow_light_checks: settings.disable_snow_light_checks,
+            decay_events: settings.decay_events.clone(),
+            breed_events: settings.breed_events.clone(),
+            fertilize_events: settings.fertilize_events.clone(),
+            turtle_events: settings.turtle_events.clone(),
+            bat_events: settings.bat_events.clone(),
+            piglin_barter_events: settings.piglin_barter_events.clone(),
+            phantom_events: settings.phantom_events.clone(),
+            career_events: settings.career_events.clone(),
+            village_defense_events: settings.village_defense_events.clone(),
+            villager_item_events: settings.villager_item_events.clone(),
+            trade_events: settings.trade_events.clone(),
+            villagers: settings.villagers.clone(),
+            enter_hive_events: settings.enter_hive_events.clone(),
+            regain_events: settings.regain_events.clone(),
+            golem_events: settings.golem_events.clone(),
+            copper_sort_events: settings.copper_sort_events.clone(),
+            shear_entity_events: settings.shear_entity_events.clone(),
+            cure_effect_events: settings.cure_effect_events.clone(),
+            conversion_events: settings.conversion_events.clone(),
+            slime_split_events: settings.slime_split_events.clone(),
+            slime_spawn_events: settings.slime_spawn_events.clone(),
+            creeper_events: settings.creeper_events.clone(),
+            difficulty: self.difficulty.clone(),
+            fallback_difficulty: settings.difficulty,
+            fire_events: settings.fire_events.clone(),
+            form_events: settings.form_events.clone(),
+            block_destroy_events: settings.block_destroy_events.clone(),
+            block_explode_events: settings.block_explode_events.clone(),
+            crystal_hit_events: settings.crystal_hit_events.clone(),
+            boat_damage_events: settings.boat_damage_events.clone(),
+            vehicle_events: settings.vehicle_events.clone(),
+            entity_explode_events: settings.entity_explode_events.clone(),
+            entity_change_block_events: settings.entity_change_block_events.clone(),
+            enderman_attack_events: settings.enderman_attack_events.clone(),
+            pig_zombie_anger_events: settings.pig_zombie_anger_events.clone(),
+            warden_anger: settings.warden_anger.clone(),
+            witch_events: settings.witch_events.clone(),
+            fish_bucket_events: settings.fish_bucket_events.clone(),
+            puffer_state_events: settings.puffer_state_events.clone(),
+            enderman_escape_events: settings.enderman_escape_events.clone(),
+            creeper_prime_events: settings.creeper_prime_events.clone(),
+            entity_teleport_events: settings.entity_teleport_events.clone(),
+            creature_spawn_events: settings.creature_spawn_events.clone(),
+            mob_resurrect_events: settings.mob_resurrect_events.clone(),
+            spell_events: settings.spell_events.clone(),
+            fang_spawn_events: settings.fang_spawn_events.clone(),
+            compost_events: settings.compost_events.clone(),
+            shulker_duplicate_events: settings.shulker_duplicate_events.clone(),
+            growth_events: settings.growth_events.clone(),
+            harvest_events: settings.harvest_events.clone(),
+            egg_hatch_events: settings.egg_hatch_events.clone(),
+            water_bottle_events: settings.water_bottle_events.clone(),
+            potion_splash_events: settings.potion_splash_events.clone(),
+            cloud_apply_events: settings.cloud_apply_events.clone(),
+            xp_bottle_events: settings.xp_bottle_events.clone(),
+            gateway_world: Default::default(),
+            portals: portal::Routes::new(settings),
+            block_gateways: settings.blacklist_non_player_entities_from_entering_gateway_portals,
+            lightning: Mutex::default(),
+            hooks: Mutex::default(),
+            fishing_events: settings.fishing_events.clone(),
+            leash_events: settings.leash_events.clone(),
+            knot_events: settings.knot_events.clone(),
+            armor_stand_events: settings.armor_stand_events.clone(),
+            horse_events: settings.horse_events.clone(),
+            wolf_events: settings.wolf_events.clone(),
+            wolf_sit_events: settings.wolf_sit_events.clone(),
+            piston_events: settings.piston_events.clone(),
+            piston_break_events: settings.piston_break_events.clone(),
+            plate_events: settings.plate_events.clone(),
+            game_events: settings.game_events.clone(),
+            geyser_events: settings.geyser_events.clone(),
+            tnt_events: settings.tnt_events.clone(),
+            raid_events: settings.raid_events.clone(),
+            trial_spawn_events: settings.trial_spawn_events.clone(),
+            vault_events: settings.vault_events.clone(),
+            sculk_bloom_events: settings.sculk_bloom_events.clone(),
+            sculk: crate::sculk::Rules::load(&registry)?,
+            ride_events: settings.ride_events.clone(),
+            lightning_events: settings.lightning_events.clone(),
+            skeleton_trap_events: settings.skeleton_trap_events.clone(),
+            ground_damage_events: settings.ground_damage_events.clone(),
+            gateway_events: settings.gateway_events.clone(),
+            projectile_hit_events: settings.projectile_hit_events.clone(),
+            firework_events: settings.firework_events.clone(),
+            arrow_events: settings.arrow_events.clone(),
+            wind_launch_events: settings.wind_launch_events.clone(),
+            wind_prime_events: settings.wind_prime_events.clone(),
+            arrow_pickup_events: settings.arrow_pickup_events.clone(),
+            uncertainty: settings.ranged_attack_mob_uncertainty_base_value,
+            small_fireball_events: settings.small_fireball_events.clone(),
+            fireball_prime_events: settings.fireball_prime_events.clone(),
+            bell_events: settings.bell_events.clone(),
+            target_hit_events: settings.target_hit_events.clone(),
+            dispense_events: settings.dispense_events.clone(),
+            inventory_move_events: settings.inventory_move_events.clone(),
+            hopper_settings: settings.hopper_settings,
+            tnt_settings: settings.tnt_settings,
+            inventory_search_events: settings.inventory_search_events.clone(),
+            inventory_prepare_events: settings.inventory_prepare_events.clone(),
+            inventory_pickup_events: settings.inventory_pickup_events.clone(),
+            cauldron_events: self.cauldron_events.clone(),
+            owner: Arc::downgrade(&self.live),
+            published: self.index.clone(),
+            dragon: Arc::downgrade(&self.dragon),
+            fluids: self.liquid.get().map(|sim| sim.tables.clone()).or_else(|| {
+                settings
+                    .fluids
+                    .clone()
+                    .map(|tables| tables.for_dimension(dimension))
+            }),
+            loot: settings.loot.clone(),
+            registry,
+            players,
+            remove_red_death_animation: settings.combat.remove_red_death_animation,
+            collision_mode: settings.entity_collision_mode,
+            vanilla_fixes: settings.vanilla_fixes.clone(),
+            reload: self.reload.clone(),
+            beacon_events: settings.beacon_events.clone(),
+            anvil_damage_events: settings.anvil_damage_events.clone(),
+            grindstone_events: settings.grindstone_events.clone(),
+            note_events: settings.note_events.clone(),
+            target_events: settings.target_events.clone(),
+            crystal_prime_events: settings.crystal_prime_events.clone(),
+            crafter_events: settings.crafter_events.clone(),
+            flower_pot_events: settings.flower_pot_events.clone(),
+            campfire_events: settings.campfire_events.clone(),
+            mc30391: settings.mc30391,
+            mc227337: settings.mc227337,
+            mc245394: settings.mc245394,
+            visuals: settings.visuals.clone(),
+            sea_level: if self.flat() {
+                -63
+            } else {
+                dimension.sea_level()
+            },
+            populate: dedicated && !self.flat(),
+            clock: self
+                .time
+                .clone()
+                .ok_or_else(|| invalid("missing mob clock"))?,
+            sound_seed: Mutex::new(crate::random::LegacyRandomSource::new(
+                getrandom::u64().map_err(io::Error::other)? as i64,
+            )),
+            rewards: Default::default(),
+            next: AtomicI32::new(FIRST_ID),
+            state: Mutex::default(),
+            store: Mutex::new(store::Store::open(directory)?),
+        };
+        let (mut mobs, processed, populated, shots, clouds) =
+            sim.store.lock().unwrap().load(|| sim.allocate())?;
+        sim.load_raids(&self.save, &mut mobs)?;
+        sim.load_placed_crystals(directory)?;
+        let store::ResidentGroups {
+            riders,
+            falls,
+            tnt,
+            boats,
+            frames,
+            cushions,
+            mut paintings,
+            stands,
+            bullets,
+            eyes,
+            fangs,
+            ominous,
+        } = sim.store.lock().unwrap().take_residents();
+        sim.restore_fangs(fangs)?;
+        sim.publish_tnt(tnt);
+        sim.restore_ominous(ominous)?;
+        sim.restore_bullets(bullets, &mobs)?;
+        sim.restore_eyes(eyes)?;
+        if frames.iter().any(|(&(pos, _), f)| {
+            !sim.dimension.build_range().contains(&pos[1])
+                || (f.as_ref().is_none_or(|f| f.ship)
+                    && sim.dimension != crate::level::BuiltinDimension::End)
+        }) {
+            return Err(invalid("invalid item frame position"));
+        }
+        for frame in frames.values().flatten() {
+            let Some(item) = &frame.item else { continue };
+            crate::menu::metadata(&sim.registry, item)?;
+            if let Some(id) = item.map_id()
+                && let Some(maps) = &sim.maps
+                && maps.get(id)?.is_some()
+            {
+                maps.tick_frame(id, frame.map_marker(), 0);
+            }
+        }
+        *sim.frames.get_mut().unwrap() = frames;
+        for cushion in cushions.values() {
+            cushion.validate(&sim.registry, sim.dimension)?;
+        }
+        *sim.cushions.get_mut().unwrap() = cushions;
+        for painting in paintings.values_mut() {
+            painting.resolve(&sim)?;
+        }
+        *sim.paintings.get_mut().unwrap() = paintings;
+        for stand in stands {
+            stand.validate(&sim.registry)?;
+            sim.stands
+                .get_mut()
+                .unwrap()
+                .entry(stand.pose.chunk())
+                .or_default()
+                .push(stand);
+        }
+        // Only the checkpoint restores vehicles. A stale, missing or edited
+        // profile leaves the vehicle and its latest cargo in the world.
+        let parked_player = |uuid| {
+            let player = *riders.get(&uuid)?;
+            let profile = self.players.load(player).ok()??;
+            (profile.builtin_dimension().ok() == Some(dimension)
+                && profile.native_mount() == Some(uuid))
+            .then_some(player)
+        };
+        let mut boat_riders = HashMap::new();
+        for boat in boats {
+            if sim
+                .registry
+                .id("minecraft:entity_type", boat.kind)
+                .is_none()
+                || sim.registry.id("minecraft:item", boat.kind).is_none()
+                || boat.display.as_deref().is_some_and(|s| sim.registry.block_id(s).is_none())
+            {
+                return Err(invalid("saved boat absent from active registry"));
+            }
+            if let Some(chest) = &boat.chest {
+                for item in chest.iter().flatten() {
+                    crate::drops::stack_limit(item, &sim.registry)?;
+                }
+            }
+            if let Some(player) = parked_player(boat.uuid) {
+                if let Some((_, actor)) = boat.occupant.as_deref() {
+                    boat_riders.insert(actor.uuid, player);
+                }
+                sim.state
+                    .get_mut()
+                    .unwrap()
+                    .parked
+                    .insert(player, Parked::Boat(Arc::new(boat), None));
+                continue;
+            }
+            sim.boats
+                .get_mut()
+                .unwrap()
+                .entry(boat.pose.chunk())
+                .or_default()
+                .push(boat);
+        }
+        if falls
+            .iter()
+            .flat_map(|g| g.iter())
+            .any(|fall| sim.registry.block_id(&fall.state).is_none())
+        {
+            return Err(invalid("unknown falling block"));
+        }
+        for group in falls {
+            sim.publish_falls(Arc::unwrap_or_clone(group));
+        }
+        for cloud in clouds {
+            sim.add_cloud(cloud)?;
+        }
+        for (shot, shooter) in shots {
+            if sim
+                .registry
+                .id("minecraft:entity_type", shot.kind.id())
+                .is_none()
+                || shot
+                    .last_state
+                    .as_deref()
+                    .is_some_and(|state| sim.registry.block_id(state).is_none())
+                || shot
+                    .bow
+                    .as_deref()
+                    .is_some_and(|bow| !crate::menu::supported_with_registry(bow, &sim.registry))
+                || !shot.kind.supports(&shot.item, sim.potions.as_deref())
+                || !crate::menu::supported_with_registry(&shot.item, &sim.registry)
+            {
+                return Err(invalid("unsupported saved projectile"));
+            }
+            let flights = sim
+                .shots
+                .get_mut()
+                .unwrap()
+                .entry(shot.pose.chunk())
+                .or_default();
+            Arc::make_mut(flights).push(thrown::Flight::new(shot, shooter));
+        }
+        sim.state.get_mut().unwrap().processed = processed;
+        sim.state.get_mut().unwrap().populated = populated;
+        for mut mob in mobs {
+            mob.baby_speed = sim.baby_zombie_movement_modifier;
+            if sim
+                .registry
+                .id("minecraft:entity_type", mob.kind.id())
+                .is_none()
+            {
+                return Err(invalid("saved mob absent from active registry"));
+            }
+            if matches!(
+                mob.kind,
+                Kind::Villager | Kind::ZombieVillager | Kind::WanderingTrader
+            ) {
+                mob.villager.set_dimension(sim.dimension)?;
+                mob.villager.trades.validate(&sim.registry)?;
+                for stack in mob.villager.inventory.iter().flatten() {
+                    if !crate::menu::supported_with_registry(stack, &sim.registry) {
+                        return Err(invalid("invalid saved villager inventory"));
+                    }
+                }
+            }
+            if matches!(mob.kind, Kind::Witch | Kind::CopperGolem)
+                && let Some(stack) = mob.carried_item()
+            {
+                crate::menu::metadata(&sim.registry, stack)?;
+            }
+            if mob.kind == Kind::CopperGolem && let Some(poppy) = &mob.saddle {
+                crate::menu::metadata(&sim.registry, poppy)?;
+            }
+            if let Some(item) = mob.mouth.as_deref() {
+                if !crate::menu::supported_with_registry(item, &sim.registry) {
+                    return Err(invalid("unsupported animal mouth stack"));
+                }
+                crate::menu::metadata(&sim.registry, item)?;
+            }
+            for stack in mob.allay.held.iter().chain(&mob.allay.cargo) {
+                if !crate::menu::supported_with_registry(stack, &sim.registry) {
+                    return Err(invalid("invalid allay item"));
+                }
+                crate::menu::metadata(&sim.registry, stack)?;
+            }
+            if let Some(armor) = &mob.wolf.armor {
+                crate::menu::metadata(&sim.registry, armor)?;
+            }
+            if mob.kind.horse_family() || mob.kind.nautilus() || mob.kind == Kind::HappyGhast {
+                for stack in mob
+                    .horse
+                    .slots
+                    .iter()
+                    .flatten()
+                    .chain(mob.horse.armor.iter())
+                    .chain(mob.saddle.iter())
+                {
+                    crate::menu::metadata(&sim.registry, stack)?;
+                }
+            }
+            if let Some(player) = boat_riders.remove(&mob.uuid) {
+                let Some(Parked::Boat(boat, rider)) =
+                    sim.state.get_mut().unwrap().parked.get_mut(&player)
+                else { return Err(invalid("missing parked passenger vehicle")) };
+                if mob.brain.cart != Some(boat.id) || rider.is_some() {
+                    return Err(invalid("invalid parked passenger"));
+                }
+                *rider = Some(Arc::new(mob));
+                continue;
+            }
+            if let Some(player) = parked_player(mob.uuid) {
+                sim.state
+                    .get_mut()
+                    .unwrap()
+                    .parked
+                    .insert(player, Parked::Animal(Arc::new(mob)));
+                continue;
+            }
+            // The store spans all regions. Opening a peaceful save must not
+            // erase hostiles in chunks that have not been visited.
+            sim.state.get_mut().unwrap().insert(mob);
+        }
+        if !boat_riders.is_empty() {
+            return Err(invalid("missing parked boat passenger"));
+        }
+        self.mobs
+            .set(sim)
+            .map_err(|_| invalid("mob simulation already installed"))
+    }
+
+    pub(in crate::play) fn sitting_cat(&self, pos: [i32; 3]) -> bool {
+        !self.disable_chest_cat_detection && self.mobs.get().is_some_and(|sim| sim.sitting_cat(pos))
+    }
+
+    pub(in crate::play) fn removed_mob(&self, id: i32) -> Option<Mob> {
+        let state = self.mobs.get()?.state.lock().unwrap();
+        state.removed.iter().rev().find(|m| m.id == id).cloned()
+    }
+
+    /// Collect only groups in already delivered terrain. Foreground AI and
+    /// interaction queries keep their original region-local 5x5 snapshot.
+    pub(in crate::play) fn tracked_mobs(
+        &self,
+        center: ChunkPos,
+        blocks: i32,
+        sent: impl Fn(ChunkPos) -> bool,
+    ) -> Vec<Arc<Vec<Mob>>> {
+        let Some(sim) = self.mobs.get() else {
+            return Vec::new();
+        };
+        let state = sim.state.lock().unwrap();
+        let radius = (blocks + 15) / 16;
+        let mut groups = Vec::new();
+        if state.by_chunk.len() < (2 * radius + 1).pow(2) as usize {
+            for (&p, group) in &state.by_chunk {
+                if p.x.abs_diff(center.x).max(p.z.abs_diff(center.z)) <= radius as u32 && sent(p) {
+                    groups.push(group.clone());
+                }
+            }
+        } else {
+            for z in center.z - radius..=center.z + radius {
+                for x in center.x - radius..=center.x + radius {
+                    let p = ChunkPos::new(x, z);
+                    if let Some(group) = state.by_chunk.get(&p)
+                        && sent(p)
+                    {
+                        groups.push(group.clone());
+                    }
+                }
+            }
+        }
+        groups
+    }
+
+    pub(in crate::play) fn mob_snapshot(&self, center: ChunkPos) -> Vec<Arc<Vec<Mob>>> {
+        self.mobs
+            .get()
+            .map_or_else(Vec::new, |sim| sim.mob_snapshot(center))
+    }
+
+    pub(in crate::play) fn summon(
+        &self,
+        view: &View,
+        name: &str,
+        pos: [f64; 3],
+    ) -> io::Result<i32> {
+        if matches!(name, "minecraft:lightning_bolt" | "lightning_bolt") {
+            return self.summon_lightning(view, pos);
+        }
+        self.summon_with(view, name, pos, false, None, None)
+    }
+
+    pub(in crate::play) fn summon_egg(
+        &self,
+        view: &View,
+        name: &str,
+        pos: [f64; 3],
+    ) -> io::Result<i32> {
+        self.summon_with(view, name, pos, true, None, None)
+    }
+
+    pub(in crate::play) fn summon_egg_stack(
+        &self, view: &View, name: &str, pos: [f64; 3], item: &crate::player_data::Item,
+        source: Option<crate::targeting::Hit>,
+    ) -> io::Result<i32> {
+        match (item.spawn_egg_name()?, source) {
+            (None, None) => self.summon_egg(view, name, pos),
+            (custom, source) => self.summon_with(view, name, pos, true, custom, source),
+        }
+    }
+
+    fn summon_with(
+        &self, view: &View, name: &str, pos: [f64; 3], egg: bool,
+        custom: Option<String>, source: Option<crate::targeting::Hit>,
+    ) -> io::Result<i32> {
+        let kind = Kind::from_id(name).ok_or_else(|| invalid("unsupported mob type"))?;
+        if !game::allowed(pos) || !self.dimension().build_range().contains(&(pos[1].floor() as i32)) {
+            return Err(invalid("summon position outside world"));
+        }
+        let chunk = ChunkPos::new((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
+        if !visible(view.center, chunk) {
+            return Err(invalid("summon position outside loaded view"));
+        }
+        let simulation = self.mobs.clone();
+        // Resolve edge biomes before dispatch. No terrain generation on
+        // the region owner and no neighbor chunk acquisition for a coat.
+        let spawn_biome = if kind.wild_group() || matches!(kind, Kind::Wolf | Kind::Frog | Kind::Villager | Kind::ZombieVillager | Kind::ZombieNautilus) {
+            let sim = simulation
+                .get()
+                .ok_or_else(|| invalid("mob simulation unavailable"))?;
+            let cell @ [x, y, z] = sim.biomes.zoomed_cell(pos.map(|v| v.floor() as i32));
+            Some(
+                match view
+                    .chunk(ChunkPos::new(x >> 4, z >> 4))
+                    .and_then(|c| c.biome(x, y, z).map(|b| b.to_string_lossy().to_string()))
+                {
+                    Some(name) => name,
+                    None => match self.save.generator() {
+                        Some(generator) => generator.generated_biome(cell)?.to_owned(),
+                        None => "minecraft:plains".to_owned(),
+                    },
+                },
+            )
+        } else {
+            None
+        };
+        let wool_color = if kind == Kind::Sheep {
+            simulation
+                .get()
+                .ok_or_else(|| invalid("mob simulation unavailable"))?
+                .summoned_color(view, pos, self.save.generator())?
+        } else {
+            0
+        };
+        self.call(view.center, move |chunks| {
+            let sim = simulation
+                .get()
+                .ok_or_else(|| invalid("mob simulation unavailable"))?;
+            if !sim.allowed(kind) {
+                return Err(invalid("hostile mob unavailable on peaceful difficulty"));
+            }
+            if !chunks.get(&chunk).is_some_and(|c| c.editable && !(egg && c.copied)) {
+                return Err(invalid("summon position is not loaded"));
+            }
+            if let Some(hit) = source {
+                let [x, y, z] = hit.pos;
+                let current = chunks[&chunk].chunk.read().unwrap();
+                if current.block(x, y, z).and_then(|b| sim.registry.block_id(b)) != Some(hit.state) {
+                    return Err(invalid("spawn egg liquid source changed"));
+                }
+            }
+            let mut mob = if kind.cube_size().is_some() {
+                let mut slime = sim.summon_cube(kind, pos, egg)?;
+                if custom.is_some() {
+                    slime.apply_custom_name(custom);
+                }
+                let reason = if egg {
+                    SlimeSpawnReason::SpawnerEgg
+                } else {
+                    SlimeSpawnReason::Command
+                };
+                if !sim.approve_slime(&slime, reason, || {
+                    chunks[&chunk].chunk.read().unwrap().clone()
+                }) {
+                    // EntityType.spawn returns null for a vetoed egg. Canvas
+                    // SummonCommand ignores the result of its add attempt.
+                    return if egg {
+                        Err(invalid("slime spawn cancelled"))
+                    } else {
+                        Ok(slime.id)
+                    };
+                }
+                slime
+            } else {
+                let mut mob = sim.prepare_summon(kind, pos, spawn_biome, wool_color, custom)?;
+                if egg {
+                    sim.egg_spawn(&mut mob)?;
+                    if !sim.approve_creature(&mob, events::CreatureSpawnReason::SpawnerEgg, || {
+                        chunks[&chunk].chunk.read().unwrap().clone()
+                    }) {
+                        return Err(invalid("spawn egg cancelled"));
+                    }
+                }
+                mob
+            };
+            if egg {
+                mob.spawn_origin = Some(crate::mobs::SpawnOrigin::SpawnerEgg);
+                sim.play_ambient(&mut mob);
+            }
+            let id = mob.id;
+            farming::precipitation::with_level_random(|random| {
+                sim.insert_spawn(mob, || chunks[&chunk].chunk.read().unwrap().clone(), random)
+            })?;
+            Ok(id)
+        })?
+    }
+}

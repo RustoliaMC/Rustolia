@@ -1,0 +1,22 @@
+// Only the fixture classes precede the compiled server on the classpath.
+// Both schedulers, their task handles and the tick list come from Canvas.
+gradle.beforeProject { project ->
+    if (project.path == ':canvas-server') {
+        project.pluginManager.withPlugin('java') {
+            def fixtures = project.tasks.register('rustoliaCompileEntityTrace', JavaCompile) {
+                dependsOn 'classes'
+                source project.rootProject.fileTree('parity/entity') { include '**/*.java' }
+                classpath = project.sourceSets.main.runtimeClasspath
+                destinationDirectory.set(project.layout.buildDirectory.dir('rustolia/entity-trace'))
+                options.compilerArgs.add('-proc:none')
+            }
+            project.tasks.register('rustoliaEntityTrace', JavaExec) {
+                dependsOn fixtures
+                classpath = project.files(fixtures.flatMap { it.destinationDirectory }) + project.sourceSets.main.runtimeClasspath
+                mainClass = 'EntityTrace'
+                workingDir = temporaryDir
+                timeout = java.time.Duration.ofSeconds(30)
+            }
+        }
+    }
+}

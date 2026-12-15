@@ -1,0 +1,79 @@
+//! Dedicated console and autosaves run on the host thread, outside tick workers.
+
+use rustolia::play::LocalServer;
+use std::io::{self, BufRead};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const HEALTH_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+enum Event {
+    Command(io::Result<String>),
+    Stop,
+}
+
+pub(super) fn run(
+    server: &LocalServer,
+    interval: Option<Duration>,
+    options: &rustolia::config::Autosave,
+) -> io::Result<()> {
+    // ctrlc invokes this closure on a dedicated thread. Its sender also
+    // keeps the service alive when a supervisor supplies no stdin.
+    let (input, events) = mpsc::sync_channel(1);
+    let interrupt = input.clone();
+    ctrlc::set_handler(move || {
+        let _ = interrupt.send(Event::Stop);
+    })
+    .map_err(io::Error::other)?;
+
+    // A terminal read can block indefinitely. The reader owns no server
+    // state and must not be joined when a signal requests shutdown.
+    thread::Builder::new()
+        .name("rustolia-stdin".into())
+        .spawn(move || {
+            for line in io::stdin().lock().lines() {
+                if input.send(Event::Command(line)).is_err() {
+                    break;
+                }
+            }
+        })?;
+    server.check_health()?;
+    println!("Ready on {}", server.address());
+
+    let interval = interval.filter(|period| !period.is_zero());
+    let mut last_save = Instant::now();
+    loop {
+        // Wake even when stdin is closed and periodic saves are disabled.
+        // Only an observed executor failure or stop ends the service.
+        let wait = interval.map_or(HEALTH_CHECK_INTERVAL, |period| {
+            period
+                .saturating_sub(last_save.elapsed())
+                .min(HEALTH_CHECK_INTERVAL)
+        });
+        let event = events.recv_timeout(wait);
+        server.check_health()?;
+        match event {
+            Ok(Event::Stop) => return Ok(()),
+            Ok(Event::Command(line)) => {
+                let line = line?;
+                if super::dispatch(server, &line, true, Some(options.autosave_pearls))? {
+                    return Ok(());
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other("console and signal handlers disconnected"));
+            }
+        }
+
+        // Check even under continuous input. Serialize with manual saves
+        // and start a fresh interval after each attempt, including failures.
+        if interval.is_some_and(|period| last_save.elapsed() >= period) {
+            if let Err(error) = server.autosave(options) {
+                eprintln!("Autosave failed: {error}");
+            }
+            last_save = Instant::now();
+        }
+    }
+}

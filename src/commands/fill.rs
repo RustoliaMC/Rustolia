@@ -1,0 +1,183 @@
+//! FillCommand with block-state and block-tag predicates. A predicate
+//! restricts only explicitly supplied properties, never the full default state.
+mod clone;
+use super::{BlockState, COORDINATES, CommandError, RegistrySnapshot, UNKNOWN, block, coordinates};
+pub use clone::{CloneBlocks, CloneMode};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillMode {
+    Replace,
+    Keep,
+    Outline,
+    Hollow,
+    Strict,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fill<P = [i32; 3]> {
+    pub from: P,
+    pub to: P,
+    pub state: BlockState,
+    pub mode: FillMode,
+    filter: Option<Predicate>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Predicate {
+    blocks: Vec<u32>,
+    properties: Vec<(String, String)>,
+}
+
+impl Fill {
+    pub(crate) fn matches(&self, registry: &RegistrySnapshot, id: u32) -> bool {
+        self.filter
+            .as_ref()
+            .is_none_or(|predicate| predicate.matches(registry, id))
+    }
+}
+
+impl Predicate {
+    fn matches(&self, registry: &RegistrySnapshot, id: u32) -> bool {
+        let Some(state) = registry.block_state(id) else {
+            return false;
+        };
+        registry
+            .id("minecraft:block", &state.name)
+            .is_some_and(|block| self.blocks.binary_search(&block).is_ok())
+            && self.properties.iter().all(|(key, value)| {
+                state
+                    .pairs()
+                    .any(|(k, v)| k == key.as_str() && v == value.as_str())
+            })
+    }
+}
+
+fn predicate(input: &str, registry: &RegistrySnapshot) -> Result<Predicate, CommandError> {
+    let (name, raw) = match input.split_once('[') {
+        None => (input, ""),
+        Some((name, rest)) => (
+            name,
+            rest.strip_suffix(']')
+                .ok_or(CommandError("Expected closing ]"))?,
+        ),
+    };
+    let mut blocks = if let Some(tag) = name.strip_prefix('#') {
+        registry
+            .tag_ids("minecraft:block", &block::qualified(tag))
+            .ok()
+            .flatten()
+            .ok_or(CommandError("Unknown block tag"))?
+    } else {
+        block::parse(input, registry)?;
+        vec![
+            registry
+                .id("minecraft:block", &block::qualified(name))
+                .ok_or(CommandError("Unknown block"))?,
+        ]
+    };
+    blocks.sort_unstable();
+    let mut properties: Vec<(String, String)> = Vec::new();
+    for property in raw.trim().split_terminator(',') {
+        let (key, value) = property
+            .split_once('=')
+            .ok_or(CommandError("Expected property=value"))?;
+        let key = block::unquote(key);
+        let value = block::unquote(value);
+        if key.is_empty() || value.is_empty() || properties.iter().any(|(name, _)| name == key) {
+            return Err(CommandError("Invalid block property"));
+        }
+        properties.push((key.to_owned(), value.to_owned()));
+    }
+    Ok(Predicate { blocks, properties })
+}
+
+/// Retain offsets until execute has redirected the source position and
+/// scaled it for the destination dimension. Floor only the final values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockPosition {
+    point: [f64; 3],
+    relative: [bool; 3],
+}
+
+impl BlockPosition {
+    pub(super) fn parse(input: &str) -> Result<(Self, &str), CommandError> {
+        let (point, rest) = coordinates(input, [0.; 3], true)?;
+        let mut fields = input.split(' ');
+        let relative =
+            std::array::from_fn(|_| fields.next().is_some_and(|field| field.starts_with('~')));
+        Ok((Self { point, relative }, rest))
+    }
+
+    pub(crate) fn resolve(self, origin: [f64; 3]) -> Result<[i32; 3], CommandError> {
+        let point: [f64; 3] = std::array::from_fn(|i| {
+            (if self.relative[i] {
+                origin[i] + self.point[i]
+            } else {
+                self.point[i]
+            })
+            .floor()
+        });
+        if point
+            .iter()
+            .any(|&value| !(i32::MIN as f64..=i32::MAX as f64).contains(&value))
+        {
+            return Err(COORDINATES);
+        }
+        Ok(point.map(|v| v as i32))
+    }
+}
+
+impl Fill<BlockPosition> {
+    pub(crate) fn resolve(self, origin: [f64; 3]) -> Result<Fill, CommandError> {
+        Ok(Fill {
+            from: self.from.resolve(origin)?,
+            to: self.to.resolve(origin)?,
+            state: self.state,
+            mode: self.mode,
+            filter: self.filter,
+        })
+    }
+}
+
+// Brackets can contain spaces between properties.
+pub(super) fn split_state(input: &str) -> Option<(&str, &str)> {
+    let (head, tail) = input.split_once(' ')?;
+    if head.contains('[') && !head.contains(']') {
+        let end = input.find("] ")? + 1;
+        Some((&input[..end], &input[end + 1..]))
+    } else {
+        Some((head, tail))
+    }
+}
+
+pub(super) fn parse(
+    args: &str,
+    registry: &RegistrySnapshot,
+) -> Result<Fill<BlockPosition>, CommandError> {
+    let (from, tail) = BlockPosition::parse(args)?;
+    let (to, tail) = BlockPosition::parse(tail)?;
+    let (state, tail) = split_state(tail).unwrap_or((tail, ""));
+    let state = block::parse(state, registry)?;
+    let (filter, mode) = if let Some(rest) = tail.strip_prefix("replace ") {
+        let (filter, mode) = split_state(rest).unwrap_or((rest, ""));
+        (Some(predicate(filter, registry)?), mode)
+    } else {
+        (None, tail)
+    };
+    let mode = match mode {
+        "" => FillMode::Replace,
+        "replace" if filter.is_none() => FillMode::Replace,
+        "keep" if filter.is_none() => FillMode::Keep,
+        "outline" => FillMode::Outline,
+        "hollow" => FillMode::Hollow,
+        "strict" => FillMode::Strict,
+        _ => return Err(UNKNOWN),
+    };
+    Ok(Fill {
+        from,
+        to,
+        state,
+        mode,
+        filter,
+    })
+}

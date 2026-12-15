@@ -1,0 +1,1695 @@
+use super::*;
+use crate::effects::{ActiveEffects, Kind};
+use crate::player_data::{Exposure, FoodChange, Vitals};
+
+mod anchor;
+mod arrow;
+#[cfg(test)]
+mod bed_comparison;
+pub(super) mod bed_spawn;
+mod combat_tracker;
+mod credit;
+mod death;
+mod protection;
+pub(super) mod end;
+mod farmland;
+mod fireball;
+pub(super) mod players;
+#[cfg(test)]
+mod scoreboard;
+mod splash;
+mod strikes;
+
+#[derive(Clone, Copy)]
+enum Impact<'a> {
+    Command(&'a command::mailbox::harm::Hit),
+    BlockBlast([f64; 3], Option<u32>),
+    Creeper(&'a controls::CreeperSource),
+    Tnt(crate::play::TntSource, Option<(i32, [u8; 16], &'a str)>),
+    Crystal(controls::CrystalSource, Option<(i32, [u8; 16], &'a str)>),
+    Falling(controls::FallingSource),
+    Mob(&'a crate::mobs::Strike, roster::MobContact),
+    Fangs(
+        &'a crate::mobs::Strike,
+        (i32, [u8; 16], crate::auxiliary::EntityPose),
+    ),
+    Bullet(&'a world::BulletHit),
+    Fireball(&'a world::FireballHit),
+    Wind(&'a crate::play::WindContact, Option<&'a str>),
+    Arrow(&'a crate::play::ArrowSource, Option<&'a str>),
+    Lightning(crate::play::LightningSource),
+    Dragon(&'a strikes::DragonHit),
+    Potion(&'a roster::Splash),
+    Pearl(i32, [u8; 16]),
+    Firework(&'a FireworkSource, Option<(i32, &'a str)>),
+    Player(&'a roster::combat::Request),
+}
+
+/// ServerExplosion checks lastDamageCancelled independently of the
+/// hurtServer result. Cooldown and shield blocks still permit a push.
+enum DamageResult {
+    Cancelled,
+    Ignored,
+    Hurt { fresh: bool },
+}
+
+#[derive(Default)]
+pub(super) struct Life {
+    pub state: Vitals,
+    pub respawn: Option<crate::player_data::RespawnConfig>,
+    pub sleeping: Option<crate::chunk::Bed>,
+    pub sleep_ticks: i32,
+    pub respawn_experience: crate::player_data::RespawnExperience,
+    pub effects: ActiveEffects,
+    pub glowing_tag: bool,
+    pub(super) rockets: Vec<super::boost::Rocket>,
+    // ServerPlayer.reset reuses the player and leaves this field intact.
+    pub raid_omen_position: Option<[i32; 3]>,
+    pub portal_cooldown: i32,
+    pub portal: Option<super::portal::Processor>,
+    pub portal_path: super::portal::Movements,
+    pub pending_portal: Option<[i32; 3]>,
+    pub end_credits: end::Credits,
+    pub pending_end: Option<[i32; 3]>,
+    pub pending_gateway: Option<(BuiltinDimension, PlayerLocation, bool)>,
+    pub changing_dimension: bool,
+    pub item_cooldowns: std::collections::BTreeMap<String, i32>,
+    pub dismount_correction: Option<(u32, [f64; 3])>,
+    pub shield_ticks: i32,
+    pub arrow_count: i32,
+    pub(super) arrow_decay: i32,
+    pub stinger_count: i32,
+    pub(super) stinger_decay: i32,
+    pub pearl_ticks: Option<i32>,
+    pub wind_charge_ticks: Option<i32>,
+    pub exposure: Exposure,
+    pub cooldown: hazards::Cooldown,
+    pub last_hurt_by_player: Option<([u8; 16], i32)>,
+    pub combat: combat_tracker::Tracker,
+    pub age: u32,
+    pub last_mob_hurt: u32,
+    pub last_level_up: u32,
+    pub active: Option<(eating::Active, Instant)>,
+    pub clicked_item: Option<eating::ClickedItem>,
+    pub quiet_use: bool,
+    pub flags: u8,
+    pub previous_death: Option<(String, [i32; 3])>,
+    pub sent: Option<(f32, i32, bool)>,
+    pub sent_max_health: Option<f32>,
+    pub scores: Option<[i32; 6]>,
+    pub old_level: Option<i32>,
+    pub tick: Option<i64>,
+    pub metadata: roster::Metadata,
+    pub armor: crate::armor::ArmorStats,
+    pub passives: crate::enchantments::Passives,
+}
+
+/// Entity.handlePortal decrements after collecting inside-block contacts
+/// and before testing a pending transition. Negative saved values persist.
+pub(super) fn process_portal_cooldown(cooldown: &mut i32) {
+    if *cooldown > 0 {
+        *cooldown -= 1;
+    }
+}
+
+impl Player {
+    pub(super) fn passives(&self) -> crate::enchantments::Passives {
+        crate::enchantments::Passives::from_inventory(&self.inventory, self.selected)
+    }
+
+    pub(super) fn dead(&self) -> bool {
+        self.life.state.health <= 0.
+    }
+
+    pub(super) fn vulnerable(&self) -> bool {
+        matches!(
+            self.abilities.mode,
+            GameMode::Survival | GameMode::Adventure
+        ) && !self.dead()
+    }
+
+    pub(super) fn sync_health(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        let v = self.life.state;
+        let indicator = (v.health, v.food, v.saturation == 0.);
+        if self.life.sent != Some(indicator) {
+            session.conn.send(106, &v.packet())?;
+            self.life.sent = Some(indicator);
+        }
+        Ok(())
+    }
+
+    /// Several passive updates can run between socket reads. Each listener
+    /// must observe the completed changes preceding its own event.
+    pub(super) fn life_event(
+        &self,
+        session: &mut Session<'_>,
+        action: PlayerControl,
+    ) -> io::Result<ControlReply> {
+        if session.player_details {
+            session.slot.refresh_details(self.details());
+        }
+        session.control(action)
+    }
+
+    pub(super) fn exhaust(
+        &mut self,
+        session: &mut Session<'_>,
+        reason: &'static str,
+        mut amount: f32,
+    ) -> io::Result<()> {
+        if session.controls.is_some() {
+            let result = self.life_event(session, PlayerControl::Exhaust { reason, amount })?;
+            if result.cancelled {
+                return Ok(());
+            }
+            if let Some(LifeChange::Exhaust(replacement)) = result.life {
+                amount = replacement;
+            }
+        }
+        if amount.is_finite() && amount >= 0. {
+            self.life.state.exhaust(amount);
+        }
+        Ok(())
+    }
+
+    fn tick_food(
+        &mut self,
+        session: &mut Session<'_>,
+        difficulty: crate::properties::Difficulty,
+        regen: bool,
+    ) -> io::Result<bool> {
+        let max_health = self.max_health();
+        if session.controls.is_none() {
+            return Ok(self.life.state.tick_food(difficulty, regen, max_health));
+        }
+        let mut state = self.life.state;
+        let starve = state.tick_food_with(difficulty, regen, max_health, |previous, event| {
+            self.life.state = previous;
+            let action = match event {
+                FoodChange::Exhaust(amount) => PlayerControl::Exhaust {
+                    reason: "REGEN",
+                    amount,
+                },
+                FoodChange::Level(level) => {
+                    // FoodData sends the resulting value even after a veto.
+                    self.life.sent = None;
+                    PlayerControl::Food { level, item: None }
+                }
+                FoodChange::Heal { amount, fast } => PlayerControl::Heal {
+                    amount: amount as f32,
+                    reason: "SATIATED",
+                    fast,
+                },
+            };
+            let response = self.life_event(session, action)?;
+            if response.cancelled {
+                return Ok(None);
+            }
+            Ok(match (response.life, event) {
+                (None, _) => Some(event),
+                (Some(LifeChange::Exhaust(amount)), FoodChange::Exhaust(_)) => {
+                    Some(FoodChange::Exhaust(amount))
+                }
+                (Some(LifeChange::Food(level)), FoodChange::Level(_)) => {
+                    Some(FoodChange::Level(level))
+                }
+                (Some(LifeChange::Heal(amount)), FoodChange::Heal { fast, .. }) => {
+                    Some(FoodChange::Heal { amount, fast })
+                }
+                _ => None,
+            })
+        })?;
+        self.life.state = state;
+        Ok(starve)
+    }
+
+    pub(super) fn tick_life(
+        &mut self,
+        session: &mut Session<'_>,
+        settings: &PlaySettings,
+    ) -> io::Result<()> {
+        self.snow_lifts(session)?;
+        let tick = session.slot.tick();
+        let first_tick = self.life.tick.is_none();
+        let elapsed = self
+            .life
+            .tick
+            .replace(tick)
+            .map_or(0, |n| tick.wrapping_sub(n));
+        self.attack.impulse.advance(elapsed);
+        if elapsed > 0 && !self.life.changing_dimension {
+            self.warden.lock().unwrap().advance(elapsed);
+        }
+        if elapsed > 0 && !self.life.changing_dimension && self.confirmed.is_some() {
+            let n = elapsed.min(i64::from(i32::MAX)) as i32;
+            self.stats.custom(session, "minecraft:play_time", n);
+            self.stats.custom(session, "minecraft:total_world_time", n);
+            if !self.dead() {
+                self.stats.custom(session, "minecraft:time_since_death", n);
+            }
+            if self.motion.shift {
+                self.stats.custom(session, "minecraft:sneak_time", n);
+            }
+            if self.life.sleeping.is_none() {
+                self.stats.custom(session, "minecraft:time_since_rest", n);
+            }
+        }
+        if self.life.sleeping.is_none() && self.life.sleep_ticks > 0 && elapsed > 0 {
+            let counter = i64::from(self.life.sleep_ticks).saturating_add(elapsed);
+            self.life.sleep_ticks = if counter >= 110 { 0 } else { counter as i32 };
+        }
+        if self.waiting || self.dead() {
+            self.life.portal_path.clear();
+            self.end_riptide(session)?;
+            // ServerPlayer pauses only between a dimension change (including
+            // respawn) and its accepted teleport. Other waits have no contact
+            // scan, but still advance the live entity's cooldown.
+            if !self.life.changing_dimension && self.life.portal_cooldown > 0 && elapsed > 0 {
+                self.life.portal_cooldown -=
+                    elapsed.min(i64::from(self.life.portal_cooldown)) as i32;
+            }
+            self.life.advance_credit(elapsed);
+            self.client_load.advance(elapsed);
+            if self.confirmed.is_some() {
+                self.client_load.notify(session.slot)?;
+            }
+        } else if elapsed > 0 {
+            let regen = session.level_time.rules().natural_health_regeneration;
+            for _ in 0..elapsed {
+                self.client_load.advance(1);
+                self.client_load.notify(session.slot)?;
+                if self.xp_delay > 0 {
+                    self.xp_delay -= 1;
+                }
+                self.tick_arrows(session)?;
+                if self.life.stinger_count > 0 {
+                    if self.life.stinger_decay <= 0 {
+                        self.life.stinger_decay =
+                            20_i32.wrapping_mul(30_i32.wrapping_sub(self.life.stinger_count));
+                    }
+                    self.life.stinger_decay = self.life.stinger_decay.wrapping_sub(1);
+                    if self.life.stinger_decay <= 0 {
+                        self.life.stinger_count -= 1;
+                    }
+                }
+                self.tick_hazards(session, settings.optimize_suffocation)?;
+                if self.life.age.is_multiple_of(20) {
+                    let dead = self.dead();
+                    self.life.combat.recheck(session, self.life.age, dead)?;
+                }
+                self.life.advance_credit(1);
+                if self.dead()
+                    || self.waiting
+                    || self.life.pending_end.is_some()
+                    || self.life.pending_gateway.is_some()
+                    || self.life.pending_portal.is_some()
+                {
+                    break;
+                }
+                self.update_boots(session, None)?;
+                if !self.life.effects.is_empty() || session.slot.effects.pending_effects() {
+                    self.tick_effects(session)?;
+                    // LivingEntity.aiStep resets the accumulated distance each
+                    // tick. The player's subsequent movement packet still
+                    // contributes its own descent to checkFallDamage.
+                    if self.life.effects.level(Kind::Levitation) > 0 {
+                        self.life.state.fall_distance = 0.;
+                    }
+                    if self.dead() {
+                        break;
+                    }
+                }
+                self.tick_glide(session, settings.mc136249)?;
+                if self.dead() {
+                    break;
+                }
+                if self.spinning() {
+                    self.tick_riptide(session, settings.mc136249)?;
+                    if self.dead() || self.waiting {
+                        break;
+                    }
+                }
+                self.tick_rockets(session, &settings.vanilla_fixes)?;
+                if self.dead() || self.waiting {
+                    break;
+                }
+                if self.life.active.is_some() {
+                    self.tick_use(session)?;
+                    if self.dead() {
+                        break;
+                    }
+                }
+                self.tick_item_cooldowns(session)?;
+                self.tick_shield_cooldown(session)?;
+                self.tick_pearl_cooldown(session)?;
+                if self.waiting {
+                    break;
+                }
+                if self.vulnerable() && self.tick_food(session, session.difficulty.0, regen)? {
+                    self.hurt(session, "starve", 1.)?;
+                    if self.dead() {
+                        break;
+                    }
+                }
+            }
+        }
+        if session.armor.is_some() || !self.attributes.empty() {
+            let mut stats = session.armor
+                .map(|armor| armor.stats(&self.inventory, session.registry))
+                .transpose()?.unwrap_or_default();
+            self.attributes.apply_armor(&mut stats, 0.);
+            self.attributes.apply_resistance(&mut stats);
+            if self.life.armor != stats {
+                self.attribute_packet = None;
+            }
+            tracking::sync_armor(
+                session.conn,
+                session.registry,
+                session.slot.id,
+                &mut self.life.armor,
+                stats,
+            )?;
+        }
+        let effects = self.passives();
+        if self.life.passives != effects {
+            self.attribute_packet = None;
+        }
+        tracking::sync_passives(
+            session.conn,
+            session.registry,
+            session.slot.id,
+            &mut self.life.passives,
+            effects,
+        )?;
+        self.tick_splashes(session)?;
+        // Active-use transitions are sent immediately by the use handler.
+        self.life.metadata.living = self.life.flags;
+        let next = self.metadata(&session.world.visual_settings());
+        if next != self.life.metadata {
+            self.life
+                .metadata
+                .sync(session.conn, session.slot.id, next)?;
+            if !self.waiting {
+                session.refresh(self)?;
+            }
+        }
+        self.sync_health(session)?;
+        // ServerPlayer.doTick updates these criteria independently of
+        // health packet suppression. Mth.ceil promotes int inputs to float.
+        let scores = [
+            (self.life.state.health + self.life.effects.absorption()).ceil() as i32,
+            self.life.state.food,
+            self.life.exposure.air,
+            self.life.armor.armor,
+            self.experience.total,
+            self.experience.level,
+        ]
+        .map(|n| n as f32 as i32);
+        if self.life.scores != Some(scores) {
+            session.slot.selector_level(self.experience.level);
+            session.time.score_vitals(&session.slot.name, scores);
+            session.sync_scoreboard()?;
+            self.life.scores = Some(scores);
+        }
+        // ServerPlayer.lastSentExp starts negative and is invalidated again
+        // after placement, including when the actual total is zero. The
+        // placement packet itself does not satisfy this first-tick sync.
+        if first_tick {
+            session
+                .conn
+                .send(crate::experience::SET_EXPERIENCE, &self.experience.packet())?;
+        }
+        // ServerPlayer.doTick samples once after the score and XP packets.
+        // The first observation is silent. ServerPlayer.reset retains the
+        // previous observation, so the first tick after placement can fire.
+        if session.controls.is_some() && (first_tick || elapsed > 0) {
+            let new = self.experience.level;
+            if let Some(old) = self.life.old_level.replace(new)
+                && old != new
+            {
+                self.life_event(session, PlayerControl::LevelChanged { old, new })?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn fall(&mut self, session: &mut Session<'_>, old: Pose) -> io::Result<()> {
+        // Record accepted movement before flight bypasses fall processing.
+        // Spectators have no inside-block effects.
+        if !self.waiting && !self.dead() && self.abilities.mode != GameMode::Spectator {
+            self.life.portal_path.record(old.pos, self.pose.pos);
+        }
+        // A grounded creative player can still trample soil. Flight and
+        // spectator movement have no landing to process.
+        if self.dead()
+            || self.abilities.mode == GameMode::Spectator
+            || self.waiting
+            || self.abilities.flying
+        {
+            if self.pose.grounded || self.abilities.mode == GameMode::Spectator {
+                self.attack.impulse.try_reset();
+            }
+            self.life.state.fall_distance = 0.;
+            return Ok(());
+        }
+        let pose = self.pose;
+        let contact = hazards::Contact::at(session, self, false)?;
+        self.life.combat.contact(&session.view, self.pose, contact.water);
+        self.fall_on(session, old, &contact)?;
+        if self.pose.grounded {
+            self.life.combat.landed();
+        }
+        if self.gliding() || self.spinning() {
+            self.attack.impulse.try_reset();
+        }
+        self.attack
+            .impulse
+            .after_move(&session.view, pose, pose.pos[1] - old.pos[1], &contact);
+        Ok(())
+    }
+
+    fn fall_on(
+        &mut self,
+        session: &mut Session<'_>,
+        old: Pose,
+        contact: &hazards::Contact,
+    ) -> io::Result<()> {
+        let [x, y, z] = self.pose.pos.map(|v| v.floor() as i32);
+        let vulnerable = self.vulnerable();
+        self.travel_exhaustion(session, old, contact)?;
+        if self.pose.grounded
+            && old.pos != self.pose.pos
+            && self.abilities.mode != GameMode::Spectator
+        {
+            let [px, py, pz] = self.pose.pos;
+            let pos = [
+                px.floor() as i32,
+                (py - f64::from(0.2_f32)).floor() as i32,
+                pz.floor() as i32,
+            ];
+            if session
+                .view
+                .block(pos)
+                .is_some_and(|s| *s.name() == "minecraft:sculk_shrieker")
+            {
+                session
+                    .world
+                    .step_shrieker(&session.view, session.slot, pos)?;
+            } else {
+                let fall = self.life.state.fall_distance > 0. || (!old.grounded && old.pos[1] > py);
+                if (fall || !self.motion.shift)
+                    && let Some(pos) = crate::play::world::farming::turtle::support(
+                        session.registry,
+                        self.geometry().body(self.pose.pos),
+                        self.pose.pos,
+                        old.pos,
+                        &|x, y, z| {
+                            let chunk = session.view.chunk(ChunkPos::new(x >> 4, z >> 4))?;
+                            session.registry.block_id(chunk.block(x, y, z)?)
+                        },
+                    )
+                    && !session.spawn_protected(pos)
+                {
+                    session.world.step_turtle_eggs(
+                        &session.view,
+                        session.slot,
+                        pos,
+                        [fall, !self.motion.shift],
+                    )?;
+                }
+            }
+        }
+        if vulnerable
+            && contact.berry
+            && [0, 2]
+                .into_iter()
+                .any(|axis| (old.pos[axis] - self.pose.pos[axis]).abs() >= f64::from(0.003_f32))
+        {
+            self.hurt(session, "sweet_berry_bush", 1.)?;
+        }
+        self.smash_landing(session, old)?;
+        if self.pose.grounded && self.life.state.fall_distance > 0. {
+            self.update_boots(session, Some(old))?;
+        }
+        if contact.water {
+            self.life.state.fall_distance = 0.;
+            return Ok(());
+        }
+        let dy = self.pose.pos[1] - old.pos[1];
+        // FarmlandBlock receives the complete descent, before jump boost
+        // reduces damage. This includes the final movement packet.
+        let distance = self.life.state.fall_distance + f64::from((-dy).max(0.) as f32);
+        let farmland = self.landing_farmland(session, old, distance);
+        let block = session.view.block(farmland.unwrap_or([x, y - 1, z]));
+        let modifier = match block
+            .as_ref()
+            .map(|s| s.name().to_string_lossy())
+            .as_deref()
+        {
+            Some("minecraft:hay_block" | "minecraft:honey_block") => 0.2,
+            Some("minecraft:slime_block") if !self.motion.shift => 0.,
+            Some(id) if id.ends_with("_bed") => 0.5,
+            _ => 1.,
+        };
+        if old.grounded && dy > 0. && !self.pose.grounded {
+            self.stats.custom(session, "minecraft:jump", 1);
+        }
+        if vulnerable && old.grounded && dy > 0. && !self.pose.grounded {
+            if self.motion.sprint {
+                self.exhaust(session, "JUMP_SPRINT", 0.2)?;
+            } else {
+                self.exhaust(session, "JUMP", 0.05)?;
+            }
+        }
+        if self.life.effects.level(Kind::SlowFalling) > 0 {
+            self.life.state.fall_distance = 0.;
+            return Ok(());
+        }
+        let delta = if self.pose.grounded {
+            // The landing descent already includes this packet. Apply the
+            // impulse limit before jump boost raises the safe fall distance.
+            let effective = if vulnerable && distance > 0. {
+                self.attack.impulse.land(distance, self.pose.pos[1])
+            } else {
+                distance
+            };
+            if vulnerable && effective >= 2. {
+                self.stats.custom(
+                    session,
+                    "minecraft:fall_one_cm",
+                    (effective * 100.).round() as i32,
+                );
+            }
+            let safe = self.command_value(crate::attributes::Key::SafeFall,
+                3. + f64::from(self.life.effects.level(Kind::JumpBoost)));
+            self.life.state.fall_distance = effective - (safe - 3.);
+            0.
+        } else {
+            dy
+        };
+        let modifier = modifier * self.command_value(crate::attributes::Key::FallDamage, 1.) as f32;
+        let amount = self
+            .life
+            .state
+            .landing_damage(delta, self.pose.grounded, modifier);
+        if vulnerable && amount > 0 {
+            // Vitals consumes the accumulator. CombatTracker sees the
+            // unmodified descent until the landing callback returns.
+            self.life.combat.landing = Some(distance as f32);
+            let result = self.hurt_from(session, "fall", amount as f32, None);
+            self.life.combat.landing = None;
+            if result? {
+                self.attack.impulse.clear();
+                self.landing_sounds(session, amount > 4);
+            }
+        }
+        if let Some(pos) = farmland {
+            self.trample(session, pos, distance)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn hurt(
+        &mut self,
+        session: &mut Session<'_>,
+        cause: &'static str,
+        amount: f32,
+    ) -> io::Result<()> {
+        self.hurt_from(session, cause, amount, None).map(|_| ())
+    }
+
+    pub(super) fn hurt_firework(
+        &mut self,
+        session: &mut Session<'_>,
+        source: &FireworkSource,
+        damage: f32,
+        attacker: Option<(i32, &str)>,
+    ) -> io::Result<()> {
+        // ServerPlayer.canHarmPlayer applies even to the attached player.
+        let owner = attacker.map_or(session.slot.name.as_str(), |(_, name)| name);
+        let teams = session.time.teams();
+        let team = teams.by_member(owner);
+        if (!source.attached && attacker.is_none())
+            || players::allowed_by_team(
+                session.level_time.rules().pvp,
+                team.map(|t| t.friendly_fire),
+                team.is_some_and(|t| t.players.contains(&session.slot.name)),
+            )
+        {
+            self.hurt_from(
+                session,
+                "fireworks",
+                damage,
+                Some(Impact::Firework(source, attacker)),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn receive_lightning(
+        &mut self,
+        session: &mut Session<'_>,
+        bolt: crate::play::LightningSource,
+    ) -> io::Result<()> {
+        // Entity.thunderHit increments even a negative fire immunity
+        // counter. Combust fires only when that increment reaches zero.
+        let fire = self
+            .life
+            .exposure
+            .fire
+            .saturating_add(1)
+            .min(i16::MAX.into());
+        self.life.exposure.fire = fire;
+        if fire == 0 {
+            let mut duration = 8.;
+            if session.controls.is_some() {
+                let result = self.life_event(session, PlayerControl::LightningCombust(bolt))?;
+                if result.cancelled {
+                    self.life.exposure.fire = -1;
+                    duration = 0.;
+                } else if let Some(LifeChange::FireballCombust(seconds)) = result.life {
+                    duration = seconds;
+                }
+            }
+            if duration.is_finite() && duration > 0. {
+                let ticks = (duration * 20.).floor().min(f32::from(i16::MAX)) as i32;
+                self.life.exposure.fire = self.ignite_ticks(ticks);
+            }
+        }
+        self.hurt_from(session, "lightning_bolt", 5., Some(Impact::Lightning(bolt)))?;
+        Ok(())
+    }
+
+    pub(super) fn hurt_ender_pearl(
+        &mut self,
+        session: &mut Session<'_>,
+        projectile: i32,
+        uuid: [u8; 16],
+    ) -> io::Result<()> {
+        self.hurt_from(
+            session,
+            "ender_pearl",
+            5.,
+            Some(Impact::Pearl(projectile, uuid)),
+        )
+        .map(|_| ())
+    }
+
+    pub(in crate::play::game) fn command_damage(
+        &mut self, session: &mut Session<'_>, source: &command::mailbox::harm::Hit,
+    ) -> io::Result<bool> {
+        let cause = source.kind.trim_start_matches("minecraft:");
+        let scale = matches!(cause, "explosion" | "player_explosion" | "sonic_boom" | "bad_respawn_point")
+            || source.cause.as_ref().is_some_and(|t|
+                crate::mobs::Kind::from_id(t.actor.kind).is_some()
+                || matches!(t.actor.kind, "minecraft:ender_dragon" | "minecraft:armor_stand"));
+        let amount = if scale { strikes::scaled_damage(session.difficulty.0, source.amount) } else { source.amount };
+        self.hurt_from(session, cause, amount, Some(Impact::Command(source)))
+    }
+
+    fn hurt_from(
+        &mut self,
+        session: &mut Session<'_>,
+        cause: &'static str,
+        amount: f32,
+        strike: Option<Impact<'_>>,
+    ) -> io::Result<bool> {
+        Ok(matches!(
+            self.damage_result(session, cause, amount, strike)?,
+            DamageResult::Hurt { .. }
+        ))
+    }
+
+    fn damage_result(
+        &mut self,
+        session: &mut Session<'_>,
+        cause: &'static str,
+        amount: f32,
+        strike: Option<Impact<'_>>,
+    ) -> io::Result<DamageResult> {
+        if !self.client_load.ready()
+            || self.dead()
+            || (!self.vulnerable() && !crate::armor::tags::bypasses_invulnerability(cause))
+        {
+            return Ok(DamageResult::Ignored);
+        }
+        let command = match strike {
+            Some(Impact::Command(source)) => Some(source),
+            _ => None,
+        };
+        let anchor = match strike {
+            Some(Impact::BlockBlast(center, Some(prior))) => {
+                Some((center.map(|v| v.floor() as i32), prior))
+            }
+            _ => None,
+        };
+        let spit = match strike {
+            Some(Impact::Mob(_, roster::MobContact::Spit(id, uuid, pose))) => Some((id, uuid, pose)),
+            _ => None,
+        };
+        let fangs = match strike {
+            Some(Impact::Fangs(_, source)) => Some(source),
+            _ => None,
+        };
+        let bee = match strike {
+            Some(Impact::Mob(hit, _) | Impact::Fangs(hit, _))
+                if hit.source > 0
+                    && (matches!(
+                        hit.kind,
+                        crate::mobs::Kind::Bee | crate::mobs::Kind::Warden | crate::mobs::Kind::Pufferfish
+                            | crate::mobs::Kind::Goat
+                    )
+                        || hit.kind.guardian()
+                        || fangs.is_some() || spit.is_some() || hit.kind.nautilus()) =>
+            {
+                Some((
+                    hit.source,
+                    crate::play::HitMob {
+                        uuid: hit.uuid,
+                        kind: hit.kind.id(),
+                        pose: hit.pose,
+                        health: hit.health,
+                    },
+                ))
+            }
+            _ => None,
+        };
+        let lightning = match strike {
+            Some(Impact::Lightning(source)) => Some(source),
+            _ => None,
+        };
+        let falling = match strike {
+            Some(Impact::Falling(source)) => Some(source),
+            _ => None,
+        };
+        let creeper = match strike {
+            Some(Impact::Creeper(source)) => Some(*source),
+            _ => None,
+        };
+        let tnt = match strike {
+            Some(Impact::Tnt(source, _)) => Some(source),
+            _ => None,
+        };
+        let crystal = match strike {
+            Some(Impact::Crystal(source, _)) => Some(source),
+            _ => None,
+        };
+        let arrow = match strike {
+            Some(Impact::Arrow(hit, _)) => Some(hit),
+            _ => None,
+        };
+        let wind = match strike {
+            Some(Impact::Wind(hit, _)) => Some(hit),
+            _ => None,
+        };
+        let fireball = match strike {
+            Some(Impact::Fireball(hit)) => Some(hit),
+            _ => None,
+        };
+        let firework = match strike {
+            Some(Impact::Firework(source, _)) => Some(source),
+            _ => None,
+        };
+        let breath = match strike {
+            Some(Impact::Potion(hit)) if hit.shooter.is_none() => match hit.cause {
+                crate::play::EffectCause::AreaEffectCloud {
+                    owner: Some(uuid), ..
+                } => session
+                    .world
+                    .dragon()
+                    .filter(|dragon| dragon.uuid == uuid)
+                    .map(|dragon| dragon.id),
+                _ => None,
+            },
+            _ => None,
+        };
+        let attacker = match strike {
+            Some(Impact::Command(hit)) => hit.cause_player()
+                .and_then(|t| Some((t.actor.id, t.player.as_deref()?))),
+            Some(Impact::Crystal(_, Some((id, _, name))) | Impact::Tnt(_, Some((id, _, name)))) => Some((id, name)),
+            Some(Impact::Firework(_, shooter)) => shooter.filter(|(id, _)| *id != session.slot.id),
+            Some(Impact::Player(request)) => Some((request.hit.player, request.attacker.as_str())),
+            Some(Impact::Arrow(hit, Some(name))) => Some((hit.owner, name)),
+            Some(Impact::Fireball(hit)) => hit.player_name.as_deref().map(|name| (hit.owner, name)),
+            Some(Impact::Wind(hit, Some(name))) => Some((hit.owner, name)),
+            Some(Impact::Wind(hit, _)) if hit.shooter_mob.is_some() => Some((hit.owner, "Breeze")),
+            Some(Impact::Dragon(hit)) => Some((hit.source, "Ender Dragon")),
+            Some(Impact::Potion(hit)) => hit
+                .shooter
+                .as_ref()
+                .map(|p| (p.id, p.name.as_str()))
+                .or_else(|| breath.map(|id| (id, "Ender Dragon"))),
+            _ => None,
+        };
+        let rules = session.level_time.rules();
+        let enabled = match cause {
+            _ if crate::armor::tags::is_fall(cause) => rules.fall_damage,
+            "drown" => rules.drowning_damage,
+            "freeze" => rules.freeze_damage,
+            _ if crate::armor::tags::is_fire(cause) => {
+                rules.fire_damage && self.life.effects.level(Kind::FireResistance) == 0
+            }
+            _ => true,
+        };
+        if !enabled {
+            return Ok(DamageResult::Ignored);
+        }
+        if let Some(armor) = session.armor
+            && armor.immune(&self.inventory, session.registry, cause)?
+        {
+            return Ok(DamageResult::Ignored);
+        }
+        self.leave_bed(session, beds::Wake::Forced)?;
+        let block = match strike {
+            Some(Impact::Command(hit)) => hit.origin()
+                .filter(|_| !crate::armor::tags::bypasses_shield(cause))
+                .and_then(|pos| self.blocking_item(pos, None)),
+            Some(Impact::BlockBlast(center, _) | Impact::Crystal((_, _, center, _), _)) => {
+                self.blocking_item(center, None)
+            }
+            Some(Impact::Tnt(source, _)) => self.blocking_item(source.pose.pos, None),
+            Some(Impact::Creeper(source)) => self.blocking_item(source.pose.pos, None),
+            Some(Impact::Falling((_, _, pose, _, _))) => self.blocking_item(pose.pos, None),
+            Some(Impact::Firework(rocket, _)) => self.blocking_item(rocket.pose.pos, None),
+            Some(Impact::Fangs(..)) => None,
+            Some(Impact::Mob(_, roster::MobContact::Spit(_, _, shot))) => {
+                self.blocking_item(std::array::from_fn(|i| shot.pos[i] - shot.motion[i]), None)
+            }
+            Some(Impact::Mob(..)) if matches!(cause, "indirect_magic" | "sonic_boom") => None,
+            Some(Impact::Mob(hit, _)) => self.blocking_item(
+                hit.pose.pos,
+                (hit.kind == crate::mobs::Kind::Warden).then_some(hit.source),
+            ),
+            Some(Impact::Bullet(hit)) => self.blocking_item(hit.pose.pos, None),
+            Some(Impact::Fireball(hit)) => self.blocking_item(hit.pose.pos, None),
+            Some(Impact::Wind(hit, _)) => self.blocking_item(hit.pose.pos, None),
+            Some(Impact::Arrow(hit, _)) => self.blocking_item(hit.pose.pos, None),
+            Some(Impact::Dragon(hit)) => self.blocking_item(hit.origin, None),
+            Some(Impact::Player(request)) => self.blocking_item(
+                request.origin,
+                request.hit.disable_shield.then_some(request.hit.player),
+            ),
+            // #bypasses_shield also names lightning directly.
+            Some(Impact::Potion(_) | Impact::Pearl(..) | Impact::Lightning(_)) | None => None,
+        };
+        let explosion = crate::armor::tags::is_explosion(cause) || matches!(
+            strike,
+            Some(Impact::BlockBlast(..) | Impact::Crystal(..) | Impact::Tnt(..) | Impact::Creeper(_))
+        );
+        let warden = bee
+            .as_ref()
+            .map(|(_, mob)| mob)
+            .filter(|m| m.kind == "minecraft:warden");
+        let ravager =
+            matches!(strike, Some(Impact::Mob(hit, _)) if hit.kind == crate::mobs::Kind::Ravager);
+        let mut cooldown = self.life.cooldown;
+        let Some((cost, animate)) = cooldown.apply(amount) else {
+            // Paper still wears and disables the shield during damage immunity.
+            if let Some(block) = block.filter(|_| amount > 0.) {
+                let stopped = block.reduction(amount);
+                self.apply_block_effects(session, block, stopped, false, warden)?;
+                if stopped > 0. && (stopped < amount || ravager) && !explosion {
+                    self.blocked_contact(session, strike, block.origin, false)?;
+                }
+            }
+            // RamTarget applies its impulse independently of hurtServer's result.
+            if let Some(Impact::Mob(hit, roster::MobContact::AttackKnockback(level))) = strike
+                && hit.kind == crate::mobs::Kind::Goat && level > 0.
+            {
+                let shield = block.is_some_and(|b| b.reduction(amount) > 0.);
+                self.melee_impulse(session, hit, false, level * if shield { 0.25 } else { 0.5 })?;
+            }
+            return Ok(DamageResult::Ignored);
+        };
+        // CraftBukkit's lastHurt includes BASE and BLOCKING but omits
+        // INVULNERABILITY_REDUCTION. Wear uses the final BLOCKING modifier.
+        let mut blocking = block.map_or(0., |block| -block.reduction(cost));
+        let mut last = amount + blocking;
+        let mut adjusted = cost + blocking;
+        if session.controls.is_some() {
+            let response = self.life_event(
+                session,
+                PlayerControl::Damage {
+                    command: command.map(|hit| hit.event()),
+                    cause,
+                    anchor,
+                    falling,
+                    crystal,
+                    creeper,
+                    tnt,
+                    firework: firework.cloned(),
+                    fireball: fireball.cloned(),
+                    wind: wind.cloned(),
+                    fangs,
+                    spit,
+                    arrow: arrow.cloned(),
+                    bee: bee.clone(),
+                    lightning,
+                    attacker: match strike {
+                        Some(Impact::Command(hit)) => hit.cause_player().map(|t| t.actor.id),
+                        Some(Impact::Crystal(_, Some((id, ..))) | Impact::Tnt(_, Some((id, ..)))) => Some(id),
+                        Some(Impact::Firework(_, Some((id, _)))) => Some(id),
+                        Some(Impact::Player(request)) => Some(request.hit.player),
+                        _ => None,
+                    },
+                    // eventEntityDamager does not set either network source.
+                    pearl: match strike {
+                        Some(Impact::Pearl(id, uuid)) => Some((id, uuid)),
+                        _ => None,
+                    },
+                    critical: matches!(strike, Some(Impact::Player(request)) if request.hit.critical),
+                    sweep: matches!(strike, Some(Impact::Player(request)) if request.swept()),
+                    amount,
+                    reduction: amount - cost,
+                    blocking,
+                },
+            )?;
+            if response.cancelled {
+                return Ok(DamageResult::Cancelled);
+            }
+            if let Some(change) = response.life {
+                let LifeChange::Damage {
+                    base,
+                    damage,
+                    blocking: modifier,
+                } = change
+                else {
+                    return Ok(DamageResult::Cancelled);
+                };
+                if !base.is_finite()
+                    || base < 0.
+                    || !damage.is_finite()
+                    || damage < 0.
+                    || !modifier.is_finite()
+                {
+                    return Ok(DamageResult::Cancelled);
+                }
+                last = base;
+                adjusted = damage;
+                blocking = modifier;
+            }
+        }
+        if (matches!(
+            strike,
+            Some(Impact::Potion(_) | Impact::Falling(_) | Impact::Firework(..))
+        ) || cause == "magic")
+            && amount == 0.
+            && last == 0.
+        {
+            // ServerPlayer can fire the damage event at zero, but a
+            // zero result must not start immunity or apply knockback.
+            return Ok(DamageResult::Ignored);
+        }
+        cooldown.set_last(last);
+        self.life.cooldown = cooldown;
+        let incoming = amount;
+        let amount = adjusted;
+        let amount = if let Some(armor) = session.armor {
+            let hit = self.hurt_armor(session, armor, cause, amount)?;
+            if hit.damage > 0. {
+                self.exhaust(session, "DAMAGED", hit.exhaustion)?;
+            }
+            for slot in hit.broken {
+                let body = crate::armor::break_packet(session.slot.id, slot)?;
+                session.entity_event(crate::armor::ENTITY_EVENT, &body)?;
+            }
+            if !hit.changed.is_empty() {
+                for slot in hit.changed {
+                    self.send_slot(session.conn, session.registry, slot)?;
+                }
+                session.refresh(self)?;
+            }
+            hit.damage
+        } else {
+            let exhaustion = if matches!(
+                cause,
+                "lava"
+                    | "in_fire"
+                    | "cactus"
+                    | "hot_floor"
+                    | "campfire"
+                    | "sweet_berry_bush"
+                    | "mob_attack"
+                    | "sting"
+                    | "thorns"
+                    | "mob_projectile"
+                    | "wind_charge"
+                    | "arrow"
+                    | "trident"
+                    | "fireball"
+                    | "unattributed_fireball"
+                    | "wither_skull"
+                    | "player_attack"
+                    | "bad_respawn_point"
+                    | "explosion"
+                    | "player_explosion"
+                    | "fireworks"
+                    | "falling_stalactite"
+                    | "lightning_bolt"
+            ) {
+                0.1
+            } else {
+                0.
+            };
+            let damage =
+                crate::armor::resist(cause, amount, self.life.effects.level(Kind::Resistance));
+            let damage = damage - self.life.effects.absorb(damage);
+            if damage > 0. && self.vulnerable() {
+                self.exhaust(session, "DAMAGED", exhaustion)?;
+            }
+            damage
+        };
+        // If the shield broke, the captured ItemStack no longer supplies
+        // BLOCKS_ATTACKS. The server broadcasts damage instead of its sound.
+        let intact = if let Some(block) = block {
+            let stopped = (-blocking).max(0.);
+            let intact = self.apply_block_effects(session, block, stopped, animate, warden)?;
+            if stopped > 0. {
+                self.advance_event(session, crate::advancements::Event::Blocked, cause)?;
+            }
+            if stopped > 0. && (stopped < incoming || ravager) && !explosion {
+                self.blocked_contact(session, strike, block.origin, animate && stopped < incoming)?;
+            }
+            intact
+        } else {
+            false
+        };
+        if amount > 0. && amount.is_finite() {
+            self.stats.custom(
+                session,
+                "minecraft:damage_taken",
+                (amount * 10.).round() as i32,
+            );
+        }
+        // LivingEntity resolves the player after accepted damage, even
+        // when absorption left health unchanged. Cancelled hits exit above.
+        let player = match strike {
+            Some(Impact::Command(hit)) => hit.cause_player().map(|t| t.actor.uuid),
+            Some(Impact::Crystal(_, Some((_, uuid, _))) | Impact::Tnt(_, Some((_, uuid, _)))) => Some(uuid),
+            Some(Impact::Player(request)) => Some(request.hit.uuid),
+            Some(Impact::Wind(hit, Some(_))) => Some(hit.shooter),
+            Some(Impact::Fireball(hit)) if hit.player() && hit.owner != session.slot.id => Some(hit.shooter),
+            Some(Impact::Arrow(hit, Some(_))) if hit.owner != session.slot.id => Some(hit.shooter),
+            Some(Impact::Firework(rocket, owner)) => {
+                (rocket.attached || owner.is_some()).then_some(rocket.shooter_uuid)
+            }
+            Some(Impact::Potion(hit)) => hit.shooter.as_ref().map(|p| p.uuid),
+            _ => None,
+        };
+        if amount > 0. {
+            self.life.combat.record(
+                session, self.life.age, cause, combat_tracker::Source::of(strike, player),
+                amount, self.life.state.fall_distance,
+            )?;
+        }
+        self.life.state.health = (self.life.state.health - amount.max(0.)).max(0.);
+        if amount > 0. {
+            session.world.player_game_event(session.slot.id, self.pose.pos, "minecraft:entity_damage")?;
+        }
+        if let Some(uuid) = player {
+            self.life.last_hurt_by_player = Some((uuid, 100));
+        }
+        if player.is_some()
+            || breath.is_some()
+            || creeper.is_some()
+            || fireball.is_some_and(|hit| hit.shooter_mob.is_some())
+            || matches!(strike, Some(Impact::Wind(hit, _)) if hit.shooter_mob.is_some())
+            || matches!(strike, Some(Impact::Fangs(hit,_)) if hit.source > 0)
+            || matches!(strike, Some(Impact::Firework(rocket, _)) if rocket.villager.is_some())
+            || arrow.is_some_and(|hit| hit.shooter_mob.is_some())
+            || matches!(
+                strike,
+                Some(Impact::Mob(..) | Impact::Dragon(_) | Impact::Bullet(_))
+            )
+        {
+            self.life.last_mob_hurt = self.life.age;
+        }
+        // LivingEntity broadcasts the hurt before a possible totem activation.
+        if animate && !intact {
+            let mut body = Vec::new();
+            put_varint(&mut body, session.slot.id as usize);
+            let id = session
+                .registry
+                .id("minecraft:damage_type", &format!("minecraft:{cause}"))
+                .ok_or_else(|| invalid("missing damage type"))?;
+            put_varint(&mut body, id as usize);
+            let sources = match strike {
+                Some(Impact::Command(hit)) => [hit.cause.as_ref().map(|t| t.actor.id), hit.direct.as_ref().map(|t| t.actor.id)],
+                Some(Impact::Creeper(source)) => [Some(source.id); 2],
+                Some(Impact::Tnt(source, player)) => {
+                    [player.map(|(cause, ..)| cause), Some(source.id)]
+                }
+                Some(Impact::Crystal((id, ..), player)) => {
+                    [player.map(|(cause, ..)| cause), Some(id)]
+                }
+                Some(Impact::Firework(rocket, owner)) => [
+                    owner
+                        .map(|(id, _)| id)
+                        .or_else(|| rocket.villager.as_ref().map(|(id, _)| *id))
+                        .or_else(|| rocket.attached.then_some(session.slot.id)),
+                    Some(rocket.id),
+                ],
+                Some(Impact::Fangs(h, (id, ..))) => [(h.source > 0).then_some(h.source), Some(id)],
+                Some(Impact::Mob(h, roster::MobContact::Spit(id, ..))) => [Some(h.source), Some(id)],
+                Some(Impact::Mob(h, _)) => [Some(h.source); 2],
+                Some(Impact::Bullet(h)) => [h.owner.map(|owner| owner.0), Some(h.id)],
+                Some(Impact::Fireball(h)) => [(h.owner > 0).then_some(h.owner), Some(h.id)],
+                Some(Impact::Wind(h, _)) => [(h.owner > 0).then_some(h.owner), Some(h.id)],
+                Some(Impact::Arrow(h, name)) => [
+                    (name.is_some() || h.shooter_mob.is_some()).then_some(h.owner),
+                    Some(h.id),
+                ],
+                Some(Impact::Dragon(h)) => [Some(h.source); 2],
+                Some(Impact::Falling((id, ..))) => [Some(id); 2],
+                Some(Impact::Player(request)) => [Some(request.hit.player); 2],
+                Some(Impact::Potion(hit)) => [
+                    hit.shooter.as_ref().map(|p| p.id).or(breath),
+                    Some(hit.projectile),
+                ],
+                None if cause == "indirect_magic" => [Some(session.slot.id); 2],
+                Some(Impact::Pearl(..) | Impact::Lightning(_) | Impact::BlockBlast(..)) | None => {
+                    [None; 2]
+                }
+            };
+            for source in sources {
+                put_varint(&mut body, source.map_or(0, |id| id as usize + 1));
+            }
+            let location = match strike {
+                Some(Impact::BlockBlast(center, Some(_))) => Some(center),
+                Some(Impact::Command(hit)) => hit.at,
+                _ => None,
+            };
+            if let Some(center) = location {
+                body.push(1);
+                for coord in center {
+                    body.extend(coord.to_be_bytes());
+                }
+            } else {
+                body.push(0);
+            }
+            session.entity_event(25, &body)?;
+        }
+        let death = if self.dead() && !self.check_death_protection(session, cause)? {
+            self.resolve_death(
+                session, cause, rules, attacker, anchor, falling, crystal, creeper, tnt, firework,
+                fireball, wind, fangs, spit, arrow, lightning, bee, command.map(|hit| hit.event()),
+            )?
+        } else {
+            None
+        };
+        if death.is_some() {
+            self.end_riptide(session)?;
+            if rules.ender_pearls_vanish_on_death {
+                if let Some(worlds) = session.worlds {
+                    let _pause = session.slot.roster.checkpoints.pause_transfers();
+                    for mounted in &worlds.levels {
+                        mounted.world.discard_pearls(session.slot.profile_id);
+                    }
+                } else {
+                    session.world.discard_pearls(session.slot.profile_id);
+                }
+            }
+            while session.slot.pearls.try_recv().is_ok() {}
+            let killer = match strike {
+                Some(Impact::Command(hit)) => hit.cause.as_ref().map(|t| t.actor.kind),
+                Some(Impact::Fangs(hit, _)) => (hit.source > 0).then_some(hit.kind.id()),
+                Some(Impact::Mob(m, _)) => Some(m.kind.id()),
+                Some(Impact::Player(_)) => Some("minecraft:player"),
+                Some(Impact::Dragon(_)) => Some("minecraft:ender_dragon"),
+                Some(Impact::Bullet(_)) => Some("minecraft:shulker"),
+                Some(Impact::Wind(_, Some(_))) => Some("minecraft:player"),
+                Some(Impact::Wind(hit, _)) if hit.shooter_mob.is_some() => Some("minecraft:breeze"),
+                Some(Impact::Creeper(_)) => Some("minecraft:creeper"),
+                Some(Impact::Arrow(arrow, _)) if arrow.player => Some("minecraft:player"),
+                Some(Impact::Arrow(arrow, _)) => arrow.shooter_mob.as_ref().map(|m| m.kind),
+                Some(Impact::Fireball(shot)) if shot.player() => Some("minecraft:player"),
+                Some(Impact::Fireball(shot)) => shot.shooter_mob.as_ref().map(|m| m.kind),
+                _ => None,
+            };
+            if let Some(id) = killer {
+                self.stats.increment(session, statistics::KILLED_BY, id, 1);
+            }
+            self.stats.custom(session, "minecraft:deaths", 1);
+            self.stats.reset(session, "minecraft:time_since_death");
+            self.stats.reset(session, "minecraft:time_since_rest");
+            session.time.score_death(&session.slot.name);
+            let credit = self.life.kill_credit(session.slot, session.world);
+            if credit.is_some() || killer.is_some_and(|id| id != "minecraft:player") {
+                self.advance_event(session, crate::advancements::Event::Death, "")?;
+            }
+            if let Some(name) = credit {
+                if let Some((uuid, _)) = self.life.last_hurt_by_player {
+                    session.slot.credit_killer(uuid);
+                }
+                session.time.score_player_kill(&name, &session.slot.name);
+            }
+            session.sync_scoreboard()?;
+        }
+        let threat = match strike {
+            Some(Impact::Command(hit)) => hit.cause.as_ref().filter(|t|
+                crate::mobs::Kind::from_id(t.actor.kind).is_some() && cause != "mob_attack_no_aggro")
+                .map(|t| (t.actor.id, t.actor.uuid)),
+            Some(Impact::Fangs(hit, _)) => (hit.source > 0).then_some((hit.source, hit.uuid)),
+            Some(Impact::Mob(hit, _)) if cause != "mob_attack_no_aggro" => Some((hit.source, hit.uuid)),
+            Some(Impact::Arrow(hit, _)) if !hit.player => Some((hit.owner, hit.shooter)),
+            Some(Impact::Fireball(hit)) if hit.shooter_mob.is_some() => Some((hit.owner, hit.shooter)),
+            Some(Impact::Wind(hit, _)) if hit.shooter_mob.is_some() => {
+                Some((hit.owner, hit.shooter))
+            }
+            _ => None,
+        };
+        if let Some((id, uuid)) = threat
+            && !self.dead()
+        {
+            session
+                .slot
+                .record_mob_threat(id, uuid, session.level_time.game_time());
+        }
+        match strike {
+            // These damage types are in #no_knockback. The explosion
+            // computes its own impulse after the damage callback.
+            Some(Impact::BlockBlast(..) | Impact::Crystal(..) | Impact::Tnt(..) | Impact::Creeper(_)) => {
+                if animate && !intact {
+                    self.impact_sound(session);
+                }
+            }
+            Some(_) if block.is_some() => {
+                if let Some(Impact::Mob(hit, roster::MobContact::AttackKnockback(level))) = strike
+                    && hit.kind == crate::mobs::Kind::Goat && level > 0.
+                {
+                    self.melee_impulse(session, hit, false, level * if blocking < 0. { 0.25 } else { 0.5 })?;
+                }
+                if animate {
+                    self.impact_sound(session);
+                }
+            }
+            Some(Impact::Firework(rocket, _)) => {
+                if animate {
+                    self.radial_impact(session, rocket.pose.pos)?;
+                }
+            }
+            Some(Impact::Falling((_, _, pose, _, _))) => {
+                if animate {
+                    self.radial_impact(session, pose.pos)?;
+                }
+            }
+            Some(Impact::Potion(hit)) => {
+                if animate {
+                    self.radial_impact(session, hit.point)?;
+                }
+            }
+            Some(Impact::Bullet(hit)) if animate => {
+                self.projectile_knockback(session, hit.pose.motion)?;
+            }
+            Some(Impact::Wind(hit, _)) => {
+                if animate {
+                    self.projectile_knockback(session, hit.pose.motion)?;
+                }
+            }
+            Some(Impact::Fireball(hit)) if animate && !hit.explosion => {
+                self.projectile_knockback(session, hit.pose.motion)?;
+            }
+            Some(Impact::Arrow(hit, _)) if animate => {
+                self.arrow_impact(session, hit.pose.motion, hit.knockback)?;
+            }
+            Some(Impact::Bullet(_) | Impact::Fireball(_) | Impact::Arrow(..)) => {}
+            Some(Impact::Fangs(hit, _)) => {
+                if animate && hit.source > 0 {
+                    self.radial_impact(session, hit.pose.pos)?;
+                }
+            }
+            Some(Impact::Mob(hit, contact)) => {
+                let strength = match contact {
+                    roster::MobContact::AttackKnockback(level) => level,
+                    roster::MobContact::Attack => match hit.kind {
+                        crate::mobs::Kind::Ravager | crate::mobs::Kind::Warden => 1.5,
+                        crate::mobs::Kind::Hoglin | crate::mobs::Kind::Zoglin => 1.,
+                        _ => 0.,
+                    },
+                    _ => 0.,
+                };
+                if let roster::MobContact::Spit(_, _, shot) = contact {
+                    if animate {
+                        let origin = std::array::from_fn(|i| self.pose.pos[i] - shot.motion[i]);
+                        self.radial_impact(session, origin)?;
+                    }
+                } else if let roster::MobContact::SonicBoom(push) = contact {
+                    self.sonic_impact(session, hit.pose.pos, push, animate)?;
+                } else if animate && matches!(hit.kind, crate::mobs::Kind::Hoglin | crate::mobs::Kind::Zoglin) {
+                    let push = hit.boar_push(self.pose.pos, f64::from(self.life.armor.knockback_resistance), strength)?;
+                    self.radial_push(session, hit.pose.pos, push)?;
+                } else if animate && hit.kind == crate::mobs::Kind::IronGolem {
+                    let lift = f64::from(0.4f32)
+                        * (1. - f64::from(self.life.armor.knockback_resistance)).max(0.);
+                    self.radial_push(session, hit.pose.pos, [0., lift, 0.])?;
+                } else if (hit.trial_knockback || strength > 0.)
+                    && !matches!(hit.kind, crate::mobs::Kind::Hoglin | crate::mobs::Kind::Zoglin)
+                {
+                    let level = strength as f32 + f32::from(u8::from(hit.trial_knockback));
+                    self.melee_impulse(session, hit, animate, f64::from(level * 0.5))?;
+                } else if animate {
+                    self.radial_impact(session, hit.pose.pos)?;
+                }
+                if !self.dead() && hit.burning {
+                    self.zombie_ignite(session);
+                }
+            }
+            Some(Impact::Dragon(hit)) => {
+                if animate {
+                    self.dragon_hurt(session, hit)?;
+                }
+            }
+            Some(Impact::Player(request)) => {
+                self.player_impact(session, request, animate)?;
+            }
+            Some(Impact::Command(hit)) if animate => {
+                if let Some(origin) = hit.origin().filter(|_| !crate::armor::tags::no_knockback(cause)) {
+                    self.radial_impact(session, origin)?;
+                } else {
+                    self.impact_sound(session);
+                }
+            }
+            Some(Impact::Command(_) | Impact::Pearl(..) | Impact::Lightning(_)) | None => {}
+        }
+        if let Some(death) = death {
+            let message = death.screen;
+            let mut payload = Vec::new();
+            put_varint(&mut payload, session.slot.id as usize);
+            payload.extend(
+                crate::nbt::write_network(&crate::nbt::Tag::String(message.into()))
+                    .map_err(io::Error::other)?,
+            );
+            session.conn.send(69, &payload)?;
+            self.life.combat.recheck(session, self.life.age, true)?;
+            if !death.broadcast.is_empty() {
+                let teams = session.time.teams();
+                session.slot.notify_death(
+                    &death.broadcast,
+                    death::recipients(&teams, &session.slot.name),
+                );
+            }
+            let mut event = session.slot.id.to_be_bytes().to_vec();
+            event.push(3); // EntityEvent.DEATH
+            session.entity_event(34, &event)?;
+        }
+        // LivingEntity calls onMobHurt on successful hits after death handling,
+        // including lethal damage and stronger hits during damage immunity.
+        if block.is_none() {
+            let angles = self
+                .life
+                .effects
+                .infested_angles(&mut self.random, session.difficulty.0);
+            if !angles.is_empty() {
+                let height = self.geometry().body([0.; 3]).max[1];
+                session.world.infested_silverfish(
+                    self.pose.pos,
+                    self.pose.rotation,
+                    height,
+                    &angles,
+                )?;
+            }
+        }
+        // Paper queues the health update until hurtServer returns, after
+        // any death or revival callbacks have finished.
+        self.sync_health(session)?;
+        if block.is_none() || self.dead() {
+            self.release_shoulders(session)?;
+        }
+        // LivingEntity reports false even when only partly blocked.
+        Ok(if block.is_none() {
+            DamageResult::Hurt { fresh: animate }
+        } else {
+            DamageResult::Ignored
+        })
+    }
+
+    pub(super) fn respawn(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        if !self.dead() {
+            return Ok(());
+        }
+        // An impact processed while the old player was dead has no
+        // teleport target, even when pearls survive the death itself.
+        while session.slot.pearls.try_recv().is_ok() {}
+        // Folia removes the old chunk loader and adds a new one, even for
+        // a respawn in the same chunk. Reuse world snapshots only, never
+        // the old connection's delivery state or queued block changes.
+        let detached = session.slot.detach_for_respawn(&session.world.live)?;
+        self.finish_respawn(session, detached, false)
+    }
+
+    pub(super) fn finish_respawn(
+        &mut self,
+        session: &mut Session<'_>,
+        detached: crate::entity::DetachedEntity,
+        alive: bool,
+    ) -> io::Result<()> {
+        let old = session.view.center;
+        session
+            .slot
+            .receive_spawnpoint(&mut self.life.respawn, false);
+        let origin = session.world;
+        let fallback = session
+            .worlds
+            .map(|m| m.primary().as_ref())
+            .unwrap_or(origin);
+        let mut destination = fallback;
+        let mut original = fallback.spawn();
+        let mut source = RespawnSource::World;
+        // A missing dimension falls back without erasing the saved point.
+        // Keep the proposed neighborhood pinned until the plugin has
+        // resolved the destination. No view is sent to the client yet.
+        let mut proposed = None;
+        let mut consume_anchor = None;
+        if let Some(config) = self.life.respawn.as_ref()
+            && let Some(level) = session.resolve_world(&config.dimension)
+        {
+            let dimension = level.dimension();
+            let [x, y, z] = config.pos;
+            if dimension.section_range().contains(&(y >> 4)) && allowed(config.pos.map(f64::from)) {
+                let center = ChunkPos::new(x >> 4, z >> 4);
+                if center != old || !std::ptr::eq(origin, level) {
+                    origin.save_chunks()?;
+                }
+                let ready = level.watch_player(
+                    session.slot,
+                    center,
+                    std::ptr::eq(origin, level).then_some(&session.view),
+                )?;
+                // Use the same captured origin to decide eligibility, event
+                // flags and delayed depletion, even across a chunk boundary.
+                let origin = ready.0.block(config.pos);
+                if let Some(mut pose) = bed_spawn::resolve(config, session.registry, |at| {
+                    if at == config.pos {
+                        origin.clone()
+                    } else {
+                        ready.0.block(at)
+                    }
+                }) && allowed(pose.pos)
+                {
+                    if let Some(block) = origin.as_ref() {
+                        if dimension == crate::level::BuiltinDimension::Nether
+                            && *block.name() == "minecraft:respawn_anchor"
+                        {
+                            source = RespawnSource::Anchor;
+                            if !config.forced {
+                                consume_anchor = Some(ready.0.anchor_charge(config.pos, block));
+                            }
+                        } else if dimension == crate::level::BuiltinDimension::Overworld
+                            && crate::chunk::Bed::is_bed(&block.name().to_string_lossy())
+                        {
+                            source = RespawnSource::Bed;
+                        }
+                    }
+                    // Canvas passes yaw and a zero pitch to the async respawn.
+                    pose.rotation[1] = 0.;
+                    original = pose;
+                    destination = level;
+                    proposed = Some(ready);
+                }
+            }
+            if proposed.is_none() {
+                session.conn.send(39, &[0, 0, 0, 0, 0])?; // NO_RESPAWN_BLOCK_AVAILABLE
+                source = RespawnSource::Missing;
+                session.set_spawn(&mut self.life.respawn, None)?;
+            }
+        }
+        if proposed.is_none() {
+            original = fallback.player_spawn(session.registry)?;
+        }
+        let initial = match proposed {
+            Some(ready) if ready.0.center == original.chunk() => ready,
+            other => {
+                let same = std::ptr::eq(origin, destination);
+                if other.is_none() && (original.chunk() != old || !same) {
+                    origin.save_chunks()?;
+                }
+                destination.watch_player(
+                    session.slot,
+                    original.chunk(),
+                    other
+                        .as_ref()
+                        .map(|v| &v.0)
+                        .or(same.then_some(&session.view)),
+                )?
+            }
+        };
+        // ServerPlayer.reset precedes the detached pre-event. Make its
+        // values visible to observers without committing an unplaced life
+        // to disk if the destination cannot be acquired.
+        let mut pending = self.life.respawn_experience;
+        let experience = if alive {
+            self.experience
+        } else {
+            self.set_arrow_count(session, 0, true)?;
+            self.life.arrow_decay = 0;
+            self.life.stinger_count = 0;
+            pending.reset(self.experience)
+        };
+        let respawn_vitals = Vitals {
+            health: self.attributes.max_health(20., &crate::effects::ActiveEffects::default()),
+            ..Vitals::default()
+        };
+        if session.player_details && !alive {
+            session.slot.refresh_details(roster::DetailSource {
+                vitals: respawn_vitals,
+                experience,
+                xp_delay: 0,
+                ..self.details()
+            });
+        }
+        let spawn = session.respawn_destination(destination, original, source, alive)?;
+        let center = spawn.chunk();
+        let (view, mut chunks) = if center == original.chunk() {
+            initial
+        } else {
+            drop(initial);
+            let same = std::ptr::eq(origin, destination);
+            if same && original.chunk() == old {
+                origin.save_chunks()?;
+            }
+            destination.watch_player(session.slot, center, same.then_some(&session.view))?
+        };
+        session.place_player(&detached, destination, spawn, view)?;
+
+        self.client_load = Default::default();
+        if !self.life.rockets.is_empty() {
+            self.life.rockets.clear();
+            session.slot.publish_rockets(&[]);
+        }
+        let removed_effects = if alive {
+            self.motion.shift = false;
+            self.attack.moved([0.; 3], [0.; 3]);
+            Vec::new()
+        } else {
+            self.life.state = respawn_vitals;
+            self.life.respawn_experience = pending;
+            self.experience = experience;
+            let removed_effects = self.life.effects.clear();
+            self.xp_delay = 0;
+            self.life.exposure.respawn();
+            self.motion = Default::default();
+            self.life.metadata = Default::default();
+            self.life.armor = Default::default();
+            self.life.passives = Default::default();
+            self.life.cooldown = Default::default();
+            self.life.last_hurt_by_player = None;
+            self.life.combat = Default::default();
+            self.life.item_cooldowns.clear();
+            self.life.shield_ticks = 0;
+            self.life.pearl_ticks = None;
+            self.life.wind_charge_ticks = None;
+            self.life.age = 0;
+            self.life.last_mob_hurt = 0;
+            self.life.last_level_up = 0;
+            removed_effects
+        };
+        self.life.portal = None;
+        self.life.pending_portal = None;
+        self.life.pending_end = None;
+        self.life.pending_gateway = None;
+        self.life.portal_path.clear();
+        self.life.changing_dimension = true;
+        self.life.tick = None;
+        self.life.sent = None;
+        self.life.scores = None;
+        self.pose = spawn;
+        self.begin_teleport(self.pose.pos);
+        // Placement has committed on the destination owner. Keep movement
+        // gated by the ACK, but save the new life and its position together
+        // even if the connection breaks during the first terrain batch.
+        self.confirm_pose(session.world);
+        session.publish(self);
+        drop(detached);
+
+        // The transfer has committed even if this connection drops during
+        // its first packet batch. Debit the source world, never a listener's
+        // redirected destination. Send the current terrain after the debit.
+        if let Some(charge) = consume_anchor {
+            match destination.deplete_anchor(charge) {
+                Ok(true) => {
+                    for chunk in &mut chunks {
+                        *chunk = session.view.chunk(chunk.pos()).unwrap();
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => eprintln!("Respawn anchor depletion failed after placement: {error}"),
+            }
+        }
+        for pos in world::grid(old) {
+            session.conn.send(38, &pos.packed().to_be_bytes())?;
+        }
+        self.effect_events(session, removed_effects)?;
+        let mut fields = super::spawn_info(self, session.world, session.registry)?;
+        fields.push(0);
+        session.conn.send(84, &fields)?;
+        session.send_pre_add(self.experience)?;
+        if alive {
+            self.send_active_effects(session)?;
+        } else {
+            self.send_post_effects(session)?;
+        }
+        session.send_level_info()?;
+        session.resend_permissions()?;
+        session.send_view_settings()?;
+        session
+            .conn
+            .send(73, &position_packet(self.teleport, self.pose))?;
+        self.sync_contents(session)?;
+        if alive {
+            self.refresh_self_data(session)?;
+        }
+        session.conn.send(107, &[self.selected as u8])?;
+        session.send_rules_after_respawn()?;
+        session.conn.send(65, &self.abilities.packet())?;
+        self.sync_health(session)?;
+        if source == RespawnSource::Anchor {
+            use crate::protocol::sound;
+            use crate::random::RandomSource;
+            let id = session
+                .registry
+                .id(
+                    "minecraft:sound_event",
+                    "minecraft:block.respawn_anchor.deplete",
+                )
+                .ok_or_else(|| invalid("missing anchor depletion sound"))?;
+            session.conn.send(
+                sound::SOUND,
+                &sound::packet(
+                    id,
+                    sound::BLOCKS,
+                    self.pose.pos,
+                    1.,
+                    1.,
+                    self.random.next_long(),
+                ),
+            )?;
+        }
+        self.advance_dimension(session, origin.dimension(), true)?;
+        session.control(PlayerControl::PostRespawn {
+            spawn: original.into(),
+            source,
+            alive,
+        })?;
+        session.relight(&chunks)
+    }
+}

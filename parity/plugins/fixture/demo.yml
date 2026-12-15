@@ -1,0 +1,25 @@
+name: GardenGuard
+main: fixture.GardenGuard
+version: '1.0'
+api-version: '26.3'
+folia-supported: true
+depend: [Foundation]
+permissions:
+  foundation.shared:
+    default: false
+  garden.break:
+    default: true
+  garden.view:
+    default: true
+  garden.admin:
+    default: false
+commands:
+  garden:
+    description: Show ownership and player state, echo a phrase or trace movement and controls
+    usage: '/<command> <status|echo|inputs|path|inspect>'
+    permission: garden.view
+    aliases: [plot, stopwatch, difficulty]
+  gardenadmin:
+    description: Private command
+    usage: '/<command> admin'
+    permission: garden.admin

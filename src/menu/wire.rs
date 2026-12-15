@@ -1,0 +1,633 @@
+mod components;
+use super::{Changes, ContainerInput, Inventory, Menu, metadata};
+use crate::nbt::{self, Tag};
+use crate::player_data::Item;
+use crate::protocol::{invalid, put_varint, varint};
+use crate::registry::RegistrySnapshot;
+pub(crate) use components::write_patch;
+pub(super) use components::write_predicate;
+pub use components::{read_patch, supported, supported_with_registry};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Read};
+
+// Direction-specific PLAY packet identifiers from GameProtocols.
+pub const CONTAINER_BUTTON_CLICK: u32 = 17;
+pub const CONTAINER_CLICK: u32 = 18;
+pub const CONTAINER_CLOSE: u32 = 19;
+pub const CLOSE_SCREEN: u32 = 17;
+pub const SET_CONTENT: u32 = 18;
+pub const SET_SLOT: u32 = 20;
+pub const OPEN_SCREEN: u32 = 60;
+pub const SET_CURSOR_ITEM: u32 = 98;
+const COMPONENTS: &str = "minecraft:data_component_type";
+
+fn take<const N: usize>(data: &mut &[u8]) -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    data.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn bounded(data: &mut &[u8], max: u32) -> io::Result<u32> {
+    let count = varint(data, 5)?;
+    if count > max {
+        return Err(invalid("too many container entries"));
+    }
+    Ok(count)
+}
+
+fn entry(data: &mut &[u8], registry: &RegistrySnapshot, kind: &str) -> io::Result<u32> {
+    let id = varint(data, 5)?;
+    registry
+        .name(kind, id)
+        .ok_or_else(|| invalid("unknown container registry id"))?;
+    Ok(id)
+}
+
+fn finish(data: &[u8]) -> io::Result<()> {
+    if data.is_empty() {
+        Ok(())
+    } else {
+        Err(invalid("trailing container packet bytes"))
+    }
+}
+
+pub fn decode_button(mut data: &[u8]) -> io::Result<(u8, u32)> {
+    let id = bounded(&mut data, 255)? as u8;
+    let button = varint(&mut data, 5)?;
+    finish(data)?;
+    Ok((id, button))
+}
+
+pub fn decode_close(mut data: &[u8]) -> io::Result<u8> {
+    let id = bounded(&mut data, 255)?;
+    finish(data)?;
+    Ok(id as u8)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Hashed {
+    id: u32,
+    count: u32,
+    added: BTreeMap<u32, u32>,
+    removed: BTreeSet<u32>,
+}
+
+impl Hashed {
+    fn read(data: &mut &[u8], registry: &RegistrySnapshot) -> io::Result<Option<Self>> {
+        if take::<1>(data)? == [0] {
+            return Ok(None);
+        }
+        let id = entry(data, registry, "minecraft:item")?;
+        let count = varint(data, 5)?;
+        let mut added = BTreeMap::new();
+        for _ in 0..bounded(data, 256)? {
+            let component = entry(data, registry, COMPONENTS)?;
+            added.insert(component, u32::from_be_bytes(take(data)?));
+        }
+        let mut removed = BTreeSet::new();
+        for _ in 0..bounded(data, 256)? {
+            removed.insert(entry(data, registry, COMPONENTS)?);
+        }
+        Ok(Some(Self {
+            id,
+            count,
+            added,
+            removed,
+        }))
+    }
+
+    fn matches(hash: Option<&Self>, item: Option<&Item>, registry: &RegistrySnapshot) -> bool {
+        let (Some(hash), Some(item)) = (hash, item) else {
+            return hash.is_none() && item.is_none();
+        };
+        registry.id("minecraft:item", &item.id) == Some(hash.id)
+            && hash.count == u32::from(item.count)
+            && hash.added.len() + hash.removed.len() == item.components().len()
+            && item.components().iter().all(|(name, value)| {
+                let name = name.to_string_lossy();
+                if let Some(key) = name.strip_prefix('!') {
+                    return registry.id(COMPONENTS, key).is_some_and(|id| hash.removed.contains(&id));
+                }
+                let Some(hash_value) = components::component_hash(value) else {
+                    return false;
+                };
+                registry
+                    .id(COMPONENTS, &name)
+                    .is_some_and(|id| hash.added.get(&id) == Some(&hash_value))
+            })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Click {
+    pub container_id: u8,
+    pub state_id: i32,
+    pub slot: i16,
+    pub button: i8,
+    pub input: ContainerInput,
+    changes: BTreeMap<i16, Option<Hashed>>,
+    carried: Option<Hashed>,
+}
+
+impl Click {
+    pub fn new(
+        container_id: u8,
+        state_id: i32,
+        slot: i16,
+        button: i8,
+        input: ContainerInput,
+    ) -> Self {
+        Self {
+            container_id,
+            state_id,
+            slot,
+            button,
+            input,
+            changes: BTreeMap::new(),
+            carried: None,
+        }
+    }
+
+    /// ServerboundContainerClickPacket without the packet ID. Hashed stacks
+    /// describe client predictions only. Counts never authorize an edit.
+    pub fn decode(mut data: &[u8], registry: &RegistrySnapshot) -> io::Result<Self> {
+        let container_id = bounded(&mut data, 255)? as u8;
+        let state_id = varint(&mut data, 5)? as i32;
+        let slot = i16::from_be_bytes(take(&mut data)?);
+        let button = i8::from_be_bytes(take(&mut data)?);
+        let input = match varint(&mut data, 5)? {
+            1 => ContainerInput::QuickMove,
+            2 => ContainerInput::Swap,
+            3 => ContainerInput::Clone,
+            4 => ContainerInput::Throw,
+            5 => ContainerInput::QuickCraft,
+            6 => ContainerInput::PickupAll,
+            // ContainerInput uses ByIdMap.OutOfBoundsStrategy.ZERO.
+            _ => ContainerInput::Pickup,
+        };
+        let mut changes = BTreeMap::new();
+        for _ in 0..bounded(&mut data, 128)? {
+            let index = i16::from_be_bytes(take(&mut data)?);
+            changes.insert(index, Hashed::read(&mut data, registry)?);
+        }
+        let carried = Hashed::read(&mut data, registry)?;
+        finish(data)?;
+        Ok(Self {
+            container_id,
+            state_id,
+            slot,
+            button,
+            input,
+            changes,
+            carried,
+        })
+    }
+
+    pub(super) fn compare(
+        &self,
+        menu: &Menu,
+        inventory: &Inventory,
+        registry: &RegistrySnapshot,
+        result: &mut Changes,
+    ) {
+        result.correct_cursor = !Hashed::matches(self.carried.as_ref(), menu.cursor(), registry);
+        for slot in 0..menu.slot_count() {
+            let changed = match self.changes.get(&(slot as i16)) {
+                Some(hash) => !Hashed::matches(
+                    hash.as_ref(),
+                    menu.slot(slot, inventory).unwrap().as_ref(),
+                    registry,
+                ),
+                // slotChangedCraftingGrid sets the remote result and
+                // CraftItemEvent sets all remote slots before predictions.
+                None if result.craft_event
+                    || (slot == 0 && !result.crafting_previews.is_empty()) =>
+                {
+                    false
+                }
+                None => result.slots.binary_search(&slot).is_ok(),
+            };
+            if changed {
+                result.corrections.push(slot);
+            }
+        }
+    }
+}
+
+// Stack presentation is a property of a particular packet, never part
+// of the inventory, cursor, dropped item or persisted component patch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StackView {
+    Normal,
+    HideLore,
+    SwordBlock,
+}
+
+/// ItemStack.OPTIONAL_STREAM_CODEC for the component patches supported by
+/// this port. Creative slot edits use a different, length-delimited codec.
+pub fn write_stack(
+    bytes: &mut Vec<u8>,
+    registry: &RegistrySnapshot,
+    stack: Option<&Item>,
+) -> io::Result<()> {
+    write_stack_view(bytes, registry, stack, StackView::Normal)
+}
+
+pub(crate) fn write_stack_filtered(
+    bytes: &mut Vec<u8>,
+    registry: &RegistrySnapshot,
+    stack: Option<&Item>,
+    strip_lore: bool,
+) -> io::Result<()> {
+    let view = if strip_lore {
+        StackView::HideLore
+    } else {
+        StackView::Normal
+    };
+    write_stack_view(bytes, registry, stack, view)
+}
+
+pub(crate) fn write_hand_stack(
+    bytes: &mut Vec<u8>,
+    registry: &RegistrySnapshot,
+    stack: Option<&Item>,
+    blocking: bool,
+) -> io::Result<()> {
+    let view = if blocking && stack.is_some_and(|item| item.id.ends_with("_sword")) {
+        StackView::SwordBlock
+    } else {
+        StackView::Normal
+    };
+    write_stack_view(bytes, registry, stack, view)
+}
+
+fn write_stack_view(
+    bytes: &mut Vec<u8>,
+    registry: &RegistrySnapshot,
+    stack: Option<&Item>,
+    view: StackView,
+) -> io::Result<()> {
+    let Some(item) = stack else {
+        bytes.push(0);
+        return Ok(());
+    };
+    metadata(registry, item)?;
+    put_varint(bytes, item.count as usize);
+    put_varint(
+        bytes,
+        registry.id("minecraft:item", &item.id).unwrap() as usize,
+    );
+    components::write_patch_view(bytes, registry, item, view)
+}
+
+impl Menu {
+    pub fn close_packet(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        put_varint(&mut bytes, self.id as usize);
+        bytes
+    }
+
+    pub fn open_packet(&self, title: &str, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
+        self.open_with_title(Tag::String(title.into()), registry)
+    }
+
+    /// DispenserMenu shares the slot order, shift-click ranges, and
+    /// contents of a nine-slot chest, but has its own 3x3 client layout.
+    pub(crate) fn open_dispenser_packet(
+        &self,
+        dropper: bool,
+        label: Option<&str>,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Vec<u8>> {
+        if self.rows != 1 || self.top.len() != 9 {
+            return Err(invalid("expected nine dispenser slots"));
+        }
+        let title = match label {
+            Some(name) => Tag::String(name.into()),
+            None => {
+                let key = if dropper {
+                    "container.dropper"
+                } else {
+                    "container.dispenser"
+                };
+                let mut title = nbt::Compound::new();
+                title.insert("translate", Tag::String(key.into()));
+                Tag::Compound(title)
+            }
+        };
+        self.open_type("minecraft:generic_3x3", title, registry)
+    }
+
+    pub fn open_shulker_packet(&self, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
+        if !self.is_shulker_box() {
+            return Err(invalid("expected shulker box menu"));
+        }
+        let mut title = nbt::Compound::new();
+        title.insert("translate", Tag::String("container.shulkerBox".into()));
+        self.open_with_title(Tag::Compound(title), registry)
+    }
+
+    pub fn open_ender_packet(&self, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
+        let mut title = nbt::Compound::new();
+        title.insert("translate", Tag::String("container.enderchest".into()));
+        self.open_with_title(Tag::Compound(title), registry)
+    }
+
+    pub fn open_enchanting_packet(&self, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
+        if !self.is_enchanting() {
+            return Err(invalid("expected enchanting table menu"));
+        }
+        // EnchantingTableBlockEntity.DEFAULT_NAME is translated by the client.
+        let mut title = nbt::Compound::new();
+        title.insert("translate", Tag::String("container.enchant".into()));
+        self.open_with_title(Tag::Compound(title), registry)
+    }
+
+    pub fn open_anvil_packet(&self, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
+        if !self.is_anvil() {
+            return Err(invalid("expected anvil menu"));
+        }
+        let mut title = nbt::Compound::new();
+        title.insert("translate", Tag::String("container.repair".into()));
+        self.open_with_title(Tag::Compound(title), registry)
+    }
+
+    pub fn open_brewing_packet(&self, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
+        if !self.is_brewing() {
+            return Err(invalid("expected brewing menu"));
+        }
+        let mut title = nbt::Compound::new();
+        title.insert("translate", Tag::String("container.brewing".into()));
+        self.open_with_title(Tag::Compound(title), registry)
+    }
+
+    pub fn open_hopper_packet(&self, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
+        if !self.is_hopper() {
+            return Err(invalid("expected hopper menu"));
+        }
+        let mut title = nbt::Compound::new();
+        title.insert("translate", Tag::String("container.hopper".into()));
+        self.open_with_title(Tag::Compound(title), registry)
+    }
+
+    pub fn open_lectern_packet(&self, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
+        if !self.is_lectern() {
+            return Err(invalid("expected lectern menu"));
+        }
+        let mut title = nbt::Compound::new();
+        title.insert("translate", Tag::String("container.lectern".into()));
+        self.open_with_title(Tag::Compound(title), registry)
+    }
+
+    pub fn lectern_data_packet(&self, page: i32) -> io::Result<Vec<u8>> {
+        if !self.is_lectern() {
+            return Err(invalid("expected lectern menu"));
+        }
+        let mut bytes = self.close_packet();
+        bytes.extend(0_i16.to_be_bytes());
+        bytes.extend((page as i16).to_be_bytes());
+        Ok(bytes)
+    }
+
+    pub fn open_loom_packet(&self, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
+        if !self.is_loom() {
+            return Err(invalid("expected loom menu"));
+        }
+        let mut title = nbt::Compound::new();
+        title.insert("translate", Tag::String("container.loom".into()));
+        self.open_with_title(Tag::Compound(title), registry)
+    }
+
+    pub fn open_cartography_packet(&self, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
+        if !self.is_cartography() {
+            return Err(invalid("expected cartography table menu"));
+        }
+        let mut title = nbt::Compound::new();
+        title.insert(
+            "translate",
+            Tag::String("container.cartography_table".into()),
+        );
+        self.open_with_title(Tag::Compound(title), registry)
+    }
+
+    pub fn open_stonecutter_packet(&self, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
+        if !self.is_stonecutter() {
+            return Err(invalid("expected stonecutter menu"));
+        }
+        let mut title = nbt::Compound::new();
+        title.insert("translate", Tag::String("container.stonecutter".into()));
+        self.open_with_title(Tag::Compound(title), registry)
+    }
+
+    pub fn open_smithing_packet(&self, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
+        if !self.is_smithing() {
+            return Err(invalid("expected smithing menu"));
+        }
+        let mut title = nbt::Compound::new();
+        title.insert("translate", Tag::String("container.upgrade".into()));
+        self.open_with_title(Tag::Compound(title), registry)
+    }
+
+    pub fn open_grindstone_packet(&self, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
+        if !self.is_grindstone() {
+            return Err(invalid("expected grindstone menu"));
+        }
+        let mut title = nbt::Compound::new();
+        title.insert(
+            "translate",
+            Tag::String("container.grindstone_title".into()),
+        );
+        self.open_with_title(Tag::Compound(title), registry)
+    }
+
+    pub(crate) fn open_with_title(
+        &self,
+        title: Tag,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Vec<u8>> {
+        if self.id == 0 {
+            return Err(invalid("player inventory has no open screen packet"));
+        }
+        let name = if self.is_brewing() {
+            "minecraft:brewing_stand".to_owned()
+        } else if self.is_beacon() {
+            "minecraft:beacon".to_owned()
+        } else if self.is_crafter() {
+            "minecraft:crafter_3x3".to_owned()
+        } else if self.is_shulker_box() {
+            "minecraft:shulker_box".to_owned()
+        } else if self.is_hopper() {
+            "minecraft:hopper".to_owned()
+        } else if self.is_lectern() {
+            "minecraft:lectern".to_owned()
+        } else if self.merchant.is_some() {
+            "minecraft:merchant".to_owned()
+        } else if self.is_cartography() {
+            "minecraft:cartography_table".to_owned()
+        } else if self.is_loom() {
+            "minecraft:loom".to_owned()
+        } else if self.is_stonecutter() {
+            "minecraft:stonecutter".to_owned()
+        } else if self.is_smithing() {
+            "minecraft:smithing".to_owned()
+        } else if self.is_grindstone() {
+            "minecraft:grindstone".to_owned()
+        } else if self.is_anvil() {
+            "minecraft:anvil".to_owned()
+        } else if self.is_enchanting() {
+            "minecraft:enchantment".to_owned()
+        } else if let Some((kind, _)) = &self.furnace {
+            kind.name().to_owned()
+        } else if self.is_workbench() {
+            "minecraft:crafting".to_owned()
+        } else {
+            format!("minecraft:generic_9x{}", self.rows)
+        };
+        self.open_type(&name, title, registry)
+    }
+
+    fn open_type(
+        &self,
+        name: &str,
+        title: Tag,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Vec<u8>> {
+        let mut bytes = self.close_packet();
+        let kind = registry
+            .id("minecraft:menu", name)
+            .ok_or_else(|| invalid("missing menu type"))?;
+        put_varint(&mut bytes, kind as usize);
+        let text = nbt::write_network(&title).map_err(|_| invalid("invalid screen title"))?;
+        bytes.extend(text);
+        Ok(bytes)
+    }
+
+    fn next_state(&self) -> u16 {
+        (self.state + 1) & 32767
+    }
+
+    pub fn full_sync(
+        &mut self,
+        inventory: &Inventory,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Vec<u8>> {
+        self.full_sync_blocking(inventory, registry, None)
+    }
+
+    pub(crate) fn full_sync_blocking(
+        &mut self,
+        inventory: &Inventory,
+        registry: &RegistrySnapshot,
+        blocking: Option<usize>,
+    ) -> io::Result<Vec<u8>> {
+        let mut bytes = self.close_packet();
+        let state = self.next_state();
+        put_varint(&mut bytes, state as usize);
+        put_varint(&mut bytes, self.slot_count());
+        for slot in 0..self.slot_count() {
+            write_hand_stack(
+                &mut bytes,
+                registry,
+                self.slot(slot, inventory).unwrap().as_ref(),
+                blocking.is_some() && self.player_index(slot) == blocking,
+            )?;
+        }
+        write_stack(&mut bytes, registry, self.cursor())?;
+        self.state = state;
+        Ok(bytes)
+    }
+
+    pub fn slot_sync(
+        &mut self,
+        slot: usize,
+        inventory: &Inventory,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Vec<u8>> {
+        self.slot_sync_blocking(slot, inventory, registry, None)
+    }
+
+    pub(crate) fn crafting_slot_sync(
+        &mut self,
+        item: Option<&Item>,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Vec<u8>> {
+        let mut bytes = self.close_packet();
+        let state = self.next_state();
+        put_varint(&mut bytes, state as usize);
+        bytes.extend(0i16.to_be_bytes());
+        write_stack(&mut bytes, registry, item)?;
+        self.state = state;
+        Ok(bytes)
+    }
+
+    pub(crate) fn slot_sync_blocking(
+        &mut self,
+        slot: usize,
+        inventory: &Inventory,
+        registry: &RegistrySnapshot,
+        blocking: Option<usize>,
+    ) -> io::Result<Vec<u8>> {
+        let item = self
+            .slot(slot, inventory)
+            .ok_or_else(|| invalid("invalid menu slot"))?;
+        let mut bytes = self.close_packet();
+        let state = self.next_state();
+        put_varint(&mut bytes, state as usize);
+        bytes.extend((slot as i16).to_be_bytes());
+        write_hand_stack(
+            &mut bytes,
+            registry,
+            item.as_ref(),
+            blocking.is_some() && self.player_index(slot) == blocking,
+        )?;
+        self.state = state;
+        Ok(bytes)
+    }
+
+    pub fn cursor_sync(&self, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        write_stack(&mut bytes, registry, self.cursor())?;
+        Ok(bytes)
+    }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn transient_sword_block_matches_canvas_slots_without_changing_the_stack() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let mut item = Item::new("copper_sword", 1)?;
+    item.set_damage(7)?;
+    let mut inventory: Inventory = std::array::from_fn(|_| None);
+    inventory[0] = Some(item.clone());
+    inventory[40] = Some(item.clone());
+
+    // Pinned ClientboundContainerSetSlotPacket.STREAM_CODEC with
+    // SwordItem.BLOCKS_ATTACKS set and subsequently removed. The two
+    // packets retain the original damage component in front.
+    let raised = [
+        0, 1, 0, 45, 1, 134, 8, 2, 0, 3, 7, 37, 0, 0, 0, 0, 0, 0, 0, 0, 1, 66, 180, 0, 0, 0, 0, 0,
+        0, 0, 63, 0, 0, 0, 79, 0, 0, 0, 0, 0, 0, 0, 63, 128, 0, 0, 0, 0, 0,
+    ];
+    let released = [0, 2, 0, 45, 1, 134, 8, 1, 0, 3, 7];
+    let mut menu = Menu::inventory();
+    assert_eq!(
+        menu.slot_sync_blocking(45, &inventory, &registry, Some(40))?,
+        raised
+    );
+    assert_eq!(menu.slot_sync(45, &inventory, &registry)?, released);
+
+    // Identical main and offhand swords. Only the active hand should
+    // gain the component, including a correction after a stale click.
+    let mut full = vec![0u8, 3, 46];
+    full.extend([0; 36]);
+    full.extend_from_slice(&released[4..]);
+    full.extend([0; 8]);
+    full.extend_from_slice(&raised[4..]);
+    full.push(0);
+    assert_eq!(
+        menu.full_sync_blocking(&inventory, &registry, Some(40))?,
+        full
+    );
+    assert_eq!(inventory[40].as_ref(), Some(&item));
+    Ok(())
+}
