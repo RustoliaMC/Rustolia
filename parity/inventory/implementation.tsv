@@ -4820,8 +4820,8 @@ canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/Clientbou
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ClientboundCustomPayloadPacket.java	partial	src/protocol/custom.rs src/protocol/configuration/session.rs src/play/roster/channels.rs src/play/game/channels.rs src/play/game.rs parity/jvm/src/live/connections.rs parity/plugins/host/PlayerChannels.java	Login brand and channel payloads carried to play join, per-connection plugin message dispatch and registration, bounded outgoing queue and invalid payload handling
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ClientboundCustomReportDetailsPacket.java	partial	src/play.rs src/play/configure.rs src/play/roster/channels.rs src/protocol/custom.rs src/protocol/configuration.rs src/protocol/configuration/tasks.rs src/protocol/configuration/session.rs parity/jvm/src/commands.rs parity/jvm/src/live.rs parity/jvm/src/live/connections.rs parity/plugins/host/ConfiguringPlayer.java parity/plugins/host/PlayerChannels.java parity/plugins/host/PlayerConnections.java parity/plugins/host/CommandBridge.java parity/plugins/host/PluginLauncher.java	Dedicated bug report link and per-login links, pre-join configuration callback with profile, channels and cookies
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ClientboundDisconnectPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ClientboundKeepAlivePacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ClientboundPingPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ClientboundKeepAlivePacket.java	partial	src/protocol/keepalive.rs src/play/game.rs	Clientbound keepalive challenge and 30s timeout
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ClientboundPingPacket.java	partial	src/protocol/configuration/session.rs	Configuration/common ping packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ClientboundPostEffectsPacket.java	partial	src/commands/view.rs src/play/time/console.rs src/play/game/command/mailbox/view/display.rs src/play/game/profiles.rs src/play/game/life.rs src/play/game/portal/travel.rs src/player_data/display.rs	Ordered post effects, command synchronization, initial empty list, respawn and dimension restoration
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ClientboundResourcePackPopPacket.java	partial	src/protocol/custom.rs src/protocol/configuration/tasks.rs src/protocol/configuration/session.rs src/play/game/channels.rs src/play/roster/channels.rs parity/jvm/src/live/packs.rs parity/jvm/src/commands.rs parity/plugins/host/PlayerResourcePacks.java	Configuration pack task and last status, play pushes, removals, bundles, owner status callback and server-required rejection; Legacy and Adventure player pack requests, bundles, callback previous status and terminal cleanup before Bukkit status event
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ClientboundResourcePackPushPacket.java	partial	src/protocol/custom.rs src/protocol/configuration/tasks.rs src/protocol/configuration/session.rs src/play/game/channels.rs src/play/roster/channels.rs parity/jvm/src/live/packs.rs parity/jvm/src/commands.rs parity/plugins/host/PlayerResourcePacks.java	Configuration pack task and last status, play pushes, removals, bundles, owner status callback and server-required rejection; Legacy and Adventure player pack requests, bundles, callback previous status and terminal cleanup before Bukkit status event
@@ -4835,27 +4835,27 @@ canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ServerCom
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ServerboundClientInformationPacket.java	partial	src/protocol/configuration.rs src/play/roster/connection.rs src/play/roster/player_list.rs src/play/game.rs src/play/game/command/admin.rs src/play/game/command/mailbox.rs	Configuration and play option snapshots with handshake and latency data, outgoing transfer action
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ServerboundCustomClickActionPacket.java	partial	src/play/game/command/canvas/help.rs src/commands/canvas.rs src/play/game.rs src/play/time/console.rs	Permission-aware Canvas help, clickable nested direct dialogs, links, clipboard, command, back and console actions
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ServerboundCustomPayloadPacket.java	partial	src/protocol/custom.rs src/protocol/configuration/session.rs src/play/roster/channels.rs src/play/game/channels.rs src/play/game.rs parity/jvm/src/live/connections.rs parity/plugins/host/PlayerChannels.java	Login brand and channel payloads carried to play join, per-connection plugin message dispatch and registration, bounded outgoing queue and invalid payload handling
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ServerboundKeepAlivePacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ServerboundPongPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ServerboundKeepAlivePacket.java	partial	src/protocol/keepalive.rs src/play/game.rs	Serverbound keepalive challenge reply and latency EMA
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ServerboundPongPacket.java	partial	src/play/game.rs	Common pong acknowledgement path
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ServerboundResourcePackPacket.java	partial	src/protocol/custom.rs src/protocol/configuration/tasks.rs src/protocol/configuration/session.rs src/play/game/channels.rs src/play/roster/channels.rs	Configuration pack task and last status, play pushes, removals, bundles, owner status callback and server-required rejection
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/custom/BrandPayload.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/custom/BrandPayload.java	partial	src/protocol/custom.rs src/protocol/configuration.rs	Custom minecraft:brand payload codec
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/custom/CustomPacketPayload.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/custom/DiscardedPayload.java	partial	src/protocol/custom.rs src/protocol/configuration/session.rs src/play/roster/channels.rs src/play/game/channels.rs src/play/game.rs parity/jvm/src/live/connections.rs parity/plugins/host/PlayerChannels.java	Login brand and channel payloads carried to play join, per-connection plugin message dispatch and registration, bounded outgoing queue and invalid payload handling
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/custom/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ClientConfigurationPacketListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ClientboundCodeOfConductPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ClientboundFinishConfigurationPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ClientboundRegistryDataPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ClientboundCodeOfConductPacket.java	partial	src/protocol/configuration/session.rs src/protocol/configuration/tasks.rs	Localized code of conduct offer packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ClientboundFinishConfigurationPacket.java	partial	src/protocol/configuration.rs	Clientbound finish configuration packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ClientboundRegistryDataPacket.java	partial	src/registry/packet.rs	Synchronized registry data packet for protocol 777
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ClientboundResetChatPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ClientboundSelectKnownPacks.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ClientboundSelectKnownPacks.java	partial	src/protocol/configuration.rs	Configuration known packs offer packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ClientboundUpdateEnabledFeaturesPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ConfigurationPacketTypes.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ConfigurationProtocols.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ServerConfigurationPacketListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ServerboundAcceptCodeOfConductPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ServerboundFinishConfigurationPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ServerboundSelectKnownPacks.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ServerboundAcceptCodeOfConductPacket.java	partial	src/protocol/configuration/session.rs	Code of conduct acceptance barrier
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ServerboundFinishConfigurationPacket.java	partial	src/protocol/configuration/session.rs	Serverbound finish configuration ack barrier
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/ServerboundSelectKnownPacks.java	partial	src/protocol/configuration.rs src/protocol/configuration/session.rs	Configuration known packs client answer barrier
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/configuration/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/cookie/ClientCookiePacketListener.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/cookie/ClientboundCookieRequestPacket.java	partial	src/protocol/custom.rs src/play/roster/channels.rs src/play/game/channels.rs parity/jvm/src/live/connections.rs parity/plugins/host/PlayerChannels.java	Play cookie storage and FIFO retrieval with per-login response accounting, optional 5120-byte values and unexpected-response kick hook
@@ -4864,7 +4864,7 @@ canvas-server/src/minecraft/java/net/minecraft/network/protocol/cookie/ServerCoo
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/cookie/ServerboundCookieResponsePacket.java	partial	src/protocol/custom.rs src/play/roster/channels.rs src/play/game/channels.rs parity/jvm/src/live/connections.rs parity/plugins/host/PlayerChannels.java	Play cookie storage and FIFO retrieval with per-login response accounting, optional 5120-byte values and unexpected-response kick hook
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/cookie/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientGamePacketListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundAddEntityPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundAddEntityPacket.java	partial	src/drops/wire.rs	Entity spawn packet encoding
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundAddTransientBlockPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundAnimatePacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundAwardStatsPacket.java	unmapped		
@@ -4873,23 +4873,23 @@ canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/Clientbound
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundBlockEntityDataPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundBlockEventPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundBlockUpdatePacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundBossEventPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundBundleDelimiterPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundBundlePacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundBossEventPacket.java	partial	src/protocol/boss.rs	Boss bar add, update, and remove packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundBundleDelimiterPacket.java	partial	src/play/game/mobs.rs	Clientbound bundle delimiter packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundBundlePacket.java	partial	src/play/game/mobs.rs	Clientbound tick bundle packet framing
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundChangeDifficultyPacket.java	partial	src/play/game.rs src/play/time/difficulty.rs src/difficulty.rs	Paper suppresses client difficulty changes, game-master lock persists across shared mounts and propagates to recipients
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundChunkBatchFinishedPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundChunkBatchStartPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundChunkBatchFinishedPacket.java	partial	src/play/game/streaming.rs	Chunk batch finished flow-control packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundChunkBatchStartPacket.java	partial	src/play/game/streaming.rs	Chunk batch start flow-control packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundChunksBiomesPacket.java	partial	src/commands/fillbiome.rs src/commands/execute.rs src/commands/tree.rs src/play/world/fill/biome.rs	Owner quart cell edits with filtered replacement, dirty saves and watcher updates
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundClearTitlesPacket.java	partial	src/play/roster/feedback.rs src/play/game/level_info.rs parity/jvm/src/live/feedback.rs parity/plugins/host/PlayerFeedback.java parity/plugins/host/PlayerSounds.java	Per-viewer compass, titles, action bars, client experience, entity and positional sounds, note and stop APIs via JVM. Automatic sound seed uses JVM thread RNG
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundCommandSuggestionsPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundCommandsPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundContainerClosePacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundContainerSetContentPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundContainerSetDataPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundContainerSetSlotPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundCooldownPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundCommandsPacket.java	partial	src/commands/tree.rs	Brigadier command tree BFS wire encoding
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundContainerClosePacket.java	partial	src/menu/wire.rs	Container close packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundContainerSetContentPacket.java	partial	src/menu/wire.rs	Container full-content sync packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundContainerSetDataPacket.java	partial	src/menu/wire.rs src/menu/furnace.rs	Container integer property sync packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundContainerSetSlotPacket.java	partial	src/menu/wire.rs	Container single-slot sync packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundCooldownPacket.java	partial	src/consumption/chorus.rs	Item group cooldown packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundCustomChatCompletionsPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundDamageEventPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundDamageEventPacket.java	partial	src/play/game/mobs.rs	Entity damage event packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundDebugBlockValuePacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundDebugChunkValuePacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundDebugEntityValuePacket.java	unmapped		
@@ -4898,50 +4898,50 @@ canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/Clientbound
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundDeleteChatPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundDisguisedChatPacket.java	partial	src/play/roster/visibility.rs src/play/roster/player_list.rs src/play/roster.rs src/play/game/tracking.rs src/play/game/chat.rs src/protocol/chat.rs src/play/game/command/admin.rs src/commands.rs src/commands/tree.rs src/commands/suggest.rs	Per-viewer visibility and listing, roster UUID formatting, filtered latency frames and tab fields, hidden author chat delivery
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundEntityEventPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundEntityPositionSyncPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundExplodePacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundForgetLevelChunkPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundGameEventPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundEntityPositionSyncPacket.java	partial	src/drops/wire.rs	Entity absolute position sync packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundExplodePacket.java	partial	src/play/roster/effects/wind.rs src/play/game/interaction.rs	Explosion center, knockback, and sound/particle packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundForgetLevelChunkPacket.java	partial	src/play/game/streaming.rs	Client chunk column unload notification
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundGameEventPacket.java	partial	src/play/game.rs src/play/game/life.rs	Change game state packet including weather and respawn
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundGameRuleValuesPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundGameTestHighlightPosPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundHurtAnimationPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundInitializeBorderPacket.java	partial	src/level/border.rs src/commands/border.rs src/commands/tree.rs src/commands/suggest.rs src/play/world/border.rs src/play/world.rs src/play/dimensions.rs src/play/game/command/border.rs src/play/game/level_info.rs src/play/game/hazards.rs src/play/game/motion.rs src/play/game/motion/flight.rs src/play/game/portal/destination.rs src/play/world/mobs.rs src/play/world/treasure/maps.rs	Dimension-local global command updates, live interpolation, player deltas and reconnect, saved overlay, outside damage, collision and portal limits
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundLevelChunkPacketData.java	partial	src/chunk_wire.rs	Chunk packet encoding
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundLevelChunkWithLightPacket.java	partial	src/chunk_wire.rs	Chunk packet encoding
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundLevelEventPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundLevelEventPacket.java	partial	src/consumption/chorus.rs	World level event packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundLevelParticlesPacket.java	partial	src/protocol/particle.rs src/protocol.rs src/commands/particle.rs src/play/world/farming/effects.rs	Registered particle options and default randomization level packets including colors, item templates, block states, trails and block vibrations
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundLightUpdatePacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundLightUpdatePacketData.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundLoginPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundLightUpdatePacket.java	partial	src/chunk_wire.rs	Chunk light update packet encoding
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundLightUpdatePacketData.java	partial	src/chunk_wire.rs	Chunk light update bitmask and section payload data
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundLoginPacket.java	partial	src/play/game.rs	Play login packet and join sequence
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundLowDiskSpaceWarningPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundMapItemDataPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundMerchantOffersPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundMerchantOffersPacket.java	partial	src/menu/merchant.rs src/trading.rs	Villager merchant offers, level, and XP packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundMountScreenOpenPacket.java	partial	src/menu/horse.rs src/play/game/containers/horse.rs src/play/game/husbandry.rs src/play/world/mobs/husbandry/horse.rs src/play/world/mobs/dispensed/equipment.rs src/play/world/mobs/husbandry.rs src/play/world/mobs/equine.rs src/play/world/mobs/equine/gait.rs src/mobs/riding.rs src/play/game/riding.rs src/play/game/riding/dismount.rs src/play/world/mobs/mounts.rs	Llama strength determines chest width, colored carpet gear, no saddle, shears and dispenser handling, untamed riding, trader lead protection, seat offsets and mount statistics
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundMoveEntityPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundMoveMinecartPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundMoveVehiclePacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundMoveVehiclePacket.java	partial	src/play/game.rs src/play/game/tracking/boats.rs	Clientbound vehicle position sync packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundOpenBookPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundOpenScreenPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundOpenScreenPacket.java	partial	src/menu/wire.rs src/menu.rs	Open container screen packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundOpenSignEditorPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlaceGhostRecipePacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlayerAbilitiesPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlaceGhostRecipePacket.java	partial	src/crafting/display.rs	Clientbound ghost recipe display payload
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlayerAbilitiesPacket.java	partial	src/player_data/abilities.rs src/play/game.rs	Player ability flags and speed packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlayerChatPacket.java	partial	src/protocol/chat.rs src/play/game/chat.rs src/play/game.rs src/play/roster.rs	Message payload validation, ordered link and timestamp checks, broken chains, signed and unsigned chat dispatch and viewer-specific decorations
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlayerCombatEndPacket.java	partial	src/play/game/life/combat_tracker.rs	Player combat enter and duration packets on combat transitions
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlayerCombatEnterPacket.java	partial	src/play/game/life/combat_tracker.rs	Player combat enter and duration packets on combat transitions
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlayerCombatKillPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlayerCombatKillPacket.java	partial	src/play/game/life.rs	Player combat kill death-screen packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlayerInfoRemovePacket.java	partial	src/play/roster/visibility.rs src/play/roster/player_list.rs src/play/roster.rs src/play/game/tracking.rs src/play/game/chat.rs src/protocol/chat.rs src/play/game/command/admin.rs src/commands.rs src/commands/tree.rs src/commands/suggest.rs	Per-viewer visibility and listing, roster UUID formatting, filtered latency frames and tab fields, hidden author chat delivery
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlayerInfoUpdatePacket.java	partial	src/protocol/chat.rs src/protocol/online.rs src/protocol/online/authority.rs src/play/game/chat.rs src/play/game/tracking.rs src/play/roster.rs src/play/roster/visibility.rs src/play/roster/player_list.rs src/play/game/command/admin.rs src/commands.rs src/commands/tree.rs src/commands/suggest.rs parity/jvm/src/components.rs parity/jvm/src/live/visibility.rs parity/plugins/host/PlayerVisibility.java parity/plugins/host/PlayerListDisplay.java parity/plugins/host/ComponentWriter.java parity/plugins/host/PluginLauncher.java	Authenticate player certificate against service keys, handle rotation and expiry, publish session data to existing and new viewers; Per-viewer visibility and listing, roster UUID formatting, filtered latency frames and tab fields, hidden author chat delivery; Plugin hide and show precedence, list or unlist, visible latency subsets and custom header, footer, name and order
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlayerLookAtPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlayerPositionPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlayerRotationPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlayerPositionPacket.java	partial	src/play/game.rs	Player teleport and position sync packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlayerRotationPacket.java	partial	src/play/game.rs	Player rotation sync packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundProjectilePowerPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundRecipeBookAddPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundRecipeBookRemovePacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundRecipeBookSettingsPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundRemoveEntitiesPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundRemoveMobEffectPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundResetScorePacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundRespawnPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundRecipeBookAddPacket.java	partial	src/crafting/display.rs	Recipe book add entries packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundRecipeBookRemovePacket.java	partial	src/crafting/display.rs	Recipe book remove entries packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundRecipeBookSettingsPacket.java	partial	src/play/game/recipe_book.rs	Recipe book filter and open settings packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundRemoveEntitiesPacket.java	partial	src/drops/wire.rs	Entity removal packet encoding
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundRemoveMobEffectPacket.java	partial	src/effects/wire.rs	Mob status effect removal packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundResetScorePacket.java	partial	src/play/game/scoreboard.rs	Scoreboard reset score packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundRespawnPacket.java	partial	src/play/game/controls.rs	Clientbound respawn packet with dimension and keep-data flags
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundRotateHeadPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSectionBlocksUpdatePacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSelectAdvancementsTabPacket.java	unmapped		
@@ -4952,27 +4952,27 @@ canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/Clientbound
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetBorderSizePacket.java	partial	src/level/border.rs src/commands/border.rs src/commands/tree.rs src/commands/suggest.rs src/play/world/border.rs src/play/world.rs src/play/dimensions.rs src/play/game/command/border.rs src/play/game/level_info.rs src/play/game/hazards.rs src/play/game/motion.rs src/play/game/motion/flight.rs src/play/game/portal/destination.rs src/play/world/mobs.rs src/play/world/treasure/maps.rs	Dimension-local global command updates, live interpolation, player deltas and reconnect, saved overlay, outside damage, collision and portal limits
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetBorderWarningDelayPacket.java	partial	src/level/border.rs src/commands/border.rs src/commands/tree.rs src/commands/suggest.rs src/play/world/border.rs src/play/world.rs src/play/dimensions.rs src/play/game/command/border.rs src/play/game/level_info.rs src/play/game/hazards.rs src/play/game/motion.rs src/play/game/motion/flight.rs src/play/game/portal/destination.rs src/play/world/mobs.rs src/play/world/treasure/maps.rs	Dimension-local global command updates, live interpolation, player deltas and reconnect, saved overlay, outside damage, collision and portal limits
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetBorderWarningDistancePacket.java	partial	src/level/border.rs src/commands/border.rs src/commands/tree.rs src/commands/suggest.rs src/play/world/border.rs src/play/world.rs src/play/dimensions.rs src/play/game/command/border.rs src/play/game/level_info.rs src/play/game/hazards.rs src/play/game/motion.rs src/play/game/motion/flight.rs src/play/game/portal/destination.rs src/play/world/mobs.rs src/play/world/treasure/maps.rs	Dimension-local global command updates, live interpolation, player deltas and reconnect, saved overlay, outside damage, collision and portal limits
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetCameraPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetChunkCacheCenterPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetChunkCacheRadiusPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetCursorItemPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetDefaultSpawnPositionPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetDisplayObjectivePacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetEntityDataPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetEntityLinkPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetEntityMotionPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetEquipmentPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetCameraPacket.java	partial	src/play/game/camera.rs	Spectator camera target packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetChunkCacheCenterPacket.java	partial	src/play/game/streaming.rs	Client chunk cache center recenter
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetChunkCacheRadiusPacket.java	partial	src/play/game/streaming.rs	Client view distance radius sync
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetCursorItemPacket.java	partial	src/menu/wire.rs	Player carried cursor item sync packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetDefaultSpawnPositionPacket.java	partial	src/play/game/level_info.rs	Default spawn and compass position sync packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetDisplayObjectivePacket.java	partial	src/play/game/scoreboard.rs	Scoreboard display slot packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetEntityDataPacket.java	partial	src/drops/wire.rs	Synched entity metadata packet encoding
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetEntityLinkPacket.java	partial	src/play/game/mobs.rs	Entity leash link packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetEntityMotionPacket.java	partial	src/drops/wire.rs	Entity velocity/motion packet encoding
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetEquipmentPacket.java	partial	src/play/game/mobs.rs src/play/game/tracking/stands.rs	Entity ordinal equipment slot packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetExperiencePacket.java	partial	src/play/roster/feedback.rs src/play/game/level_info.rs parity/jvm/src/live/feedback.rs parity/plugins/host/PlayerFeedback.java parity/plugins/host/PlayerSounds.java	Per-viewer compass, titles, action bars, client experience, entity and positional sounds, note and stop APIs via JVM. Automatic sound seed uses JVM thread RNG
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetHealthPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetHealthPacket.java	partial	src/play/game/life.rs	Deduplicated health, food, and saturation sync packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetHeldSlotPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetObjectivePacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetPassengersPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetObjectivePacket.java	partial	src/play/game/scoreboard.rs	Scoreboard objective create/update/remove packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetPassengersPacket.java	partial	src/play/game/tracking/boats.rs	Entity passenger seat list packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetPlayerInventoryPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetPlayerTeamPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetScorePacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetPlayerTeamPacket.java	partial	src/play/game/scoreboard/teams.rs	Team create, modify, and membership packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetScorePacket.java	partial	src/play/game/scoreboard.rs	Scoreboard score update packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetSimulationDistancePacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetSubtitleTextPacket.java	partial	src/play/roster/feedback.rs src/play/game/level_info.rs parity/jvm/src/live/feedback.rs parity/plugins/host/PlayerFeedback.java parity/plugins/host/PlayerSounds.java	Per-viewer compass, titles, action bars, client experience, entity and positional sounds, note and stop APIs via JVM. Automatic sound seed uses JVM thread RNG
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetTimePacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetTimePacket.java	partial	src/clocks/network.rs	World time and day count sync packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetTitleTextPacket.java	partial	src/play/roster/feedback.rs src/play/game/level_info.rs parity/jvm/src/live/feedback.rs parity/plugins/host/PlayerFeedback.java parity/plugins/host/PlayerSounds.java	Per-viewer compass, titles, action bars, client experience, entity and positional sounds, note and stop APIs via JVM. Automatic sound seed uses JVM thread RNG
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetTitlesAnimationPacket.java	partial	src/play/roster/feedback.rs src/play/game/level_info.rs parity/jvm/src/live/feedback.rs parity/plugins/host/PlayerFeedback.java parity/plugins/host/PlayerSounds.java	Per-viewer compass, titles, action bars, client experience, entity and positional sounds, note and stop APIs via JVM. Automatic sound seed uses JVM thread RNG
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSoundEntityPacket.java	partial	src/play/roster/feedback.rs src/play/game/level_info.rs parity/jvm/src/live/feedback.rs parity/plugins/host/PlayerFeedback.java parity/plugins/host/PlayerSounds.java	Per-viewer compass, titles, action bars, client experience, entity and positional sounds, note and stop APIs via JVM. Automatic sound seed uses JVM thread RNG
@@ -4980,20 +4980,20 @@ canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/Clientbound
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundStartConfigurationPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundStopSoundPacket.java	partial	src/play/roster/feedback.rs src/play/game/level_info.rs parity/jvm/src/live/feedback.rs parity/plugins/host/PlayerFeedback.java parity/plugins/host/PlayerSounds.java	Per-viewer compass, titles, action bars, client experience, entity and positional sounds, note and stop APIs via JVM. Automatic sound seed uses JVM thread RNG
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSwingAnimationPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSystemChatPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSystemChatPacket.java	partial	src/play/game/chat.rs	System and action-bar overlay chat packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundTabListPacket.java	partial	src/play/roster/visibility.rs src/play/roster/player_list.rs src/play/roster.rs src/play/game/tracking.rs src/play/game/chat.rs src/protocol/chat.rs src/play/game/command/admin.rs src/commands.rs src/commands/tree.rs src/commands/suggest.rs parity/jvm/src/components.rs parity/jvm/src/live/visibility.rs parity/plugins/host/PlayerVisibility.java parity/plugins/host/PlayerListDisplay.java parity/plugins/host/ComponentWriter.java parity/plugins/host/PluginLauncher.java	Per-viewer visibility and listing, roster UUID formatting, filtered latency frames and tab fields, hidden author chat delivery; Plugin hide and show precedence, list or unlist, visible latency subsets and custom header, footer, name and order
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundTagQueryPacket.java	partial	src/play/game/queries.rs src/play/game.rs src/play/roster/channels.rs src/play/world/block_data.rs src/play/world/mobs/summon/data.rs src/console/data/selector.rs	Game-master inspect for resident block entities, native data actors and same-dimension players with transaction responses and per-login queues
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundTakeItemEntityPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundTeleportEntityPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundTakeItemEntityPacket.java	partial	src/drops/wire.rs	Take item entity animation packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundTeleportEntityPacket.java	partial	src/play/game.rs	Entity teleport position packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundTestInstanceBlockStatus.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundTickingStatePacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundTickingStepPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundTrackedWaypointPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundUpdateAdvancementsPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundUpdateAttributesPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundUpdateMobEffectPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundUpdateRecipesPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/CommonPlayerSpawnInfo.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundUpdateAttributesPacket.java	partial	src/armor.rs src/enchantments/passives.rs	Entity attributes and modifiers update packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundUpdateMobEffectPacket.java	partial	src/effects/wire.rs	Mob status effect add/update packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundUpdateRecipesPacket.java	partial	src/stonecutter.rs	Recipe display and property sync packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/CommonPlayerSpawnInfo.java	partial	src/play/game.rs src/play/game/level_info.rs	Shared player spawn info payload for login and respawn
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/DebugEntityNameGenerator.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/GamePacketTypes.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/GameProtocols.java	unmapped		
@@ -5011,40 +5011,40 @@ canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/Serverbound
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundChatPacket.java	partial	src/protocol/chat.rs src/play/game/chat.rs src/play/game.rs src/play/roster.rs	Message payload validation, ordered link and timestamp checks, broken chains, signed and unsigned chat dispatch and viewer-specific decorations
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundChatSessionUpdatePacket.java	partial	src/protocol/chat.rs src/protocol/online.rs src/protocol/online/authority.rs src/play/game/chat.rs src/play/game/tracking.rs src/play/roster.rs	Authenticate player certificate against service keys, handle rotation and expiry, publish session data to existing and new viewers
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundChunkBatchReceivedPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundClientCommandPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundClientCommandPacket.java	partial	src/play/game.rs	Client command packet (respawn and stats request)
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundClientTickEndPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundCommandSuggestionPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundConfigurationAcknowledgedPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundContainerButtonClickPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundContainerClickPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundContainerClosePacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundContainerButtonClickPacket.java	partial	src/menu/wire.rs	Container button click decode
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundContainerClickPacket.java	partial	src/menu/wire.rs	Container click decode with hashed stack predictions
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundContainerClosePacket.java	partial	src/menu/wire.rs	Serverbound container close decode
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundContainerSlotStateChangedPacket.java	partial	src/play/game/containers/crafter.rs src/menu/crafter.rs src/menu/action.rs src/play/game.rs	Crafter slot toggles and result restrictions
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundDebugSubscriptionRequestPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundEditBookPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundEditBookPacket.java	partial	src/play/game/books.rs	Book edit and sign packet decode
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundEntityTagQueryPacket.java	partial	src/play/game/queries.rs src/play/game.rs src/play/roster/channels.rs src/play/world/block_data.rs src/play/world/mobs/summon/data.rs src/console/data/selector.rs	Game-master inspect for resident block entities, native data actors and same-dimension players with transaction responses and per-login queues
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundInteractPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundInteractPacket.java	partial	src/play/game/husbandry.rs	Entity interact and attack packet decode
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundJigsawGeneratePacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundLockDifficultyPacket.java	partial	src/play/game.rs src/play/time/difficulty.rs src/difficulty.rs	Paper suppresses client difficulty changes, game-master lock persists across shared mounts and propagates to recipients
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundMovePlayerPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundMoveVehiclePacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundPaddleBoatPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundMoveVehiclePacket.java	partial	src/play/game.rs	Serverbound vehicle movement packet decode
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundPaddleBoatPacket.java	partial	src/play/game.rs	Serverbound boat paddle packet decode
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundPickItemFromBlockPacket.java	partial	src/play/game/pick.rs src/play/world/mobs/pick.rs src/play/world/mobs/pick/blocks.rs parity/jvm/src/live/picking.rs parity/plugins/host/PickEvents.java	Owner resolution, creative item data, survival hotbar selection, inventory swap and plugin edits
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundPickItemFromEntityPacket.java	partial	src/play/game/pick.rs src/play/world/mobs/pick.rs src/play/world/mobs/pick/blocks.rs parity/jvm/src/live/picking.rs parity/plugins/host/PickEvents.java	Owner resolution, creative item data, survival hotbar selection, inventory swap and plugin edits
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundPlaceRecipePacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundPlaceRecipePacket.java	partial	src/crafting/display.rs src/play/game.rs	Serverbound place recipe request
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundPlayerAbilitiesPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundPlayerActionPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundPlayerCommandPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundPlayerInputPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundPlayerCommandPacket.java	partial	src/play/game.rs	Player sneak, sprint, jump, and bed command packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundPlayerInputPacket.java	partial	src/play/game.rs	Player vehicle and movement input packet decode
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundPlayerLoadedPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundPunchPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundRecipeBookChangeSettingsPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundRecipeBookSeenRecipePacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundRecipeBookChangeSettingsPacket.java	partial	src/play/game/recipe_book.rs src/play/game.rs	Serverbound recipe book settings update
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundRecipeBookSeenRecipePacket.java	partial	src/play/game/recipe_book.rs src/play/game.rs	Serverbound recipe book seen recipe ack
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundRenameItemPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSeenAdvancementsPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSelectBundleItemPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSelectTradePacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSelectTradePacket.java	partial	src/menu/merchant.rs src/play/game.rs	Serverbound villager trade slot selection
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetBeaconPacket.java	partial	src/menu/beacon.rs src/play/game/containers/beacon.rs src/menu/wire.rs	Menu updates, payment and effect selection
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetCarriedItemPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetCarriedItemPacket.java	partial	src/play/game.rs	Hotbar selection packet with plugin cancel and resync
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetCommandBlockPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetCommandMinecartPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetCreativeModeSlotPacket.java	unmapped		
@@ -5052,7 +5052,7 @@ canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/Serverbound
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetJigsawBlockPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetStructureBlockPacket.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetTestBlockPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSignUpdatePacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSignUpdatePacket.java	partial	src/protocol/sign.rs	Sign line update packet decode
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSpectatorActionPacket.java	partial	src/commands/view.rs src/play/game/command/mailbox/view.rs src/play/game/camera.rs src/play/roster/camera.rs src/play/world/mobs/view.rs src/play/game/attack/swing.rs src/play/game.rs src/play/time/console.rs	Command selection, facing and relative rotation, living swing cooldown, spectator camera and UUID teleport for players and tracked actors
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundTeleportToEntityPacket.java	partial	src/commands/view.rs src/play/game/command/mailbox/view.rs src/play/game/camera.rs src/play/roster/camera.rs src/play/world/mobs/view.rs src/play/game/attack/swing.rs src/play/game.rs src/play/time/console.rs	Command selection, facing and relative rotation, living swing cooldown, spectator camera and UUID teleport for players and tracked actors
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundTestInstanceBlockActionPacket.java	unmapped		
@@ -5065,21 +5065,21 @@ canvas-server/src/minecraft/java/net/minecraft/network/protocol/handshake/Client
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/handshake/ClientIntentionPacket.java	partial	src/status.rs src/status/service.rs src/play.rs src/play/roster/connection.rs src/protocol/login.rs	Protocol selection, status query and echo, transfer acceptance policy, handoff of cleaned virtual host and socket metadata
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/handshake/HandshakePacketTypes.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/handshake/HandshakeProtocols.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/handshake/ServerHandshakePacketListener.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/handshake/ServerHandshakePacketListener.java	partial	src/status.rs	Handshake intents 1/2/3, virtual host, and protocol gating
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/handshake/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientLoginPacketListener.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientboundCustomQueryPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientboundHelloPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientboundLoginCompressionPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientboundLoginDisconnectPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientboundLoginFinishedPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientboundHelloPacket.java	partial	src/protocol/online.rs	Online encryption hello challenge packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientboundLoginCompressionPacket.java	partial	src/protocol/login.rs	Login compression threshold advertisement and framing switch
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientboundLoginDisconnectPacket.java	partial	src/protocol/login.rs src/protocol/online.rs	Login-stage disconnect packet
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ClientboundLoginFinishedPacket.java	partial	src/protocol/login.rs src/protocol/online.rs	Login success payload with UUID, properties, and ack wait
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/LoginPacketTypes.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/LoginProtocols.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ServerLoginPacketListener.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ServerboundCustomQueryAnswerPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ServerboundHelloPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ServerboundKeyPacket.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ServerboundLoginAcknowledgedPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ServerboundHelloPacket.java	partial	src/protocol/login.rs	Login hello decode, name and UUID validation
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ServerboundKeyPacket.java	partial	src/protocol/online.rs	RSA shared secret and verify token decode
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/ServerboundLoginAcknowledgedPacket.java	partial	src/protocol/login.rs	Login acknowledged barrier before configuration phase
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/custom/CustomQueryAnswerPayload.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/custom/CustomQueryPayload.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/custom/DiscardedQueryAnswerPayload.java	unmapped		
@@ -5088,16 +5088,16 @@ canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/custom/pac
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/login/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/ping/ClientPongPacketListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/ping/ClientboundPongResponsePacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/ping/ClientboundPongResponsePacket.java	partial	src/status.rs	Status/ping cookie pong echo
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/ping/PingPacketTypes.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/ping/ServerPingPacketListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/ping/ServerboundPingRequestPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/ping/ServerboundPingRequestPacket.java	partial	src/status.rs	Status/ping cookie request decode
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/ping/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/ClientStatusPacketListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/ClientboundStatusResponsePacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/ClientboundStatusResponsePacket.java	partial	src/status.rs	Status JSON response packet
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/ServerStatus.java	partial	src/status.rs	Status response and ping
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/ServerStatusPacketListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/ServerboundStatusRequestPacket.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/ServerboundStatusRequestPacket.java	partial	src/status.rs	Status request packet intake
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/StatusPacketTypes.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/StatusProtocols.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/network/protocol/status/package-info.java	unmapped		
