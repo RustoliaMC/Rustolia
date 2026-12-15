@@ -276,44 +276,44 @@ paper-api/src/main/java/io/papermc/paper/brigadier/package-info.java	unmapped
 paper-api/src/main/java/io/papermc/paper/chat/ChatRenderer.java	partial	parity/plugins/host/ChatEvents.java	Live plugin host ChatRenderer bridge
 paper-api/src/main/java/io/papermc/paper/chat/ViewerUnawareImpl.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/chat/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/CommandBlockHolder.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/BasicCommand.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/CommandRegistrationFlag.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/command/CommandBlockHolder.java	partial	src/paper_api_plugin_cmd/command/mod.rs src/paper_api_plugin_cmd/command/dispatcher.rs	Paper API Brigadier Commands, BasicCommand, and CommandSourceStack contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/BasicCommand.java	partial	src/paper_api_plugin_cmd/command/mod.rs src/paper_api_plugin_cmd/command/dispatcher.rs	Paper API Brigadier Commands, BasicCommand, and CommandSourceStack contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/CommandRegistrationFlag.java	partial	src/paper_api_plugin_cmd/command/mod.rs src/paper_api_plugin_cmd/command/dispatcher.rs	Paper API Brigadier Commands, BasicCommand, and CommandSourceStack contracts
 paper-api/src/main/java/io/papermc/paper/command/brigadier/CommandSourceStack.java	partial	parity/plugins/host/RuleBridge.java	Live JVM plugin host proxy/adapter implementation for CommandSourceStack
-paper-api/src/main/java/io/papermc/paper/command/brigadier/Commands.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/MessageComponentSerializer.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/ArgumentTypes.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/command/brigadier/Commands.java	partial	src/paper_api_plugin_cmd/command/mod.rs src/paper_api_plugin_cmd/command/dispatcher.rs	Paper API Brigadier Commands, BasicCommand, and CommandSourceStack contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/MessageComponentSerializer.java	partial	src/paper_api_plugin_cmd/command/mod.rs src/paper_api_plugin_cmd/command/dispatcher.rs	Paper API Brigadier Commands, BasicCommand, and CommandSourceStack contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/ArgumentTypes.java	partial	src/paper_api_plugin_cmd/command/arguments.rs	Paper API Brigadier argument type contracts
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/AxisSet.java	partial	src/command_args/coordinates.rs	Axis swizzle set command argument
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/CustomArgumentType.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/RegistryArgumentExtractor.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/SignedMessageResolver.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/VanillaArgumentProvider.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/position/ColumnBlockPosition.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/position/ColumnFinePosition.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/position/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/predicate/BlockInWorldPredicate.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/predicate/ItemStackPredicate.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/predicate/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/range/DoubleRangeProvider.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/range/IntegerRangeProvider.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/range/RangeProvider.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/range/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/AngleResolver.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/ArgumentResolver.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/CustomArgumentType.java	partial	src/paper_api_plugin_cmd/command/arguments.rs	Paper API Brigadier argument type contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/RegistryArgumentExtractor.java	partial	src/paper_api_plugin_cmd/command/arguments.rs	Paper API Brigadier argument type contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/SignedMessageResolver.java	partial	src/paper_api_plugin_cmd/command/arguments.rs	Paper API Brigadier argument type contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/VanillaArgumentProvider.java	partial	src/paper_api_plugin_cmd/command/arguments.rs	Paper API Brigadier argument type contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/package-info.java	partial	src/paper_api_plugin_cmd/command/arguments.rs	Paper API Brigadier argument type contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/position/ColumnBlockPosition.java	partial	src/paper_api_plugin_cmd/command/arguments.rs	Paper API Brigadier argument type contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/position/ColumnFinePosition.java	partial	src/paper_api_plugin_cmd/command/arguments.rs	Paper API Brigadier argument type contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/position/package-info.java	partial	src/paper_api_plugin_cmd/command/arguments.rs	Paper API Brigadier argument type contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/predicate/BlockInWorldPredicate.java	partial	src/paper_api_plugin_cmd/command/arguments.rs	Paper API Brigadier argument type contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/predicate/ItemStackPredicate.java	partial	src/paper_api_plugin_cmd/command/arguments.rs	Paper API Brigadier argument type contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/predicate/package-info.java	partial	src/paper_api_plugin_cmd/command/arguments.rs	Paper API Brigadier argument type contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/range/DoubleRangeProvider.java	partial	src/paper_api_plugin_cmd/command/arguments.rs	Paper API Brigadier argument type contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/range/IntegerRangeProvider.java	partial	src/paper_api_plugin_cmd/command/arguments.rs	Paper API Brigadier argument type contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/range/RangeProvider.java	partial	src/paper_api_plugin_cmd/command/arguments.rs	Paper API Brigadier argument type contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/range/package-info.java	partial	src/paper_api_plugin_cmd/command/arguments.rs	Paper API Brigadier argument type contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/AngleResolver.java	partial	src/paper_api_plugin_cmd/command/resolvers.rs	Paper API Brigadier argument resolver contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/ArgumentResolver.java	partial	src/paper_api_plugin_cmd/command/resolvers.rs	Paper API Brigadier argument resolver contracts
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/BlockPositionResolver.java	partial	src/command_args/coordinates.rs	Block position command argument resolver
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/ColumnBlockPositionResolver.java	partial	src/command_args/coordinates.rs	Column position command argument resolver
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/ColumnFinePositionResolver.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/ColumnFinePositionResolver.java	partial	src/paper_api_plugin_cmd/command/resolvers.rs	Paper API Brigadier argument resolver contracts
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/FinePositionResolver.java	partial	src/command_args/coordinates.rs	Fine Vec3 position command argument resolver
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/PlayerProfileListResolver.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/PlayerProfileListResolver.java	partial	src/paper_api_plugin_cmd/command/resolvers.rs	Paper API Brigadier argument resolver contracts
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/RotationResolver.java	partial	src/command_args/coordinates.rs	Rotation command argument resolver
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/package-info.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/package-info.java	partial	src/paper_api_plugin_cmd/command/resolvers.rs	Paper API Brigadier argument resolver contracts
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/selector/EntitySelectorArgumentResolver.java	partial	src/command_args/selector.rs	Entity selector command argument resolver
 paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/selector/PlayerSelectorArgumentResolver.java	partial	src/command_args/selector.rs	Player selector command argument resolver
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/selector/SelectorArgumentResolver.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/selector/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/brigadier/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/command/package-info.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/selector/SelectorArgumentResolver.java	partial	src/paper_api_plugin_cmd/command/resolvers.rs	Paper API Brigadier argument resolver contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/argument/resolvers/selector/package-info.java	partial	src/paper_api_plugin_cmd/command/resolvers.rs	Paper API Brigadier argument resolver contracts
+paper-api/src/main/java/io/papermc/paper/command/brigadier/package-info.java	partial	src/paper_api_plugin_cmd/command/mod.rs src/paper_api_plugin_cmd/command/dispatcher.rs	Paper API Brigadier Commands, BasicCommand, and CommandSourceStack contracts
+paper-api/src/main/java/io/papermc/paper/command/package-info.java	partial	src/paper_api_plugin_cmd/command/mod.rs src/paper_api_plugin_cmd/command/dispatcher.rs	Paper API Brigadier Commands, BasicCommand, and CommandSourceStack contracts
 paper-api/src/main/java/io/papermc/paper/configuration/ServerConfiguration.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/configuration/package-info.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/connection/PlayerCommonConnection.java	partial	src/play.rs src/play/configure.rs src/play/roster/channels.rs src/protocol/custom.rs src/protocol/configuration.rs src/protocol/configuration/tasks.rs src/protocol/configuration/session.rs parity/jvm/src/commands.rs parity/jvm/src/live.rs parity/jvm/src/live/connections.rs parity/plugins/host/ConfiguringPlayer.java parity/plugins/host/PlayerChannels.java parity/plugins/host/PlayerConnections.java parity/plugins/host/CommandBridge.java parity/plugins/host/PluginLauncher.java	Dedicated bug report link and per-login links, pre-join configuration callback with profile, channels and cookies
@@ -324,15 +324,15 @@ paper-api/src/main/java/io/papermc/paper/connection/PlayerLoginConnection.java	u
 paper-api/src/main/java/io/papermc/paper/connection/ReadablePlayerCookieConnection.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/connection/WritablePlayerCookieConnection.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/connection/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/BuildableDataComponent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentBuilder.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/datacomponent/BuildableDataComponent.java	partial	src/paper_api_plugin_cmd/datacomponent/mod.rs src/paper_api_plugin_cmd/datacomponent/types.rs	Paper API DataComponentType and MC 26.3 DataComponentTypes catalog
+paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentBuilder.java	partial	src/paper_api_plugin_cmd/datacomponent/mod.rs src/paper_api_plugin_cmd/datacomponent/types.rs	Paper API DataComponentType and MC 26.3 DataComponentTypes catalog
 paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentHolder.java	partial	src/components/map.rs	Data component holder/getter abstraction
 paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentType.java	partial	src/components/types.rs	Data component type registry and codecs
-paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentTypes.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentTypes.java	partial	src/paper_api_plugin_cmd/datacomponent/mod.rs src/paper_api_plugin_cmd/datacomponent/types.rs	Paper API DataComponentType and MC 26.3 DataComponentTypes catalog
 paper-api/src/main/java/io/papermc/paper/datacomponent/DataComponentView.java	partial	src/components/map.rs	Read-only data component view
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/AttackRange.java	partial	src/components/types.rs	Item attack_range data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/BannerPatternLayers.java	partial	src/components/types.rs	Item banner_patterns data component codec
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/BlockItemDataProperties.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/BlockItemDataProperties.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/BlocksAttacks.java	partial	src/components/types.rs	Item blocks_attacks data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/BundleContents.java	partial	src/components/types.rs	Item bundle_contents data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/ChargedProjectiles.java	partial	src/components/types.rs	Item charged_projectiles data component codec
@@ -346,9 +346,9 @@ paper-api/src/main/java/io/papermc/paper/datacomponent/item/Equippable.java	part
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/Fireworks.java	partial	src/components/types.rs	Item fireworks data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/FoodProperties.java	partial	src/components/types.rs	Item food data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemAdventurePredicate.java	partial	src/components/types.rs	Item can_break/can_place_on adventure predicate codec
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemArmorTrim.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemArmorTrim.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemAttributeModifiers.java	partial	src/components/types.rs	Item attribute_modifiers data component codec
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemComponentTypesBridge.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemComponentTypesBridge.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemContainerContents.java	partial	src/components/types.rs	Item container contents data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemEnchantments.java	partial	src/components/types.rs	Item enchantments/stored_enchantments data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/ItemLore.java	partial	src/components/types.rs	Item lore data component codec
@@ -368,7 +368,7 @@ paper-api/src/main/java/io/papermc/paper/datacomponent/item/SeededContainerLoot.
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/SignText.java	partial	src/components/types.rs	Item sign_text data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/SulfurCubeContent.java	partial	src/components/types.rs	Item sulfur_cube_content data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/SuspiciousStewEffects.java	partial	src/components/types.rs	Item suspicious_stew_effects data component codec
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/SwingAnimation.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/SwingAnimation.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/Tool.java	partial	src/components/types.rs	Item tool data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/TooltipDisplay.java	partial	src/components/types.rs	Item tooltip_display data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/UseCooldown.java	partial	src/components/types.rs	Item use_cooldown data component codec
@@ -378,18 +378,18 @@ paper-api/src/main/java/io/papermc/paper/datacomponent/item/VillagerFood.java	pa
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/Weapon.java	partial	src/components/types.rs	Item weapon data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/WritableBookContent.java	partial	src/components/types.rs	Item writable_book_content data component codec
 paper-api/src/main/java/io/papermc/paper/datacomponent/item/WrittenBookContent.java	partial	src/components/types.rs	Item written_book_content data component codec
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/attribute/AttributeModifierDisplay.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/attribute/AttributeModifierDisplayBridge.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/attribute/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/blocksattacks/BlocksAttacksBridge.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/blocksattacks/DamageReduction.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/blocksattacks/ItemDamageFunction.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/blocksattacks/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/consumable/ConsumableTypesBridge.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/consumable/ConsumeEffect.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/consumable/ItemUseAnimation.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/consumable/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/datacomponent/item/package-info.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/attribute/AttributeModifierDisplay.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/attribute/AttributeModifierDisplayBridge.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/attribute/package-info.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/blocksattacks/BlocksAttacksBridge.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/blocksattacks/DamageReduction.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/blocksattacks/ItemDamageFunction.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/blocksattacks/package-info.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/consumable/ConsumableTypesBridge.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/consumable/ConsumeEffect.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/consumable/ItemUseAnimation.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/consumable/package-info.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
+paper-api/src/main/java/io/papermc/paper/datacomponent/item/package-info.java	partial	src/paper_api_plugin_cmd/datacomponent/item.rs src/paper_api_plugin_cmd/datacomponent/combat.rs src/paper_api_plugin_cmd/datacomponent/consumable.rs src/paper_api_plugin_cmd/datacomponent/text.rs	Paper API item DataComponent view and builder contracts
 paper-api/src/main/java/io/papermc/paper/datapack/Datapack.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/datapack/DatapackManager.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/datapack/DatapackRegistrar.java	unmapped		
@@ -561,52 +561,52 @@ paper-api/src/main/java/io/papermc/paper/persistence/PersistentDataContainerView
 paper-api/src/main/java/io/papermc/paper/persistence/PersistentDataKey.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/persistence/PersistentDataViewHolder.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/persistence/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/PermissionManager.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/bootstrap/BootstrapContext.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/bootstrap/PluginBootstrap.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/bootstrap/PluginProviderContext.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/bootstrap/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/configuration/PluginMeta.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/configuration/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/LifecycleEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/LifecycleEventManager.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/LifecycleEventOwner.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/LifecycleEventHandler.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/configuration/LifecycleEventHandlerConfiguration.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/configuration/MonitorLifecycleEventHandlerConfiguration.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/configuration/PrioritizedLifecycleEventHandlerConfiguration.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/configuration/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/registrar/Registrar.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/registrar/RegistrarEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/registrar/ReloadableRegistrarEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/registrar/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/LifecycleEventType.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/LifecycleEventTypeProvider.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/LifecycleEvents.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/TagEventTypeProvider.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/loader/PluginClasspathBuilder.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/loader/PluginLoader.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/loader/library/ClassPathLibrary.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/loader/library/LibraryLoadingException.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/loader/library/LibraryStore.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/loader/library/impl/JarLibrary.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/loader/library/impl/MavenLibraryResolver.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/loader/library/impl/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/loader/library/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/loader/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/provider/classloader/ClassLoaderAccess.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/plugin/PermissionManager.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
+paper-api/src/main/java/io/papermc/paper/plugin/bootstrap/BootstrapContext.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
+paper-api/src/main/java/io/papermc/paper/plugin/bootstrap/PluginBootstrap.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
+paper-api/src/main/java/io/papermc/paper/plugin/bootstrap/PluginProviderContext.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
+paper-api/src/main/java/io/papermc/paper/plugin/bootstrap/package-info.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
+paper-api/src/main/java/io/papermc/paper/plugin/configuration/PluginMeta.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
+paper-api/src/main/java/io/papermc/paper/plugin/configuration/package-info.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/LifecycleEvent.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/LifecycleEventManager.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/LifecycleEventOwner.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/LifecycleEventHandler.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/configuration/LifecycleEventHandlerConfiguration.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/configuration/MonitorLifecycleEventHandlerConfiguration.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/configuration/PrioritizedLifecycleEventHandlerConfiguration.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/configuration/package-info.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/handler/package-info.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/package-info.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/registrar/Registrar.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/registrar/RegistrarEvent.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/registrar/ReloadableRegistrarEvent.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/registrar/package-info.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/LifecycleEventType.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/LifecycleEventTypeProvider.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/LifecycleEvents.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/TagEventTypeProvider.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/types/package-info.java	partial	src/paper_api_plugin_cmd/plugin/lifecycle.rs src/paper_api_plugin_cmd/plugin/registrar.rs	Paper API plugin lifecycle event and registrar contracts
+paper-api/src/main/java/io/papermc/paper/plugin/loader/PluginClasspathBuilder.java	partial	src/paper_api_plugin_cmd/plugin/loader.rs	Paper API plugin loader and library resolver contracts
+paper-api/src/main/java/io/papermc/paper/plugin/loader/PluginLoader.java	partial	src/paper_api_plugin_cmd/plugin/loader.rs	Paper API plugin loader and library resolver contracts
+paper-api/src/main/java/io/papermc/paper/plugin/loader/library/ClassPathLibrary.java	partial	src/paper_api_plugin_cmd/plugin/loader.rs	Paper API plugin loader and library resolver contracts
+paper-api/src/main/java/io/papermc/paper/plugin/loader/library/LibraryLoadingException.java	partial	src/paper_api_plugin_cmd/plugin/loader.rs	Paper API plugin loader and library resolver contracts
+paper-api/src/main/java/io/papermc/paper/plugin/loader/library/LibraryStore.java	partial	src/paper_api_plugin_cmd/plugin/loader.rs	Paper API plugin loader and library resolver contracts
+paper-api/src/main/java/io/papermc/paper/plugin/loader/library/impl/JarLibrary.java	partial	src/paper_api_plugin_cmd/plugin/loader.rs	Paper API plugin loader and library resolver contracts
+paper-api/src/main/java/io/papermc/paper/plugin/loader/library/impl/MavenLibraryResolver.java	partial	src/paper_api_plugin_cmd/plugin/loader.rs	Paper API plugin loader and library resolver contracts
+paper-api/src/main/java/io/papermc/paper/plugin/loader/library/impl/package-info.java	partial	src/paper_api_plugin_cmd/plugin/loader.rs	Paper API plugin loader and library resolver contracts
+paper-api/src/main/java/io/papermc/paper/plugin/loader/library/package-info.java	partial	src/paper_api_plugin_cmd/plugin/loader.rs	Paper API plugin loader and library resolver contracts
+paper-api/src/main/java/io/papermc/paper/plugin/loader/package-info.java	partial	src/paper_api_plugin_cmd/plugin/loader.rs	Paper API plugin loader and library resolver contracts
+paper-api/src/main/java/io/papermc/paper/plugin/package-info.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
+paper-api/src/main/java/io/papermc/paper/plugin/provider/classloader/ClassLoaderAccess.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
 paper-api/src/main/java/io/papermc/paper/plugin/provider/classloader/ConfiguredPluginClassLoader.java	partial	parity/plugins/host/PluginSet.java	Plugin classloader handle wired in PluginSet
 paper-api/src/main/java/io/papermc/paper/plugin/provider/classloader/PaperClassLoaderStorage.java	partial	parity/plugins/host/PluginSet.java	Paper classloader storage wired in PluginSet
-paper-api/src/main/java/io/papermc/paper/plugin/provider/classloader/PaperClassLoaderStorageAccess.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/provider/classloader/PluginClassLoaderGroup.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/provider/entrypoint/DependencyContext.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/provider/entrypoint/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/provider/util/ProviderUtil.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/plugin/provider/util/package-info.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/plugin/provider/classloader/PaperClassLoaderStorageAccess.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
+paper-api/src/main/java/io/papermc/paper/plugin/provider/classloader/PluginClassLoaderGroup.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
+paper-api/src/main/java/io/papermc/paper/plugin/provider/entrypoint/DependencyContext.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
+paper-api/src/main/java/io/papermc/paper/plugin/provider/entrypoint/package-info.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
+paper-api/src/main/java/io/papermc/paper/plugin/provider/util/ProviderUtil.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
+paper-api/src/main/java/io/papermc/paper/plugin/provider/util/package-info.java	partial	src/paper_api_plugin_cmd/plugin/mod.rs src/paper_api_plugin_cmd/plugin/lifecycle.rs	Paper API plugin bootstrap, provider, and metadata contracts
 paper-api/src/main/java/io/papermc/paper/potion/PotionMix.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/potion/PredicateRecipeChoice.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/potion/SuspiciousEffectEntry.java	unmapped		
