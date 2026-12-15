@@ -5800,100 +5800,100 @@ canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityIdFix.ja
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityItemFrameDirectionFix.java	partial	src/datafix_fixes_ae/entities.rs	DataFix EntityItemFrameDirectionFix NBT schema transformation
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityMinecartIdentifiersFix.java	partial	src/datafix_fixes_ae/entities.rs	DataFix EntityMinecartIdentifiersFix NBT schema transformation
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityPaintingItemFrameDirectionFix.java	partial	src/datafix_fixes_ae/entities.rs	DataFix EntityPaintingItemFrameDirectionFix NBT schema transformation
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityPaintingMotiveFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityProjectileOwnerFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityPufferfishRenameFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityRavagerRenameFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityRedundantChanceTagsFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityRenameFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityRidingToPassengersFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntitySalmonSizeFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityShulkerColorFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityShulkerRotationFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntitySkeletonSplitFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntitySpawnerItemVariantComponentFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityStringUuidFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityTheRenameningFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityTippedArrowFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityUUIDFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityVariantFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityWolfColorFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityZombieSplitFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityZombieVillagerTypeFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityZombifiedPiglinRenameFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EquipmentFormatFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EquippableAssetRenameFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ExplorerMapItemFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/FeatureFlagRemoveFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/FilteredBooksFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/FilteredSignsFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/FireResistantToDamageResistantComponentFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/FixProjectileStoredItem.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/FixWolfHealth.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/FoodToConsumableFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ForcePoiRebuild.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ForcedChunkToTicketFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/FurnaceRecipeFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/GameRuleRegistryFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/GoatHornIdFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/GossipUUIDFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/HeightmapRenamingFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/HorseBodyArmorItemFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/IglooMetadataRemovalFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/InlineBlockPosFormatFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/InvalidBlockEntityLockFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/InvalidLockComponentFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemBannerColorFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemCustomNameToComponentFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemIdFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemLoreFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemPotionFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemRenameFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemShulkerBoxColorFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemSpawnEggFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackComponentizationFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackCustomNameToOverrideComponentFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackEnchantmentNamesFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackMapIdFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackSpawnEggFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackTagFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackTagRemainderFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackTheFlatteningFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackUUIDFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemWaterPotionFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/JigsawPropertiesFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/JukeboxTicksSinceSongStartedFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LeavesFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LegacyAbstractBlockPropertyFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LegacyBlockPropertyRenameAndFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LegacyBlockRenameFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LegacyDimensionIdFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LegacyDragonFightFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LegacyHoverEventFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LegacyJigsawRotationFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LegacyWorldBorderFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LevelDatDifficultyFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LevelDatToSavedDataPreparationFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LevelDataGeneratorOptionsFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LevelFlatGeneratorInfoFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LevelLegacyWorldGenSettingsFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LevelUUIDFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LockComponentPredicateFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LodestoneCompassComponentFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/MapBannerBlockPosFormatFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/MapColorComponentRemovalFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/MapIdFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/MemoryExpiryDataFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/MergeTerrainChunkStatusFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/MissingDimensionFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/MobEffectIdFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/MobSpawnerEntityIdentifiersFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/NamedEntityConvertUncheckedFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/NamedEntityFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/NamedEntityWriteReadFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/NamespacedTypeRenameFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/NewVillageFix.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ObjectiveRenderTypeFix.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityPaintingMotiveFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityPaintingMotiveFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityProjectileOwnerFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityProjectileOwnerFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityPufferfishRenameFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityPufferfishRenameFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityRavagerRenameFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityRavagerRenameFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityRedundantChanceTagsFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityRedundantChanceTagsFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityRenameFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityRenameFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityRidingToPassengersFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityRidingToPassengersFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntitySalmonSizeFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntitySalmonSizeFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityShulkerColorFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityShulkerColorFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityShulkerRotationFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityShulkerRotationFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntitySkeletonSplitFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntitySkeletonSplitFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntitySpawnerItemVariantComponentFix.java	partial	src/datafix_fixes_eo/components.rs src/datafix_fixes_eo/components/item_schema.rs	DataFix EntitySpawnerItemVariantComponentFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityStringUuidFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityStringUuidFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityTheRenameningFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityTheRenameningFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityTippedArrowFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityTippedArrowFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityUUIDFix.java	partial	src/datafix_fixes_eo/uuid.rs	DataFix EntityUUIDFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityVariantFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityVariantFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityWolfColorFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityWolfColorFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityZombieSplitFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityZombieSplitFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityZombieVillagerTypeFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityZombieVillagerTypeFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityZombifiedPiglinRenameFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix EntityZombifiedPiglinRenameFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EquipmentFormatFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix EquipmentFormatFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EquippableAssetRenameFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix EquippableAssetRenameFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ExplorerMapItemFix.java	partial	src/datafix_fixes_eo/item.rs src/datafix_fixes_eo/item/tables.rs	DataFix ExplorerMapItemFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/FeatureFlagRemoveFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix FeatureFlagRemoveFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/FilteredBooksFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix FilteredBooksFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/FilteredSignsFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix FilteredSignsFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/FireResistantToDamageResistantComponentFix.java	partial	src/datafix_fixes_eo/components.rs src/datafix_fixes_eo/components/item_schema.rs	DataFix FireResistantToDamageResistantComponentFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/FixProjectileStoredItem.java	partial	src/datafix_fixes_eo/item.rs src/datafix_fixes_eo/item/tables.rs	DataFix FixProjectileStoredItem NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/FixWolfHealth.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix FixWolfHealth NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/FoodToConsumableFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix FoodToConsumableFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ForcePoiRebuild.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix ForcePoiRebuild NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ForcedChunkToTicketFix.java	partial	src/datafix_fixes_eo/chunk.rs	DataFix ForcedChunkToTicketFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/FurnaceRecipeFix.java	partial	src/datafix_fixes_eo/item.rs src/datafix_fixes_eo/item/tables.rs	DataFix FurnaceRecipeFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/GameRuleRegistryFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix GameRuleRegistryFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/GoatHornIdFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix GoatHornIdFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/GossipUUIDFix.java	partial	src/datafix_fixes_eo/uuid.rs	DataFix GossipUUIDFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/HeightmapRenamingFix.java	partial	src/datafix_fixes_eo/level.rs src/datafix_fixes_eo/level/tables.rs	DataFix HeightmapRenamingFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/HorseBodyArmorItemFix.java	partial	src/datafix_fixes_eo/item.rs src/datafix_fixes_eo/item/tables.rs	DataFix HorseBodyArmorItemFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/IglooMetadataRemovalFix.java	partial	src/datafix_fixes_eo/chunk.rs	DataFix IglooMetadataRemovalFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/InlineBlockPosFormatFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix InlineBlockPosFormatFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/InvalidBlockEntityLockFix.java	partial	src/datafix_fixes_eo/chunk.rs	DataFix InvalidBlockEntityLockFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/InvalidLockComponentFix.java	partial	src/datafix_fixes_eo/components.rs src/datafix_fixes_eo/components/item_schema.rs	DataFix InvalidLockComponentFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemBannerColorFix.java	partial	src/datafix_fixes_eo/item.rs src/datafix_fixes_eo/item/tables.rs	DataFix ItemBannerColorFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemCustomNameToComponentFix.java	partial	src/datafix_fixes_eo/components.rs src/datafix_fixes_eo/components/item_schema.rs	DataFix ItemCustomNameToComponentFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemIdFix.java	partial	src/datafix_fixes_eo/item.rs src/datafix_fixes_eo/item/tables.rs	DataFix ItemIdFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemLoreFix.java	partial	src/datafix_fixes_eo/item.rs src/datafix_fixes_eo/item/tables.rs	DataFix ItemLoreFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemPotionFix.java	partial	src/datafix_fixes_eo/item.rs src/datafix_fixes_eo/item/tables.rs	DataFix ItemPotionFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemRenameFix.java	partial	src/datafix_fixes_eo/item.rs src/datafix_fixes_eo/item/tables.rs	DataFix ItemRenameFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemShulkerBoxColorFix.java	partial	src/datafix_fixes_eo/item.rs src/datafix_fixes_eo/item/tables.rs	DataFix ItemShulkerBoxColorFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemSpawnEggFix.java	partial	src/datafix_fixes_eo/item.rs src/datafix_fixes_eo/item/tables.rs	DataFix ItemSpawnEggFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackComponentizationFix.java	partial	src/datafix_fixes_eo/components.rs src/datafix_fixes_eo/components/item_schema.rs	DataFix ItemStackComponentizationFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackCustomNameToOverrideComponentFix.java	partial	src/datafix_fixes_eo/components.rs src/datafix_fixes_eo/components/item_schema.rs	DataFix ItemStackCustomNameToOverrideComponentFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackEnchantmentNamesFix.java	partial	src/datafix_fixes_eo/components.rs src/datafix_fixes_eo/components/item_schema.rs	DataFix ItemStackEnchantmentNamesFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackMapIdFix.java	partial	src/datafix_fixes_eo/components.rs src/datafix_fixes_eo/components/item_schema.rs	DataFix ItemStackMapIdFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackSpawnEggFix.java	partial	src/datafix_fixes_eo/components.rs src/datafix_fixes_eo/components/item_schema.rs	DataFix ItemStackSpawnEggFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackTagFix.java	partial	src/datafix_fixes_eo/components.rs src/datafix_fixes_eo/components/item_schema.rs	DataFix ItemStackTagFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackTagRemainderFix.java	partial	src/datafix_fixes_eo/components.rs src/datafix_fixes_eo/components/item_schema.rs	DataFix ItemStackTagRemainderFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackTheFlatteningFix.java	partial	src/datafix_fixes_eo/components.rs src/datafix_fixes_eo/components/item_schema.rs	DataFix ItemStackTheFlatteningFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackUUIDFix.java	partial	src/datafix_fixes_eo/uuid.rs	DataFix ItemStackUUIDFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemWaterPotionFix.java	partial	src/datafix_fixes_eo/item.rs src/datafix_fixes_eo/item/tables.rs	DataFix ItemWaterPotionFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/JigsawPropertiesFix.java	partial	src/datafix_fixes_eo/level.rs src/datafix_fixes_eo/level/tables.rs	DataFix JigsawPropertiesFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/JukeboxTicksSinceSongStartedFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix JukeboxTicksSinceSongStartedFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LeavesFix.java	partial	src/datafix_fixes_eo/chunk.rs	DataFix LeavesFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LegacyAbstractBlockPropertyFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix LegacyAbstractBlockPropertyFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LegacyBlockPropertyRenameAndFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix LegacyBlockPropertyRenameAndFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LegacyBlockRenameFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix LegacyBlockRenameFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LegacyDimensionIdFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix LegacyDimensionIdFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LegacyDragonFightFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix LegacyDragonFightFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LegacyHoverEventFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix LegacyHoverEventFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LegacyJigsawRotationFix.java	partial	src/datafix_fixes_eo/level.rs src/datafix_fixes_eo/level/tables.rs	DataFix LegacyJigsawRotationFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LegacyWorldBorderFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix LegacyWorldBorderFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LevelDatDifficultyFix.java	partial	src/datafix_fixes_eo/level.rs src/datafix_fixes_eo/level/tables.rs	DataFix LevelDatDifficultyFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LevelDatToSavedDataPreparationFix.java	partial	src/datafix_fixes_eo/level.rs src/datafix_fixes_eo/level/tables.rs	DataFix LevelDatToSavedDataPreparationFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LevelDataGeneratorOptionsFix.java	partial	src/datafix_fixes_eo/level.rs src/datafix_fixes_eo/level/tables.rs	DataFix LevelDataGeneratorOptionsFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LevelFlatGeneratorInfoFix.java	partial	src/datafix_fixes_eo/level.rs src/datafix_fixes_eo/level/tables.rs	DataFix LevelFlatGeneratorInfoFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LevelLegacyWorldGenSettingsFix.java	partial	src/datafix_fixes_eo/level.rs src/datafix_fixes_eo/level/tables.rs	DataFix LevelLegacyWorldGenSettingsFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LevelUUIDFix.java	partial	src/datafix_fixes_eo/uuid.rs	DataFix LevelUUIDFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LockComponentPredicateFix.java	partial	src/datafix_fixes_eo/components.rs src/datafix_fixes_eo/components/item_schema.rs	DataFix LockComponentPredicateFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/LodestoneCompassComponentFix.java	partial	src/datafix_fixes_eo/components.rs src/datafix_fixes_eo/components/item_schema.rs	DataFix LodestoneCompassComponentFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/MapBannerBlockPosFormatFix.java	partial	src/datafix_fixes_eo/item.rs src/datafix_fixes_eo/item/tables.rs	DataFix MapBannerBlockPosFormatFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/MapColorComponentRemovalFix.java	partial	src/datafix_fixes_eo/components.rs src/datafix_fixes_eo/components/item_schema.rs	DataFix MapColorComponentRemovalFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/MapIdFix.java	partial	src/datafix_fixes_eo/item.rs src/datafix_fixes_eo/item/tables.rs	DataFix MapIdFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/MemoryExpiryDataFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix MemoryExpiryDataFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/MergeTerrainChunkStatusFix.java	partial	src/datafix_fixes_eo/chunk.rs	DataFix MergeTerrainChunkStatusFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/MissingDimensionFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix MissingDimensionFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/MobEffectIdFix.java	partial	src/datafix_fixes_eo/mob_effect.rs	DataFix MobEffectIdFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/MobSpawnerEntityIdentifiersFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix MobSpawnerEntityIdentifiersFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/NamedEntityConvertUncheckedFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix NamedEntityConvertUncheckedFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/NamedEntityFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix NamedEntityFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/NamedEntityWriteReadFix.java	partial	src/datafix_fixes_eo/entity.rs	DataFix NamedEntityWriteReadFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/NamespacedTypeRenameFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix NamespacedTypeRenameFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/NewVillageFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix NewVillageFix NBT schema transformation
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ObjectiveRenderTypeFix.java	partial	src/datafix_fixes_eo/text.rs src/datafix_fixes_eo/registry.rs	DataFix ObjectiveRenderTypeFix NBT schema transformation
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/OminousBannerBlockEntityRenameFix.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/OminousBannerRarityFix.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/OminousBannerRenameFix.java	unmapped		
