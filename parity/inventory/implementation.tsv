@@ -745,73 +745,73 @@ paper-api/src/main/java/io/papermc/paper/world/flag/FeatureFlagProvider.java	unm
 paper-api/src/main/java/io/papermc/paper/world/flag/FeatureFlagSetHolder.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/world/flag/package-info.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/world/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/Art.java	unmapped		
-paper-api/src/main/java/org/bukkit/Axis.java	unmapped		
+paper-api/src/main/java/org/bukkit/Art.java	partial	parity/plugins/host/DecorationEvents.java	Painting art variant bridge
+paper-api/src/main/java/org/bukkit/Axis.java	partial	src/phys/mod.rs	Coordinate X/Y/Z axis enum
 paper-api/src/main/java/org/bukkit/BanEntry.java	unmapped		
 paper-api/src/main/java/org/bukkit/BanList.java	unmapped		
 paper-api/src/main/java/org/bukkit/BlockChangeDelegate.java	unmapped		
-paper-api/src/main/java/org/bukkit/Bukkit.java	unmapped		
+paper-api/src/main/java/org/bukkit/Bukkit.java	partial	parity/plugins/host/LiveHost.java	Static Bukkit server binding
 paper-api/src/main/java/org/bukkit/ChatColor.java	unmapped		
 paper-api/src/main/java/org/bukkit/Chunk.java	partial	parity/plugins/host/RustWorld.java	Live JVM plugin host proxy/adapter implementation for Chunk
 paper-api/src/main/java/org/bukkit/ChunkSnapshot.java	unmapped		
 paper-api/src/main/java/org/bukkit/CoalType.java	unmapped		
-paper-api/src/main/java/org/bukkit/Color.java	unmapped		
+paper-api/src/main/java/org/bukkit/Color.java	partial	parity/plugins/host/CloudEvents.java	RGB/ARGB color bridge
 paper-api/src/main/java/org/bukkit/CropState.java	unmapped		
-paper-api/src/main/java/org/bukkit/Difficulty.java	unmapped		
-paper-api/src/main/java/org/bukkit/DyeColor.java	unmapped		
-paper-api/src/main/java/org/bukkit/Effect.java	unmapped		
-paper-api/src/main/java/org/bukkit/EntityEffect.java	unmapped		
-paper-api/src/main/java/org/bukkit/ExplosionResult.java	unmapped		
+paper-api/src/main/java/org/bukkit/Difficulty.java	partial	parity/plugins/host/LauncherClient.java	World difficulty join/update bridge
+paper-api/src/main/java/org/bukkit/DyeColor.java	partial	parity/plugins/host/MobSnapshot.java src/player_data/inventory/banner.rs	Dye color mapping for mobs and banners
+paper-api/src/main/java/org/bukkit/Effect.java	partial	parity/plugins/host/ViewerEffects.java	Viewer world effect bridge
+paper-api/src/main/java/org/bukkit/EntityEffect.java	partial	parity/plugins/host/ViewerEffects.java	Viewer entity status effect bridge
+paper-api/src/main/java/org/bukkit/ExplosionResult.java	partial	parity/plugins/host/ExplosionEvents.java	Explosion block interaction result
 paper-api/src/main/java/org/bukkit/FeatureFlag.java	unmapped		
 paper-api/src/main/java/org/bukkit/FeatureFlagImpl.java	unmapped		
 paper-api/src/main/java/org/bukkit/FireworkEffect.java	unmapped		
 paper-api/src/main/java/org/bukkit/Fluid.java	unmapped		
 paper-api/src/main/java/org/bukkit/FluidCollisionMode.java	unmapped		
-paper-api/src/main/java/org/bukkit/GameEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/GameMode.java	unmapped		
-paper-api/src/main/java/org/bukkit/GameRule.java	unmapped		
-paper-api/src/main/java/org/bukkit/GameRules.java	unmapped		
+paper-api/src/main/java/org/bukkit/GameEvent.java	partial	src/play/events.rs src/play/world/circuit/vibration.rs	Sculk game event definitions
+paper-api/src/main/java/org/bukkit/GameMode.java	partial	parity/plugins/host/CommandBridge.java	Player game mode switching bridge
+paper-api/src/main/java/org/bukkit/GameRule.java	partial	parity/plugins/host/RuleBridge.java src/gamerules.rs	Game rule lookup and host bridge
+paper-api/src/main/java/org/bukkit/GameRules.java	partial	parity/plugins/host/RuleBridge.java src/gamerules.rs	Game rule collection and dimension bridge
 paper-api/src/main/java/org/bukkit/GrassSpecies.java	unmapped		
 paper-api/src/main/java/org/bukkit/HeightMap.java	unmapped		
-paper-api/src/main/java/org/bukkit/Input.java	unmapped		
-paper-api/src/main/java/org/bukkit/Instrument.java	unmapped		
-paper-api/src/main/java/org/bukkit/JukeboxSong.java	unmapped		
-paper-api/src/main/java/org/bukkit/Keyed.java	unmapped		
-paper-api/src/main/java/org/bukkit/Location.java	unmapped		
-paper-api/src/main/java/org/bukkit/Material.java	unmapped		
+paper-api/src/main/java/org/bukkit/Input.java	partial	parity/plugins/host/CommandBridge.java	Player movement input bitmask bridge
+paper-api/src/main/java/org/bukkit/Instrument.java	partial	parity/plugins/host/EnvironmentEvents.java	Note block instrument bridge
+paper-api/src/main/java/org/bukkit/JukeboxSong.java	partial	src/chunk/jukebox.rs	Jukebox song lookup
+paper-api/src/main/java/org/bukkit/Keyed.java	partial	parity/plugins/host/RecipeEvents.java	Keyed recipe identifier extraction
+paper-api/src/main/java/org/bukkit/Location.java	partial	parity/plugins/host/BucketEvents.java parity/plugins/host/PlayerLocations.java	World/position/rotation Location bridge
+paper-api/src/main/java/org/bukkit/Material.java	partial	parity/plugins/host/BucketEvents.java	Bukkit Material mapping
 paper-api/src/main/java/org/bukkit/MinecraftExperimental.java	unmapped		
 paper-api/src/main/java/org/bukkit/MusicInstrument.java	unmapped		
 paper-api/src/main/java/org/bukkit/Nameable.java	unmapped		
-paper-api/src/main/java/org/bukkit/NamespacedKey.java	unmapped		
+paper-api/src/main/java/org/bukkit/NamespacedKey.java	partial	parity/plugins/host/ConfiguringPlayer.java	NamespacedKey bridge
 paper-api/src/main/java/org/bukkit/NetherWartsState.java	unmapped		
-paper-api/src/main/java/org/bukkit/Note.java	unmapped		
-paper-api/src/main/java/org/bukkit/OfflinePlayer.java	unmapped		
-paper-api/src/main/java/org/bukkit/Particle.java	unmapped		
-paper-api/src/main/java/org/bukkit/PortalType.java	unmapped		
+paper-api/src/main/java/org/bukkit/Note.java	partial	parity/plugins/host/EnvironmentEvents.java	Note block pitch/octave bridge
+paper-api/src/main/java/org/bukkit/OfflinePlayer.java	partial	parity/plugins/host/PlayerOperators.java	Offline player operator profile bridge
+paper-api/src/main/java/org/bukkit/Particle.java	partial	parity/plugins/host/ViewerEffects.java	Viewer particle effect bridge
+paper-api/src/main/java/org/bukkit/PortalType.java	partial	parity/plugins/host/PortalEvents.java	Portal kind bridge
 paper-api/src/main/java/org/bukkit/Raid.java	partial	parity/plugins/host/RaidEvents.java	Live JVM plugin host proxy/adapter implementation for Raid
 paper-api/src/main/java/org/bukkit/RegionAccessor.java	unmapped		
-paper-api/src/main/java/org/bukkit/Registry.java	unmapped		
-paper-api/src/main/java/org/bukkit/Rotation.java	unmapped		
+paper-api/src/main/java/org/bukkit/Registry.java	partial	parity/plugins/host/AnimalEvents.java	Bukkit Registry lookup bridge
+paper-api/src/main/java/org/bukkit/Rotation.java	partial	parity/plugins/host/FrameEvents.java	Item-frame 8-way rotation bridge
 paper-api/src/main/java/org/bukkit/SandstoneType.java	unmapped		
-paper-api/src/main/java/org/bukkit/Server.java	unmapped		
-paper-api/src/main/java/org/bukkit/ServerLinks.java	unmapped		
+paper-api/src/main/java/org/bukkit/Server.java	partial	parity/plugins/host/ServerLimits.java parity/plugins/host/LiveHost.java	Live JVM Server bridge and limits
+paper-api/src/main/java/org/bukkit/ServerLinks.java	partial	parity/plugins/host/ConfiguringPlayer.java	Server links configuration packet bridge
 paper-api/src/main/java/org/bukkit/ServerTickManager.java	unmapped		
 paper-api/src/main/java/org/bukkit/SkullType.java	unmapped		
-paper-api/src/main/java/org/bukkit/Sound.java	unmapped		
-paper-api/src/main/java/org/bukkit/SoundCategory.java	unmapped		
+paper-api/src/main/java/org/bukkit/Sound.java	partial	parity/plugins/host/PlayerSounds.java	Sound event playback routing
+paper-api/src/main/java/org/bukkit/SoundCategory.java	partial	parity/plugins/host/PlayerSounds.java parity/plugins/host/DeathEvents.java	Sound category channel routing
 paper-api/src/main/java/org/bukkit/SoundGroup.java	unmapped		
-paper-api/src/main/java/org/bukkit/Statistic.java	unmapped		
+paper-api/src/main/java/org/bukkit/Statistic.java	partial	parity/plugins/host/PlayerStatistics.java src/play/game/statistics.rs	Player statistics counters and host bridge
 paper-api/src/main/java/org/bukkit/StructureType.java	unmapped		
-paper-api/src/main/java/org/bukkit/Tag.java	unmapped		
-paper-api/src/main/java/org/bukkit/Translatable.java	unmapped		
+paper-api/src/main/java/org/bukkit/Tag.java	partial	src/registry/packet.rs	Registry tag membership lookup
+paper-api/src/main/java/org/bukkit/Translatable.java	partial	src/chat/resolution.rs	Translatable text resolution
 paper-api/src/main/java/org/bukkit/TreeSpecies.java	unmapped		
 paper-api/src/main/java/org/bukkit/TreeType.java	unmapped		
 paper-api/src/main/java/org/bukkit/UndefinedNullability.java	unmapped		
 paper-api/src/main/java/org/bukkit/UnsafeValues.java	unmapped		
 paper-api/src/main/java/org/bukkit/Utility.java	unmapped		
-paper-api/src/main/java/org/bukkit/Vibration.java	unmapped		
+paper-api/src/main/java/org/bukkit/Vibration.java	partial	src/play/world/circuit/vibration.rs	Sculk vibration travel and reception
 paper-api/src/main/java/org/bukkit/Warning.java	unmapped		
-paper-api/src/main/java/org/bukkit/WeatherType.java	unmapped		
+paper-api/src/main/java/org/bukkit/WeatherType.java	partial	parity/plugins/host/PlayerPresentation.java	Client-local weather presentation bridge
 paper-api/src/main/java/org/bukkit/World.java	partial	parity/plugins/host/RustWorld.java	Live JVM plugin host proxy/adapter implementation for World
 paper-api/src/main/java/org/bukkit/WorldBorder.java	partial	parity/plugins/host/LiveWorldBorder.java	Live JVM plugin host proxy/adapter implementation for WorldBorder
 paper-api/src/main/java/org/bukkit/WorldCreator.java	unmapped		
@@ -1677,48 +1677,48 @@ paper-api/src/main/java/org/bukkit/inventory/ArmoredMountInventory.java	unmapped
 paper-api/src/main/java/org/bukkit/inventory/ArmoredSaddledMountInventory.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/BeaconInventory.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/BlastingRecipe.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/BlockInventoryHolder.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/BrewerInventory.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/BlockInventoryHolder.java	partial	parity/plugins/host/HopperEvents.java	Block inventory holder routing
+paper-api/src/main/java/org/bukkit/inventory/BrewerInventory.java	partial	parity/plugins/host/HopperEvents.java	Brewing stand hopper inventory view
 paper-api/src/main/java/org/bukkit/inventory/BrewingRecipe.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/CampfireRecipe.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/CampfireRecipe.java	partial	parity/plugins/host/CampfireEvents.java	Campfire cooking recipe bridge
 paper-api/src/main/java/org/bukkit/inventory/CartographyInventory.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/ChiseledBookshelfInventory.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/ChiseledBookshelfInventory.java	partial	parity/plugins/host/InteractEvents.java parity/plugins/host/HopperEvents.java	Chiseled bookshelf 6-slot inventory view
 paper-api/src/main/java/org/bukkit/inventory/ComplexRecipe.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/CookingRecipe.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/CrafterInventory.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/CrafterInventory.java	partial	parity/plugins/host/HopperEvents.java	Crafter container inventory view
 paper-api/src/main/java/org/bukkit/inventory/CraftingInventory.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/CraftingRecipe.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/CraftingRecipe.java	partial	parity/plugins/host/CrafterEvents.java	Crafter recipe match and cancel bridge
 paper-api/src/main/java/org/bukkit/inventory/CreativeCategory.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/DecoratedPotInventory.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/DoubleChestInventory.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/DecoratedPotInventory.java	partial	parity/plugins/host/HopperEvents.java	Decorated pot single-slot inventory view
+paper-api/src/main/java/org/bukkit/inventory/DoubleChestInventory.java	partial	parity/plugins/host/HopperEvents.java	Paired double-chest inventory view
 paper-api/src/main/java/org/bukkit/inventory/EmptyRecipeChoice.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/EnchantingInventory.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/EntityEquipment.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/EquipmentSlot.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/EquipmentSlotGroup.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/FurnaceInventory.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/EntityEquipment.java	partial	parity/plugins/host/MobSnapshot.java parity/plugins/host/PlayerInventoryView.java	Mob and player equipment adapter
+paper-api/src/main/java/org/bukkit/inventory/EquipmentSlot.java	partial	parity/plugins/host/BucketEvents.java src/components/predicates/properties.rs	Equipment slot selection and predicate matching
+paper-api/src/main/java/org/bukkit/inventory/EquipmentSlotGroup.java	partial	src/enchantment_system/helper.rs	Equipment slot-group enchantment matching
+paper-api/src/main/java/org/bukkit/inventory/FurnaceInventory.java	partial	parity/plugins/host/HopperEvents.java	Furnace/smoker/blast hopper inventory view
 paper-api/src/main/java/org/bukkit/inventory/FurnaceRecipe.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/GrindstoneInventory.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/HorseInventory.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/Inventory.java	partial	parity/plugins/host/EnderInventory.java parity/plugins/host/RecipeEvents.java	Live JVM plugin host proxy/adapter implementation for Inventory
-paper-api/src/main/java/org/bukkit/inventory/InventoryHolder.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/InventoryHolder.java	partial	parity/plugins/host/HopperEvents.java	Inventory holder to container type routing
 paper-api/src/main/java/org/bukkit/inventory/InventoryView.java	partial	parity/plugins/host/RecipeEvents.java	Live JVM plugin host proxy/adapter implementation for InventoryView
 paper-api/src/main/java/org/bukkit/inventory/ItemCraftResult.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/ItemFactory.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/ItemFlag.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/ItemRarity.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/ItemStack.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/ItemType.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/ItemStack.java	partial	parity/plugins/host/ArrowEvents.java src/player_data/inventory.rs	Live item stack host bridge and NBT inventory item
+paper-api/src/main/java/org/bukkit/inventory/ItemType.java	partial	parity/plugins/host/RocketEvents.java src/command_args/item.rs	Item type resolution and command matching
 paper-api/src/main/java/org/bukkit/inventory/ItemTypeRecipeChoiceImpl.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/JukeboxInventory.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/LecternInventory.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/JukeboxInventory.java	partial	parity/plugins/host/HopperEvents.java	Jukebox record hopper inventory view
+paper-api/src/main/java/org/bukkit/inventory/LecternInventory.java	partial	parity/plugins/host/LecternEvents.java parity/plugins/host/HopperEvents.java	Lectern book inventory view
 paper-api/src/main/java/org/bukkit/inventory/LlamaInventory.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/LoomInventory.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/MainHand.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/MenuType.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/MenuType.java	partial	parity/plugins/host/EnderClient.java	Generic menu type routing
 paper-api/src/main/java/org/bukkit/inventory/Merchant.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/MerchantInventory.java	partial	parity/plugins/host/TradeSelection.java	Live JVM plugin host proxy/adapter implementation for MerchantInventory
-paper-api/src/main/java/org/bukkit/inventory/MerchantRecipe.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/MerchantRecipe.java	partial	parity/plugins/host/TradeSelection.java	Villager merchant trade recipe wrapping
 paper-api/src/main/java/org/bukkit/inventory/MountInventory.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/PlayerInventory.java	partial	parity/plugins/host/PlayerInventoryView.java	Live JVM plugin host proxy/adapter implementation for PlayerInventory
 paper-api/src/main/java/org/bukkit/inventory/PredicateRecipeChoiceImpl.java	unmapped		
@@ -1728,7 +1728,7 @@ paper-api/src/main/java/org/bukkit/inventory/SaddledHorseInventory.java	unmapped
 paper-api/src/main/java/org/bukkit/inventory/SaddledMountInventory.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/ShapedRecipe.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/ShapelessRecipe.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/ShelfInventory.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/ShelfInventory.java	partial	parity/plugins/host/HopperEvents.java	Wooden shelf inventory view
 paper-api/src/main/java/org/bukkit/inventory/SmithingInventory.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/SmithingRecipe.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/SmithingTransformRecipe.java	unmapped		
@@ -1742,7 +1742,7 @@ paper-api/src/main/java/org/bukkit/inventory/meta/AxolotlBucketMeta.java	unmappe
 paper-api/src/main/java/org/bukkit/inventory/meta/BannerMeta.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/meta/BlockDataMeta.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/meta/BlockStateMeta.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/meta/BookMeta.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/meta/BookMeta.java	partial	parity/plugins/host/ItemChanges.java	Book metadata diff and edit bridge
 paper-api/src/main/java/org/bukkit/inventory/meta/BundleMeta.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/meta/ColorableArmorMeta.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/meta/CompassMeta.java	unmapped		
@@ -1750,7 +1750,7 @@ paper-api/src/main/java/org/bukkit/inventory/meta/CrossbowMeta.java	unmapped
 paper-api/src/main/java/org/bukkit/inventory/meta/Damageable.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/meta/EnchantmentStorageMeta.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/meta/FireworkEffectMeta.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/meta/FireworkMeta.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/meta/FireworkMeta.java	partial	parity/plugins/host/RocketEvents.java	Firework rocket metadata copy bridge
 paper-api/src/main/java/org/bukkit/inventory/meta/ItemMeta.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/meta/KnowledgeBookMeta.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/meta/LeatherArmorMeta.java	unmapped		
@@ -1758,7 +1758,7 @@ paper-api/src/main/java/org/bukkit/inventory/meta/MapMeta.java	unmapped
 paper-api/src/main/java/org/bukkit/inventory/meta/MusicInstrumentMeta.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/meta/OminousBottleMeta.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/meta/PotionMeta.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/meta/Repairable.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/meta/Repairable.java	partial	src/enchantment_system/item.rs	Repairable item component
 paper-api/src/main/java/org/bukkit/inventory/meta/ShieldMeta.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/meta/SkullMeta.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/meta/SpawnEggMeta.java	unmapped		
@@ -1777,8 +1777,8 @@ paper-api/src/main/java/org/bukkit/inventory/meta/tags/CustomItemTagContainer.ja
 paper-api/src/main/java/org/bukkit/inventory/meta/tags/ItemTagAdapterContext.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/meta/tags/ItemTagType.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/meta/tags/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/meta/trim/ArmorTrim.java	unmapped		
-paper-api/src/main/java/org/bukkit/inventory/meta/trim/TrimMaterial.java	unmapped		
+paper-api/src/main/java/org/bukkit/inventory/meta/trim/ArmorTrim.java	partial	src/smithing.rs	Armor trim component codec and smithing apply
+paper-api/src/main/java/org/bukkit/inventory/meta/trim/TrimMaterial.java	partial	src/smithing.rs	Armor trim material key handling
 paper-api/src/main/java/org/bukkit/inventory/meta/trim/TrimPattern.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/meta/trim/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/inventory/package-info.java	unmapped		
@@ -1914,27 +1914,27 @@ paper-api/src/main/java/org/bukkit/persistence/PersistentDataType.java	unmapped
 paper-api/src/main/java/org/bukkit/persistence/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/AuthorNagException.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/EventExecutor.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/IllegalPluginAccessException.java	unmapped		
+paper-api/src/main/java/org/bukkit/plugin/IllegalPluginAccessException.java	partial	parity/plugins/host/RustScheduler.java	Disabled-plugin scheduler task rejection
 paper-api/src/main/java/org/bukkit/plugin/InvalidDescriptionException.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/InvalidPluginException.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/Plugin.java	unmapped		
+paper-api/src/main/java/org/bukkit/plugin/Plugin.java	partial	parity/plugins/host/PluginSet.java parity/plugins/host/RustScheduler.java	Plugin identity and lifecycle handle
 paper-api/src/main/java/org/bukkit/plugin/PluginAwareness.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/PluginBase.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/PluginDescriptionFile.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/PluginDescriptionResolver.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/PluginLoadOrder.java	unmapped		
+paper-api/src/main/java/org/bukkit/plugin/PluginLoadOrder.java	partial	parity/plugins/host/PluginLauncher.java	STARTUP and POSTWORLD plugin enable phases
 paper-api/src/main/java/org/bukkit/plugin/PluginLoader.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/PluginLogger.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/PluginManager.java	unmapped		
+paper-api/src/main/java/org/bukkit/plugin/PluginManager.java	partial	parity/plugins/host/RustWorld.java	Plugin manager event and lifecycle bridge
 paper-api/src/main/java/org/bukkit/plugin/RegisteredListener.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/RegisteredServiceProvider.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/ServicePriority.java	unmapped		
+paper-api/src/main/java/org/bukkit/plugin/RegisteredServiceProvider.java	partial	parity/plugins/host/RustServices.java	Service provider registration record
+paper-api/src/main/java/org/bukkit/plugin/ServicePriority.java	partial	parity/plugins/host/RustServices.java parity/jvm/src/services.rs	Service provider priority ordering
 paper-api/src/main/java/org/bukkit/plugin/ServicesManager.java	partial	parity/plugins/host/RustServices.java	Live JVM plugin host proxy/adapter implementation for ServicesManager
 paper-api/src/main/java/org/bukkit/plugin/SimplePluginManager.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/SimpleServicesManager.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/TimedRegisteredListener.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/UnknownDependencyException.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/java/JavaPlugin.java	unmapped		
+paper-api/src/main/java/org/bukkit/plugin/java/JavaPlugin.java	partial	parity/plugins/host/PluginSet.java	Java plugin loading, enabling, and teardown
 paper-api/src/main/java/org/bukkit/plugin/java/JavaPluginLoader.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/java/LibraryLoader.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/java/PluginClassLoader.java	unmapped		
@@ -1948,7 +1948,7 @@ paper-api/src/main/java/org/bukkit/plugin/messaging/PluginMessageListener.java	u
 paper-api/src/main/java/org/bukkit/plugin/messaging/PluginMessageListenerRegistration.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/messaging/PluginMessageRecipient.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/messaging/ReservedChannelException.java	unmapped		
-paper-api/src/main/java/org/bukkit/plugin/messaging/StandardMessenger.java	unmapped		
+paper-api/src/main/java/org/bukkit/plugin/messaging/StandardMessenger.java	partial	parity/plugins/host/PlayerChannels.java	Plugin channel validation and relay
 paper-api/src/main/java/org/bukkit/plugin/messaging/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/plugin/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/potion/PotionBrewer.java	unmapped		
