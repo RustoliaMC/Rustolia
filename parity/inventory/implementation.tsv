@@ -144,18 +144,18 @@ paper-api/src/main/java/com/destroystokyo/paper/entity/villager/ReputationType.j
 paper-api/src/main/java/com/destroystokyo/paper/entity/villager/package-info.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/block/AnvilDamagedEvent.java	partial	src/anvil.rs src/grindstone.rs src/play/game/containers.rs src/play/world/stations.rs parity/jvm/src/live/repairs.rs parity/plugins/host/RepairEvents.java	Station take, anvil wear decisions, repair cost and grindstone experience edits
 paper-api/src/main/java/com/destroystokyo/paper/event/block/BeaconEffectEvent.java	partial	parity/jvm/src/live/beacons.rs parity/plugins/host/BeaconEvents.java src/play/world/circuit/beacon.rs	Activation, player effect edits and payment callbacks
-paper-api/src/main/java/com/destroystokyo/paper/event/block/BlockDestroyEvent.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/event/block/BlockDestroyEvent.java	partial	parity/plugins/host/EnvironmentEvents.java	Live JVM plugin host constructs and dispatches BlockDestroyEvent
 paper-api/src/main/java/com/destroystokyo/paper/event/block/TNTPrimeEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/brigadier/AsyncPlayerSendCommandsEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/brigadier/AsyncPlayerSendSuggestionsEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/brigadier/CommandRegisteredEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/brigadier/package-info.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/entity/CreeperIgniteEvent.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/event/entity/CreeperIgniteEvent.java	partial	parity/plugins/host/CreeperEvents.java	Live JVM plugin host constructs and dispatches CreeperIgniteEvent
 paper-api/src/main/java/com/destroystokyo/paper/event/entity/EnderDragonFireballHitEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/entity/EnderDragonFlameEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/entity/EnderDragonShootFireballEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/entity/EndermanAttackPlayerEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/entity/EndermanEscapeEvent.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/event/entity/EndermanAttackPlayerEvent.java	partial	parity/plugins/host/MobSnapshot.java	Live JVM plugin host constructs and dispatches EndermanAttackPlayerEvent
+paper-api/src/main/java/com/destroystokyo/paper/event/entity/EndermanEscapeEvent.java	partial	parity/plugins/host/MobSnapshot.java	Live JVM plugin host constructs and dispatches EndermanEscapeEvent
 paper-api/src/main/java/com/destroystokyo/paper/event/entity/EntityAddToWorldEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/entity/EntityJumpEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/entity/EntityKnockbackByEntityEvent.java	unmapped		
@@ -166,42 +166,42 @@ paper-api/src/main/java/com/destroystokyo/paper/event/entity/EntityZapEvent.java
 paper-api/src/main/java/com/destroystokyo/paper/event/entity/ExperienceOrbMergeEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/entity/PhantomPreSpawnEvent.java	partial	src/play/world/mobs/phantom.rs src/play/world/mobs/phantom/spawn.rs src/play/world/mobs.rs src/config/drops.rs parity/plugins/host/AnimalEvents.java	Rest and sky checks, spawn timer and pre-spawn hook, swoop and cat response, burning and saved size
 paper-api/src/main/java/com/destroystokyo/paper/event/entity/PlayerNaturallySpawnCreaturesEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/entity/PreCreatureSpawnEvent.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/event/entity/PreCreatureSpawnEvent.java	partial	parity/plugins/host/ConversionEvents.java parity/plugins/host/HopperEvents.java	Live JVM plugin host constructs and dispatches PreCreatureSpawnEvent
 paper-api/src/main/java/com/destroystokyo/paper/event/entity/PreSpawnerSpawnEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/entity/ProjectileCollideEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/entity/SkeletonHorseTrapEvent.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/event/entity/ProjectileCollideEvent.java	partial	parity/plugins/host/SplashEvents.java	Live JVM plugin host constructs and dispatches ProjectileCollideEvent
+paper-api/src/main/java/com/destroystokyo/paper/event/entity/SkeletonHorseTrapEvent.java	partial	parity/plugins/host/LightningEvents.java	Live JVM plugin host constructs and dispatches SkeletonHorseTrapEvent
 paper-api/src/main/java/com/destroystokyo/paper/event/entity/SlimeChangeDirectionEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/entity/SlimePathfindEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/entity/SlimeSwimEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/entity/SlimeTargetLivingEntityEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/entity/SlimeWanderEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/entity/ThrownEggHatchEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/entity/TurtleGoHomeEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/entity/TurtleLayEggEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/entity/TurtleStartDiggingEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/entity/WitchConsumePotionEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/entity/WitchReadyPotionEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/entity/WitchThrowPotionEvent.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/event/entity/ThrownEggHatchEvent.java	partial	parity/plugins/host/LaunchEvents.java	Live JVM plugin host constructs and dispatches ThrownEggHatchEvent
+paper-api/src/main/java/com/destroystokyo/paper/event/entity/TurtleGoHomeEvent.java	partial	parity/plugins/host/AnimalEvents.java	Live JVM plugin host constructs and dispatches TurtleGoHomeEvent
+paper-api/src/main/java/com/destroystokyo/paper/event/entity/TurtleLayEggEvent.java	partial	parity/plugins/host/AnimalEvents.java	Live JVM plugin host constructs and dispatches TurtleLayEggEvent
+paper-api/src/main/java/com/destroystokyo/paper/event/entity/TurtleStartDiggingEvent.java	partial	parity/plugins/host/AnimalEvents.java	Live JVM plugin host constructs and dispatches TurtleStartDiggingEvent
+paper-api/src/main/java/com/destroystokyo/paper/event/entity/WitchConsumePotionEvent.java	partial	parity/plugins/host/WitchEvents.java	Live JVM plugin host constructs and dispatches WitchConsumePotionEvent
+paper-api/src/main/java/com/destroystokyo/paper/event/entity/WitchReadyPotionEvent.java	partial	parity/plugins/host/WitchEvents.java	Live JVM plugin host constructs and dispatches WitchReadyPotionEvent
+paper-api/src/main/java/com/destroystokyo/paper/event/entity/WitchThrowPotionEvent.java	partial	parity/plugins/host/WitchEvents.java	Live JVM plugin host constructs and dispatches WitchThrowPotionEvent
 paper-api/src/main/java/com/destroystokyo/paper/event/inventory/PrepareGrindstoneEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/inventory/PrepareResultEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/inventory/package-info.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/player/IllegalPacketEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerAdvancementCriterionGrantEvent.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerAdvancementCriterionGrantEvent.java	partial	parity/plugins/host/AdvancementEvents.java	Live JVM plugin host constructs and dispatches PlayerAdvancementCriterionGrantEvent
 paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerArmorChangeEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerAttackEntityCooldownResetEvent.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerAttackEntityCooldownResetEvent.java	partial	parity/plugins/host/AttackEvents.java	Live JVM plugin host constructs and dispatches PlayerAttackEntityCooldownResetEvent
 paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerClientOptionsChangeEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerConnectionCloseEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerElytraBoostEvent.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerElytraBoostEvent.java	partial	parity/plugins/host/RocketEvents.java	Live JVM plugin host constructs and dispatches PlayerElytraBoostEvent
 paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerHandshakeEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerJumpEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerLaunchProjectileEvent.java	partial	parity/jvm/src/commands/life.rs parity/plugins/host/ArrowEvents.java src/play/game/eating/trident.rs	Launch and spin hooks around trident use
-paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerPickupExperienceEvent.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerPickupExperienceEvent.java	partial	parity/plugins/host/ExperienceEvents.java	Live JVM plugin host constructs and dispatches PlayerPickupExperienceEvent
 paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerPostRespawnEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerReadyArrowEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerRecipeBookClickEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerSetSpawnEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerStartSpectatingEntityEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerStopSpectatingEntityEvent.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerRecipeBookClickEvent.java	partial	parity/plugins/host/RecipeEvents.java	Live JVM plugin host constructs and dispatches PlayerRecipeBookClickEvent
+paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerSetSpawnEvent.java	partial	parity/plugins/host/PlayerLocations.java	Live JVM plugin host constructs and dispatches PlayerSetSpawnEvent
+paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerStartSpectatingEntityEvent.java	partial	parity/plugins/host/SpectatorEvents.java	Live JVM plugin host constructs and dispatches PlayerStartSpectatingEntityEvent
+paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerStopSpectatingEntityEvent.java	partial	parity/plugins/host/SpectatorEvents.java	Live JVM plugin host constructs and dispatches PlayerStopSpectatingEntityEvent
 paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerTeleportEndGatewayEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerUseUnknownEntityEvent.java	unmapped		
 paper-api/src/main/java/com/destroystokyo/paper/event/profile/FillProfileEvent.java	unmapped		
@@ -420,17 +420,17 @@ paper-api/src/main/java/io/papermc/paper/entity/poi/package-info.java	unmapped
 paper-api/src/main/java/io/papermc/paper/event/block/BeaconActivatedEvent.java	partial	parity/jvm/src/live/beacons.rs parity/plugins/host/BeaconEvents.java src/play/world/circuit/beacon.rs	Activation, player effect edits and payment callbacks
 paper-api/src/main/java/io/papermc/paper/event/block/BeaconDeactivatedEvent.java	partial	parity/jvm/src/live/beacons.rs parity/plugins/host/BeaconEvents.java src/play/world/circuit/beacon.rs	Activation, player effect edits and payment callbacks
 paper-api/src/main/java/io/papermc/paper/event/block/BellRevealRaiderEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/block/BellRingEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/block/BellRingEvent.java	partial	parity/plugins/host/PlateEvents.java	Live JVM plugin host constructs and dispatches BellRingEvent
 paper-api/src/main/java/io/papermc/paper/event/block/BlockBreakBlockEvent.java	partial	src/play/events.rs src/play/world/circuit/pistons.rs src/play/world/circuit/pistons/movement.rs src/play/world/circuit/pistons/breakage.rs src/play/world/farming/blast/containers.rs src/loot.rs	Piston destruction callbacks and editable loot, deferred pots, packed shulkers, skulls, bells and brushable blocks
 paper-api/src/main/java/io/papermc/paper/event/block/BlockBreakProgressUpdateEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/block/BlockFailedDispenseEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/block/BlockFailedDispenseEvent.java	partial	parity/plugins/host/HopperEvents.java	Live JVM plugin host constructs and dispatches BlockFailedDispenseEvent
 paper-api/src/main/java/io/papermc/paper/event/block/BlockLockCheckEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/block/BlockPreDispenseEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/block/BlockPreDispenseEvent.java	partial	parity/plugins/host/HopperEvents.java	Live JVM plugin host constructs and dispatches BlockPreDispenseEvent
 paper-api/src/main/java/io/papermc/paper/event/block/CompostItemEvent.java	partial	src/play/events.rs parity/jvm/src/live/garden.rs parity/plugins/host/GardenEvents.java	Pot interaction and composter callbacks
-paper-api/src/main/java/io/papermc/paper/event/block/DragonEggFormEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/block/PlayerShearBlockEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/block/TargetHitEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/block/VaultChangeStateEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/block/DragonEggFormEvent.java	partial	parity/plugins/host/EnvironmentEvents.java	Live JVM plugin host constructs and dispatches DragonEggFormEvent
+paper-api/src/main/java/io/papermc/paper/event/block/PlayerShearBlockEvent.java	partial	parity/plugins/host/InteractEvents.java	Live JVM plugin host constructs and dispatches PlayerShearBlockEvent
+paper-api/src/main/java/io/papermc/paper/event/block/TargetHitEvent.java	partial	parity/plugins/host/SplashEvents.java	Live JVM plugin host constructs and dispatches TargetHitEvent
+paper-api/src/main/java/io/papermc/paper/event/block/VaultChangeStateEvent.java	partial	parity/plugins/host/TrialEvents.java	Live JVM plugin host constructs and dispatches VaultChangeStateEvent
 paper-api/src/main/java/io/papermc/paper/event/connection/PlayerConnectionValidateLoginEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/connection/configuration/AsyncPlayerConnectionConfigureEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/connection/configuration/PlayerCodeOfConductSendEvent.java	unmapped		
@@ -438,20 +438,20 @@ paper-api/src/main/java/io/papermc/paper/event/connection/configuration/PlayerCo
 paper-api/src/main/java/io/papermc/paper/event/connection/configuration/PlayerConnectionReconfigureEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/connection/configuration/package-info.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/connection/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/entity/ElderGuardianAppearanceEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/entity/ElderGuardianAppearanceEvent.java	partial	parity/plugins/host/EffectEvents.java	Live JVM plugin host constructs and dispatches ElderGuardianAppearanceEvent
 paper-api/src/main/java/io/papermc/paper/event/entity/EntityAttemptSmashAttackEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/entity/EntityAttemptSpinAttackEvent.java	partial	parity/jvm/src/commands/life.rs parity/plugins/host/ArrowEvents.java src/play/game/eating/trident.rs	Launch and spin hooks around trident use
-paper-api/src/main/java/io/papermc/paper/event/entity/EntityBreakByEntityEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/entity/EntityBreakEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/entity/EntityCollideWithEntityEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/entity/EntityBreakByEntityEvent.java	partial	parity/plugins/host/CushionEvents.java parity/plugins/host/DecorationEvents.java parity/plugins/host/FrameEvents.java parity/plugins/host/KnotEvents.java	Live JVM plugin host constructs and dispatches EntityBreakByEntityEvent
+paper-api/src/main/java/io/papermc/paper/event/entity/EntityBreakEvent.java	partial	parity/plugins/host/CushionEvents.java parity/plugins/host/DecorationEvents.java parity/plugins/host/KnotEvents.java	Live JVM plugin host constructs and dispatches EntityBreakEvent
+paper-api/src/main/java/io/papermc/paper/event/entity/EntityCollideWithEntityEvent.java	partial	parity/plugins/host/BoatEvents.java	Live JVM plugin host constructs and dispatches EntityCollideWithEntityEvent
 paper-api/src/main/java/io/papermc/paper/event/entity/EntityCompostItemEvent.java	partial	src/play/events.rs parity/jvm/src/live/garden.rs parity/plugins/host/GardenEvents.java	Pot interaction and composter callbacks
-paper-api/src/main/java/io/papermc/paper/event/entity/EntityConstructEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/entity/EntityConstructEvent.java	partial	parity/plugins/host/MobSnapshot.java	Live JVM plugin host constructs and dispatches EntityConstructEvent
 paper-api/src/main/java/io/papermc/paper/event/entity/EntityDamageItemEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/entity/EntityDyeEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/entity/EntityEffectTickEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/entity/EntityDyeEvent.java	partial	parity/plugins/host/AnimalEvents.java	Live JVM plugin host constructs and dispatches EntityDyeEvent
+paper-api/src/main/java/io/papermc/paper/event/entity/EntityEffectTickEvent.java	partial	parity/plugins/host/EffectEvents.java	Live JVM plugin host constructs and dispatches EntityEffectTickEvent
 paper-api/src/main/java/io/papermc/paper/event/entity/EntityEquipmentChangedEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/entity/EntityFertilizeEggEvent.java	partial	src/play/world/mobs/fish/frog.rs src/play/events.rs parity/jvm/src/live/animals.rs parity/plugins/host/AnimalEvents.java	Frog fertilization and egg handling
-paper-api/src/main/java/io/papermc/paper/event/entity/EntityIgniteEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/entity/EntityIgniteEvent.java	partial	parity/plugins/host/TntEvents.java	Live JVM plugin host constructs and dispatches EntityIgniteEvent
 paper-api/src/main/java/io/papermc/paper/event/entity/EntityInsideBlockEvent.java	partial	src/play/world/mobs/portal.rs parity/jvm/src/live/mob_portals.rs parity/plugins/host/PortalEvents.java	Live free mob portal entry, cancellation, destination edits and post-transfer callback
 paper-api/src/main/java/io/papermc/paper/event/entity/EntityKnockbackEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/entity/EntityLandEvent.java	unmapped		
@@ -459,34 +459,34 @@ paper-api/src/main/java/io/papermc/paper/event/entity/EntityLoadCrossbowEvent.ja
 paper-api/src/main/java/io/papermc/paper/event/entity/EntityLungeEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/entity/EntityMoveEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/entity/EntityPortalReadyEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/entity/EntityPotentSulfurLaunchEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/entity/EntityPotentSulfurLaunchEvent.java	partial	parity/plugins/host/PlateEvents.java	Live JVM plugin host constructs and dispatches EntityPotentSulfurLaunchEvent
 paper-api/src/main/java/io/papermc/paper/event/entity/EntityPushedByEntityAttackEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/entity/EntityToggleSitEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/entity/EntityToggleSitEvent.java	partial	parity/plugins/host/AnimalEvents.java	Live JVM plugin host constructs and dispatches EntityToggleSitEvent
 paper-api/src/main/java/io/papermc/paper/event/entity/FishHookStateChangeEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/entity/ItemTransportingEntitySortEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/entity/ItemTransportingEntityValidateTargetEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/entity/ItemTransportingEntitySortEvent.java	partial	parity/plugins/host/HopperEvents.java	Live JVM plugin host constructs and dispatches ItemTransportingEntitySortEvent
+paper-api/src/main/java/io/papermc/paper/event/entity/ItemTransportingEntityValidateTargetEvent.java	partial	parity/plugins/host/HopperEvents.java	Live JVM plugin host constructs and dispatches ItemTransportingEntityValidateTargetEvent
 paper-api/src/main/java/io/papermc/paper/event/entity/PufferFishStateChangeEvent.java	partial	src/play/world/mobs/puffer_state.rs parity/plugins/host/FishEvents.java	Owner-checked puffer state callback
-paper-api/src/main/java/io/papermc/paper/event/entity/ShulkerDuplicateEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/entity/ShulkerDuplicateEvent.java	partial	parity/plugins/host/ConversionEvents.java	Live JVM plugin host constructs and dispatches ShulkerDuplicateEvent
 paper-api/src/main/java/io/papermc/paper/event/entity/SulfurCubeSwallowItemEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/entity/TameableDeathMessageEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/entity/WardenAngerChangeEvent.java	partial	src/play/world/mobs/warden.rs parity/plugins/host/WardenEvents.java	Anger change callback on the current owner
-paper-api/src/main/java/io/papermc/paper/event/entity/WaterBottleSplashEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/entity/WaterBottleSplashEvent.java	partial	parity/plugins/host/SplashEvents.java	Live JVM plugin host constructs and dispatches WaterBottleSplashEvent
 paper-api/src/main/java/io/papermc/paper/event/executor/EventExecutorFactory.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/executor/MethodHandleEventExecutorTemplate.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/executor/package-info.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/inventory/ItemCraftedEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/inventory/PlayerBundleItemSelectEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/inventory/PlayerBundleItemSelectEvent.java	partial	parity/plugins/host/RecipeEvents.java	Live JVM plugin host constructs and dispatches PlayerBundleItemSelectEvent
 paper-api/src/main/java/io/papermc/paper/event/inventory/PrepareHopperTransferEvent.java	partial	src/hopper.rs src/play/world/hoppers.rs src/play/world/hoppers/moves.rs src/play/world/hoppers/vehicles.rs src/play/world/ground/hopper.rs parity/jvm/src/live/hoppers.rs parity/plugins/host/HopperEvents.java	Hopper and cart transfer search, staged inventory and slot decisions, loose item fallback
 paper-api/src/main/java/io/papermc/paper/event/inventory/package-info.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/packet/ClientTickEndEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/packet/PlayerChunkLoadEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/packet/PlayerChunkUnloadEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/packet/UncheckedSignChangeEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/packet/UncheckedSignChangeEvent.java	partial	parity/plugins/host/SignEvents.java	Live JVM plugin host constructs and dispatches UncheckedSignChangeEvent
 paper-api/src/main/java/io/papermc/paper/event/player/AbstractChatEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/player/AbstractRespawnEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/player/AsyncChatCommandDecorateEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/player/AsyncChatDecorateEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/player/AsyncChatEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/player/AsyncChatDecorateEvent.java	partial	parity/plugins/host/ChatEvents.java	Live JVM plugin host constructs and dispatches AsyncChatDecorateEvent
+paper-api/src/main/java/io/papermc/paper/event/player/AsyncChatEvent.java	partial	parity/plugins/host/ChatEvents.java	Live JVM plugin host constructs and dispatches AsyncChatEvent
 paper-api/src/main/java/io/papermc/paper/event/player/AsyncPlayerSpawnLocationEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/player/CartographyItemEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/player/ChatEvent.java	unmapped		
@@ -495,19 +495,19 @@ paper-api/src/main/java/io/papermc/paper/event/player/PlayerAdvancementRevokeEve
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerArmSwingEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerBedFailEnterEvent.java	partial	src/play/game/beds.rs src/play/game/controls.rs parity/plugins/host/BedEvents.java	Failure and destructive bed callbacks with explosion handling
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerChangeBeaconEffectEvent.java	partial	parity/jvm/src/live/beacons.rs parity/plugins/host/BeaconEvents.java src/play/world/circuit/beacon.rs	Activation, player effect edits and payment callbacks
-paper-api/src/main/java/io/papermc/paper/event/player/PlayerClientLoadedWorldEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/player/PlayerClientLoadedWorldEvent.java	partial	parity/plugins/host/LiveHost.java	Live JVM plugin host constructs and dispatches PlayerClientLoadedWorldEvent
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerCustomClickEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/player/PlayerDeepSleepEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/player/PlayerDeepSleepEvent.java	partial	parity/plugins/host/CommandBridge.java	Live JVM plugin host constructs and dispatches PlayerDeepSleepEvent
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerFailMoveEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerFlowerPotManipulateEvent.java	partial	src/play/events.rs parity/jvm/src/live/garden.rs parity/plugins/host/GardenEvents.java	Pot interaction and composter callbacks
-paper-api/src/main/java/io/papermc/paper/event/player/PlayerInsertLecternBookEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/player/PlayerInventorySlotChangeEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/player/PlayerItemCooldownEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/player/PlayerItemFrameChangeEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/player/PlayerInsertLecternBookEvent.java	partial	parity/plugins/host/LecternEvents.java	Live JVM plugin host constructs and dispatches PlayerInsertLecternBookEvent
+paper-api/src/main/java/io/papermc/paper/event/player/PlayerInventorySlotChangeEvent.java	partial	parity/plugins/host/RecipeEvents.java	Live JVM plugin host constructs and dispatches PlayerInventorySlotChangeEvent
+paper-api/src/main/java/io/papermc/paper/event/player/PlayerItemCooldownEvent.java	partial	parity/plugins/host/LaunchEvents.java parity/plugins/host/LifeEvents.java	Live JVM plugin host constructs and dispatches PlayerItemCooldownEvent
+paper-api/src/main/java/io/papermc/paper/event/player/PlayerItemFrameChangeEvent.java	partial	parity/plugins/host/DecorationEvents.java parity/plugins/host/FrameEvents.java	Live JVM plugin host constructs and dispatches PlayerItemFrameChangeEvent
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerItemGroupCooldownEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/player/PlayerLecternPageChangeEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/player/PlayerLecternPageChangeEvent.java	partial	parity/plugins/host/LecternEvents.java	Live JVM plugin host constructs and dispatches PlayerLecternPageChangeEvent
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerLoomPatternSelectEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/player/PlayerMapFilledEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/player/PlayerMapFilledEvent.java	partial	parity/plugins/host/ItemChanges.java	Live JVM plugin host constructs and dispatches PlayerMapFilledEvent
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerNameEntityEvent.java	partial	src/play/world/mobs/name_tag.rs src/play/game/husbandry.rs src/play/world/mobs/natural.rs parity/plugins/host/NameEvents.java	Name-tag interaction, plain custom name and persistence decisions before owner publication
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerOpenSignEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerPickBlockEvent.java	partial	src/play/game/pick.rs src/play/world/mobs/pick.rs src/play/world/mobs/pick/blocks.rs parity/jvm/src/live/picking.rs parity/plugins/host/PickEvents.java	Owner resolution, creative item data, survival hotbar selection, inventory swap and plugin edits
@@ -515,22 +515,22 @@ paper-api/src/main/java/io/papermc/paper/event/player/PlayerPickEntityEvent.java
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerPickItemEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerPurchaseEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerServerFullCheckEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/player/PlayerShieldDisableEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/player/PlayerShieldDisableEvent.java	partial	parity/plugins/host/LifeEvents.java	Live JVM plugin host constructs and dispatches PlayerShieldDisableEvent
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerSignCommandPreprocessEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerStonecutterRecipeSelectEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerStopUsingItemEvent.java	partial	src/play/game/eating/interact.rs src/play/game/interaction.rs src/play/game/eating.rs src/play/world/interact_block.rs src/play/game/controls.rs parity/jvm/src/live/interactions.rs parity/plugins/host/InteractEvents.java	Held use and previous firedInteract handling, explicit release callback
-paper-api/src/main/java/io/papermc/paper/event/player/PlayerSwapWithEquipmentSlotEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/player/PlayerSwapWithEquipmentSlotEvent.java	partial	parity/plugins/host/LifeEvents.java	Live JVM plugin host constructs and dispatches PlayerSwapWithEquipmentSlotEvent
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerToggleEntityAgeLockEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerTrackEntityEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/player/PlayerTradeEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/player/PlayerTradeEvent.java	partial	parity/plugins/host/VillagerEvents.java	Live JVM plugin host constructs and dispatches PlayerTradeEvent
 paper-api/src/main/java/io/papermc/paper/event/player/PlayerUntrackEntityEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/player/PrePlayerAttackEntityEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/player/PrePlayerAttackEntityEvent.java	partial	parity/plugins/host/AttackEvents.java	Live JVM plugin host constructs and dispatches PrePlayerAttackEntityEvent
 paper-api/src/main/java/io/papermc/paper/event/server/AsyncServerDataFixerRemoveBlockEntityEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/server/ServerResourcesReloadedEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/server/WhitelistStateUpdateEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/server/package-info.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/world/StructuresLocateEvent.java	unmapped		
-paper-api/src/main/java/io/papermc/paper/event/world/WorldDifficultyChangeEvent.java	unmapped		
+paper-api/src/main/java/io/papermc/paper/event/world/StructuresLocateEvent.java	partial	parity/plugins/host/StructureEvents.java	Live JVM plugin host constructs and dispatches StructuresLocateEvent
+paper-api/src/main/java/io/papermc/paper/event/world/WorldDifficultyChangeEvent.java	partial	parity/plugins/host/RuleBridge.java	Live JVM plugin host constructs and dispatches WorldDifficultyChangeEvent
 paper-api/src/main/java/io/papermc/paper/event/world/WorldGameRuleChangeEvent.java	unmapped		
 paper-api/src/main/java/io/papermc/paper/event/world/border/WorldBorderBoundsChangeEvent.java	partial	src/play/world/border.rs src/play/world/border/events.rs src/play/game/command/border.rs src/play/game/command.rs src/play/time/console.rs src/play/world.rs src/play.rs parity/jvm/src/live/border.rs parity/jvm/src/live.rs parity/plugins/host/LiveWorldBorder.java parity/plugins/host/RustWorld.java parity/plugins/host/MountedWorlds.java parity/plugins/host/PluginLauncher.java parity/plugins/host/CommandBridge.java	Global and API border changes with mutable bounds, center and finish callbacks
 paper-api/src/main/java/io/papermc/paper/event/world/border/WorldBorderBoundsChangeFinishEvent.java	partial	src/play/world/border.rs src/play/world/border/events.rs src/play/game/command/border.rs src/play/game/command.rs src/play/time/console.rs src/play/world.rs src/play.rs parity/jvm/src/live/border.rs parity/jvm/src/live.rs parity/plugins/host/LiveWorldBorder.java parity/plugins/host/RustWorld.java parity/plugins/host/MountedWorlds.java parity/plugins/host/PluginLauncher.java parity/plugins/host/CommandBridge.java	Global and API border changes with mutable bounds, center and finish callbacks
@@ -1355,137 +1355,137 @@ paper-api/src/main/java/org/bukkit/event/Listener.java	unmapped
 paper-api/src/main/java/org/bukkit/event/block/Action.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/block/BellResonateEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/block/BellRingEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockBreakEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockBurnEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockCanBuildEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/block/BlockBreakEvent.java	partial	parity/plugins/host/BlockEvents.java parity/plugins/host/PluginLauncher.java	Live JVM plugin host constructs and dispatches BlockBreakEvent
+paper-api/src/main/java/org/bukkit/event/block/BlockBurnEvent.java	partial	parity/plugins/host/FireEvents.java	Live JVM plugin host constructs and dispatches BlockBurnEvent
+paper-api/src/main/java/org/bukkit/event/block/BlockCanBuildEvent.java	partial	parity/plugins/host/HopperEvents.java	Live JVM plugin host constructs and dispatches BlockCanBuildEvent
 paper-api/src/main/java/org/bukkit/event/block/BlockCookEvent.java	partial	src/chunk/campfire.rs src/play/game/interaction/campfire.rs src/play/world/campfire.rs parity/jvm/src/live/campfires.rs parity/plugins/host/CampfireEvents.java	Campfire cooking slots, start and finish events and persistence
 paper-api/src/main/java/org/bukkit/event/block/BlockDamageAbortEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/block/BlockDamageEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockDispenseArmorEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockDispenseEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockDispenseLootEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/block/BlockDispenseArmorEvent.java	partial	parity/plugins/host/HopperEvents.java	Live JVM plugin host constructs and dispatches BlockDispenseArmorEvent
+paper-api/src/main/java/org/bukkit/event/block/BlockDispenseEvent.java	partial	parity/plugins/host/HopperEvents.java	Live JVM plugin host constructs and dispatches BlockDispenseEvent
+paper-api/src/main/java/org/bukkit/event/block/BlockDispenseLootEvent.java	partial	parity/plugins/host/TrialEvents.java	Live JVM plugin host constructs and dispatches BlockDispenseLootEvent
 paper-api/src/main/java/org/bukkit/event/block/BlockDropItemEvent.java	partial	src/play/events.rs src/play/world/circuit/pistons.rs src/play/world/circuit/pistons/movement.rs src/play/world/circuit/pistons/breakage.rs src/play/world/farming/blast/containers.rs src/loot.rs	Piston destruction callbacks and editable loot, deferred pots, packed shulkers, skulls, bells and brushable blocks
 paper-api/src/main/java/org/bukkit/event/block/BlockEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/block/BlockExpEvent.java	partial	src/anvil.rs src/grindstone.rs src/play/game/containers.rs src/play/world/stations.rs parity/jvm/src/live/repairs.rs parity/plugins/host/RepairEvents.java	Station take, anvil wear decisions, repair cost and grindstone experience edits
-paper-api/src/main/java/org/bukkit/event/block/BlockExplodeEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockFadeEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockFertilizeEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockFormEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/block/BlockExplodeEvent.java	partial	parity/plugins/host/ExplosionEvents.java	Live JVM plugin host constructs and dispatches BlockExplodeEvent
+paper-api/src/main/java/org/bukkit/event/block/BlockFadeEvent.java	partial	parity/plugins/host/EnvironmentEvents.java parity/plugins/host/FireEvents.java	Live JVM plugin host constructs and dispatches BlockFadeEvent
+paper-api/src/main/java/org/bukkit/event/block/BlockFertilizeEvent.java	partial	parity/plugins/host/GrowthEvents.java	Live JVM plugin host constructs and dispatches BlockFertilizeEvent
+paper-api/src/main/java/org/bukkit/event/block/BlockFormEvent.java	partial	parity/plugins/host/EnvironmentEvents.java	Live JVM plugin host constructs and dispatches BlockFormEvent
 paper-api/src/main/java/org/bukkit/event/block/BlockFromToEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockGrowEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockIgniteEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockMultiPlaceEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/block/BlockGrowEvent.java	partial	parity/plugins/host/EnvironmentEvents.java parity/plugins/host/FireEvents.java	Live JVM plugin host constructs and dispatches BlockGrowEvent
+paper-api/src/main/java/org/bukkit/event/block/BlockIgniteEvent.java	partial	parity/plugins/host/CrystalEvents.java parity/plugins/host/FireEvents.java parity/plugins/host/LightningEvents.java	Live JVM plugin host constructs and dispatches BlockIgniteEvent
+paper-api/src/main/java/org/bukkit/event/block/BlockMultiPlaceEvent.java	partial	parity/plugins/host/EyeEvents.java	Live JVM plugin host constructs and dispatches BlockMultiPlaceEvent
 paper-api/src/main/java/org/bukkit/event/block/BlockPhysicsEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/block/BlockPistonEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockPistonExtendEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockPistonRetractEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockPlaceEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockReceiveGameEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockRedstoneEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/block/BlockPistonExtendEvent.java	partial	parity/plugins/host/PistonEvents.java	Live JVM plugin host constructs and dispatches BlockPistonExtendEvent
+paper-api/src/main/java/org/bukkit/event/block/BlockPistonRetractEvent.java	partial	parity/plugins/host/PistonEvents.java	Live JVM plugin host constructs and dispatches BlockPistonRetractEvent
+paper-api/src/main/java/org/bukkit/event/block/BlockPlaceEvent.java	partial	parity/plugins/host/BlockEvents.java	Live JVM plugin host constructs and dispatches BlockPlaceEvent
+paper-api/src/main/java/org/bukkit/event/block/BlockReceiveGameEvent.java	partial	parity/plugins/host/PlateEvents.java	Live JVM plugin host constructs and dispatches BlockReceiveGameEvent
+paper-api/src/main/java/org/bukkit/event/block/BlockRedstoneEvent.java	partial	parity/plugins/host/LiveHost.java	Live JVM plugin host constructs and dispatches BlockRedstoneEvent
 paper-api/src/main/java/org/bukkit/event/block/BlockShearEntityEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/BlockSpreadEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/block/BlockSpreadEvent.java	partial	parity/plugins/host/FireEvents.java	Live JVM plugin host constructs and dispatches BlockSpreadEvent
 paper-api/src/main/java/org/bukkit/event/block/BrewingStartEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/block/CampfireStartEvent.java	partial	src/chunk/campfire.rs src/play/game/interaction/campfire.rs src/play/world/campfire.rs parity/jvm/src/live/campfires.rs parity/plugins/host/CampfireEvents.java	Campfire cooking slots, start and finish events and persistence
-paper-api/src/main/java/org/bukkit/event/block/CauldronLevelChangeEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/block/CauldronLevelChangeEvent.java	partial	parity/plugins/host/CauldronEvents.java	Live JVM plugin host constructs and dispatches CauldronLevelChangeEvent
 paper-api/src/main/java/org/bukkit/event/block/CrafterCraftEvent.java	partial	src/chunk/crafter.rs src/menu/crafter.rs src/play/game/containers/crafter.rs src/play/world/circuit/crafter.rs src/play/world/hoppers/crafter.rs src/play/events.rs	Persistent slot controls, pulse activation, output and remainder transfer, comparator and crafting callback
-paper-api/src/main/java/org/bukkit/event/block/EntityBlockFormEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/block/EntityBlockFormEvent.java	partial	parity/plugins/host/EnvironmentEvents.java	Live JVM plugin host constructs and dispatches EntityBlockFormEvent
 paper-api/src/main/java/org/bukkit/event/block/FluidLevelChangeEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/block/InventoryBlockStartEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/LeavesDecayEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/block/LeavesDecayEvent.java	partial	parity/plugins/host/EnvironmentEvents.java	Live JVM plugin host constructs and dispatches LeavesDecayEvent
 paper-api/src/main/java/org/bukkit/event/block/MoistureChangeEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/block/NotePlayEvent.java	partial	src/redstone/music.rs src/play/world/circuit/music.rs src/play/game/interaction.rs src/play/game/mining.rs parity/jvm/src/live/environment.rs parity/plugins/host/EnvironmentEvents.java	Tuning, attack and rising edge block events, instruments, custom playback and plugin adjustment
-paper-api/src/main/java/org/bukkit/event/block/SculkBloomEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/SignChangeEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/block/SculkBloomEvent.java	partial	parity/plugins/host/PlateEvents.java	Live JVM plugin host constructs and dispatches SculkBloomEvent
+paper-api/src/main/java/org/bukkit/event/block/SignChangeEvent.java	partial	parity/plugins/host/SignEvents.java	Live JVM plugin host constructs and dispatches SignChangeEvent
 paper-api/src/main/java/org/bukkit/event/block/SpongeAbsorbEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/TNTPrimeEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/block/VaultDisplayItemEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/block/TNTPrimeEvent.java	partial	parity/plugins/host/TntEvents.java	Live JVM plugin host constructs and dispatches TNTPrimeEvent
+paper-api/src/main/java/org/bukkit/event/block/VaultDisplayItemEvent.java	partial	parity/plugins/host/TrialEvents.java	Live JVM plugin host constructs and dispatches VaultDisplayItemEvent
 paper-api/src/main/java/org/bukkit/event/block/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/command/UnknownCommandEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/command/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/enchantment/EnchantItemEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/enchantment/PrepareItemEnchantEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/enchantment/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/AreaEffectCloudApplyEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/ArrowBodyCountChangeEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/BatToggleSleepEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/CreatureSpawnEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/CreeperPowerEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/entity/AreaEffectCloudApplyEvent.java	partial	parity/plugins/host/CloudEvents.java	Live JVM plugin host constructs and dispatches AreaEffectCloudApplyEvent
+paper-api/src/main/java/org/bukkit/event/entity/ArrowBodyCountChangeEvent.java	partial	parity/plugins/host/ArrowEvents.java	Live JVM plugin host constructs and dispatches ArrowBodyCountChangeEvent
+paper-api/src/main/java/org/bukkit/event/entity/BatToggleSleepEvent.java	partial	parity/plugins/host/AnimalEvents.java	Live JVM plugin host constructs and dispatches BatToggleSleepEvent
+paper-api/src/main/java/org/bukkit/event/entity/CreatureSpawnEvent.java	partial	parity/plugins/host/ConversionEvents.java parity/plugins/host/SlimeEvents.java parity/plugins/host/StandEvents.java	Live JVM plugin host constructs and dispatches CreatureSpawnEvent
+paper-api/src/main/java/org/bukkit/event/entity/CreeperPowerEvent.java	partial	parity/plugins/host/CreeperEvents.java	Live JVM plugin host constructs and dispatches CreeperPowerEvent
 paper-api/src/main/java/org/bukkit/event/entity/EnderDragonChangePhaseEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/entity/EntityAirChangeEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityBreakDoorEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityBreedEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityChangeBlockEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityCombustByBlockEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityCombustByEntityEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityCombustEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/entity/EntityBreakDoorEvent.java	partial	parity/plugins/host/EnvironmentEvents.java	Live JVM plugin host constructs and dispatches EntityBreakDoorEvent
+paper-api/src/main/java/org/bukkit/event/entity/EntityBreedEvent.java	partial	parity/plugins/host/BreedEvents.java	Live JVM plugin host constructs and dispatches EntityBreedEvent
+paper-api/src/main/java/org/bukkit/event/entity/EntityChangeBlockEvent.java	partial	parity/plugins/host/BoatEvents.java parity/plugins/host/EnvironmentEvents.java parity/plugins/host/FallingEvents.java	Live JVM plugin host constructs and dispatches EntityChangeBlockEvent
+paper-api/src/main/java/org/bukkit/event/entity/EntityCombustByBlockEvent.java	partial	parity/plugins/host/BoatEvents.java parity/plugins/host/GroundItemView.java parity/plugins/host/StandEvents.java	Live JVM plugin host constructs and dispatches EntityCombustByBlockEvent
+paper-api/src/main/java/org/bukkit/event/entity/EntityCombustByEntityEvent.java	partial	parity/plugins/host/ArrowEvents.java parity/plugins/host/FireballEvents.java parity/plugins/host/LightningEvents.java	Live JVM plugin host constructs and dispatches EntityCombustByEntityEvent
+paper-api/src/main/java/org/bukkit/event/entity/EntityCombustEvent.java	partial	parity/plugins/host/StandEvents.java	Live JVM plugin host constructs and dispatches EntityCombustEvent
 paper-api/src/main/java/org/bukkit/event/entity/EntityCreatePortalEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/entity/EntityDamageByBlockEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityDamageByEntityEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/entity/EntityDamageByEntityEvent.java	partial	parity/plugins/host/DecorationEvents.java	Live JVM plugin host constructs and dispatches EntityDamageByEntityEvent
 paper-api/src/main/java/org/bukkit/event/entity/EntityDamageEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityDeathEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityDismountEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityDropItemEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityEnterBlockEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityEnterLoveModeEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/entity/EntityDeathEvent.java	partial	parity/plugins/host/StandEvents.java	Live JVM plugin host constructs and dispatches EntityDeathEvent
+paper-api/src/main/java/org/bukkit/event/entity/EntityDismountEvent.java	partial	parity/plugins/host/AnimalEvents.java parity/plugins/host/CushionEvents.java	Live JVM plugin host constructs and dispatches EntityDismountEvent
+paper-api/src/main/java/org/bukkit/event/entity/EntityDropItemEvent.java	partial	parity/plugins/host/GroundItemView.java parity/plugins/host/VillagerEvents.java	Live JVM plugin host constructs and dispatches EntityDropItemEvent
+paper-api/src/main/java/org/bukkit/event/entity/EntityEnterBlockEvent.java	partial	parity/plugins/host/AnimalEvents.java	Live JVM plugin host constructs and dispatches EntityEnterBlockEvent
+paper-api/src/main/java/org/bukkit/event/entity/EntityEnterLoveModeEvent.java	partial	parity/plugins/host/AnimalEvents.java	Live JVM plugin host constructs and dispatches EntityEnterLoveModeEvent
 paper-api/src/main/java/org/bukkit/event/entity/EntityEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/entity/EntityExhaustionEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/entity/EntityExplodeEvent.java	partial	src/play/world/mobs/blaze.rs src/play/world/mobs/wind.rs src/play/world/farming/blast.rs src/play/world/mobs/armor_stands/projectiles.rs src/play/game/life.rs src/play/game/life/fireball.rs src/play/game/life/death.rs parity/jvm/src/live/fireballs.rs parity/jvm/src/live/animals.rs parity/jvm/src/commands/life.rs parity/jvm/src/commands/death.rs parity/plugins/host/FireballEvents.java parity/plugins/host/LifeEvents.java parity/plugins/host/DeathEvents.java parity/plugins/host/BoatEvents.java parity/plugins/host/TntEvents.java parity/plugins/host/MobSnapshot.java	Skull impact and timed Wither II, kill heal, charged block resistance and spawn blasts, projectile, damage, regain and explosion callbacks
-paper-api/src/main/java/org/bukkit/event/entity/EntityInteractEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/entity/EntityInteractEvent.java	partial	parity/plugins/host/PlateEvents.java	Live JVM plugin host constructs and dispatches EntityInteractEvent
 paper-api/src/main/java/org/bukkit/event/entity/EntityKnockbackByEntityEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/entity/EntityKnockbackEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityMountEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityPickupItemEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityPlaceEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/entity/EntityMountEvent.java	partial	parity/plugins/host/AnimalEvents.java parity/plugins/host/CushionEvents.java	Live JVM plugin host constructs and dispatches EntityMountEvent
+paper-api/src/main/java/org/bukkit/event/entity/EntityPickupItemEvent.java	partial	parity/plugins/host/ItemPickup.java parity/plugins/host/VillagerEvents.java	Live JVM plugin host constructs and dispatches EntityPickupItemEvent
+paper-api/src/main/java/org/bukkit/event/entity/EntityPlaceEvent.java	partial	parity/plugins/host/BoatEvents.java parity/plugins/host/CrystalEvents.java parity/plugins/host/CushionEvents.java parity/plugins/host/StandEvents.java	Live JVM plugin host constructs and dispatches EntityPlaceEvent
 paper-api/src/main/java/org/bukkit/event/entity/EntityPortalEnterEvent.java	partial	src/play/world/mobs/portal.rs parity/jvm/src/live/mob_portals.rs parity/plugins/host/PortalEvents.java	Live free mob portal entry, cancellation, destination edits and post-transfer callback
 paper-api/src/main/java/org/bukkit/event/entity/EntityPortalEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/entity/EntityPortalExitEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/entity/EntityPoseChangeEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityPotionEffectEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/entity/EntityPotionEffectEvent.java	partial	parity/plugins/host/EffectEvents.java	Live JVM plugin host constructs and dispatches EntityPotionEffectEvent
 paper-api/src/main/java/org/bukkit/event/entity/EntityRegainHealthEvent.java	partial	src/play/world/mobs/blaze.rs src/play/world/mobs/wind.rs src/play/world/farming/blast.rs src/play/world/mobs/armor_stands/projectiles.rs src/play/game/life.rs src/play/game/life/fireball.rs src/play/game/life/death.rs parity/jvm/src/live/fireballs.rs parity/jvm/src/live/animals.rs parity/jvm/src/commands/life.rs parity/jvm/src/commands/death.rs parity/plugins/host/FireballEvents.java parity/plugins/host/LifeEvents.java parity/plugins/host/DeathEvents.java parity/plugins/host/BoatEvents.java parity/plugins/host/TntEvents.java parity/plugins/host/MobSnapshot.java	Skull impact and timed Wither II, kill heal, charged block resistance and spawn blasts, projectile, damage, regain and explosion callbacks
 paper-api/src/main/java/org/bukkit/event/entity/EntityRemoveEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/entity/EntityResurrectEvent.java	partial	src/play/game/life/protection.rs src/play/game/life.rs src/play/game/controls.rs src/consumption/custom.rs src/effects.rs src/commands/give/components.rs src/player_data/inventory.rs src/menu/wire/components.rs src/menu/wire/components/consumable.rs parity/registry/AdvancementDump.java src/advancements.rs src/mobs/protection.rs src/play/world/mobs/protection.rs src/play/events.rs parity/jvm/src/commands.rs parity/plugins/host/CommandBridge.java src/mobs/damage.rs src/mobs/saved.rs src/mobs/loot.rs src/mobs/equipment.rs src/play/world/mobs/splash.rs src/play/world/mobs/arrows.rs src/play/world/mobs/fireworks.rs src/play/world/mobs/bullets/contact.rs src/play/world/mobs/wolf/combat.rs	Player death protection, held totem consumption and effects, resurrection hook and trigger binding, export refresh pending; Native mob hand checks, consumption, effects and JVM resurrection callback on supported damage paths; Owner effect ordering and mob resurrection before equipment consumption or drops
-paper-api/src/main/java/org/bukkit/event/entity/EntityShootBowEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntitySpawnEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntitySpellCastEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityTameEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/entity/EntityShootBowEvent.java	partial	parity/plugins/host/ArrowEvents.java	Live JVM plugin host constructs and dispatches EntityShootBowEvent
+paper-api/src/main/java/org/bukkit/event/entity/EntitySpawnEvent.java	partial	parity/plugins/host/FangEvents.java	Live JVM plugin host constructs and dispatches EntitySpawnEvent
+paper-api/src/main/java/org/bukkit/event/entity/EntitySpellCastEvent.java	partial	parity/plugins/host/ConversionEvents.java	Live JVM plugin host constructs and dispatches EntitySpellCastEvent
+paper-api/src/main/java/org/bukkit/event/entity/EntityTameEvent.java	partial	parity/plugins/host/AnimalEvents.java	Live JVM plugin host constructs and dispatches EntityTameEvent
 paper-api/src/main/java/org/bukkit/event/entity/EntityTargetEvent.java	partial	src/mobs/behavior.rs src/play/world/mobs/targeting.rs src/play/world/mobs.rs parity/jvm/src/live/targets.rs parity/plugins/host/TargetEvents.java	Common melee and ranged targeting, village opponents, acquisition, cancellation, redirection, forgetting and MC-183990 death handling
 paper-api/src/main/java/org/bukkit/event/entity/EntityTargetLivingEntityEvent.java	partial	src/mobs/behavior.rs src/play/world/mobs/targeting.rs src/play/world/mobs.rs parity/jvm/src/live/targets.rs parity/plugins/host/TargetEvents.java	Common melee and ranged targeting, village opponents, acquisition, cancellation, redirection, forgetting and MC-183990 death handling
-paper-api/src/main/java/org/bukkit/event/entity/EntityTeleportEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityToggleGlideEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/entity/EntityTeleportEvent.java	partial	parity/plugins/host/MobSnapshot.java	Live JVM plugin host constructs and dispatches EntityTeleportEvent
+paper-api/src/main/java/org/bukkit/event/entity/EntityToggleGlideEvent.java	partial	parity/plugins/host/CommandBridge.java	Live JVM plugin host constructs and dispatches EntityToggleGlideEvent
 paper-api/src/main/java/org/bukkit/event/entity/EntityToggleSwimEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityTransformEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/EntityUnleashEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/ExpBottleEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/entity/EntityTransformEvent.java	partial	parity/plugins/host/ConversionEvents.java	Live JVM plugin host constructs and dispatches EntityTransformEvent
+paper-api/src/main/java/org/bukkit/event/entity/EntityUnleashEvent.java	partial	parity/plugins/host/AnimalEvents.java	Live JVM plugin host constructs and dispatches EntityUnleashEvent
+paper-api/src/main/java/org/bukkit/event/entity/ExpBottleEvent.java	partial	parity/plugins/host/SplashEvents.java	Live JVM plugin host constructs and dispatches ExpBottleEvent
 paper-api/src/main/java/org/bukkit/event/entity/ExplosionPrimeEvent.java	partial	src/play/world/mobs/crystals.rs src/play/world/mobs.rs src/play/world/farming/blast.rs src/play/events.rs parity/jvm/src/live/crystals.rs parity/plugins/host/CrystalEvents.java parity/plugins/host/CommandBridge.java src/play/world/mobs/blaze.rs src/play/world/mobs/wind.rs src/play/world/mobs/armor_stands/projectiles.rs src/play/game/life.rs src/play/game/life/fireball.rs src/play/game/life/death.rs parity/jvm/src/live/fireballs.rs parity/jvm/src/live/animals.rs parity/jvm/src/commands/life.rs parity/jvm/src/commands/death.rs parity/plugins/host/FireballEvents.java parity/plugins/host/LifeEvents.java parity/plugins/host/DeathEvents.java parity/plugins/host/BoatEvents.java parity/plugins/host/TntEvents.java parity/plugins/host/MobSnapshot.java	Queue crystal blast chains on owning region turns, prime cancellation, configurable radius, fire and decay yield; Skull impact and timed Wither II, kill heal, charged block resistance and spawn blasts, projectile, damage, regain and explosion callbacks
-paper-api/src/main/java/org/bukkit/event/entity/FireworkExplodeEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/entity/FireworkExplodeEvent.java	partial	parity/plugins/host/RocketEvents.java	Live JVM plugin host constructs and dispatches FireworkExplodeEvent
 paper-api/src/main/java/org/bukkit/event/entity/FoodLevelChangeEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/HorseJumpEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/entity/HorseJumpEvent.java	partial	parity/plugins/host/AnimalEvents.java	Live JVM plugin host constructs and dispatches HorseJumpEvent
 paper-api/src/main/java/org/bukkit/event/entity/ItemDespawnEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/entity/ItemMergeEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/entity/ItemSpawnEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/LingeringPotionSplashEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/PigZapEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/PigZombieAngerEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/PiglinBarterEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/PlayerDeathEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/PlayerLeashEntityEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/PotionSplashEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/ProjectileHitEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/ProjectileLaunchEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/entity/LingeringPotionSplashEvent.java	partial	parity/plugins/host/CloudEvents.java	Live JVM plugin host constructs and dispatches LingeringPotionSplashEvent
+paper-api/src/main/java/org/bukkit/event/entity/PigZapEvent.java	partial	parity/plugins/host/LightningEvents.java	Live JVM plugin host constructs and dispatches PigZapEvent
+paper-api/src/main/java/org/bukkit/event/entity/PigZombieAngerEvent.java	partial	parity/plugins/host/MobSnapshot.java	Live JVM plugin host constructs and dispatches PigZombieAngerEvent
+paper-api/src/main/java/org/bukkit/event/entity/PiglinBarterEvent.java	partial	parity/plugins/host/VillagerEvents.java	Live JVM plugin host constructs and dispatches PiglinBarterEvent
+paper-api/src/main/java/org/bukkit/event/entity/PlayerDeathEvent.java	partial	parity/plugins/host/DeathEvents.java	Live JVM plugin host constructs and dispatches PlayerDeathEvent
+paper-api/src/main/java/org/bukkit/event/entity/PlayerLeashEntityEvent.java	partial	parity/plugins/host/AnimalEvents.java	Live JVM plugin host constructs and dispatches PlayerLeashEntityEvent
+paper-api/src/main/java/org/bukkit/event/entity/PotionSplashEvent.java	partial	parity/plugins/host/SplashEvents.java	Live JVM plugin host constructs and dispatches PotionSplashEvent
+paper-api/src/main/java/org/bukkit/event/entity/ProjectileHitEvent.java	partial	parity/plugins/host/FishingEvents.java parity/plugins/host/SplashEvents.java	Live JVM plugin host constructs and dispatches ProjectileHitEvent
+paper-api/src/main/java/org/bukkit/event/entity/ProjectileLaunchEvent.java	partial	parity/plugins/host/ArrowEvents.java parity/plugins/host/FireballEvents.java parity/plugins/host/FishingEvents.java parity/plugins/host/LaunchEvents.java parity/plugins/host/RocketEvents.java	Live JVM plugin host constructs and dispatches ProjectileLaunchEvent
 paper-api/src/main/java/org/bukkit/event/entity/SheepDyeWoolEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/entity/SheepRegrowWoolEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/SlimeSplitEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/entity/SlimeSplitEvent.java	partial	parity/plugins/host/SlimeEvents.java	Live JVM plugin host constructs and dispatches SlimeSplitEvent
 paper-api/src/main/java/org/bukkit/event/entity/SpawnerSpawnEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/entity/StriderTemperatureChangeEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/TrialSpawnerSpawnEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/VillagerAcquireTradeEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/VillagerCareerChangeEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/entity/VillagerReplenishTradeEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/entity/TrialSpawnerSpawnEvent.java	partial	parity/plugins/host/TrialEvents.java	Live JVM plugin host constructs and dispatches TrialSpawnerSpawnEvent
+paper-api/src/main/java/org/bukkit/event/entity/VillagerAcquireTradeEvent.java	partial	parity/plugins/host/VillagerEvents.java	Live JVM plugin host constructs and dispatches VillagerAcquireTradeEvent
+paper-api/src/main/java/org/bukkit/event/entity/VillagerCareerChangeEvent.java	partial	parity/plugins/host/VillagerEvents.java	Live JVM plugin host constructs and dispatches VillagerCareerChangeEvent
+paper-api/src/main/java/org/bukkit/event/entity/VillagerReplenishTradeEvent.java	partial	parity/plugins/host/VillagerEvents.java	Live JVM plugin host constructs and dispatches VillagerReplenishTradeEvent
 paper-api/src/main/java/org/bukkit/event/entity/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/hanging/HangingBreakByEntityEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/hanging/HangingBreakEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/hanging/HangingBreakByEntityEvent.java	partial	parity/plugins/host/DecorationEvents.java parity/plugins/host/FrameEvents.java parity/plugins/host/KnotEvents.java	Live JVM plugin host constructs and dispatches HangingBreakByEntityEvent
+paper-api/src/main/java/org/bukkit/event/hanging/HangingBreakEvent.java	partial	parity/plugins/host/DecorationEvents.java parity/plugins/host/KnotEvents.java	Live JVM plugin host constructs and dispatches HangingBreakEvent
 paper-api/src/main/java/org/bukkit/event/hanging/HangingEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/hanging/HangingPlaceEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/hanging/HangingPlaceEvent.java	partial	parity/plugins/host/DecorationEvents.java parity/plugins/host/FrameEvents.java parity/plugins/host/KnotEvents.java	Live JVM plugin host constructs and dispatches HangingPlaceEvent
 paper-api/src/main/java/org/bukkit/event/hanging/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/inventory/BrewEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/inventory/BrewingStandFuelEvent.java	unmapped		
@@ -1504,9 +1504,9 @@ paper-api/src/main/java/org/bukkit/event/inventory/InventoryCreativeEvent.java	u
 paper-api/src/main/java/org/bukkit/event/inventory/InventoryDragEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/inventory/InventoryEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/inventory/InventoryInteractEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/inventory/InventoryMoveItemEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/inventory/InventoryMoveItemEvent.java	partial	parity/plugins/host/HopperEvents.java	Live JVM plugin host constructs and dispatches InventoryMoveItemEvent
 paper-api/src/main/java/org/bukkit/event/inventory/InventoryOpenEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/inventory/InventoryPickupItemEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/inventory/InventoryPickupItemEvent.java	partial	parity/plugins/host/HopperEvents.java	Live JVM plugin host constructs and dispatches InventoryPickupItemEvent
 paper-api/src/main/java/org/bukkit/event/inventory/InventoryType.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/inventory/PrepareAnvilEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/inventory/PrepareGrindstoneEvent.java	unmapped		
@@ -1514,81 +1514,81 @@ paper-api/src/main/java/org/bukkit/event/inventory/PrepareInventoryResultEvent.j
 paper-api/src/main/java/org/bukkit/event/inventory/PrepareItemCraftEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/inventory/PrepareSmithingEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/inventory/SmithItemEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/inventory/TradeSelectEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/inventory/TradeSelectEvent.java	partial	parity/plugins/host/TradeSelection.java	Live JVM plugin host constructs and dispatches TradeSelectEvent
 paper-api/src/main/java/org/bukkit/event/inventory/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/AsyncPlayerChatEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/AsyncPlayerChatEvent.java	partial	parity/plugins/host/ChatEvents.java	Live JVM plugin host constructs and dispatches AsyncPlayerChatEvent
 paper-api/src/main/java/org/bukkit/event/player/AsyncPlayerChatPreviewEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/AsyncPlayerPreLoginEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerAdvancementDoneEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerAdvancementDoneEvent.java	partial	parity/plugins/host/AdvancementEvents.java	Live JVM plugin host constructs and dispatches PlayerAdvancementDoneEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerAnimationEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/PlayerAnimationType.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerArmorStandManipulateEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerAttemptPickupItemEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerArmorStandManipulateEvent.java	partial	parity/plugins/host/StandEvents.java	Live JVM plugin host constructs and dispatches PlayerArmorStandManipulateEvent
+paper-api/src/main/java/org/bukkit/event/player/PlayerAttemptPickupItemEvent.java	partial	parity/plugins/host/ItemPickup.java	Live JVM plugin host constructs and dispatches PlayerAttemptPickupItemEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerBedEnterEvent.java	partial	src/play/game/beds.rs src/play/game/controls.rs parity/plugins/host/BedEvents.java	Failure and destructive bed callbacks with explosion handling
-paper-api/src/main/java/org/bukkit/event/player/PlayerBedLeaveEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerBucketEmptyEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerBedLeaveEvent.java	partial	parity/plugins/host/BedEvents.java	Live JVM plugin host constructs and dispatches PlayerBedLeaveEvent
+paper-api/src/main/java/org/bukkit/event/player/PlayerBucketEmptyEvent.java	partial	parity/plugins/host/BucketEvents.java	Live JVM plugin host constructs and dispatches PlayerBucketEmptyEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerBucketEntityEvent.java	partial	parity/jvm/src/live/buckets.rs parity/plugins/host/FishEvents.java src/play/world/mobs/fish_bucket.rs	Pre-pickup owner callback, cancellation and result item replacement
 paper-api/src/main/java/org/bukkit/event/player/PlayerBucketEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerBucketFillEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerBucketFillEvent.java	partial	parity/plugins/host/BucketEvents.java	Live JVM plugin host constructs and dispatches PlayerBucketFillEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerBucketFishEvent.java	partial	parity/jvm/src/live/buckets.rs parity/plugins/host/FishEvents.java src/play/world/mobs/fish_bucket.rs src/player_data/inventory/fish.rs	Pre-pickup owner callback, cancellation and result item replacement; Tadpole age and lock round trip, capture and release sounds and native bucket event
 paper-api/src/main/java/org/bukkit/event/player/PlayerChangedMainHandEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/PlayerChangedWorldEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/PlayerChannelEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/PlayerChatEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/PlayerChatTabCompleteEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerCommandPreprocessEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerCommandPreprocessEvent.java	partial	parity/plugins/host/CommandBridge.java	Live JVM plugin host constructs and dispatches PlayerCommandPreprocessEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerCommandSendEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerDropItemEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerDropItemEvent.java	partial	parity/plugins/host/GroundItemView.java	Live JVM plugin host constructs and dispatches PlayerDropItemEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerEditBookEvent.java	partial	src/play/game/books.rs src/play/game/eating/interact.rs src/play/game/controls.rs src/commands/give/components.rs src/player_data/inventory.rs src/menu/wire/components.rs src/consumption/custom.rs parity/jvm/src/commands/life.rs parity/plugins/host/CommandBridge.java parity/plugins/host/ItemChanges.java	Knowledge recipe awards, editable and signed book callbacks, component-carrying remainder items
-paper-api/src/main/java/org/bukkit/event/player/PlayerEggThrowEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerEggThrowEvent.java	partial	parity/plugins/host/LaunchEvents.java	Live JVM plugin host constructs and dispatches PlayerEggThrowEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/PlayerExpChangeEvent.java	partial	src/play/roster/xp.rs src/play/game.rs src/play/game/command/experience.rs parity/jvm/src/live/inventory.rs parity/plugins/host/PlayerInventoryView.java parity/plugins/host/ExperienceEvents.java	Owner experience edits and one selected mending stack with synthetic orb
-paper-api/src/main/java/org/bukkit/event/player/PlayerExpCooldownChangeEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerFishEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerExpCooldownChangeEvent.java	partial	parity/plugins/host/PlayerInventoryView.java	Live JVM plugin host constructs and dispatches PlayerExpCooldownChangeEvent
+paper-api/src/main/java/org/bukkit/event/player/PlayerFishEvent.java	partial	parity/plugins/host/FishingEvents.java	Live JVM plugin host constructs and dispatches PlayerFishEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerGameModeChangeEvent.java	partial	src/commands.rs src/commands/tree.rs src/commands/suggest.rs src/play/world.rs src/play/world/mobs.rs src/play/world/mobs/thrown/pot.rs src/play/dimensions.rs src/play/game.rs src/play/game/profiles.rs src/play/game/controls.rs src/play/game/command.rs src/play/game/command/mailbox.rs src/play/game/command/mailbox/mode.rs src/play/time/console.rs parity/jvm/src/commands.rs parity/plugins/host/CommandBridge.java	Mode commands with selector dispatch, change callbacks, default mode and enforcement
-paper-api/src/main/java/org/bukkit/event/player/PlayerHarvestBlockEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerHideEntityEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerInputEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerHarvestBlockEvent.java	partial	parity/plugins/host/GardenEvents.java	Live JVM plugin host constructs and dispatches PlayerHarvestBlockEvent
+paper-api/src/main/java/org/bukkit/event/player/PlayerHideEntityEvent.java	partial	parity/plugins/host/PlayerVisibility.java	Live JVM plugin host constructs and dispatches PlayerHideEntityEvent
+paper-api/src/main/java/org/bukkit/event/player/PlayerInputEvent.java	partial	parity/plugins/host/CommandBridge.java	Live JVM plugin host constructs and dispatches PlayerInputEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerInteractAtEntityEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/PlayerInteractEntityEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/PlayerInteractEvent.java	partial	src/play/game/controls.rs src/play/game/eating.rs src/play/game/buckets/breath.rs parity/plugins/host/InteractEvents.java src/play/game/eating/interact.rs src/play/game/interaction.rs src/play/world/interact_block.rs parity/jvm/src/live/interactions.rs	Right click in air cancellation and held slot resynchronization; Held use and previous firedInteract handling, explicit release callback
 paper-api/src/main/java/org/bukkit/event/player/PlayerItemBreakEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/PlayerItemConsumeEvent.java	partial	src/consumption.rs src/menu/wire/components.rs src/play/game/eating.rs parity/plugins/host/ItemChanges.java parity/plugins/host/LifeEvents.java parity/jvm/src/commands/life.rs	Consume replacement component patches, per-listener potion and stew effects, remainder overflow drop callback
-paper-api/src/main/java/org/bukkit/event/player/PlayerItemDamageEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerItemHeldEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerItemDamageEvent.java	partial	parity/plugins/host/LifeEvents.java	Live JVM plugin host constructs and dispatches PlayerItemDamageEvent
+paper-api/src/main/java/org/bukkit/event/player/PlayerItemHeldEvent.java	partial	parity/plugins/host/CommandBridge.java	Live JVM plugin host constructs and dispatches PlayerItemHeldEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerItemMendEvent.java	partial	src/play/roster/xp.rs src/play/game.rs src/play/game/command/experience.rs parity/jvm/src/live/inventory.rs parity/plugins/host/PlayerInventoryView.java parity/plugins/host/ExperienceEvents.java	Owner experience edits and one selected mending stack with synthetic orb
-paper-api/src/main/java/org/bukkit/event/player/PlayerJoinEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerJoinEvent.java	partial	parity/plugins/host/LiveHost.java	Live JVM plugin host constructs and dispatches PlayerJoinEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerKickEvent.java	partial	src/play/roster.rs src/play/roster/console.rs src/play/game.rs src/play/game/chat.rs src/play/game/controls.rs src/play/game/command.rs src/play/admission.rs src/protocol/keepalive.rs parity/jvm/src/commands.rs parity/jvm/src/commands/disconnect.rs parity/plugins/host/PlayerDisconnects.java parity/plugins/host/CommandBridge.java	Player removal cause, editable message and veto for supported administrative, chat and timeout kicks
 paper-api/src/main/java/org/bukkit/event/player/PlayerLevelChangeEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/PlayerLinksSendEvent.java	partial	src/play.rs src/play/configure.rs src/play/roster/channels.rs src/protocol/custom.rs src/protocol/configuration.rs src/protocol/configuration/tasks.rs src/protocol/configuration/session.rs parity/jvm/src/commands.rs parity/jvm/src/live.rs parity/jvm/src/live/connections.rs parity/plugins/host/ConfiguringPlayer.java parity/plugins/host/PlayerChannels.java parity/plugins/host/PlayerConnections.java parity/plugins/host/CommandBridge.java parity/plugins/host/PluginLauncher.java	Dedicated bug report link and per-login links, pre-join configuration callback with profile, channels and cookies
 paper-api/src/main/java/org/bukkit/event/player/PlayerLocaleChangeEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/PlayerLoginEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerMoveEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerPickupArrowEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerPickupItemEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerMoveEvent.java	partial	parity/plugins/host/PlayerLocations.java	Live JVM plugin host constructs and dispatches PlayerMoveEvent
+paper-api/src/main/java/org/bukkit/event/player/PlayerPickupArrowEvent.java	partial	parity/plugins/host/ArrowEvents.java	Live JVM plugin host constructs and dispatches PlayerPickupArrowEvent
+paper-api/src/main/java/org/bukkit/event/player/PlayerPickupItemEvent.java	partial	parity/plugins/host/ItemPickup.java	Live JVM plugin host constructs and dispatches PlayerPickupItemEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerPortalEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/PlayerPreLoginEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/PlayerQuitEvent.java	partial	src/play/roster.rs src/play/roster/console.rs src/play/game.rs src/play/game/chat.rs src/play/game/controls.rs src/play/game/command.rs src/play/admission.rs src/protocol/keepalive.rs parity/jvm/src/commands.rs parity/jvm/src/commands/disconnect.rs parity/plugins/host/PlayerDisconnects.java parity/plugins/host/CommandBridge.java	Player removal cause, editable message and veto for supported administrative, chat and timeout kicks
-paper-api/src/main/java/org/bukkit/event/player/PlayerRecipeBookClickEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerRecipeBookSettingsChangeEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerRecipeDiscoverEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerRecipeBookClickEvent.java	partial	parity/plugins/host/RecipeEvents.java	Live JVM plugin host constructs and dispatches PlayerRecipeBookClickEvent
+paper-api/src/main/java/org/bukkit/event/player/PlayerRecipeBookSettingsChangeEvent.java	partial	parity/plugins/host/RecipeEvents.java	Live JVM plugin host constructs and dispatches PlayerRecipeBookSettingsChangeEvent
+paper-api/src/main/java/org/bukkit/event/player/PlayerRecipeDiscoverEvent.java	partial	parity/plugins/host/RecipeEvents.java	Live JVM plugin host constructs and dispatches PlayerRecipeDiscoverEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerRegisterChannelEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/PlayerResourcePackStatusEvent.java	partial	parity/jvm/src/live/packs.rs parity/jvm/src/commands.rs parity/plugins/host/PlayerResourcePacks.java src/play/game/channels.rs src/play/roster/channels.rs	Legacy and Adventure player pack requests, bundles, callback previous status and terminal cleanup before Bukkit status event
 paper-api/src/main/java/org/bukkit/event/player/PlayerRespawnEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/PlayerRiptideEvent.java	partial	parity/jvm/src/commands/life.rs parity/plugins/host/ArrowEvents.java src/play/game/eating/trident.rs	Launch and spin hooks around trident use
-paper-api/src/main/java/org/bukkit/event/player/PlayerShearEntityEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerShowEntityEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerShearEntityEvent.java	partial	parity/plugins/host/MobSnapshot.java	Live JVM plugin host constructs and dispatches PlayerShearEntityEvent
+paper-api/src/main/java/org/bukkit/event/player/PlayerShowEntityEvent.java	partial	parity/plugins/host/PlayerVisibility.java	Live JVM plugin host constructs and dispatches PlayerShowEntityEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerSignOpenEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerSpawnChangeEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerSpawnChangeEvent.java	partial	parity/plugins/host/PlayerLocations.java	Live JVM plugin host constructs and dispatches PlayerSpawnChangeEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerStatisticIncrementEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerSwapHandItemsEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerTakeLecternBookEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerSwapHandItemsEvent.java	partial	parity/plugins/host/ItemChanges.java	Live JVM plugin host constructs and dispatches PlayerSwapHandItemsEvent
+paper-api/src/main/java/org/bukkit/event/player/PlayerTakeLecternBookEvent.java	partial	parity/plugins/host/LecternEvents.java	Live JVM plugin host constructs and dispatches PlayerTakeLecternBookEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerTeleportEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerToggleFlightEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerToggleSneakEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerToggleSprintEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/player/PlayerUnleashEntityEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/player/PlayerToggleFlightEvent.java	partial	parity/plugins/host/CommandBridge.java	Live JVM plugin host constructs and dispatches PlayerToggleFlightEvent
+paper-api/src/main/java/org/bukkit/event/player/PlayerToggleSneakEvent.java	partial	parity/plugins/host/CommandBridge.java	Live JVM plugin host constructs and dispatches PlayerToggleSneakEvent
+paper-api/src/main/java/org/bukkit/event/player/PlayerToggleSprintEvent.java	partial	parity/plugins/host/CommandBridge.java	Live JVM plugin host constructs and dispatches PlayerToggleSprintEvent
+paper-api/src/main/java/org/bukkit/event/player/PlayerUnleashEntityEvent.java	partial	parity/plugins/host/AnimalEvents.java	Live JVM plugin host constructs and dispatches PlayerUnleashEntityEvent
 paper-api/src/main/java/org/bukkit/event/player/PlayerUnregisterChannelEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/PlayerVelocityEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/player/package-info.java	unmapped		
@@ -1607,25 +1607,25 @@ paper-api/src/main/java/org/bukkit/event/server/RemoteServerCommandEvent.java	un
 paper-api/src/main/java/org/bukkit/event/server/ServerCommandEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/server/ServerEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/server/ServerListPingEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/server/ServerLoadEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/server/ServerLoadEvent.java	partial	parity/plugins/host/PluginLauncher.java	Live JVM plugin host constructs and dispatches ServerLoadEvent
 paper-api/src/main/java/org/bukkit/event/server/ServiceEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/server/ServiceRegisterEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/server/ServiceUnregisterEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/server/ServiceRegisterEvent.java	partial	parity/plugins/host/RustServices.java	Live JVM plugin host constructs and dispatches ServiceRegisterEvent
+paper-api/src/main/java/org/bukkit/event/server/ServiceUnregisterEvent.java	partial	parity/plugins/host/RustServices.java	Live JVM plugin host constructs and dispatches ServiceUnregisterEvent
 paper-api/src/main/java/org/bukkit/event/server/TabCompleteEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/server/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/vehicle/VehicleBlockCollisionEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/vehicle/VehicleCollisionEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/vehicle/VehicleCreateEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/vehicle/VehicleCreateEvent.java	partial	parity/plugins/host/BoatEvents.java	Live JVM plugin host constructs and dispatches VehicleCreateEvent
 paper-api/src/main/java/org/bukkit/event/vehicle/VehicleDamageEvent.java	partial	src/play/world/mobs/boats/damage.rs src/play/world/mobs/boats/damage/blast.rs src/play/world/mobs/boats/charge.rs src/play/world/mobs/wind.rs src/play/world/farming/blast.rs src/play/events.rs src/play.rs parity/jvm/src/live/boats.rs parity/plugins/host/BoatEvents.java parity/plugins/host/CommandBridge.java	Region vehicle blast motion, cargo and callback cancellation on destruction
 paper-api/src/main/java/org/bukkit/event/vehicle/VehicleDestroyEvent.java	partial	src/play/world/mobs/boats/damage.rs src/play/world/mobs/boats/damage/blast.rs src/play/world/mobs/boats/charge.rs src/play/world/mobs/wind.rs src/play/world/farming/blast.rs src/play/events.rs src/play.rs parity/jvm/src/live/boats.rs parity/plugins/host/BoatEvents.java parity/plugins/host/CommandBridge.java	Region vehicle blast motion, cargo and callback cancellation on destruction
-paper-api/src/main/java/org/bukkit/event/vehicle/VehicleEnterEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/vehicle/VehicleEntityCollisionEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/vehicle/VehicleEnterEvent.java	partial	parity/plugins/host/AnimalEvents.java	Live JVM plugin host constructs and dispatches VehicleEnterEvent
+paper-api/src/main/java/org/bukkit/event/vehicle/VehicleEntityCollisionEvent.java	partial	parity/plugins/host/BoatEvents.java	Live JVM plugin host constructs and dispatches VehicleEntityCollisionEvent
 paper-api/src/main/java/org/bukkit/event/vehicle/VehicleEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/vehicle/VehicleExitEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/vehicle/VehicleMoveEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/vehicle/VehicleUpdateEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/vehicle/VehicleExitEvent.java	partial	parity/plugins/host/AnimalEvents.java	Live JVM plugin host constructs and dispatches VehicleExitEvent
+paper-api/src/main/java/org/bukkit/event/vehicle/VehicleMoveEvent.java	partial	parity/plugins/host/BoatEvents.java	Live JVM plugin host constructs and dispatches VehicleMoveEvent
+paper-api/src/main/java/org/bukkit/event/vehicle/VehicleUpdateEvent.java	partial	parity/plugins/host/BoatEvents.java	Live JVM plugin host constructs and dispatches VehicleUpdateEvent
 paper-api/src/main/java/org/bukkit/event/vehicle/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/weather/LightningStrikeEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/weather/LightningStrikeEvent.java	partial	parity/plugins/host/LightningEvents.java	Live JVM plugin host constructs and dispatches LightningStrikeEvent
 paper-api/src/main/java/org/bukkit/event/weather/ThunderChangeEvent.java	partial	src/play/time.rs src/play/time/sleep.rs src/play/time/weather.rs src/play/time/console.rs src/play.rs src/play/game/command.rs parity/jvm/src/live.rs parity/jvm/src/live/dimensions.rs parity/jvm/src/rules.rs parity/plugins/host/WorldMetadata.java parity/plugins/host/RustWorld.java parity/plugins/host/CommandBridge.java	Weather transitions and callback cancellation on command, sleep, plugin and natural paths
 paper-api/src/main/java/org/bukkit/event/weather/WeatherChangeEvent.java	partial	src/play/time.rs src/play/time/sleep.rs src/play/time/weather.rs src/play/time/console.rs src/play.rs src/play/game/command.rs parity/jvm/src/live.rs parity/jvm/src/live/dimensions.rs parity/jvm/src/rules.rs parity/plugins/host/WorldMetadata.java parity/plugins/host/RustWorld.java parity/plugins/host/CommandBridge.java	Weather transitions and callback cancellation on command, sleep, plugin and natural paths
 paper-api/src/main/java/org/bukkit/event/weather/WeatherEvent.java	unmapped		
@@ -1639,15 +1639,15 @@ paper-api/src/main/java/org/bukkit/event/world/ChunkUnloadEvent.java	unmapped
 paper-api/src/main/java/org/bukkit/event/world/ClockTimeSkipEvent.java	partial	src/clocks.rs src/play/time.rs src/play/world.rs src/play/world/save.rs src/play/world/save/copied.rs parity/plugins/host/WorldMetadata.java parity/plugins/host/MountedWorlds.java parity/plugins/host/RustWorld.java parity/jvm/src/live/dimensions.rs	Mounted-world metadata and clock API, global ownership and time change callbacks
 paper-api/src/main/java/org/bukkit/event/world/EntitiesLoadEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/world/EntitiesUnloadEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/world/GenericGameEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/world/GenericGameEvent.java	partial	parity/plugins/host/PlateEvents.java	Live JVM plugin host constructs and dispatches GenericGameEvent
 paper-api/src/main/java/org/bukkit/event/world/LootGenerateEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/world/PortalCreateEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/world/PortalCreateEvent.java	partial	parity/plugins/host/PortalCreation.java	Live JVM plugin host constructs and dispatches PortalCreateEvent
 paper-api/src/main/java/org/bukkit/event/world/SpawnChangeEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/world/StructureGrowEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/world/StructureGrowEvent.java	partial	parity/plugins/host/GrowthEvents.java	Live JVM plugin host constructs and dispatches StructureGrowEvent
 paper-api/src/main/java/org/bukkit/event/world/TimeSkipEvent.java	partial	src/clocks.rs src/play/time.rs src/play/world.rs src/play/world/save.rs src/play/world/save/copied.rs parity/plugins/host/WorldMetadata.java parity/plugins/host/MountedWorlds.java parity/plugins/host/RustWorld.java parity/jvm/src/live/dimensions.rs	Mounted-world metadata and clock API, global ownership and time change callbacks
 paper-api/src/main/java/org/bukkit/event/world/WorldEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/world/WorldInitEvent.java	unmapped		
-paper-api/src/main/java/org/bukkit/event/world/WorldLoadEvent.java	unmapped		
+paper-api/src/main/java/org/bukkit/event/world/WorldInitEvent.java	partial	parity/plugins/host/PluginLauncher.java	Live JVM plugin host constructs and dispatches WorldInitEvent
+paper-api/src/main/java/org/bukkit/event/world/WorldLoadEvent.java	partial	parity/plugins/host/PluginLauncher.java	Live JVM plugin host constructs and dispatches WorldLoadEvent
 paper-api/src/main/java/org/bukkit/event/world/WorldSaveEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/world/WorldUnloadEvent.java	unmapped		
 paper-api/src/main/java/org/bukkit/event/world/package-info.java	unmapped		
