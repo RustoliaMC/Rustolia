@@ -3026,126 +3026,126 @@ paper-server/src/main/java/org/bukkit/craftbukkit/help/HelpYamlReader.java	unmap
 paper-server/src/main/java/org/bukkit/craftbukkit/help/MultipleCommandAliasHelpTopic.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/help/MultipleCommandAliasHelpTopicFactory.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/help/SimpleHelpMap.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftAbstractInventoryView.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftBlastingRecipe.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftBlockInventoryHolder.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftBrewingRecipe.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftCampfireRecipe.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftComplexRecipe.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftContainer.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftEntityEquipment.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftFurnaceRecipe.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftAbstractInventoryView.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftBlastingRecipe.java	partial	src/craftbukkit_inventory/recipe.rs	CraftBukkit recipe and RecipeChoice builders
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftBlockInventoryHolder.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftBrewingRecipe.java	partial	src/craftbukkit_inventory/recipe.rs	CraftBukkit recipe and RecipeChoice builders
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftCampfireRecipe.java	partial	src/craftbukkit_inventory/recipe.rs	CraftBukkit recipe and RecipeChoice builders
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftComplexRecipe.java	partial	src/craftbukkit_inventory/recipe.rs	CraftBukkit recipe and RecipeChoice builders
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftContainer.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftEntityEquipment.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftFurnaceRecipe.java	partial	src/craftbukkit_inventory/recipe.rs	CraftBukkit recipe and RecipeChoice builders
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventory.java	partial	src/menu.rs parity/plugins/host/HopperEvents.java	Container inventory slot access and host hopper bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryAnvil.java	partial	src/anvil.rs parity/plugins/host/RepairEvents.java	Anvil repair/rename inventory and host bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryBeacon.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryBeacon.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryBrewer.java	partial	src/brewing.rs src/menu/brewing.rs	Brewing stand container and menu logic
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryCartography.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryChiseledBookshelf.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryCartography.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryChiseledBookshelf.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryCrafter.java	partial	src/menu/crafter.rs parity/plugins/host/CrafterEvents.java	Crafter 9-slot container and host event bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryCrafting.java	partial	src/crafting.rs src/menu.rs	Crafting grid inventory and recipe resolution
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryCustom.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryDecoratedPot.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryDoubleChest.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryCustom.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryDecoratedPot.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryDoubleChest.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryEnchanting.java	partial	src/enchanting.rs	Enchanting table offer and slot logic
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryFurnace.java	partial	src/furnace.rs src/menu/furnace.rs	Furnace/blast-furnace/smoker container and menu logic
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryGrindstone.java	partial	src/grindstone.rs	Grindstone repair/disenchant inventory logic
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryHorse.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryJukebox.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryHorse.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryJukebox.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryLectern.java	partial	src/play/game/containers/lectern.rs parity/plugins/host/LecternEvents.java	Lectern book inventory and host event bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryLlama.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryLlama.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryLoom.java	partial	src/loom.rs	Loom banner pattern inventory logic
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryMerchant.java	partial	parity/plugins/host/TradeSelection.java	Merchant trade inventory host bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryPlayer.java	partial	src/menu.rs parity/plugins/host/PlayerInventoryView.java	Player inventory slot mapping and host view
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventorySaddledHorse.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventorySaddledMount.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryShelf.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventorySaddledHorse.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventorySaddledMount.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryShelf.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventorySmithing.java	partial	src/smithing.rs	Smithing table upgrade and trim inventory logic
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryStonecutter.java	partial	src/stonecutter.rs	Stonecutter inventory recipe selection
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryView.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemCraftResult.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemFactory.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemFlag.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemMetas.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryView.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemCraftResult.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemFactory.java	partial	src/craftbukkit_inventory/item.rs src/craftbukkit_inventory/material_table.rs	CraftItemStack and CraftItemFactory 1,658-item registry mappings
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemFlag.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemMetas.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemStack.java	partial	src/player_data/inventory.rs parity/plugins/host/PlayerInventoryView.java	Item stack NBT and live JVM player inventory view bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemType.java	partial	parity/plugins/host/BucketEvents.java;parity/plugins/host/HopperEvents.java	Live plugin host CraftItemType bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMenuType.java	partial	src/menu.rs parity/plugins/host/EnderInventory.java	Menu window type IDs and inventory host adapters
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMerchant.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMerchantCustom.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMerchantRecipe.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaArmor.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaArmorStand.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaAxolotlBucket.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaBanner.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaBlockState.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaBook.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaBookSigned.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaBundle.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaCharge.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaColorableArmor.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaCompass.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaCrossbow.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaEnchantedBook.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaEntityTag.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaFirework.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaItem.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaKnowledgeBook.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaLeatherArmor.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaMap.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaMusicInstrument.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaOminousBottle.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaPotion.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaShield.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaSkull.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaSpawnEgg.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaSuspiciousStew.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaTropicalFishBucket.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftRecipe.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftResultInventory.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftShapedRecipe.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftShapelessRecipe.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftSmithingTransformRecipe.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftSmithingTrimRecipe.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftSmokingRecipe.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftStonecuttingRecipe.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftTransmuteRecipe.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/InventoryIterator.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/RecipeIterator.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/SerializableMeta.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/components/CraftCustomModelDataComponent.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/components/CraftEquippableComponent.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/components/CraftFoodComponent.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/components/CraftJukeboxComponent.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/components/CraftToolComponent.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/components/CraftUseCooldownComponent.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/tags/DeprecatedContainerTagType.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/tags/DeprecatedCustomTagContainer.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/tags/DeprecatedItemAdapterContext.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/tags/DeprecatedItemTagType.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/trim/CraftTrimMaterial.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/trim/CraftTrimPattern.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/util/CraftBlockInventoryConverter.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/util/CraftCustomInventoryConverter.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/util/CraftInventoryCreator.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/util/CraftMenus.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftAnvilView.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftBeaconView.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftBrewingStandView.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftCrafterView.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftEnchantmentView.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftFurnaceView.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftLecternView.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftLoomView.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftMerchantView.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftStonecutterView.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/CraftAbstractInventoryViewBuilder.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/CraftAbstractLocationInventoryViewBuilder.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/CraftAccessLocationInventoryViewBuilder.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/CraftBlockEntityInventoryViewBuilder.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/CraftDoubleChestInventoryViewBuilder.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/CraftEnchantmentInventoryViewBuilder.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/CraftMerchantInventoryViewBuilder.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/CraftStandardInventoryViewBuilder.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/package-info.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMerchant.java	partial	src/craftbukkit_inventory/merchant.rs	CraftMerchant and merchant recipe trading projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMerchantCustom.java	partial	src/craftbukkit_inventory/merchant.rs	CraftMerchant and merchant recipe trading projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMerchantRecipe.java	partial	src/craftbukkit_inventory/recipe.rs	CraftBukkit recipe and RecipeChoice builders
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaArmor.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaArmorStand.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaAxolotlBucket.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaBanner.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaBlockState.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaBook.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaBookSigned.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaBundle.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaCharge.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaColorableArmor.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaCompass.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaCrossbow.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaEnchantedBook.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaEntityTag.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaFirework.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaItem.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaKnowledgeBook.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaLeatherArmor.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaMap.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaMusicInstrument.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaOminousBottle.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaPotion.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaShield.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaSkull.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaSpawnEgg.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaSuspiciousStew.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftMetaTropicalFishBucket.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftRecipe.java	partial	src/craftbukkit_inventory/recipe.rs	CraftBukkit recipe and RecipeChoice builders
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftResultInventory.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftShapedRecipe.java	partial	src/craftbukkit_inventory/recipe.rs	CraftBukkit recipe and RecipeChoice builders
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftShapelessRecipe.java	partial	src/craftbukkit_inventory/recipe.rs	CraftBukkit recipe and RecipeChoice builders
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftSmithingTransformRecipe.java	partial	src/craftbukkit_inventory/recipe.rs	CraftBukkit recipe and RecipeChoice builders
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftSmithingTrimRecipe.java	partial	src/craftbukkit_inventory/recipe.rs	CraftBukkit recipe and RecipeChoice builders
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftSmokingRecipe.java	partial	src/craftbukkit_inventory/recipe.rs	CraftBukkit recipe and RecipeChoice builders
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftStonecuttingRecipe.java	partial	src/craftbukkit_inventory/recipe.rs	CraftBukkit recipe and RecipeChoice builders
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftTransmuteRecipe.java	partial	src/craftbukkit_inventory/recipe.rs	CraftBukkit recipe and RecipeChoice builders
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/InventoryIterator.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/RecipeIterator.java	partial	src/craftbukkit_inventory/recipe.rs	CraftBukkit recipe and RecipeChoice builders
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/SerializableMeta.java	partial	src/craftbukkit_inventory/meta.rs src/craftbukkit_inventory/material_table.rs	CraftMetaItem specialized snapshot metadata projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/components/CraftCustomModelDataComponent.java	partial	src/craftbukkit_inventory/components.rs	CraftBukkit item component and armor trim projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/components/CraftEquippableComponent.java	partial	src/craftbukkit_inventory/components.rs	CraftBukkit item component and armor trim projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/components/CraftFoodComponent.java	partial	src/craftbukkit_inventory/components.rs	CraftBukkit item component and armor trim projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/components/CraftJukeboxComponent.java	partial	src/craftbukkit_inventory/components.rs	CraftBukkit item component and armor trim projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/components/CraftToolComponent.java	partial	src/craftbukkit_inventory/components.rs	CraftBukkit item component and armor trim projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/components/CraftUseCooldownComponent.java	partial	src/craftbukkit_inventory/components.rs	CraftBukkit item component and armor trim projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/tags/DeprecatedContainerTagType.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/tags/DeprecatedCustomTagContainer.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/tags/DeprecatedItemAdapterContext.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/tags/DeprecatedItemTagType.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/trim/CraftTrimMaterial.java	partial	src/craftbukkit_inventory/components.rs	CraftBukkit item component and armor trim projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/trim/CraftTrimPattern.java	partial	src/craftbukkit_inventory/components.rs	CraftBukkit item component and armor trim projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/util/CraftBlockInventoryConverter.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/util/CraftCustomInventoryConverter.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/util/CraftInventoryCreator.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/util/CraftMenus.java	partial	src/craftbukkit_inventory/inventory.rs src/craftbukkit_inventory/sources.rs	Handle-backed CraftInventory store and inventory type projections
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftAnvilView.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftBeaconView.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftBrewingStandView.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftCrafterView.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftEnchantmentView.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftFurnaceView.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftLecternView.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftLoomView.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftMerchantView.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/CraftStonecutterView.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/CraftAbstractInventoryViewBuilder.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/CraftAbstractLocationInventoryViewBuilder.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/CraftAccessLocationInventoryViewBuilder.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/CraftBlockEntityInventoryViewBuilder.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/CraftDoubleChestInventoryViewBuilder.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/CraftEnchantmentInventoryViewBuilder.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/CraftMerchantInventoryViewBuilder.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/CraftStandardInventoryViewBuilder.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
+paper-server/src/main/java/org/bukkit/craftbukkit/inventory/view/builder/package-info.java	partial	src/craftbukkit_inventory/view.rs	Handle-backed CraftInventoryView and raw-slot routing
 paper-server/src/main/java/org/bukkit/craftbukkit/legacy/CraftEvil.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/legacy/CraftLegacy.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/legacy/FieldRename.java	unmapped		
