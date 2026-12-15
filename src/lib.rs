@@ -40,6 +40,7 @@ pub mod global;
 pub mod grindstone;
 pub mod holder;
 pub mod hopper;
+pub mod item_behaviors_inventory;
 pub mod item_components_crafting;
 pub mod level;
 pub mod lighting;
