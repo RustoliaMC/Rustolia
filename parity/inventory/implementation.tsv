@@ -831,68 +831,68 @@ paper-api/src/main/java/org/bukkit/attribute/package-info.java	unmapped
 paper-api/src/main/java/org/bukkit/ban/IpBanList.java	unmapped		
 paper-api/src/main/java/org/bukkit/ban/ProfileBanList.java	unmapped		
 paper-api/src/main/java/org/bukkit/ban/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Banner.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Barrel.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Beacon.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/Banner.java	partial	src/chunk/banner.rs	Banner pattern layers block-entity state
+paper-api/src/main/java/org/bukkit/block/Barrel.java	partial	src/play/world/barrels.rs	Barrel container open state
+paper-api/src/main/java/org/bukkit/block/Beacon.java	partial	parity/plugins/host/RustWorld.java	Beacon block-state host snapshot view
 paper-api/src/main/java/org/bukkit/block/Bed.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Beehive.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/Beehive.java	partial	src/chunk/hive.rs	Beehive occupant storage and release state
 paper-api/src/main/java/org/bukkit/block/Bell.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/Biome.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/BlastFurnace.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/BlastFurnace.java	partial	parity/plugins/host/RustWorld.java src/furnace.rs	Blast furnace host view and cooking state
 paper-api/src/main/java/org/bukkit/block/Block.java	partial	parity/plugins/host/RustWorld.java	Live JVM plugin host proxy/adapter implementation for Block
-paper-api/src/main/java/org/bukkit/block/BlockFace.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/BlockState.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/BlockFace.java	partial	parity/plugins/host/RustWorld.java	Cardinal/vertical block face mapping
+paper-api/src/main/java/org/bukkit/block/BlockState.java	partial	parity/plugins/host/RustWorld.java	Live host block-state snapshot proxy
 paper-api/src/main/java/org/bukkit/block/BlockSupport.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/BlockType.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/BrewingStand.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/BrushableBlock.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/BrewingStand.java	partial	parity/plugins/host/RustWorld.java src/chunk/brewing.rs	Brewing stand host view and fuel/bottle state
+paper-api/src/main/java/org/bukkit/block/BrushableBlock.java	partial	src/chunk/brush.rs	Suspicious sand/gravel brush progress state
 paper-api/src/main/java/org/bukkit/block/CalibratedSculkSensor.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/Campfire.java	partial	parity/plugins/host/CampfireEvents.java	Live JVM plugin host proxy/adapter implementation for Campfire
 paper-api/src/main/java/org/bukkit/block/Chest.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/ChiseledBookshelf.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/CommandBlock.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/ChiseledBookshelf.java	partial	parity/plugins/host/InteractEvents.java src/chunk/bookshelf.rs	Chiseled bookshelf interact and 6-slot state
+paper-api/src/main/java/org/bukkit/block/CommandBlock.java	partial	src/chunk/command.rs	Command block NBT fields
 paper-api/src/main/java/org/bukkit/block/Comparator.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Conduit.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/Conduit.java	partial	src/chunk/conduit.rs	Conduit target and prismarine frame state
 paper-api/src/main/java/org/bukkit/block/Container.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/CopperGolemStatue.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Crafter.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/CreakingHeart.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/CreatureSpawner.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/CopperGolemStatue.java	partial	src/chunk/statue.rs	Copper golem statue pose and oxidation state
+paper-api/src/main/java/org/bukkit/block/Crafter.java	partial	parity/plugins/host/CrafterEvents.java src/chunk/crafter.rs	Crafter host events and slot/trigger state
+paper-api/src/main/java/org/bukkit/block/CreakingHeart.java	partial	src/chunk/heart.rs	Creaking heart link and active state
+paper-api/src/main/java/org/bukkit/block/CreatureSpawner.java	partial	src/chunk/spawner.rs	Mob spawner block-entity NBT and entries
 paper-api/src/main/java/org/bukkit/block/DaylightDetector.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/DecoratedPot.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/DecoratedPot.java	partial	parity/plugins/host/HopperEvents.java src/chunk/pot.rs	Decorated pot sherds and single-slot inventory
 paper-api/src/main/java/org/bukkit/block/Dispenser.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/DoubleChest.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/DoubleChest.java	partial	parity/plugins/host/HopperEvents.java src/play/world/double_chest.rs	Paired double-chest inventory view
 paper-api/src/main/java/org/bukkit/block/Dropper.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/EnchantingTable.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/EndGateway.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/EndGateway.java	partial	src/chunk/gateway.rs	End gateway age and exit cooldown state
 paper-api/src/main/java/org/bukkit/block/EnderChest.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/EntityBlockStorage.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Furnace.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/Furnace.java	partial	parity/plugins/host/RustWorld.java src/chunk/furnace.rs	Furnace host view and cooking state
 paper-api/src/main/java/org/bukkit/block/HangingSign.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Hopper.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/Hopper.java	partial	src/chunk/hopper.rs parity/plugins/host/HopperEvents.java	Hopper container and transfer cooldown
 paper-api/src/main/java/org/bukkit/block/Jigsaw.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Jukebox.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Lectern.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/Jukebox.java	partial	src/chunk/jukebox.rs	Jukebox record and playback signal state
+paper-api/src/main/java/org/bukkit/block/Lectern.java	partial	parity/plugins/host/LecternEvents.java src/chunk/lectern.rs	Lectern host events and book/page state
 paper-api/src/main/java/org/bukkit/block/Lidded.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/Lockable.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/Orientation.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/PistonMoveReaction.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/PotentSulfur.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/SculkCatalyst.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/PotentSulfur.java	partial	src/chunk/sulfur.rs	Potent sulfur block-entity countdown
+paper-api/src/main/java/org/bukkit/block/SculkCatalyst.java	partial	src/chunk/catalyst.rs	Sculk catalyst cursor and charge state
 paper-api/src/main/java/org/bukkit/block/SculkSensor.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/SculkShrieker.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Shelf.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/SculkShrieker.java	partial	src/chunk/shrieker.rs	Sculk shrieker listener and delay state
+paper-api/src/main/java/org/bukkit/block/Shelf.java	partial	parity/plugins/host/InteractEvents.java src/chunk/wooden_shelf.rs	Wooden shelf host inventory view and persistence
 paper-api/src/main/java/org/bukkit/block/ShulkerBox.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Sign.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/Sign.java	partial	src/chunk/sign.rs parity/plugins/host/SignEvents.java	Sign front/back text block-entity state
 paper-api/src/main/java/org/bukkit/block/Skull.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Smoker.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/Smoker.java	partial	parity/plugins/host/RustWorld.java src/furnace.rs	Smoker host view and cooking state
 paper-api/src/main/java/org/bukkit/block/Structure.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/SuspiciousSand.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/TestBlock.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/TestInstanceBlock.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/TileState.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/TrialSpawner.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Vault.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/TileState.java	partial	parity/plugins/host/ViewerChanges.java	Viewer tile-state change tracking
+paper-api/src/main/java/org/bukkit/block/TrialSpawner.java	partial	parity/plugins/host/TrialEvents.java	Trial spawner host event and snapshot view
+paper-api/src/main/java/org/bukkit/block/Vault.java	partial	parity/plugins/host/TrialEvents.java src/chunk/vault.rs	Trial vault state, phase, and cooldown
 paper-api/src/main/java/org/bukkit/block/banner/Pattern.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/banner/PatternType.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/banner/package-info.java	unmapped		
@@ -901,9 +901,9 @@ paper-api/src/main/java/org/bukkit/block/data/AnaloguePowerable.java	unmapped
 paper-api/src/main/java/org/bukkit/block/data/Attachable.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/AttachableDirectional.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/Bisected.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/BlockData.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/BlockData.java	partial	parity/plugins/host/ViewerChanges.java parity/plugins/host/RustWorld.java	BlockData host snapshot and updates
 paper-api/src/main/java/org/bukkit/block/data/Brushable.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/Directional.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/Directional.java	partial	parity/plugins/host/InteractEvents.java	Directional block facing read on interact
 paper-api/src/main/java/org/bukkit/block/data/FaceAttachable.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/Hangable.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/Hatchable.java	unmapped		
@@ -913,7 +913,7 @@ paper-api/src/main/java/org/bukkit/block/data/MultipleFacing.java	unmapped
 paper-api/src/main/java/org/bukkit/block/data/Openable.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/Orientable.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/Powerable.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/Rail.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/Rail.java	partial	src/redstone/rail.rs	Rail shape and placement state
 paper-api/src/main/java/org/bukkit/block/data/Rotatable.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/Segmentable.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/SideChaining.java	unmapped		
@@ -923,9 +923,9 @@ paper-api/src/main/java/org/bukkit/block/data/package-info.java	unmapped
 paper-api/src/main/java/org/bukkit/block/data/type/AmethystCluster.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/Bamboo.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/Barrel.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Bed.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/Bed.java	partial	src/play/world/bed_pair.rs src/chunk/bed.rs	Bed part and pair state
 paper-api/src/main/java/org/bukkit/block/data/type/Beehive.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Bell.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/Bell.java	partial	src/redstone/bell.rs	Bell attachment and ring state
 paper-api/src/main/java/org/bukkit/block/data/type/BigDripleaf.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/BrewingStand.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/BubbleColumn.java	unmapped		
@@ -940,7 +940,7 @@ paper-api/src/main/java/org/bukkit/block/data/type/Chest.java	unmapped
 paper-api/src/main/java/org/bukkit/block/data/type/ChiseledBookshelf.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/Cocoa.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/CommandBlock.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Comparator.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/Comparator.java	partial	src/redstone/comparator.rs	Redstone comparator mode and signal
 paper-api/src/main/java/org/bukkit/block/data/type/CopperBulb.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/CopperGolemStatue.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/CoralWallFan.java	unmapped		
@@ -949,7 +949,7 @@ paper-api/src/main/java/org/bukkit/block/data/type/CreakingHeart.java	unmapped
 paper-api/src/main/java/org/bukkit/block/data/type/DaylightDetector.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/DecoratedPot.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/Dispenser.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Door.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/Door.java	partial	src/redstone/door.rs	Door half, hinge, and open state
 paper-api/src/main/java/org/bukkit/block/data/type/DriedGhast.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/Dripleaf.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/EndPortalFrame.java	unmapped		
@@ -959,12 +959,12 @@ paper-api/src/main/java/org/bukkit/block/data/type/Fence.java	unmapped
 paper-api/src/main/java/org/bukkit/block/data/type/Fire.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/FlowerBed.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/Furnace.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Gate.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/Gate.java	partial	src/redstone/gate.rs	Fence gate open and in-wall state
 paper-api/src/main/java/org/bukkit/block/data/type/GlassPane.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/GlowLichen.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/Grindstone.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/HangingMoss.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/HangingSign.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/HangingSign.java	partial	parity/plugins/host/SignEvents.java	Hanging sign block-data adapter
 paper-api/src/main/java/org/bukkit/block/data/type/Hopper.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/Jigsaw.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/Jukebox.java	unmapped		
@@ -987,7 +987,7 @@ paper-api/src/main/java/org/bukkit/block/data/type/PotentSulfur.java	unmapped
 paper-api/src/main/java/org/bukkit/block/data/type/RedstoneRail.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/RedstoneWallTorch.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/RedstoneWire.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Repeater.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/Repeater.java	partial	src/redstone/repeater.rs	Redstone repeater delay and lock state
 paper-api/src/main/java/org/bukkit/block/data/type/ResinClump.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/RespawnAnchor.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/Sapling.java	unmapped		
@@ -999,7 +999,7 @@ paper-api/src/main/java/org/bukkit/block/data/type/SculkVein.java	unmapped
 paper-api/src/main/java/org/bukkit/block/data/type/SeaPickle.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/Shelf.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/ShelfMushroom.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Sign.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/Sign.java	partial	parity/plugins/host/SignEvents.java	Standing sign block-data adapter
 paper-api/src/main/java/org/bukkit/block/data/type/Skull.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/Slab.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/SmallDripleaf.java	unmapped		
@@ -1007,23 +1007,23 @@ paper-api/src/main/java/org/bukkit/block/data/type/Snow.java	unmapped
 paper-api/src/main/java/org/bukkit/block/data/type/Speleothem.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/Stairs.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/StructureBlock.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Switch.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/Switch.java	partial	src/redstone/plate.rs	Pressure plate/button/lever switch state
 paper-api/src/main/java/org/bukkit/block/data/type/TNT.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/TechnicalPiston.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/TestBlock.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/TrapDoor.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/TrapDoor.java	partial	src/redstone/trapdoor.rs	Trapdoor half and open state
 paper-api/src/main/java/org/bukkit/block/data/type/TrialSpawner.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/Tripwire.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/TripwireHook.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/TripwireHook.java	partial	src/redstone/tripwire.rs	Tripwire hook attachment and activation
 paper-api/src/main/java/org/bukkit/block/data/type/TurtleEgg.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/Vault.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/Vault.java	partial	parity/plugins/host/TrialEvents.java src/chunk/vault.rs	Vault block-data state adapter
 paper-api/src/main/java/org/bukkit/block/data/type/Wall.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/WallHangingSign.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/data/type/WallSign.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/data/type/WallHangingSign.java	partial	parity/plugins/host/SignEvents.java	Wall hanging sign block-data adapter
+paper-api/src/main/java/org/bukkit/block/data/type/WallSign.java	partial	parity/plugins/host/SignEvents.java	Wall sign block-data adapter
 paper-api/src/main/java/org/bukkit/block/data/type/WallSkull.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/data/type/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/sign/Side.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/sign/Side.java	partial	parity/plugins/host/SignEvents.java src/chunk/sign.rs	Front/back sign side enum
 paper-api/src/main/java/org/bukkit/block/sign/SignSide.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/sign/package-info.java	unmapped		
 paper-api/src/main/java/org/bukkit/block/spawner/SpawnRule.java	unmapped		
