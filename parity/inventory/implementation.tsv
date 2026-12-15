@@ -3957,7 +3957,7 @@ canvas-server/src/minecraft/java/io/canvasmc/canvas/commands/CanvasCommands.java
 canvas-server/src/minecraft/java/io/canvasmc/canvas/commands/HelpCommand.java	partial	src/play/game/command/canvas/help.rs src/commands/canvas.rs src/play/game.rs src/play/time/console.rs	Permission-aware Canvas help, clickable nested direct dialogs, links, clipboard, command, back and console actions
 canvas-server/src/minecraft/java/io/canvasmc/canvas/commands/SubCommand.java	partial	src/commands/canvas.rs src/commands/tree.rs src/commands/suggest.rs src/play/game/command/canvas.rs src/play/game/command.rs src/play/time/console.rs src/play/limits.rs src/play/world/distances.rs src/play/game/command/canvas/help.rs	Shared and direct command registration, per-child permissions, completions, live admission, category caps and saved distance overrides; Standalone aliases, shared root filtering, nested-only help and reload
 canvas-server/src/minecraft/java/io/canvasmc/canvas/commands/package-info.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/CanvasRegionizedWorldData.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/CanvasRegionizedWorldData.java	partial	src/region.rs src/scheduler.rs	Regionized world data ownership and tick scheduling
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ScheduledHandleTickState.java	partial	src/scheduler/metrics.rs src/scheduler/workers/live/regions.rs src/play/game/level_info.rs parity/jvm/src/live/regions.rs src/commands/canvas.rs src/commands/tree.rs src/play/game/command/canvas.rs src/scheduler/workers/executor.rs src/tick.rs src/play/diagnostics.rs	Live regional timing samples, rate controls and client state refresh; Canvas tick rate, pause, play, step and sprint dispatch to server, global and region handles
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/SchedulerRegistry.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ServerRegionTickManager.java	partial	src/scheduler/metrics.rs src/scheduler/workers/live/regions.rs src/play/game/level_info.rs parity/jvm/src/live/regions.rs	Live regional timing samples, rate controls and client state refresh
@@ -3972,11 +3972,11 @@ canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/func
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/package-info.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/package-info.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/ByNameThreadGrouper.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/RegionProfiler.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/RegionProfiler.java	partial	src/scheduler/workers/live/regions.rs src/scheduler/metrics.rs	Per-region tick profiler and metrics report
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/RegionScheduleHandlePinner.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/RegionThreadDumper.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/package-info.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/AffinitySchedulerThreadPool.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/AffinitySchedulerThreadPool.java	partial	src/scheduler/workers/executor.rs	Region worker thread pool executor
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/FastHeapPriorityQueue.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/SchedulableTickFastQueue.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/callback/AffinitySchedulerCallbacks.java	unmapped		
@@ -3985,18 +3985,18 @@ canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/ca
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/callback/package-info.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/package-info.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ticket/SaveAllTicket.java	partial	src/play/world/dirty/region.rs src/play/world/dirty.rs parity/jvm/src/live/regions.rs	Asynchronous save requests, duplicate rejection and retirement, coupled dimension checkpoint
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ticket/TicketHolder.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ticket/UnloadTicket.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ticket/TicketHolder.java	partial	src/ticket.rs	Per-chunk ticket holder map
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ticket/UnloadTicket.java	partial	src/holder/unload.rs	Empty-region chunk unload task/batch
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ticket/package-info.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/WorldShutdownThread.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/WorldShutdownThread.java	partial	src/scheduler/workers/live/regions.rs	Region shutdown lifecycle handling
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/entities/EnderPearls.java	partial	src/play/dimensions/pearls.rs src/play/world/mobs/pearl_save.rs src/play/world/mobs/pearl_log.rs src/play/world/mobs/store/shot_store.rs src/play/autosave.rs src/play/world/pearl_tickets.rs	Global owner lists, serialized suspended pearls by UUID and dimension, native motion restoration, ticket and log handling, selective autosave
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/entities/EntityMoveOutOfRegionException.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/entities/EntityRegionTransferState.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/entities/package-info.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/package-info.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/scores/ObjectiveData.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/scores/ReadOnlyScore.java	unmapped		
-canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/scores/TeamData.java	unmapped		
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/scores/ObjectiveData.java	partial	src/play/time/scoreboard.rs	Persisted scoreboard objective data
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/scores/ReadOnlyScore.java	partial	src/play/time/scoreboard.rs	Read-only scoreboard score view
+canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/scores/TeamData.java	partial	src/play/time/scoreboard/teams.rs	Region-safe scoreboard team membership data
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/scores/package-info.java	unmapped		
 canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/waypoints/RegionizedWaypointManager.java	partial	src/protocol/waypoint.rs src/protocol/waypoint/icon.rs src/play/game/beds/announce.rs src/play/game/riding.rs src/play/game/tracking.rs src/play/game/tracking/locator.rs src/play/game/command/mailbox/view/display.rs src/play/roster.rs src/mobs.rs src/mobs/saved.rs src/play/world/mobs/waypoints.rs	Locator bar icons and command edits for players and resident mobs
 canvas-server/src/minecraft/java/io/canvasmc/canvas/world/chunk_system/BalancedChunkSystem.java	unmapped		
@@ -5648,7 +5648,7 @@ canvas-server/src/minecraft/java/net/minecraft/util/GsonHelper.java	unmapped
 canvas-server/src/minecraft/java/net/minecraft/util/HashOps.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/HttpUtil.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/IdentifierPattern.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/InclusiveRange.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/InclusiveRange.java	partial	src/packs/metadata/pack.rs	Inclusive min/max range container
 canvas-server/src/minecraft/java/net/minecraft/util/Interval.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/Keyframe.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/KeyframeTrack.java	unmapped		
@@ -5692,7 +5692,7 @@ canvas-server/src/minecraft/java/net/minecraft/util/TickThrottler.java	unmapped
 canvas-server/src/minecraft/java/net/minecraft/util/TimeSource.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/TimeUtil.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/ToFloatFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/TriState.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/TriState.java	partial	src/environment_attributes/types.rs	Tri-state true/false/default enum
 canvas-server/src/minecraft/java/net/minecraft/util/Unit.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/Util.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/VisibleForDebug.java	unmapped		
@@ -6302,8 +6302,8 @@ canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/storage/Me
 canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/storage/RecordedDeviation.java	partial	src/profiling/metrics/storage.rs	Metrics RecordedDeviation CSV/deviation/ZIP persister
 canvas-server/src/minecraft/java/net/minecraft/util/profiling/metrics/storage/package-info.java	partial	src/profiling/metrics/storage.rs	Metrics package-info CSV/deviation/ZIP persister
 canvas-server/src/minecraft/java/net/minecraft/util/profiling/package-info.java	partial	src/profiling/mod.rs	Profiling module exports and nullability contract
-canvas-server/src/minecraft/java/net/minecraft/util/random/Weighted.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/random/WeightedList.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/random/Weighted.java	partial	src/value_providers/int.rs	Weighted value entry wrapper
+canvas-server/src/minecraft/java/net/minecraft/util/random/WeightedList.java	partial	src/value_providers/int.rs	Total-weight random selection list
 canvas-server/src/minecraft/java/net/minecraft/util/random/WeightedRandom.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/random/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/thread/AbstractConsecutiveExecutor.java	unmapped		
