@@ -12,6 +12,8 @@ mod statistics;
 pub(crate) use statistics::{StatId, StatRegistry, statistic_target};
 
 pub(crate) use metadata::BlockSounds;
+#[cfg(test)]
+pub(crate) use metadata::tests::terrain_registry;
 pub use metadata::{BlockMetadata, CollisionBox, ItemMetadata};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;

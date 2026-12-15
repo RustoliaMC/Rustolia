@@ -150,6 +150,7 @@ pub use roster::{
     PlayerEvents, PlayerLocation, PlayerSnapshot,
 };
 
+use crate::paper_server_runtime::antixray::ChunkPacketBlockControllerAntiXray;
 use crate::properties::{GameMode, ServerProperties};
 use crate::protocol::online::{AuthenticatedProfile as Profile, SessionVerifier};
 use crate::protocol::{
@@ -189,6 +190,8 @@ pub struct PlaySettings {
     /// Optional server settings directory for embedded hosts with an
     /// isolated save. World patches and administrative files stay local.
     pub config_root: Option<std::path::PathBuf>,
+    /// Common Paper configuration. Each mounted world resolves its own patch.
+    pub paper: Option<Arc<crate::config::PaperConfig>>,
     pub purpur_containers: crate::config::PurpurContainers,
     pub disable_chest_cat_detection: bool,
     pub hopper_settings: crate::hopper::Settings,
@@ -447,6 +450,7 @@ impl Default for PlaySettings {
             display_world_load_screen_for_cross_region_transfers: true,
             configuration_tasks: ConfigurationTasks::default(),
             config_root: None,
+            paper: None,
             purpur_containers: Default::default(),
             disable_chest_cat_detection: false,
             hopper_settings: Default::default(),
@@ -689,6 +693,36 @@ impl Default for PlaySettings {
 }
 
 impl PlaySettings {
+    fn anti_xray_for_world(
+        &self,
+        directory: &Path,
+        dimension: crate::level::BuiltinDimension,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Option<Arc<ChunkPacketBlockControllerAntiXray>>> {
+        use crate::paper_config_runtime::configuration::{WORLD_CONFIG_FILE, WorldContext};
+        let defaults;
+        let paper = match self.paper.as_deref() {
+            Some(paper) => paper,
+            None if directory.join(WORLD_CONFIG_FILE).try_exists()? => {
+                defaults = crate::config::PaperConfig::default();
+                &defaults
+            }
+            None => return Ok(None),
+        };
+        let context = WorldContext {
+            directory: directory.to_owned(),
+            key: dimension
+                .id()
+                .parse()
+                .expect("built-in dimension identifier"),
+            spigot: Default::default(),
+        };
+        Ok(paper
+            .anti_xray_for_world(&context)?
+            .registry_controller(registry)?
+            .map(Arc::new))
+    }
+
     fn rule_events(&self, id: crate::level::BuiltinDimension) -> Option<GameRuleEvents> {
         self.dimension_rule_events
             .as_ref()
@@ -711,6 +745,7 @@ impl PlaySettings {
     ) -> io::Result<Self> {
         let mut settings = Self {
             configuration_tasks: ConfigurationTasks::load(properties, root)?,
+            paper: Some(Arc::new(config.paper.clone())),
             operators: Some(Arc::new(Operators::empty(properties.op_permission_level))),
             threshold: properties.network_compression_threshold,
             purpur_containers: config.server.purpur_containers.clone(),
@@ -1122,7 +1157,7 @@ impl LocalServer {
         directory: impl AsRef<Path>,
         port: u16,
         registry: Arc<RegistrySnapshot>,
-        settings: PlaySettings,
+        mut settings: PlaySettings,
         properties: &ServerProperties,
         admission: Option<Arc<Admission>>,
         root: Option<&Path>,
@@ -1138,6 +1173,13 @@ impl LocalServer {
         }
         if !(1..=6).contains(&settings.purpur_containers.barrel_rows) {
             return Err(invalid("barrel rows must be between one and six"));
+        }
+        if settings.paper.is_none()
+            && let Some(config_root) = settings.config_root.as_deref().or(root)
+        {
+            settings.paper = Some(Arc::new(crate::config::PaperConfig::load(
+                &config_root.join("config"),
+            )?));
         }
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         let session = transport::Route::new(&settings)?;

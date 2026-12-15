@@ -17,6 +17,7 @@ pub(super) fn run(
     server: &LocalServer,
     interval: Option<Duration>,
     options: &rustolia::config::Autosave,
+    output: super::ConsoleOutput,
 ) -> io::Result<()> {
     // ctrlc invokes this closure on a dedicated thread. Its sender also
     // keeps the service alive when a supervisor supplies no stdin.
@@ -57,7 +58,7 @@ pub(super) fn run(
             Ok(Event::Stop) => return Ok(()),
             Ok(Event::Command(line)) => {
                 let line = line?;
-                if super::dispatch(server, &line, true, Some(options.autosave_pearls))? {
+                if super::dispatch(server, &line, true, Some(options.autosave_pearls), output)? {
                     return Ok(());
                 }
             }
@@ -71,7 +72,7 @@ pub(super) fn run(
         // and start a fresh interval after each attempt, including failures.
         if interval.is_some_and(|period| last_save.elapsed() >= period) {
             if let Err(error) = server.autosave(options) {
-                eprintln!("Autosave failed: {error}");
+                output.error("Autosave failed: ", format_args!("{error}"));
             }
             last_save = Instant::now();
         }

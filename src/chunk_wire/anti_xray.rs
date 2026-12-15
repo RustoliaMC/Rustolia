@@ -11,7 +11,7 @@ use crate::paper_server_runtime::antixray::{
 };
 use crate::protocol::varint;
 use crate::registry::RegistrySnapshot;
-use std::{collections::HashMap, io, num::NonZeroU32, ops::Range};
+use std::{collections::HashMap, io, num::NonZeroU32, ops::Range, sync::Arc};
 
 /// Per-packet input captured from the dimension and recipient. Neighbors are
 /// optional loaded snapshots in west, east, north, south order.
@@ -91,6 +91,36 @@ impl ChunkAntiXray<'_> {
             self.seed,
         )?;
         Ok(packet.buffer)
+    }
+}
+
+impl<'a> ChunkAntiXray<'a> {
+    pub(crate) fn from_snapshots(
+        controller: &'a ChunkPacketBlockControllerAntiXray,
+        dimension: BuiltinDimension,
+        pos: crate::region::ChunkPos,
+        chunks: &'a [Arc<ChunkData>],
+        bypass_permission: bool,
+    ) -> io::Result<Option<Self>> {
+        if !controller.should_modify(bypass_permission) {
+            return Ok(None);
+        }
+        let neighbors = [(-1, 0), (1, 0), (0, -1), (0, 1)].map(|(dx, dz)| {
+            let x = pos.x.checked_add(dx)?;
+            let z = pos.z.checked_add(dz)?;
+            chunks
+                .iter()
+                .find(|chunk| chunk.pos().x == x && chunk.pos().z == z)
+                .map(AsRef::as_ref)
+        });
+        let seed = getrandom::u32().map_err(io::Error::other)?;
+        Ok(Some(Self {
+            controller,
+            dimension,
+            neighbors,
+            bypass_permission: false,
+            seed: NonZeroU32::new(seed).unwrap_or(NonZeroU32::MIN),
+        }))
     }
 }
 

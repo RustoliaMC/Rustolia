@@ -3,8 +3,8 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    ANVIL_VERSION, LevelMetadata, SessionLock, check_directory, invalid, open_regular, read_gzip,
-    read_nbt_file,
+    ANVIL_VERSION, LevelMetadata, LevelSource, SessionLock, check_directory, invalid, open_regular,
+    read_gzip, read_nbt_file,
 };
 use crate::{
     dataconverter_core::{
@@ -62,12 +62,18 @@ pub fn upgrade_world_save(world: impl AsRef<Path>) -> io::Result<LevelMetadata> 
         Err(e) => return Err(e),
     };
 
-    let (metadata, source) = load_metadata(&world)?;
+    let (mut metadata, source) = load_metadata(&world)?;
+    let source_kind = if source.ends_with("level.dat_old") {
+        LevelSource::Backup
+    } else {
+        LevelSource::Primary
+    };
+    metadata.upgrade_source = Some(source_kind);
     let level = level_data(metadata.as_nbt())?;
     let from = metadata.data_version;
     let mut inventory = Vec::new();
     scan(&world, Path::new(""), &mut inventory)?;
-    let mut needs_update = from < CURRENT_VERSION || source.ends_with("level.dat_old");
+    let mut needs_update = from < CURRENT_VERSION || source_kind == LevelSource::Backup;
     for path in &inventory {
         if let Some(store) = store(path)? {
             needs_update |=
@@ -103,9 +109,7 @@ pub fn upgrade_world_save(world: impl AsRef<Path>) -> io::Result<LevelMetadata> 
     let staged = temp.path().join("world");
     let mut cow = CopyOnWriteFileSystem::create(&world, &temp.path().join("cow"), |_| false)?;
     let original_bytes = fs::read(&source)?;
-    if !cow.exists(Path::new("level.dat"))
-        || source.file_name() == Some(OsStr::new("level.dat_old"))
-    {
+    if !cow.exists(Path::new("level.dat")) || source_kind == LevelSource::Backup {
         cow.write(Path::new("level.dat"), &original_bytes)?;
     }
     let layout = FileFixerUpper::default();
@@ -148,8 +152,9 @@ pub fn upgrade_world_save(world: impl AsRef<Path>) -> io::Result<LevelMetadata> 
     }
     materialize(&cow, &staged)?;
     cow.close()?;
-    let current = LevelMetadata::read(staged.join("level.dat"))?;
+    let mut current = LevelMetadata::read(staged.join("level.dat"))?;
     current.require_current()?;
+    current.upgrade_source = Some(source_kind);
 
     let staged_lock = SessionLock::create_new(&staged)?;
     let marker = File::create_new(staged.join(PENDING))?;

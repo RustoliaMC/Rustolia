@@ -542,6 +542,7 @@ impl SpawnProtection {
 
 pub(super) struct World {
     pub lights: super::game::ViewLights,
+    pub anti_xray: Option<Arc<super::ChunkPacketBlockControllerAntiXray>>,
     biome_updates: Arc<fill::BiomeUpdates>,
     stream_worker: Mutex<Option<streaming::Worker>>,
     simulation_loader: simulation::Loader,
@@ -1062,6 +1063,7 @@ impl World {
             Self {
                 index,
                 lights: Default::default(),
+                anti_xray: None,
                 biome_updates: Default::default(),
                 stream_worker: Default::default(),
                 simulation_loader: Default::default(),

@@ -12,11 +12,44 @@ use rustolia::scheduler::{ChunkTarget, Scheduler};
 use rustolia::server::Server;
 use rustolia::tick::{Action, TickRate};
 use std::error::Error;
-use std::io::{self, BufRead};
+use std::fmt;
+use std::io::{self, BufRead, IsTerminal};
 use std::net::TcpListener;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
+
+#[derive(Clone, Copy)]
+struct ConsoleOutput {
+    strip: bool,
+}
+
+impl ConsoleOutput {
+    fn new(configured: bool, terminal: bool) -> Self {
+        Self {
+            strip: configured || !terminal,
+        }
+    }
+
+    fn format(self, prefix: &str, suffix: fmt::Arguments<'_>) -> String {
+        if self.strip {
+            format!(
+                "{prefix}{}",
+                rustolia::craftbukkit_misc::strip_ansi::strip_ansi(&suffix.to_string())
+            )
+        } else {
+            format!("{prefix}{suffix}")
+        }
+    }
+
+    fn line(self, prefix: &str, suffix: fmt::Arguments<'_>) {
+        println!("{}", self.format(prefix, suffix));
+    }
+
+    fn error(self, prefix: &str, suffix: fmt::Arguments<'_>) {
+        eprintln!("{}", self.format(prefix, suffix));
+    }
+}
 
 pub fn serve(path: &Path) -> Result<(), Box<dyn Error>> {
     let properties = ServerProperties::load(path)?;
@@ -28,6 +61,7 @@ pub fn serve(path: &Path) -> Result<(), Box<dyn Error>> {
     let listener = TcpListener::bind((address, properties.port()?))?;
     let root = path.parent().unwrap_or_else(|| Path::new("."));
     let config = rustolia::config::CanvasConfig::load(root)?;
+    let output = ConsoleOutput::new(config.console_strip_ansi, io::stdout().is_terminal());
     let mut scheduler = Scheduler::default();
     scheduler.set_rate(TickRate::from_config(
         config.server.region_scheduler.default_tick_rate,
@@ -53,8 +87,8 @@ pub fn serve(path: &Path) -> Result<(), Box<dyn Error>> {
         if command == ["stop"] || server.handle().is_stopped() {
             break;
         }
-        if let Err(error) = run(&server, path, &command) {
-            eprintln!("Command failed: {error}");
+        if let Err(error) = run(&server, path, &command, output) {
+            output.error("Command failed: ", format_args!("{error}"));
         }
     }
     let stats = server.shutdown()?;
@@ -65,11 +99,16 @@ pub fn serve(path: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn run(server: &Server, path: &Path, command: &[&str]) -> Result<(), Box<dyn Error>> {
+fn run(
+    server: &Server,
+    path: &Path,
+    command: &[&str],
+    output: ConsoleOutput,
+) -> Result<(), Box<dyn Error>> {
     let live = server.handle();
     match command {
         [] => {}
-        ["stats"] => println!("{:?}", live.stats()),
+        ["stats"] => output.line("", format_args!("{:?}", live.stats())),
         ["reload-status"] => {
             server.reload_status(&ServerProperties::load(path)?)?;
             println!("Reloaded server list settings.");
@@ -95,7 +134,7 @@ fn run(server: &Server, path: &Path, command: &[&str]) -> Result<(), Box<dyn Err
                     ChunkTarget::Generation(ChunkStatus::Full),
                     true,
                     Priority::Normal,
-                    move |state| println!("Chunk {pos:?} reached {state:?}"),
+                    move |state| output.line("", format_args!("Chunk {pos:?} reached {state:?}")),
                 )?,
                 "pause" | "play" => {
                     live.control(pos)
@@ -118,7 +157,7 @@ fn run(server: &Server, path: &Path, command: &[&str]) -> Result<(), Box<dyn Err
 
 // Only generate a properties file for a new installation. Reading an existing
 // file must never replace comments, overrides or an operator's credentials.
-fn server_properties(root: &Path) -> io::Result<ServerProperties> {
+fn server_properties(root: &Path, output: ConsoleOutput) -> io::Result<ServerProperties> {
     use std::io::Write;
     let path = root.join("server.properties");
     match path.symlink_metadata() {
@@ -134,7 +173,7 @@ fn server_properties(root: &Path) -> io::Result<ServerProperties> {
     file.write_all(&properties.to_bytes())?;
     file.as_file().sync_all()?;
     file.persist_noclobber(&path).map_err(|e| e.error)?;
-    println!("Created {}", path.display());
+    output.line("Created ", format_args!("{}", path.display()));
     Ok(properties)
 }
 
@@ -156,10 +195,11 @@ pub fn server(root: &Path) -> Result<(), Box<dyn Error>> {
             return Err("pass the parent server directory, not the world directory".into());
         }
     }
-    let properties = server_properties(root)?;
+    let mut canvas = rustolia::config::CanvasConfig::load(root)?;
+    let output = ConsoleOutput::new(canvas.console_strip_ansi, io::stdout().is_terminal());
+    let properties = server_properties(root, output)?;
     let world = DedicatedWorld::resolve(root, &properties)?;
     let directory = world.directory();
-    let mut canvas = rustolia::config::CanvasConfig::load(root)?;
     canvas.apply_dimension(directory)?;
     let autosave = canvas.autosave_interval()?;
     let mut settings = configured(root, directory, &properties, &canvas)?;
@@ -176,9 +216,9 @@ pub fn server(root: &Path) -> Result<(), Box<dyn Error>> {
     };
     let interval = autosave.map_or_else(|| "off".to_owned(), |span| format!("{span:?}"));
     println!("Rustolia 26.3 | {mode} | {policy} | autosave {interval}");
-    println!("Loading world {}", directory.display());
+    output.line("Loading world ", format_args!("{}", directory.display()));
     let server = LocalServer::with_properties(world, registry, settings)?;
-    let result = host::run(&server, autosave, &canvas.server.autosave);
+    let result = host::run(&server, autosave, &canvas.server.autosave, output);
     println!("Stopping server and saving players and world");
     server.shutdown()?;
     result?;
@@ -212,7 +252,7 @@ pub fn play(
     terrain_seed: Option<i64>,
 ) -> Result<(), Box<dyn Error>> {
     let registry = registry()?;
-    let mut settings = match config_root {
+    let (mut settings, strip_ansi) = match config_root {
         Some(root) => {
             if !root.is_dir() {
                 return Err("expected a configuration directory".into());
@@ -224,10 +264,11 @@ pub fn play(
                 root,
                 properties.op_permission_level,
             )?));
-            settings
+            (settings, canvas.console_strip_ansi)
         }
-        None => PlaySettings::default(),
+        None => (PlaySettings::default(), false),
     };
+    let output = ConsoleOutput::new(strip_ansi, io::stdout().is_terminal());
     settings.terrain_seed = terrain_seed;
     assets::load(&mut settings, &registry, false)?;
     let mode = if settings.verifier.is_some() {
@@ -236,12 +277,15 @@ pub fn play(
         "offline"
     };
     let server = LocalServer::with_settings(directory, port, registry, settings)?;
-    println!(
-        "Rustolia 26.3 | {mode} local test | {} | {} | type help for commands",
-        server.address(),
-        directory.display()
+    output.line(
+        "",
+        format_args!(
+            "Rustolia 26.3 | {mode} local test | {} | {} | type help for commands",
+            server.address(),
+            directory.display()
+        ),
     );
-    let input = play_console(&server, io::stdin().lock(), config_root.is_some());
+    let input = play_console(&server, io::stdin().lock(), config_root.is_some(), output);
     Ok(input.and(server.shutdown())?)
 }
 
@@ -251,9 +295,10 @@ fn play_console(
     server: &rustolia::play::LocalServer,
     input: impl BufRead,
     configured: bool,
+    output: ConsoleOutput,
 ) -> io::Result<()> {
     for line in input.lines() {
-        if dispatch(server, &line?, configured, None)? {
+        if dispatch(server, &line?, configured, None, output)? {
             break;
         }
     }
@@ -265,14 +310,15 @@ fn dispatch(
     line: &str,
     configured: bool,
     autosave_pearls: Option<bool>,
+    output: ConsoleOutput,
 ) -> io::Result<bool> {
     let max_players = server.max_players();
     let line = line.trim();
     let line = line.strip_prefix('/').unwrap_or(line);
     if line == "data" || line.starts_with("data ") {
         match server.storage_command(line) {
-            Ok(message) => println!("{message}"),
-            Err(error) => eprintln!("World command failed: {error}"),
+            Ok(message) => output.line("", format_args!("{message}")),
+            Err(error) => output.error("World command failed: ", format_args!("{error}")),
         }
         return Ok(false);
     }
@@ -280,32 +326,32 @@ fn dispatch(
     match command.as_slice() {
         ["stop"] => return Ok(true),
         [] => (),
-        ["status"] => println!("{}", server.runtime_summary()),
+        ["status"] => output.line("", format_args!("{}", server.runtime_summary())),
         ["say", message @ ..] if !message.is_empty() => {
             let text = message.join(" ");
             match server.say(&text) {
-                Ok(()) => println!("[Server] {text}"),
-                Err(error) => eprintln!("Broadcast failed: {error}"),
+                Ok(()) => output.line("[Server] ", format_args!("{text}")),
+                Err(error) => output.error("Broadcast failed: ", format_args!("{error}")),
             }
         }
         ["transfer", ..] | ["kick" | "ban" | "pardon" | "op" | "deop", _, ..]
             if command[0] == "transfer" || command[1].starts_with('@') =>
         {
             match server.world_command(line) {
-                Ok(message) => println!("{message}"),
-                Err(error) => eprintln!("Command failed: {error}"),
+                Ok(message) => output.line("", format_args!("{message}")),
+                Err(error) => output.error("Command failed: ", format_args!("{error}")),
             }
         }
         ["whitelist", "add" | "remove", name, ..] if name.starts_with('@') => {
             match server.world_command(line) {
-                Ok(message) => println!("{message}"),
-                Err(error) => eprintln!("Whitelist change failed: {error}"),
+                Ok(message) => output.line("", format_args!("{message}")),
+                Err(error) => output.error("Whitelist change failed: ", format_args!("{error}")),
             }
         }
         ["kick", player, reason @ ..] => match server.kick(player, &reason.join(" ")) {
-            Ok(true) => println!("Kicked {player}"),
+            Ok(true) => output.line("Kicked ", format_args!("{player}")),
             Ok(false) => println!("Player is not online"),
-            Err(error) => eprintln!("Kick failed: {error}"),
+            Err(error) => output.error("Kick failed: ", format_args!("{error}")),
         },
         [
             "setidletimeout"
@@ -387,23 +433,23 @@ fn dispatch(
             ..,
         ] => match server.world_command(line) {
             Ok(message) if message.is_empty() => {}
-            Ok(message) => println!("{message}"),
-            Err(error) => eprintln!("World command failed: {error}"),
+            Ok(message) => output.line("", format_args!("{message}")),
+            Err(error) => output.error("World command failed: ", format_args!("{error}")),
         },
         ["tick", args @ ..] => match server.tick_command(args) {
-            Ok(message) => println!("{message}"),
-            Err(error) => eprintln!("Tick command failed: {error}"),
+            Ok(message) => output.line("", format_args!("{message}")),
+            Err(error) => output.error("Tick command failed: ", format_args!("{error}")),
         },
         ["whitelist", args @ ..] if server.has_admission() => {
             match server.whitelist_command(args) {
-                Ok(message) => println!("{message}"),
-                Err(error) => eprintln!("Whitelist change failed: {error}"),
+                Ok(message) => output.line("", format_args!("{message}")),
+                Err(error) => output.error("Whitelist change failed: ", format_args!("{error}")),
             }
         }
         ["ban" | "banlist" | "pardon", ..] if server.has_admission() => {
             match server.ban_command(&command) {
-                Ok(message) => println!("{message}"),
-                Err(error) => eprintln!("Ban command failed: {error}"),
+                Ok(message) => output.line("", format_args!("{message}")),
+                Err(error) => output.error("Ban command failed: ", format_args!("{error}")),
             }
         }
         ["list"] | ["list", "uuids"] => {
@@ -417,10 +463,13 @@ fn dispatch(
                     format!("{} ({})", player.name, player.uuid_string())
                 })
                 .collect::<Vec<_>>();
-            println!(
-                "There are {} of a max of {max_players} players online: {}",
-                names.len(),
-                names.join(", ")
+            output.line(
+                "",
+                format_args!(
+                    "There are {} of a max of {max_players} players online: {}",
+                    names.len(),
+                    names.join(", ")
+                ),
             );
         }
         ["save-all"] | ["save-all", "flush"] => {
@@ -432,19 +481,23 @@ fn dispatch(
             };
             match result {
                 Ok(()) => println!("Saved the game"),
-                Err(error) => eprintln!("Saving failed: {error}"),
+                Err(error) => output.error("Saving failed: ", format_args!("{error}")),
             }
         }
         [action @ ("op" | "deop"), name] if configured => {
             let grant = *action == "op";
             match server.set_operator(name, grant) {
-                Ok(Some(name)) if grant => println!("Made {name} a server operator"),
-                Ok(Some(name)) => println!("Made {name} no longer a server operator"),
+                Ok(Some(name)) if grant => {
+                    output.line("Made ", format_args!("{name} a server operator"))
+                }
+                Ok(Some(name)) => {
+                    output.line("Made ", format_args!("{name} no longer a server operator"))
+                }
                 Ok(None) if grant => {
                     println!("Nothing changed. The player is already an operator")
                 }
                 Ok(None) => println!("Nothing changed. The player is not an operator"),
-                Err(error) => eprintln!("Operator change failed: {error}"),
+                Err(error) => output.error("Operator change failed: ", format_args!("{error}")),
             }
         }
         _ => {
@@ -486,4 +539,30 @@ fn dispatch(
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn console_strips_only_the_appended_suffix_for_redirected_or_configured_output() {
+        let canvas =
+            rustolia::config::CanvasConfig::from_yaml("logs: {strip-ansi: true}", "").unwrap();
+        let prefix = "\x1b[32m[Server] ";
+        let message = "\x1b[31;1mhello\x1b[0m\x1b[27";
+        for output in [
+            ConsoleOutput::new(false, false),
+            ConsoleOutput::new(canvas.console_strip_ansi, true),
+        ] {
+            assert_eq!(
+                output.format(prefix, format_args!("{message}")),
+                format!("{prefix}hello\x1b[27")
+            );
+        }
+        assert_eq!(
+            ConsoleOutput::new(false, true).format(prefix, format_args!("{message}")),
+            format!("{prefix}{message}")
+        );
+    }
 }

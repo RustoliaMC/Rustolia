@@ -1,5 +1,6 @@
 use super::*;
 use crate::chunk::ChunkData;
+use crate::chunk_wire::ChunkAntiXray;
 use crate::lighting;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{OnceLock, Weak};
@@ -26,7 +27,17 @@ impl Delivery {
         source: &ChunkData,
         registry: &RegistrySnapshot,
         conn: &mut Socket,
+        anti_xray: Option<ChunkAntiXray<'_>>,
     ) -> io::Result<()> {
+        if anti_xray.is_some() {
+            // Obfuscated packets use a fresh seed and never enter the shared cache.
+            return conn.send(
+                46,
+                &self
+                    .light
+                    .chunk_with_anti_xray(source, registry, anti_xray)?,
+            );
+        }
         let frame = self
             .chunk
             .get_or_init(|| conn.prepare(46, &self.light.chunk(source, registry)?))
@@ -204,6 +215,16 @@ impl Session<'_> {
         let mut count = 0;
         let mut lids = Vec::new();
         let mut changed = Vec::new();
+        let anti_xray = self.world.anti_xray.as_deref();
+        let bypass = if anti_xray.is_some()
+            && chunks
+                .iter()
+                .any(|chunk| !self.lights.contains_key(&chunk.pos()))
+        {
+            self.anti_xray_bypass()?
+        } else {
+            false
+        };
         for source in chunks {
             let pos = source.pos();
             let packet = &packets[&pos];
@@ -216,7 +237,19 @@ impl Session<'_> {
                 if count == 0 {
                     self.conn.send(12, &[])?;
                 }
-                packet.send_chunk(source, self.registry, self.conn)?;
+                let context = anti_xray
+                    .map(|controller| {
+                        ChunkAntiXray::from_snapshots(
+                            controller,
+                            self.world.dimension(),
+                            pos,
+                            inputs,
+                            bypass,
+                        )
+                    })
+                    .transpose()?
+                    .flatten();
+                packet.send_chunk(source, self.registry, self.conn, context)?;
                 self.view.opening_lids(source, self.registry, &mut lids);
                 self.revisions.insert(pos, source.block_revision());
                 count += 1;
@@ -235,11 +268,159 @@ impl Session<'_> {
         }
         Ok(())
     }
+
+    pub(super) fn anti_xray_bypass(&self) -> io::Result<bool> {
+        if self
+            .world
+            .anti_xray
+            .as_ref()
+            .is_none_or(|controller| controller.should_modify(true))
+        {
+            return Ok(false);
+        }
+        let Some(provider) = self.permissions.cloned() else {
+            return Ok(self
+                .slot
+                .roster
+                .operators
+                .as_ref()
+                .is_some_and(|ops| ops.level(self.slot.profile_id).is_some()));
+        };
+        let id = self.slot.id;
+        self.slot.on_owner(&self.world.live, move || {
+            provider(id, "paper.antixray.bypass") == Some(true)
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_delivery_hides_buried_ore_and_keeps_bypass_frames_plain() -> io::Result<()> {
+        use crate::level::BuiltinDimension::Overworld;
+        use crate::paper_server_runtime::antixray::BitStorageReader;
+        use std::{fs, io::Cursor};
+
+        let registry = crate::registry::terrain_registry(&[
+            "minecraft:stone",
+            "minecraft:deepslate",
+            "minecraft:netherrack",
+            "minecraft:end_stone",
+            "minecraft:diamond_ore",
+        ]);
+        let root = tempfile::tempdir()?;
+        let config = root.path().join("config");
+        let world = root.path().join("world");
+        fs::create_dir(&config)?;
+        fs::create_dir(&world)?;
+        let defaults = config.join("paper-world-defaults.yml");
+        let world_config = world.join("paper-world.yml");
+        let load = || {
+            let canvas = crate::config::CanvasConfig::load(root.path())?;
+            let properties = crate::properties::ServerProperties::from_bytes(b"online-mode=false")?;
+            let settings = PlaySettings::from_config_at(&properties, &canvas, root.path())?;
+            settings.anti_xray_for_world(&world, Overworld, &registry)
+        };
+        assert!(load()?.is_none());
+        fs::write(
+            &defaults,
+            "anticheat: {anti-xray: {enabled: true, use-permission: true, hidden-blocks: [diamond_ore]}}\n",
+        )?;
+        let enabled = load()?.expect("Paper world defaults enable Anti-Xray");
+        fs::write(&world_config, "anticheat: {anti-xray: {enabled: false}}\n")?;
+        assert!(load()?.is_none());
+        fs::write(
+            &defaults,
+            "anticheat: {anti-xray: {enabled: false, use-permission: true, hidden-blocks: [diamond_ore]}}\n",
+        )?;
+        fs::write(&world_config, "anticheat: {anti-xray: {enabled: true}}\n")?;
+        let override_enabled = load()?.expect("the world override enables Anti-Xray");
+
+        let pos = ChunkPos::new(0, 0);
+        let mut chunk = ChunkData::new_flat(
+            pos,
+            0,
+            1,
+            &[(16, BlockState::new("minecraft:stone"))],
+            "minecraft:plains",
+        )
+        .map_err(io::Error::other)?;
+        chunk
+            .set_block(8, 8, 8, BlockState::new("minecraft:diamond_ore"))
+            .unwrap();
+        chunk
+            .set_block(9, 15, 8, BlockState::new("minecraft:diamond_ore"))
+            .unwrap();
+        let lights = lighting::compute([&chunk], &registry, 1, true)?;
+        let delivery = Delivery::new(&lights[0]);
+        let send = |controller: Option<
+            &crate::paper_server_runtime::antixray::ChunkPacketBlockControllerAntiXray,
+        >,
+                    bypass|
+         -> io::Result<Vec<u8>> {
+            let mut socket = Connection::new(transport::Transport::Memory(Cursor::default()));
+            delivery.send_chunk(
+                &chunk,
+                &registry,
+                &mut socket,
+                controller
+                    .map(|controller| {
+                        ChunkAntiXray::from_snapshots(controller, Overworld, pos, &[], bypass)
+                    })
+                    .transpose()?
+                    .flatten(),
+            )?;
+            let transport::Transport::Memory(stream) = socket.stream() else {
+                unreachable!()
+            };
+            let packet = Connection::new(Cursor::new(stream.get_ref().clone())).receive()?;
+            assert_eq!(packet.id, 46);
+            Ok(packet.payload)
+        };
+        let blocks = |payload: &[u8]| -> io::Result<[u32; 2]> {
+            let mut input = &payload[8..];
+            for _ in 0..varint(&mut input, 5)? {
+                varint(&mut input, 5)?;
+                let words = varint(&mut input, 5)? as usize;
+                input = &input[words * 8..];
+            }
+            let bytes = varint(&mut input, 5)? as usize;
+            let bits = input[4];
+            let mut palette_input = &input[5..bytes];
+            let palette = (0..varint(&mut palette_input, 5)?)
+                .map(|_| varint(&mut palette_input, 5))
+                .collect::<io::Result<Vec<_>>>()?;
+            let mut reader = BitStorageReader::new(palette_input, bits, 0).unwrap();
+            let mut states = [0; 2];
+            for cell in 0..4096 {
+                let state = palette[reader.read().unwrap() as usize];
+                match cell {
+                    2184 => states[0] = state, // (8, 8, 8), surrounded by stone.
+                    3977 => states[1] = state, // (9, 15, 8), exposed at the top.
+                    _ => {}
+                }
+            }
+            Ok(states)
+        };
+        let ore = registry
+            .default_block_state("minecraft:diamond_ore")
+            .unwrap();
+        let stone = registry.default_block_state("minecraft:stone").unwrap();
+        // Obfuscated delivery must not initialize the plain frame cache.
+        assert_eq!(blocks(&send(Some(&enabled), false)?)?, [stone, ore]);
+        assert!(delivery.chunk.get().is_none());
+        let plain = send(None, false)?;
+        assert_eq!(plain, delivery.light.chunk(&chunk, &registry)?);
+        assert_eq!(blocks(&plain)?, [ore, ore]);
+        assert_eq!(send(Some(&enabled), true)?, plain);
+        assert_eq!(
+            blocks(&send(Some(&override_enabled), false)?)?,
+            [stone, ore]
+        );
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires a registry snapshot and the compiled Canvas classes"]

@@ -236,6 +236,8 @@ impl Worlds {
             .collect();
         let mut levels = Vec::with_capacity(pending.len());
         for (mut world, settings, directory) in pending {
+            world.anti_xray =
+                settings.anti_xray_for_world(&directory, world.dimension(), registry)?;
             world.levels = keys.clone();
             world.default_mode = default_mode.clone();
             world.configure_distances(properties)?;

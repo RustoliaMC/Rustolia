@@ -2,7 +2,7 @@
 //! State IDs, collision shape indices and light face indices are unrelated.
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::read::Reader;
 use super::{RegistrySnapshot, States, invalid};

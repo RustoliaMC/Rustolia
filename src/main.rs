@@ -17,6 +17,7 @@ const USAGE: &str = "Rustolia | Canvas 26.3 port in progress
   rustolia play [dir] [port] [config-root]   Local flat world or copy (run/flat, 25565)
   rustolia terrain <dir> <seed> [port] [config-root]   Local overworld preview
   rustolia copy-world <source> <new-dir>    Stage a separate Java save for local play
+  rustolia upgrade-world <dir>             Upgrade an offline Java world save
   rustolia migrate-ground <copy-dir>       Migrate a legacy copied-world item and XP file
   rustolia import-player <copy-dir> <offline|online> <uuid> <name>    Import one copied profile
   rustolia level <dir>            Inspect Java level metadata and dimensions read-only
@@ -41,6 +42,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!(
                 "Staged {}. Use the parent directory for play.",
                 copied.display()
+            );
+            Ok(())
+        }
+        Some("upgrade-world") if args.len() == 2 => {
+            let level = rustolia::level::upgrade_world_save(&args[1])
+                .map_err(|error| format!("Cannot upgrade world {:?}: {error}", args[1]))?;
+            let source = level.upgrade_source().expect("upgrade records its source");
+            println!(
+                "Upgraded {:?} | {} | data version {}",
+                level.name,
+                source.file_name(),
+                level.data_version
             );
             Ok(())
         }

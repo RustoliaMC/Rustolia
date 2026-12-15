@@ -94,6 +94,7 @@ pub struct LevelInfo {
 pub struct LevelMetadata {
     info: LevelInfo,
     root: Compound,
+    pub(super) upgrade_source: Option<super::LevelSource>,
 }
 
 impl Deref for LevelMetadata {
@@ -188,7 +189,16 @@ impl LevelMetadata {
                 e
             }
         })?;
-        Ok(Self { info, root })
+        Ok(Self {
+            info,
+            root,
+            upgrade_source: None,
+        })
+    }
+
+    /// The input metadata file selected during an offline upgrade.
+    pub fn upgrade_source(&self) -> Option<super::LevelSource> {
+        self.upgrade_source
     }
 
     fn parse_info(data: &Compound, data_version: i32) -> io::Result<LevelInfo> {

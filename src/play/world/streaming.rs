@@ -2,7 +2,8 @@
 //! One bounded queue per level avoids tying up a region or creating a
 //! generation pool per login. The foreground view owns interactive chunks.
 use super::*;
-use crate::chunk_wire::LightPacket;
+use crate::chunk_wire::{ChunkAntiXray, LightPacket};
+use std::borrow::Cow;
 use std::sync::atomic::AtomicU64;
 use std::thread::{self, JoinHandle};
 
@@ -98,12 +99,58 @@ struct Request {
 
 pub(in crate::play) struct Column {
     pub pos: ChunkPos,
-    pub payload: Vec<u8>,
+    payload: ColumnPayload,
     pub stamp: Stamp,
     biome_revision: u64,
 }
 
+enum ColumnPayload {
+    Encoded(Vec<u8>),
+    // The connection checks the current permission when it drains this batch.
+    Pending {
+        light: LightPacket,
+        chunks: Arc<[Arc<ChunkData>]>,
+        index: usize,
+    },
+}
+
 impl Column {
+    pub(in crate::play) fn payload(
+        &self,
+        world: &World,
+        bypass: bool,
+    ) -> io::Result<Cow<'_, [u8]>> {
+        match &self.payload {
+            ColumnPayload::Encoded(payload) => Ok(Cow::Borrowed(payload)),
+            ColumnPayload::Pending {
+                light,
+                chunks,
+                index,
+            } => {
+                let registry = world
+                    .registry
+                    .as_deref()
+                    .ok_or_else(|| invalid("terrain registry unavailable"))?;
+                let controller = world
+                    .anti_xray
+                    .as_deref()
+                    .ok_or_else(|| invalid("terrain Anti-Xray controller unavailable"))?;
+                let anti_xray = ChunkAntiXray::from_snapshots(
+                    controller,
+                    world.dimension(),
+                    self.pos,
+                    chunks,
+                    bypass,
+                )?;
+                Ok(Cow::Owned(light.chunk_with_anti_xray(
+                    &chunks[*index],
+                    registry,
+                    anti_xray,
+                )?))
+            }
+        }
+    }
+
     pub(in crate::play) fn stale_biomes(&self) -> bool {
         self.stamp.tile.as_ref().is_none_or(|tile| {
             tile.visible[&self.pos]
@@ -412,13 +459,17 @@ impl World {
             dim.skylight(),
         )?;
         self.publish_light(chunks.iter(), &lights);
+        let snapshots = self
+            .anti_xray
+            .as_ref()
+            .map(|_| Arc::<[_]>::from(chunks.as_slice()));
         let mut packets = Vec::with_capacity(request.wanted.len());
         for (pos, (revision, biome_revision)) in request.wanted.iter().zip(revisions) {
             let i = chunks
                 .iter()
                 .position(|c| c.pos() == *pos)
                 .ok_or_else(|| invalid("terrain column not prepared"))?;
-            let data = &chunks[i];
+            let light = LightPacket::new(&lights[i]);
             packets.push(Column {
                 pos: *pos,
                 biome_revision,
@@ -426,7 +477,15 @@ impl World {
                     tile: Some(tile.clone()),
                     revision,
                 },
-                payload: LightPacket::new(&lights[i]).chunk(data, registry)?,
+                payload: if let Some(chunks) = &snapshots {
+                    ColumnPayload::Pending {
+                        light,
+                        chunks: chunks.clone(),
+                        index: i,
+                    }
+                } else {
+                    ColumnPayload::Encoded(light.chunk(&chunks[i], registry)?)
+                },
             });
         }
         Ok(packets)

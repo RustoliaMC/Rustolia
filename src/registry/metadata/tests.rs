@@ -1,5 +1,5 @@
 use super::*;
-use crate::registry::{BlockState, Family};
+use crate::registry::{BlockState, Family, Table};
 
 fn single_state(name: &str) -> States {
     let mut states = States::default();
@@ -15,6 +15,69 @@ fn single_state(name: &str) -> States {
         },
     );
     states
+}
+
+pub(crate) fn terrain_registry(solid: &[&str]) -> RegistrySnapshot {
+    let mut blocks = single_state("minecraft:air");
+    for &name in solid {
+        let id = blocks.entries.len() as u32;
+        blocks.entries.push(BlockState {
+            name: name.into(),
+            properties: Vec::new(),
+        });
+        blocks.families.insert(
+            name.into(),
+            Family {
+                base: Some(id),
+                ids: vec![id],
+            },
+        );
+    }
+    let fluids = single_state("minecraft:empty");
+    let mut bytes = unit_shape();
+    bytes.extend(1u32.to_be_bytes()); // One light occlusion shape.
+    bytes.push(0);
+    bytes.extend((blocks.entries.len() as u32).to_be_bytes());
+    for is_air in [true].into_iter().chain(solid.iter().map(|_| false)) {
+        let flags = if is_air {
+            (1u32 << 4) | 1
+        } else {
+            (1 << 17) | (1 << 3) | (1 << 2)
+        };
+        bytes.extend(flags.to_be_bytes());
+        bytes.extend(0u32.to_be_bytes()); // Empty fluid state.
+        bytes.extend([0, if is_air { 0 } else { 15 }]);
+        bytes.extend([0; 19]); // Collision, light shapes and support.
+        for factor in [0.6f32, 1., 1., 1.] {
+            bytes.extend(factor.to_be_bytes());
+        }
+    }
+    bytes.extend(0u32.to_be_bytes()); // No block item data.
+    let metadata = Reader(&bytes).metadata(&blocks, &fluids, 0, false).unwrap();
+    let biome = "minecraft:plains";
+    RegistrySnapshot {
+        protocol: crate::protocol::VERSION,
+        data_version: crate::chunk::DATA_VERSION as u32,
+        tables: Arc::new(
+            [(
+                "minecraft:worldgen/biome".into(),
+                Table {
+                    entries: vec![biome.into()],
+                    ids: [(biome.into(), 0)].into(),
+                },
+            )]
+            .into(),
+        ),
+        stat_names: Default::default(),
+        damage_tags: Default::default(),
+        blocks,
+        fluids,
+        metadata,
+        tools: Vec::new(),
+        packets: Vec::new(),
+        songs: Default::default(),
+        displays: Vec::new(),
+    }
 }
 
 fn unit_shape() -> Vec<u8> {

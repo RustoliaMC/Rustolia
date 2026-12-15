@@ -163,20 +163,19 @@ impl Stream {
     fn poll(
         &mut self,
         level: &Arc<World>,
-        conn: &mut Socket,
         tick: i64,
         send_rate: f64,
         generate: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<usize> {
         let Some((center, radius, load)) = self.location else {
-            return Ok(());
+            return Ok(0);
         };
         let tile = |p| load.tile(p);
         if !generate && self.job.as_ref().is_some_and(|job| job.generate) {
             self.job = None;
         }
         if self.pending >= self.limit {
-            return Ok(());
+            return Ok(0);
         }
         let next_tick = self.last_tick != Some(tick);
         if next_tick {
@@ -243,22 +242,9 @@ impl Stream {
                 self.job = level.request_terrain(center, wanted, generate)?;
             }
         }
-        let count = self
+        Ok(self
             .send_limit
-            .take(self.ready.len().min(self.quota as usize), send_rate);
-        if count > 0 {
-            conn.send(12, &[])?;
-            for c in self.ready.drain(..count) {
-                conn.send(46, &c.payload)?;
-                if self.sent.insert(c.pos, c.stamp).is_none() {
-                    self.refresh.push_back(c.pos);
-                }
-            }
-            conn.send(11, &[count as u8])?;
-            self.sent_batch();
-            self.quota -= count as f32;
-        }
-        Ok(())
+            .take(self.ready.len().min(self.quota as usize), send_rate))
     }
 }
 
@@ -326,13 +312,25 @@ impl Session<'_> {
             return Ok(());
         }
         self.stream.relocate(self.conn, &self.view, radius)?;
-        self.stream.poll(
+        let count = self.stream.poll(
             &mounted.world,
-            self.conn,
             self.slot.tick(),
             self.delivery.send_rate,
             !self.world.staged_loading(),
         )?;
+        if count > 0 {
+            let bypass = self.anti_xray_bypass()?;
+            self.conn.send(12, &[])?;
+            for column in self.stream.ready.drain(..count) {
+                self.conn.send(46, &column.payload(self.world, bypass)?)?;
+                if self.stream.sent.insert(column.pos, column.stamp).is_none() {
+                    self.stream.refresh.push_back(column.pos);
+                }
+            }
+            self.conn.send(11, &[count as u8])?;
+            self.stream.sent_batch();
+            self.stream.quota -= count as f32;
+        }
         self.refresh_fringe()
     }
 }

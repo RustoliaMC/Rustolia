@@ -65,7 +65,7 @@ impl Default for PaperConfig {
 }
 
 impl PaperConfig {
-    pub(super) fn load(directory: &Path) -> io::Result<Self> {
+    pub(crate) fn load(directory: &Path) -> io::Result<Self> {
         Self::from_yaml(
             &read_optional(&directory.join(GLOBAL_CONFIG_FILE))?,
             &read_optional(&directory.join(WORLD_DEFAULTS_FILE))?,
@@ -123,6 +123,14 @@ impl PaperConfig {
                     })
             },
         )
+    }
+
+    pub(crate) fn anti_xray_for_world(
+        &self,
+        context: &WorldContext,
+    ) -> io::Result<AntiXraySettings> {
+        let paper = self.resolve_world(context)?;
+        Ok(AntiXraySettings::from_world(&paper.loaded.configuration))
     }
 }
 

@@ -134,6 +134,50 @@ fn assert_current(tag: &Compound) {
 }
 
 #[test]
+fn upgrade_world_cli_reports_the_source_and_publishes_the_upgraded_save() {
+    let (_parent, world) = fixture();
+    write_level(&world, 99);
+    fs::rename(world.join("level.dat"), world.join("level.dat_old")).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rustolia"))
+        .arg("upgrade-world")
+        .arg(&world)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("Upgraded \"Legacy point\" | level.dat_old | data version {CURRENT}\n")
+    );
+    assert_current(compound(&read_tag(world.join("level.dat")), "Data"));
+}
+
+#[test]
+fn upgrade_world_cli_rejects_future_metadata_without_publishing() {
+    let (parent, world) = fixture();
+    write_level(&world, CURRENT + 1);
+    let before = snapshot(parent.path());
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rustolia"))
+        .arg("upgrade-world")
+        .arg(&world)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("Cannot upgrade world"), "{error}");
+    assert!(
+        error.contains(&format!("DataVersion {} exceeds {CURRENT}", CURRENT + 1)),
+        "{error}"
+    );
+    assert_eq!(snapshot(parent.path()), before);
+}
+
+#[test]
 fn upgrades_every_save_store_and_reruns_without_changes() {
     let (parent, world) = fixture();
     write_level(&world, 99);

@@ -287,10 +287,19 @@ impl LightPacket {
         chunk: &ChunkData,
         ids: &impl ChunkIds,
     ) -> Result<Vec<u8>, ChunkWireError> {
+        self.chunk_with_anti_xray(chunk, ids, ids.anti_xray(chunk))
+    }
+
+    pub(crate) fn chunk_with_anti_xray(
+        &self,
+        chunk: &ChunkData,
+        ids: &impl ChunkIds,
+        anti_xray: Option<ChunkAntiXray<'_>>,
+    ) -> Result<Vec<u8>, ChunkWireError> {
         if self.pos != chunk.pos() {
             return Err(ChunkWireError::InvalidSections);
         }
-        let mut out = chunk_data(chunk, ids, self.count, ids.anti_xray(chunk))?;
+        let mut out = chunk_data(chunk, ids, self.count, anti_xray)?;
         out.extend_from_slice(&self.update[self.offset..]);
         Ok(out)
     }
