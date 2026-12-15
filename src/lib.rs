@@ -78,6 +78,7 @@ pub mod nbt;
 pub mod nbt_tags_server;
 pub mod network_core;
 pub mod noise;
+pub mod paper_api_events;
 pub mod paper_api_registry;
 pub mod paper_components_moonrise;
 pub mod paper_config_runtime;
