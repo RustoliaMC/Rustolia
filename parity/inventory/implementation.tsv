@@ -98,50 +98,50 @@ canvas-server/src/main/java/io/canvasmc/canvas/world/item/SwordItem.java	partial
 canvas-server/src/main/java/io/canvasmc/canvas/world/package-info.java	partial	src/canvas_runtime/world/mod.rs	Canvas runtime port for io.canvasmc.canvas.world.package-info
 canvas-server/src/main/java/me/lucko/spark/paper/common/command/modules/SamplerModule.java	partial	src/canvas_vendor_api/spark/mod.rs	Spark SamplerModule adapter
 canvas-server/src/main/java/me/lucko/spark/paper/common/platform/world/WorldStatisticsProvider.java	partial	src/canvas_vendor_api/spark/world.rs	Spark WorldStatisticsProvider adapter
-paper-api/src/main/java/co/aikar/timings/FullServerTickHandler.java	unmapped		
-paper-api/src/main/java/co/aikar/timings/NullTimingHandler.java	unmapped		
-paper-api/src/main/java/co/aikar/timings/TimedEventExecutor.java	unmapped		
-paper-api/src/main/java/co/aikar/timings/Timing.java	unmapped		
-paper-api/src/main/java/co/aikar/timings/TimingData.java	unmapped		
-paper-api/src/main/java/co/aikar/timings/TimingHandler.java	unmapped		
-paper-api/src/main/java/co/aikar/timings/TimingHistory.java	unmapped		
-paper-api/src/main/java/co/aikar/timings/TimingHistoryEntry.java	unmapped		
-paper-api/src/main/java/co/aikar/timings/TimingIdentifier.java	unmapped		
-paper-api/src/main/java/co/aikar/timings/Timings.java	unmapped		
-paper-api/src/main/java/co/aikar/timings/TimingsCommand.java	unmapped		
-paper-api/src/main/java/co/aikar/timings/TimingsManager.java	unmapped		
-paper-api/src/main/java/co/aikar/timings/TimingsReportListener.java	unmapped		
-paper-api/src/main/java/co/aikar/timings/UnsafeTimingHandler.java	unmapped		
-paper-api/src/main/java/co/aikar/util/Counter.java	unmapped		
-paper-api/src/main/java/co/aikar/util/JSONUtil.java	unmapped		
-paper-api/src/main/java/co/aikar/util/LoadingIntMap.java	unmapped		
-paper-api/src/main/java/co/aikar/util/LoadingMap.java	unmapped		
-paper-api/src/main/java/co/aikar/util/MRUMapCache.java	unmapped		
+paper-api/src/main/java/co/aikar/timings/FullServerTickHandler.java	partial	src/paper_api_legacy/timings.rs src/paper_api_legacy/timing_history.rs	Aikar timings API contracts (deprecated/inert with Spark delegation)
+paper-api/src/main/java/co/aikar/timings/NullTimingHandler.java	partial	src/paper_api_legacy/timings.rs src/paper_api_legacy/timing_history.rs	Aikar timings API contracts (deprecated/inert with Spark delegation)
+paper-api/src/main/java/co/aikar/timings/TimedEventExecutor.java	partial	src/paper_api_legacy/timings.rs src/paper_api_legacy/timing_history.rs	Aikar timings API contracts (deprecated/inert with Spark delegation)
+paper-api/src/main/java/co/aikar/timings/Timing.java	partial	src/paper_api_legacy/timings.rs src/paper_api_legacy/timing_history.rs	Aikar timings API contracts (deprecated/inert with Spark delegation)
+paper-api/src/main/java/co/aikar/timings/TimingData.java	partial	src/paper_api_legacy/timings.rs src/paper_api_legacy/timing_history.rs	Aikar timings API contracts (deprecated/inert with Spark delegation)
+paper-api/src/main/java/co/aikar/timings/TimingHandler.java	partial	src/paper_api_legacy/timings.rs src/paper_api_legacy/timing_history.rs	Aikar timings API contracts (deprecated/inert with Spark delegation)
+paper-api/src/main/java/co/aikar/timings/TimingHistory.java	partial	src/paper_api_legacy/timings.rs src/paper_api_legacy/timing_history.rs	Aikar timings API contracts (deprecated/inert with Spark delegation)
+paper-api/src/main/java/co/aikar/timings/TimingHistoryEntry.java	partial	src/paper_api_legacy/timings.rs src/paper_api_legacy/timing_history.rs	Aikar timings API contracts (deprecated/inert with Spark delegation)
+paper-api/src/main/java/co/aikar/timings/TimingIdentifier.java	partial	src/paper_api_legacy/timings.rs src/paper_api_legacy/timing_history.rs	Aikar timings API contracts (deprecated/inert with Spark delegation)
+paper-api/src/main/java/co/aikar/timings/Timings.java	partial	src/paper_api_legacy/timings.rs src/paper_api_legacy/timing_history.rs	Aikar timings API contracts (deprecated/inert with Spark delegation)
+paper-api/src/main/java/co/aikar/timings/TimingsCommand.java	partial	src/paper_api_legacy/timings.rs src/paper_api_legacy/timing_history.rs	Aikar timings API contracts (deprecated/inert with Spark delegation)
+paper-api/src/main/java/co/aikar/timings/TimingsManager.java	partial	src/paper_api_legacy/timings.rs src/paper_api_legacy/timing_history.rs	Aikar timings API contracts (deprecated/inert with Spark delegation)
+paper-api/src/main/java/co/aikar/timings/TimingsReportListener.java	partial	src/paper_api_legacy/timings.rs src/paper_api_legacy/timing_history.rs	Aikar timings API contracts (deprecated/inert with Spark delegation)
+paper-api/src/main/java/co/aikar/timings/UnsafeTimingHandler.java	partial	src/paper_api_legacy/timings.rs src/paper_api_legacy/timing_history.rs	Aikar timings API contracts (deprecated/inert with Spark delegation)
+paper-api/src/main/java/co/aikar/util/Counter.java	partial	src/paper_api_legacy/aikar_util.rs	Aikar utility collection contracts
+paper-api/src/main/java/co/aikar/util/JSONUtil.java	partial	src/paper_api_legacy/aikar_util.rs	Aikar utility collection contracts
+paper-api/src/main/java/co/aikar/util/LoadingIntMap.java	partial	src/paper_api_legacy/aikar_util.rs	Aikar utility collection contracts
+paper-api/src/main/java/co/aikar/util/LoadingMap.java	partial	src/paper_api_legacy/aikar_util.rs	Aikar utility collection contracts
+paper-api/src/main/java/co/aikar/util/MRUMapCache.java	partial	src/paper_api_legacy/aikar_util.rs	Aikar utility collection contracts
 paper-api/src/main/java/com/destroystokyo/paper/ClientOption.java	partial	parity/plugins/host/PlayerChannels.java	Live host client-option queries on configuring/connected players
-paper-api/src/main/java/com/destroystokyo/paper/MaterialSetTag.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/MaterialTags.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/Namespaced.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/NamespacedTag.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/ParticleBuilder.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/SkinParts.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/MaterialSetTag.java	partial	src/paper_api_legacy/materials.rs src/paper_api_legacy/material_recipes.rs	DestroyStokyo API MaterialSetTag and MaterialTags catalogs
+paper-api/src/main/java/com/destroystokyo/paper/MaterialTags.java	partial	src/paper_api_legacy/materials.rs src/paper_api_legacy/material_recipes.rs	DestroyStokyo API MaterialSetTag and MaterialTags catalogs
+paper-api/src/main/java/com/destroystokyo/paper/Namespaced.java	partial	src/paper_api_legacy/names.rs	DestroyStokyo API Namespaced and NamespacedTag contracts
+paper-api/src/main/java/com/destroystokyo/paper/NamespacedTag.java	partial	src/paper_api_legacy/names.rs	DestroyStokyo API Namespaced and NamespacedTag contracts
+paper-api/src/main/java/com/destroystokyo/paper/ParticleBuilder.java	partial	src/paper_api_legacy/particle.rs	DestroyStokyo API ParticleBuilder contract
+paper-api/src/main/java/com/destroystokyo/paper/SkinParts.java	partial	src/paper_api_legacy/client.rs	DestroyStokyo API ClientOption, PaperSkinParts, Title, and network client contracts
 paper-api/src/main/java/com/destroystokyo/paper/Title.java	partial	parity/plugins/host/PlayerFeedback.java	Live host legacy title dispatch bridge
-paper-api/src/main/java/com/destroystokyo/paper/block/BlockSoundGroup.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/block/TargetBlockInfo.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/block/package-info.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/brigadier/BukkitBrigadierCommand.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/brigadier/BukkitBrigadierCommandSource.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/brigadier/package-info.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/entity/Pathfinder.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/entity/RangedEntity.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/entity/TargetEntityInfo.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/entity/ai/Goal.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/entity/ai/GoalKey.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/entity/ai/GoalType.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/entity/ai/MobGoals.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/entity/package-info.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/entity/villager/Reputation.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/entity/villager/ReputationType.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/entity/villager/package-info.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/block/BlockSoundGroup.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
+paper-api/src/main/java/com/destroystokyo/paper/block/TargetBlockInfo.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
+paper-api/src/main/java/com/destroystokyo/paper/block/package-info.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
+paper-api/src/main/java/com/destroystokyo/paper/brigadier/BukkitBrigadierCommand.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
+paper-api/src/main/java/com/destroystokyo/paper/brigadier/BukkitBrigadierCommandSource.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
+paper-api/src/main/java/com/destroystokyo/paper/brigadier/package-info.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
+paper-api/src/main/java/com/destroystokyo/paper/entity/Pathfinder.java	partial	src/paper_api_legacy/entity.rs	DestroyStokyo API entity pathfinder and ranged entity contracts
+paper-api/src/main/java/com/destroystokyo/paper/entity/RangedEntity.java	partial	src/paper_api_legacy/entity.rs	DestroyStokyo API entity pathfinder and ranged entity contracts
+paper-api/src/main/java/com/destroystokyo/paper/entity/TargetEntityInfo.java	partial	src/paper_api_legacy/entity.rs	DestroyStokyo API entity pathfinder and ranged entity contracts
+paper-api/src/main/java/com/destroystokyo/paper/entity/ai/Goal.java	partial	src/paper_api_legacy/goals.rs src/paper_api_legacy/vanilla_goals.rs	DestroyStokyo API MobGoals, GoalKey, GoalType, and 193 VanillaGoal keys
+paper-api/src/main/java/com/destroystokyo/paper/entity/ai/GoalKey.java	partial	src/paper_api_legacy/goals.rs src/paper_api_legacy/vanilla_goals.rs	DestroyStokyo API MobGoals, GoalKey, GoalType, and 193 VanillaGoal keys
+paper-api/src/main/java/com/destroystokyo/paper/entity/ai/GoalType.java	partial	src/paper_api_legacy/goals.rs src/paper_api_legacy/vanilla_goals.rs	DestroyStokyo API MobGoals, GoalKey, GoalType, and 193 VanillaGoal keys
+paper-api/src/main/java/com/destroystokyo/paper/entity/ai/MobGoals.java	partial	src/paper_api_legacy/goals.rs src/paper_api_legacy/vanilla_goals.rs	DestroyStokyo API MobGoals, GoalKey, GoalType, and 193 VanillaGoal keys
+paper-api/src/main/java/com/destroystokyo/paper/entity/package-info.java	partial	src/paper_api_legacy/entity.rs	DestroyStokyo API entity pathfinder and ranged entity contracts
+paper-api/src/main/java/com/destroystokyo/paper/entity/villager/Reputation.java	partial	src/paper_api_legacy/entity.rs	DestroyStokyo API entity pathfinder and ranged entity contracts
+paper-api/src/main/java/com/destroystokyo/paper/entity/villager/ReputationType.java	partial	src/paper_api_legacy/entity.rs	DestroyStokyo API entity pathfinder and ranged entity contracts
+paper-api/src/main/java/com/destroystokyo/paper/entity/villager/package-info.java	partial	src/paper_api_legacy/entity.rs	DestroyStokyo API entity pathfinder and ranged entity contracts
 paper-api/src/main/java/com/destroystokyo/paper/event/block/AnvilDamagedEvent.java	partial	src/anvil.rs src/grindstone.rs src/play/game/containers.rs src/play/world/stations.rs parity/jvm/src/live/repairs.rs parity/plugins/host/RepairEvents.java	Station take, anvil wear decisions, repair cost and grindstone experience edits
 paper-api/src/main/java/com/destroystokyo/paper/event/block/BeaconEffectEvent.java	partial	parity/jvm/src/live/beacons.rs parity/plugins/host/BeaconEvents.java src/play/world/circuit/beacon.rs	Activation, player effect edits and payment callbacks
 paper-api/src/main/java/com/destroystokyo/paper/event/block/BlockDestroyEvent.java	partial	parity/plugins/host/EnvironmentEvents.java	Live JVM plugin host constructs and dispatches BlockDestroyEvent
@@ -216,32 +216,32 @@ paper-api/src/main/java/com/destroystokyo/paper/event/server/ServerExceptionEven
 paper-api/src/main/java/com/destroystokyo/paper/event/server/ServerTickEndEvent.java	partial	src/paper_api_events/server.rs src/paper_api_events/descriptors.rs	Paper/DestroyStokyo API server event payloads and descriptors
 paper-api/src/main/java/com/destroystokyo/paper/event/server/ServerTickStartEvent.java	partial	src/paper_api_events/server.rs src/paper_api_events/descriptors.rs	Paper/DestroyStokyo API server event payloads and descriptors
 paper-api/src/main/java/com/destroystokyo/paper/event/server/WhitelistToggleEvent.java	partial	src/paper_api_events/server.rs src/paper_api_events/descriptors.rs	Paper/DestroyStokyo API server event payloads and descriptors
-paper-api/src/main/java/com/destroystokyo/paper/exception/ServerCommandException.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/exception/ServerEventException.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/exception/ServerException.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/exception/ServerInternalException.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/exception/ServerPluginEnableDisableException.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/exception/ServerPluginException.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/exception/ServerPluginMessageException.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/exception/ServerSchedulerException.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/exception/ServerTabCompleteException.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/inventory/meta/ArmorStandMeta.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/inventory/meta/package-info.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/loottable/LootableBlockInventory.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/loottable/LootableEntityInventory.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/loottable/LootableInventory.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/loottable/LootableInventoryReplenishEvent.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/network/NetworkClient.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/network/StatusClient.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/network/package-info.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/profile/PlayerProfile.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/exception/ServerCommandException.java	partial	src/paper_api_legacy/exceptions.rs	DestroyStokyo API server exception contracts
+paper-api/src/main/java/com/destroystokyo/paper/exception/ServerEventException.java	partial	src/paper_api_legacy/exceptions.rs	DestroyStokyo API server exception contracts
+paper-api/src/main/java/com/destroystokyo/paper/exception/ServerException.java	partial	src/paper_api_legacy/exceptions.rs	DestroyStokyo API server exception contracts
+paper-api/src/main/java/com/destroystokyo/paper/exception/ServerInternalException.java	partial	src/paper_api_legacy/exceptions.rs	DestroyStokyo API server exception contracts
+paper-api/src/main/java/com/destroystokyo/paper/exception/ServerPluginEnableDisableException.java	partial	src/paper_api_legacy/exceptions.rs	DestroyStokyo API server exception contracts
+paper-api/src/main/java/com/destroystokyo/paper/exception/ServerPluginException.java	partial	src/paper_api_legacy/exceptions.rs	DestroyStokyo API server exception contracts
+paper-api/src/main/java/com/destroystokyo/paper/exception/ServerPluginMessageException.java	partial	src/paper_api_legacy/exceptions.rs	DestroyStokyo API server exception contracts
+paper-api/src/main/java/com/destroystokyo/paper/exception/ServerSchedulerException.java	partial	src/paper_api_legacy/exceptions.rs	DestroyStokyo API server exception contracts
+paper-api/src/main/java/com/destroystokyo/paper/exception/ServerTabCompleteException.java	partial	src/paper_api_legacy/exceptions.rs	DestroyStokyo API server exception contracts
+paper-api/src/main/java/com/destroystokyo/paper/inventory/meta/ArmorStandMeta.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
+paper-api/src/main/java/com/destroystokyo/paper/inventory/meta/package-info.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
+paper-api/src/main/java/com/destroystokyo/paper/loottable/LootableBlockInventory.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
+paper-api/src/main/java/com/destroystokyo/paper/loottable/LootableEntityInventory.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
+paper-api/src/main/java/com/destroystokyo/paper/loottable/LootableInventory.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
+paper-api/src/main/java/com/destroystokyo/paper/loottable/LootableInventoryReplenishEvent.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
+paper-api/src/main/java/com/destroystokyo/paper/network/NetworkClient.java	partial	src/paper_api_legacy/client.rs	DestroyStokyo API ClientOption, PaperSkinParts, Title, and network client contracts
+paper-api/src/main/java/com/destroystokyo/paper/network/StatusClient.java	partial	src/paper_api_legacy/client.rs	DestroyStokyo API ClientOption, PaperSkinParts, Title, and network client contracts
+paper-api/src/main/java/com/destroystokyo/paper/network/package-info.java	partial	src/paper_api_legacy/client.rs	DestroyStokyo API ClientOption, PaperSkinParts, Title, and network client contracts
+paper-api/src/main/java/com/destroystokyo/paper/profile/PlayerProfile.java	partial	src/paper_api_legacy/profile.rs	DestroyStokyo API PlayerProfile and ProfileProperty contracts
 paper-api/src/main/java/com/destroystokyo/paper/profile/ProfileProperty.java	partial	parity/plugins/host/ConfiguringPlayer.java	Live host player profile property bridge
-paper-api/src/main/java/com/destroystokyo/paper/profile/package-info.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/util/SneakyThrow.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/util/VersionFetcher.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/util/package-info.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/utils/PaperPluginLogger.java	unmapped		
-paper-api/src/main/java/com/destroystokyo/paper/utils/package-info.java	unmapped		
+paper-api/src/main/java/com/destroystokyo/paper/profile/package-info.java	partial	src/paper_api_legacy/profile.rs	DestroyStokyo API PlayerProfile and ProfileProperty contracts
+paper-api/src/main/java/com/destroystokyo/paper/util/SneakyThrow.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
+paper-api/src/main/java/com/destroystokyo/paper/util/VersionFetcher.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
+paper-api/src/main/java/com/destroystokyo/paper/util/package-info.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
+paper-api/src/main/java/com/destroystokyo/paper/utils/PaperPluginLogger.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
+paper-api/src/main/java/com/destroystokyo/paper/utils/package-info.java	partial	src/paper_api_legacy/services.rs src/paper_api_legacy/mod.rs	DestroyStokyo API block/inventory/loottable/util service contracts
 paper-api/src/main/java/io/papermc/paper/InternalAPIBridge.java	partial	src/paper_api_surfaces/mod.rs src/paper_api_surfaces/build_info.rs	Paper API root contracts and types
 paper-api/src/main/java/io/papermc/paper/ServerBuildInfo.java	partial	src/paper_api_surfaces/build_info.rs	Paper API ServerBuildInfo contract
 paper-api/src/main/java/io/papermc/paper/advancement/AdvancementDisplay.java	partial	src/paper_api_surfaces/advancement.rs	Paper API advancement display contracts
@@ -2026,11 +2026,11 @@ paper-api/src/main/java/org/bukkit/util/permissions/BroadcastPermissions.java	un
 paper-api/src/main/java/org/bukkit/util/permissions/CommandPermissions.java	unmapped		
 paper-api/src/main/java/org/bukkit/util/permissions/DefaultPermissions.java	partial	parity/plugins/host/PluginLauncher.java	Live host default Bukkit permission registration
 paper-api/src/main/java/org/bukkit/util/permissions/package-info.java	unmapped		
-paper-api/src/main/java/org/spigotmc/CustomTimingsHandler.java	unmapped		
-paper-api/src/main/java/org/spigotmc/event/player/PlayerSpawnLocationEvent.java	unmapped		
-paper-api/src/main/java/org/spigotmc/event/player/package-info.java	unmapped		
-paper-api/src/main/java/org/spigotmc/package-info.java	unmapped		
-paper-api/src/generated/java/com/destroystokyo/paper/entity/ai/VanillaGoal.java	unmapped		
+paper-api/src/main/java/org/spigotmc/CustomTimingsHandler.java	partial	src/paper_api_legacy/spigot.rs	Spigot API events and legacy compatibility contracts
+paper-api/src/main/java/org/spigotmc/event/player/PlayerSpawnLocationEvent.java	partial	src/paper_api_legacy/spigot.rs	Spigot API events and legacy compatibility contracts
+paper-api/src/main/java/org/spigotmc/event/player/package-info.java	partial	src/paper_api_legacy/spigot.rs	Spigot API events and legacy compatibility contracts
+paper-api/src/main/java/org/spigotmc/package-info.java	partial	src/paper_api_legacy/spigot.rs	Spigot API events and legacy compatibility contracts
+paper-api/src/generated/java/com/destroystokyo/paper/entity/ai/VanillaGoal.java	partial	src/paper_api_legacy/goals.rs src/paper_api_legacy/vanilla_goals.rs	DestroyStokyo API MobGoals, GoalKey, GoalType, and 193 VanillaGoal keys
 paper-api/src/generated/java/io/papermc/paper/registry/keys/AttributeKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
 paper-api/src/generated/java/io/papermc/paper/registry/keys/BannerPatternKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
 paper-api/src/generated/java/io/papermc/paper/registry/keys/BiomeKeys.java	partial	src/paper_api_registry/keys/mod.rs src/paper_api_registry/keys/supplemental.rs	Paper API generated typed registry key catalogs
