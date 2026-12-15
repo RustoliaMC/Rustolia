@@ -3,12 +3,15 @@ use super::*;
 use crate::registry::CollisionBox;
 
 #[derive(Default)]
-pub(super) struct Batch(Vec<(Kind, i32, EntityPose, i32, Option<[u8; 16]>)>);
+pub(super) struct Batch(Vec<Alert>);
+
+type Alert = (Kind, i32, EntityPose, i32, Option<[u8; 16]>);
 
 impl Batch {
     pub(super) fn observe(&mut self, prior: &Mob, mob: &Mob) {
         if matches!(mob.kind, Kind::Piglin | Kind::PiglinBrute | Kind::Hoglin)
-            && mob.hurt_ticks == 9 && let Some(attacker) = mob.attacker
+            && mob.hurt_ticks == 9
+            && let Some(attacker) = mob.attacker
         {
             self.0.push((mob.kind, mob.id, mob.pose, attacker, None));
         }
@@ -121,7 +124,7 @@ impl Batch {
                         if nether.pacified > 0 {
                             continue;
                         }
-                        nether.anger = if ally.kind == Kind::Hoglin {200} else {600};
+                        nether.anger = if ally.kind == Kind::Hoglin { 200 } else { 600 };
                         nether.angry_at = Some(uuid);
                         ally.brain.prey = Some(attacker);
                     } else if let Some((uuid, now)) = bee_target {

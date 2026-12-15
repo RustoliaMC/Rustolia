@@ -25,7 +25,12 @@ impl Playback {
         pos @ [x, _, z]: Pos,
     ) {
         if let Some(power) = power {
-            power.game_event(chunks, pos.map(|i| f64::from(i) + 0.5), "minecraft:block_change", None);
+            power.game_event(
+                chunks,
+                pos.map(|i| f64::from(i) + 0.5),
+                "minecraft:block_change",
+                None,
+            );
         }
         match self {
             Self::Start(song) => {
@@ -77,7 +82,9 @@ impl World {
                 || loaded.writing.strong_count() != 0
                 || protection.is_some_and(|p| p.applies(pos, uuid))
                 || sim.players.shot_player(id, &live) != Some(uuid)
-                || sim.players.block_user(id, Some(center), pos, 1.)
+                || sim
+                    .players
+                    .block_user(id, Some(center), pos, 1.)
                     .is_none_or(|mode| mode == GameMode::Spectator)
             {
                 return claim.respond(false);
@@ -107,12 +114,17 @@ impl World {
             let state = BlockState::new(JUKEBOX)
                 .with_property("has_record", if insert { "true" } else { "false" });
             let data = Arc::make_mut(&mut snapshot);
-            if registry.block_id(&state).is_none() || data.set_jukebox(pos, &next, registry).is_err() {
+            if registry.block_id(&state).is_none()
+                || data.set_jukebox(pos, &next, registry).is_err()
+            {
                 return claim.respond(false);
             }
-            data.set_block(x, y, z, state.clone()).map_err(io::Error::other)?;
+            data.set_block(x, y, z, state.clone())
+                .map_err(io::Error::other)?;
             let drops = match current.record {
-                Some(item) => ground.prepare(chunks, ground::Source::Mob(drop_origin(pos)?), vec![item])?,
+                Some(item) => {
+                    ground.prepare(chunks, ground::Source::Mob(drop_origin(pos)?), vec![item])?
+                }
                 None => Vec::new(),
             };
             // Publish the slot and its ejected item under one player delivery.
@@ -176,14 +188,19 @@ pub(super) fn tick(
             || loaded.writing.strong_count() != 0
             || loaded.jukeboxes.as_ref().is_some_and(Vec::is_empty)
             || !live.tick_readiness(key).is_some_and(|c| {
-                matches!(c.status, FullChunkStatus::BlockTicking | FullChunkStatus::EntityTicking)
+                matches!(
+                    c.status,
+                    FullChunkStatus::BlockTicking | FullChunkStatus::EntityTicking
+                )
             })
         {
             continue;
         }
         // Loading restores the clock without replaying the initial sound.
         let mut published = loaded.chunk.write().unwrap();
-        let active = loaded.jukeboxes.get_or_insert_with(|| published.playing_jukeboxes(&ground.registry));
+        let active = loaded
+            .jukeboxes
+            .get_or_insert_with(|| published.playing_jukeboxes(&ground.registry));
         if active.is_empty() {
             continue;
         }
@@ -217,12 +234,20 @@ pub(super) fn tick(
         }) {
             sim.dance_allays(chunks, live, pos, true, radius);
         }
-        if let Some(note) = ground.registry.id("minecraft:particle_type", "minecraft:note") {
-            let color = farming::precipitation::with_level_random(|r| Ok(r.next_bounded(4) as f32 / 24.))?;
+        if let Some(note) = ground
+            .registry
+            .id("minecraft:particle_type", "minecraft:note")
+        {
+            let color =
+                farming::precipitation::with_level_random(|r| Ok(r.next_bounded(4) as f32 / 24.))?;
             farming::particle(
                 &sim.players,
                 note,
-                [f64::from(x) + 0.5, f64::from(y) + f64::from(1.2_f32), f64::from(z) + 0.5],
+                [
+                    f64::from(x) + 0.5,
+                    f64::from(y) + f64::from(1.2_f32),
+                    f64::from(z) + 0.5,
+                ],
                 [color, 0., 0., 1., 1., 1.],
                 0,
             );

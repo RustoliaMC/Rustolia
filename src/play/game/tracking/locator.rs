@@ -34,7 +34,9 @@ impl Tracker {
         if let Some(receiver) = &mut self.receiver {
             for source in world.mob_waypoints(false).iter() {
                 if (!receiver.spectator && riding == Some(source.id))
-                    || !world.live.chunk_state(source.pose.chunk())
+                    || !world
+                        .live
+                        .chunk_state(source.pose.chunk())
                         .is_some_and(|s| s.status == crate::ticket::FullChunkStatus::EntityTicking)
                 {
                     continue;
@@ -46,7 +48,16 @@ impl Tracker {
                     rotation: source.pose.rotation,
                 };
                 let holder = crate::play::operators::format_uuid(source.uuid);
-                sync_source(conn, receiver, &mut previous, source.uuid, &holder, pose, &source.icon, source.range)?;
+                sync_source(
+                    conn,
+                    receiver,
+                    &mut previous,
+                    source.uuid,
+                    &holder,
+                    pose,
+                    &source.icon,
+                    source.range,
+                )?;
                 if let Some(previous) = previous {
                     self.mob_waypoints.insert(source.uuid, previous);
                 }
@@ -75,7 +86,9 @@ impl Tracker {
         let spectator = player.abilities.mode == GameMode::Spectator;
         let teams = time.teams();
         if let Some(receiver) = &mut self.receiver {
-            receiver.moved = receiver.pose.pos != pose.pos || receiver.spectator != spectator || receiver.range != range;
+            receiver.moved = receiver.pose.pos != pose.pos
+                || receiver.spectator != spectator
+                || receiver.range != range;
             receiver.range = range;
             receiver.pose = pose;
             receiver.spectator = spectator;
@@ -119,7 +132,10 @@ fn transmitting(metadata: Metadata, helmet: Option<&str>) -> bool {
 impl Peer {
     pub(in crate::play) fn transmits(&self) -> bool {
         self.attribute_values.transmit_range() > 0.
-            && transmitting(self.metadata, self.equipment[5].as_ref().map(|item| item.id.as_str()))
+            && transmitting(
+                self.metadata,
+                self.equipment[5].as_ref().map(|item| item.id.as_str()),
+            )
     }
 }
 
@@ -189,17 +205,24 @@ pub(super) fn sync(
     pose: Pose,
 ) -> io::Result<()> {
     let id = peer.profile.id;
-    let receiver = receiver.filter(|r| {
-        (r.spectator || peer.mode != GameMode::Spectator) && peer.transmits()
-    });
+    let receiver =
+        receiver.filter(|r| (r.spectator || peer.mode != GameMode::Spectator) && peer.transmits());
     let Some(receiver) = receiver else {
         if last.take().is_some() {
             disconnect(conn, id)?;
         }
         return Ok(());
     };
-    sync_source(conn, receiver, last, id, &peer.profile.name, pose, &peer.waypoint,
-        peer.attribute_values.transmit_range())
+    sync_source(
+        conn,
+        receiver,
+        last,
+        id,
+        &peer.profile.name,
+        pose,
+        &peer.waypoint,
+        peer.attribute_values.transmit_range(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -213,7 +236,10 @@ fn sync_source(
     icon: &waypoint::Icon,
     transmission: f64,
 ) -> io::Result<()> {
-    if last.as_ref().is_some_and(|old| old.revision != icon.revision) {
+    if last
+        .as_ref()
+        .is_some_and(|old| old.revision != icon.revision)
+    {
         disconnect(conn, id)?;
         *last = None;
     }
@@ -255,7 +281,10 @@ fn sync_source(
             .by_member(name)
             .and_then(|team| team.color)
             .map(color);
-        conn.send(WAYPOINT, &waypoint::styled(track, id, icon.style(), icon.color.or(rgb), next))?;
+        conn.send(
+            WAYPOINT,
+            &waypoint::styled(track, id, icon.style(), icon.color.or(rgb), next),
+        )?;
         *last = Some(Waypoint {
             location: next,
             observed: pose.pos,

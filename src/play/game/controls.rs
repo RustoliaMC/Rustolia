@@ -248,12 +248,29 @@ pub enum LifeChange {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Preserve the public variant payloads and match patterns"
+)]
 pub enum PlayerControl {
     /// Network NBT preserves translation keys, styles and component children.
-    Kick { reason: Vec<u8>, cause: String },
-    PluginPayload { channel: String, data: Vec<u8> },
-    CookieResponse { key: String, data: Option<Vec<u8>> },
-    ResourcePackStatus { uuid: [u8; 16], status: u8, previous: Option<u8> },
+    Kick {
+        reason: Vec<u8>,
+        cause: String,
+    },
+    PluginPayload {
+        channel: String,
+        data: Vec<u8>,
+    },
+    CookieResponse {
+        key: String,
+        data: Option<Vec<u8>>,
+    },
+    ResourcePackStatus {
+        uuid: [u8; 16],
+        status: u8,
+        previous: Option<u8>,
+    },
     /// Paper checks this after eligibility and before EntityPotionEffectEvent.
     ElderGuardian {
         id: i32,
@@ -985,7 +1002,12 @@ impl Player {
         from.rotation = self.pose.rotation;
         session.recenter(self.pose.chunk())?;
         session.publish(self);
-        session.control(PlayerControl::PostTeleport { from, to, origin, cause })?;
+        session.control(PlayerControl::PostTeleport {
+            from,
+            to,
+            origin,
+            cause,
+        })?;
         Ok(())
     }
 

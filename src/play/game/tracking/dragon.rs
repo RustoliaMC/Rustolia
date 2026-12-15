@@ -26,8 +26,8 @@ struct Seen {
 }
 
 impl Tracker {
-    pub(in crate::play::game) fn shown(&self,id:i32)->bool {
-        self.seen.as_ref().is_some_and(|s|s.last.id==id)
+    pub(in crate::play::game) fn shown(&self, id: i32) -> bool {
+        self.seen.as_ref().is_some_and(|s| s.last.id == id)
     }
 
     pub(in crate::play::game) fn reset(&mut self, conn: &mut Socket) -> io::Result<()> {

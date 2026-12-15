@@ -35,7 +35,8 @@ pub(super) fn waterlogging_sound(old: &BlockState, new: &BlockState) -> Option<&
     }
     if crate::chunk::Campfire::block(old) && crate::chunk::Campfire::lit(old) {
         Some("minecraft:entity.generic.extinguish_fire")
-    } else if old.property("candles").is_some() && old.property("lit").is_some_and(|v| *v == "true") {
+    } else if old.property("candles").is_some() && old.property("lit").is_some_and(|v| *v == "true")
+    {
         Some("minecraft:block.candle.extinguish")
     } else {
         None
@@ -43,7 +44,11 @@ pub(super) fn waterlogging_sound(old: &BlockState, new: &BlockState) -> Option<&
 }
 
 pub(super) fn waterlogging_feedback(
-    chunks: &mut Chunks, power: &circuit::Simulation, registry: &RegistrySnapshot, pos: [i32; 3], cue: &str,
+    chunks: &mut Chunks,
+    power: &circuit::Simulation,
+    registry: &RegistrySnapshot,
+    pos: [i32; 3],
+    cue: &str,
 ) {
     if let Some(loaded) = chunks.get(&chunk(pos))
         && let Some(sound) = registry.id("minecraft:sound_event", cue)
@@ -51,7 +56,12 @@ pub(super) fn waterlogging_feedback(
         loaded.effects.block_sound(pos, sound, 1., 1., None);
     }
     if cue != "minecraft:block.dried_ghast.place_in_water" {
-        power.game_event(chunks, pos.map(|n| f64::from(n) + 0.5), "minecraft:block_change", None);
+        power.game_event(
+            chunks,
+            pos.map(|n| f64::from(n) + 0.5),
+            "minecraft:block_change",
+            None,
+        );
     }
 }
 
@@ -497,10 +507,16 @@ impl Simulation {
         self.flush(chunks, touched)
     }
 
-    pub(super) fn schedule_placed(&self, chunks: &mut Chunks, ticks: Vec<FluidTick>) -> io::Result<()> {
+    pub(super) fn schedule_placed(
+        &self,
+        chunks: &mut Chunks,
+        ticks: Vec<FluidTick>,
+    ) -> io::Result<()> {
         let mut touched = BTreeSet::new();
         for tick in ticks {
-            if self.schedule(chunks, tick)? { touched.insert(tick.chunk()); }
+            if self.schedule(chunks, tick)? {
+                touched.insert(tick.chunk());
+            }
         }
         self.flush(chunks, touched.into_iter().collect())
     }

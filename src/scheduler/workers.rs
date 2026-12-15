@@ -270,7 +270,10 @@ impl TickWorld {
     ) {
         let mut results = TickResults::default();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            if self.extended_reports.load(std::sync::atomic::Ordering::Relaxed) {
+            if self
+                .extended_reports
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
                 handle.timings.lock().unwrap().extend_window();
             }
             handle.tick(

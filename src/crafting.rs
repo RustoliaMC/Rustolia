@@ -163,7 +163,8 @@ fn metadata(registry: &RegistrySnapshot, item: &Item) -> io::Result<(u32, ItemMe
     let id = registry
         .id(ITEMS, &item.id)
         .ok_or_else(|| invalid("unknown crafting item"))?;
-    let meta = item.metadata(registry)
+    let meta = item
+        .metadata(registry)
         .ok_or_else(|| invalid("missing crafting metadata"))?;
     if !meta.enabled
         || item.id == "minecraft:air"
@@ -439,7 +440,9 @@ impl Rule {
                 // ImbueRecipe transfers the complete PotionContents value.
                 // The tipped arrow keeps its own duration multiplier.
                 if let Some(tag) = center.components().get(crate::brewing::CONTENTS) {
-                    let crate::nbt::Tag::Compound(data) = tag else { return None };
+                    let crate::nbt::Tag::Compound(data) = tag else {
+                        return None;
+                    };
                     let bottle = crate::consumption::drink::Bottle::parse(data, Some(registry))?;
                     output.set_use_component(crate::brewing::CONTENTS, bottle.fields());
                 }
@@ -734,7 +737,8 @@ impl Craft {
                 None => grid[i] = Some(remainder.clone()),
                 Some(current) if same(current, remainder) => current.count += remainder.count,
                 _ => {
-                    let limit = remainder.metadata(registry)
+                    let limit = remainder
+                        .metadata(registry)
                         .expect("validated crafting remainder")
                         .max_stack_size;
                     if let Some(drop) =

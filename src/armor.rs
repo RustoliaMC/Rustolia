@@ -218,7 +218,8 @@ impl Armor {
             let id = registry
                 .id("minecraft:item", &item.id)
                 .ok_or_else(|| invalid("unknown equipped item"))?;
-            let meta = item.metadata(registry)
+            let meta = item
+                .metadata(registry)
                 .ok_or_else(|| invalid("missing equipment metadata"))?;
             if !menu::supported_with_registry(item, registry)
                 || !meta.enabled
@@ -337,6 +338,10 @@ impl Armor {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep independent operation inputs explicit in the existing interface"
+    )]
     pub(crate) fn hurt_with_wear(
         &self,
         inventory: &mut Inventory,

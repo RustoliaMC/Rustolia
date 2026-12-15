@@ -285,7 +285,10 @@ impl Mob {
         };
         self.gear.shell = self.kind == Kind::Drowned && slots.get("offhand").is_some();
         let hand = stack(slots.get("mainhand"))?;
-        if matches!(self.kind, Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched) {
+        if matches!(
+            self.kind,
+            Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched
+        ) {
             // Older snapshots deliberately retain their empty hands.
             self.brain.bow.unarmed = hand.is_none();
         } else if let Some(item) = &hand {
@@ -356,7 +359,9 @@ impl Mob {
         if let Some(item) = self.main_hand() {
             let nether_weapon = match item.id.as_str() {
                 "minecraft:crossbow" => Some(465),
-                "minecraft:golden_axe" | "minecraft:golden_spear" | "minecraft:golden_sword" => Some(32),
+                "minecraft:golden_axe" | "minecraft:golden_spear" | "minecraft:golden_sword" => {
+                    Some(32)
+                }
                 _ => None,
             };
             roll(
@@ -388,7 +393,10 @@ impl Mob {
     pub(super) fn gear_experience(&self, rng: &mut impl RandomSource) -> i32 {
         let pieces = self.gear.pieces.iter().flatten().count()
             + usize::from(self.main_hand().is_some())
-            + self.protectors.as_ref().map_or(0, |hands| hands.iter().flatten().count());
+            + self
+                .protectors
+                .as_ref()
+                .map_or(0, |hands| hands.iter().flatten().count());
         (0..pieces).map(|_| 1 + rng.next_bounded(3)).sum()
     }
 }

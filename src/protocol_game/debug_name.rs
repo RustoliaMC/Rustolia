@@ -15,9 +15,11 @@ const SECOND: [&str; 30] = [
 ];
 
 pub fn debug_entity_name(uuid: [u8; 16]) -> String {
-    let hash = uuid.chunks_exact(4).fold(0, |bits, chunk| {
-        bits ^ i32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
-    });
+    let hash = uuid
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .fold(0, |bits, chunk| bits ^ i32::from_be_bytes(*chunk));
     let mut random = LegacyRandomSource::new(i64::from(hash >> 2));
     let first = FIRST[random.next_bounded(FIRST.len() as i32) as usize];
     let second = SECOND[random.next_bounded(SECOND.len() as i32) as usize];

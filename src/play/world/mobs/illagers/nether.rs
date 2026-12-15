@@ -184,6 +184,10 @@ impl Goals<'_> {
         Some(t)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep owner-local state and inputs explicit at the simulation call site"
+    )]
     pub(in crate::play::world::mobs) fn nether_tick(
         &self,
         mob: &mut Mob,

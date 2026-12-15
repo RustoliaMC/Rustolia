@@ -110,7 +110,12 @@ impl Player {
         for (kind, details) in session.slot.effects.take_beacon_power() {
             if self.abilities.mode != GameMode::Spectator
                 && let Some(change) = self.allow_effect(
-                    session, kind, Some(details), None, false, crate::play::EffectCause::Beacon,
+                    session,
+                    kind,
+                    Some(details),
+                    None,
+                    false,
+                    crate::play::EffectCause::Beacon,
                 )?
                 && let Some(event) = change.apply(&mut self.life.effects)?
             {
@@ -125,7 +130,9 @@ impl Player {
             }
             // The client runs the same LAUNCH_ENTITY_TICKER locally. Only
             // gliding and spin carry a server-side movement vector as well.
-            if launch && self.ride.is_none() && !self.abilities.flying
+            if launch
+                && self.ride.is_none()
+                && !self.abilities.flying
                 && (self.gliding() || self.spinning())
             {
                 let mut velocity = self.flight_motion();
@@ -142,7 +149,11 @@ impl Player {
                     icon: true,
                 };
                 if let Some(change) = self.allow_effect(
-                    session, Kind::Nausea, Some(details), None, false,
+                    session,
+                    Kind::Nausea,
+                    Some(details),
+                    None,
+                    false,
                     crate::play::EffectCause::Unknown,
                 )? && let Some(event) = change.apply(&mut self.life.effects)?
                 {

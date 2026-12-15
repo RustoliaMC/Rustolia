@@ -46,7 +46,13 @@ pub(super) fn provider(callback: Dispatch) -> PickEvents {
                 data.push(8);
                 super::decorations::target(&mut data, &live, &target)?;
             }
-            PickTarget::Cushion { id, uuid, pose, stack, passenger } => {
+            PickTarget::Cushion {
+                id,
+                uuid,
+                pose,
+                stack,
+                passenger,
+            } => {
                 if !event.owner.owns(pose.chunk()) {
                     return None;
                 }
@@ -55,7 +61,16 @@ pub(super) fn provider(callback: Dispatch) -> PickEvents {
                 super::entity_pose(&mut data, (id, uuid, pose));
                 rustolia::menu::write_stack(&mut data, &live.registry, Some(&stack)).ok()?;
             }
-            PickTarget::Frame { id, uuid, pose, glow, pos, face, rotation, item } => {
+            PickTarget::Frame {
+                id,
+                uuid,
+                pose,
+                glow,
+                pos,
+                face,
+                rotation,
+                item,
+            } => {
                 if !event.owner.owns(pose.chunk()) || !frame.captures(pos) {
                     return None;
                 }
@@ -67,7 +82,12 @@ pub(super) fn provider(callback: Dispatch) -> PickEvents {
                 }
                 rustolia::menu::write_stack(&mut data, &live.registry, item.as_ref()).ok()?;
             }
-            PickTarget::Crystal { id, uuid, pose, showing_base } => {
+            PickTarget::Crystal {
+                id,
+                uuid,
+                pose,
+                showing_base,
+            } => {
                 data.push(4);
                 data.extend(id.to_be_bytes());
                 data.extend(uuid);
@@ -89,8 +109,21 @@ pub(super) fn provider(callback: Dispatch) -> PickEvents {
     })
 }
 
-pub(super) fn stand(data: &mut Vec<u8>, live: &super::LiveAccess, target: PickTarget) -> Option<()> {
-    let PickTarget::Stand { id, uuid, pose, health, fire, appearance, equipment } = target else {
+pub(super) fn stand(
+    data: &mut Vec<u8>,
+    live: &super::LiveAccess,
+    target: PickTarget,
+) -> Option<()> {
+    let PickTarget::Stand {
+        id,
+        uuid,
+        pose,
+        health,
+        fire,
+        appearance,
+        equipment,
+    } = target
+    else {
         return None;
     };
     data.extend(id.to_be_bytes());
@@ -108,7 +141,9 @@ pub(super) fn name(callback: Dispatch) -> NameEntityEvents {
         let live = live_access()?;
         let frame = Frame::local(&live, &event.owner, event.chunk)?;
         if !live.players.owns_entity(event.player)
-            || i32::from(super::dimensions::code(live.players.dimension(event.player)?)) != frame.dimension()
+            || i32::from(super::dimensions::code(
+                live.players.dimension(event.player)?,
+            )) != frame.dimension()
         {
             return None;
         }

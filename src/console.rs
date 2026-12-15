@@ -289,27 +289,101 @@ fn dispatch(
             }
         }
         ["transfer", ..] | ["kick" | "ban" | "pardon" | "op" | "deop", _, ..]
-            if command[0]=="transfer" || command[1].starts_with('@') => match server.world_command(line) {
-                Ok(message)=>println!("{message}"),
-                Err(error)=>eprintln!("Command failed: {error}"),
-            },
-        ["whitelist", "add"|"remove", name, ..] if name.starts_with('@')=>match server.world_command(line){
-            Ok(message)=>println!("{message}"),
-            Err(error)=>eprintln!("Whitelist change failed: {error}"),
-        },
+            if command[0] == "transfer" || command[1].starts_with('@') =>
+        {
+            match server.world_command(line) {
+                Ok(message) => println!("{message}"),
+                Err(error) => eprintln!("Command failed: {error}"),
+            }
+        }
+        ["whitelist", "add" | "remove", name, ..] if name.starts_with('@') => {
+            match server.world_command(line) {
+                Ok(message) => println!("{message}"),
+                Err(error) => eprintln!("Whitelist change failed: {error}"),
+            }
+        }
         ["kick", player, reason @ ..] => match server.kick(player, &reason.join(" ")) {
             Ok(true) => println!("Kicked {player}"),
             Ok(false) => println!("Player is not online"),
             Err(error) => eprintln!("Kick failed: {error}"),
         },
         [
-            "setidletimeout" | "save-on" | "save-off" | "version" | "ban-ip" | "pardon-ip" | "gamemode" | "defaultgamemode" | "particle" | "random" | "worldborder" | "tag" | "kill" | "damage" | "ride" | "rotate" | "spectate" | "swing" | "posteffect" | "waypoint" | "canvas" | "canvas:regionbar" | "regionbar" | "canvas:tick" | "canvas:mobcaps" | "mobcaps"
-            | "setmaxplayers" | "canvas:setmaxplayers" | "worlddistance" | "canvas:worlddistance" | "weather" | "time" | "gamerule" | "seed"
-            | "locate" | "summon" | "stopwatch" | "difficulty" | "bossbar" | "team" | "spawnpoint"
-            | "scoreboard" | "setworldspawn" | "effect" | "enchant" | "experience" | "xp" | "clear"
-            | "give" | "loot" | "item" | "attribute" | "trigger" | "tp" | "teleport" | "execute" | "spreadplayers" | "fill"
-            | "fillbiome" | "place" | "forceload" | "clone" | "datapack" | "advancement" | "raid" | "recipe" | "playsound"
-            | "stopsound" | "tellraw" | "title" | "msg" | "tell" | "w" | "me" | "teammsg" | "tm",
+            "setidletimeout"
+            | "save-on"
+            | "save-off"
+            | "version"
+            | "ban-ip"
+            | "pardon-ip"
+            | "gamemode"
+            | "defaultgamemode"
+            | "particle"
+            | "random"
+            | "worldborder"
+            | "tag"
+            | "kill"
+            | "damage"
+            | "ride"
+            | "rotate"
+            | "spectate"
+            | "swing"
+            | "posteffect"
+            | "waypoint"
+            | "canvas"
+            | "canvas:regionbar"
+            | "regionbar"
+            | "canvas:tick"
+            | "canvas:mobcaps"
+            | "mobcaps"
+            | "setmaxplayers"
+            | "canvas:setmaxplayers"
+            | "worlddistance"
+            | "canvas:worlddistance"
+            | "weather"
+            | "time"
+            | "gamerule"
+            | "seed"
+            | "locate"
+            | "summon"
+            | "stopwatch"
+            | "difficulty"
+            | "bossbar"
+            | "team"
+            | "spawnpoint"
+            | "scoreboard"
+            | "setworldspawn"
+            | "effect"
+            | "enchant"
+            | "experience"
+            | "xp"
+            | "clear"
+            | "give"
+            | "loot"
+            | "item"
+            | "attribute"
+            | "trigger"
+            | "tp"
+            | "teleport"
+            | "execute"
+            | "spreadplayers"
+            | "fill"
+            | "fillbiome"
+            | "place"
+            | "forceload"
+            | "clone"
+            | "datapack"
+            | "advancement"
+            | "raid"
+            | "recipe"
+            | "playsound"
+            | "stopsound"
+            | "tellraw"
+            | "title"
+            | "msg"
+            | "tell"
+            | "w"
+            | "me"
+            | "teammsg"
+            | "tm",
             ..,
         ] => match server.world_command(line) {
             Ok(message) if message.is_empty() => {}
@@ -385,9 +459,9 @@ fn dispatch(
                 "gamemode <mode> <targets> | defaultgamemode <mode> | place <feature|jigsaw|structure|template> ... | particle <name> [pos] [delta speed count] [force|normal] [viewers] | random <value|roll|reset> ... | worldborder <get|set|add|center|damage|warning> ... | tag <targets> <add|remove|list> [name] | kill [targets] | posteffect <add|remove|list|clear> <players> [posteffect] | waypoint <list|modify> ... | ride <target> <mount <vehicle>|dismount> | rotate <target> <yaw pitch|facing ...> | spectate <target> <player> | swing <targets> [mainhand|offhand] [animation] [duration] | damage <target> <amount> [damageType] [at <location>|by <entity> [from <cause>]] | difficulty [peaceful|easy|normal|hard] | summon <entity> [x y z [nbt]] | tp <player> <destination|x y z> | execute [as <player>|at <player>|in <dimension>] ... run <tp|spawnpoint|setworldspawn|forceload|fill|fillbiome|clone> ... | spawnpoint <player|@a> [x y z [yaw pitch]] | setworldspawn [x y z [yaw pitch]] | clone [from <dimension>] <begin> <end> [to <dimension>] <destination> [strict] [replace|masked|filtered <filter>] [force|move|normal] | fill <from> <to> <block> [replace [filter]|keep|outline|hollow|strict] | fillbiome <from> <to> <biome> [replace <filter>] | forceload <add|remove|query> [x z [x z]] | forceload remove all | spreadplayers <x> <z> <spreadDistance> <maxRange> [under <maxHeight>] <respectTeams> <targets> | effect <give|clear> <player|@a> ... | enchant <player> <enchantment> [level] | experience <add|set|query> <player> ... | xp <add|set|query> <player> ... | clear <player> [item] [maxCount] | give <player> <item> [count] | seed | locate structure <structure> | locate biome <biome> | time query <time|gametime|day> | time set <time> | stopwatch <create|query|restart|remove> <id> [scale] | team <list|add|remove|join|leave|modify> ... | bossbar <add|remove|list|set|get> ... | scoreboard <objectives|players> ... | regionbar <tps_bar|ram_bar> <players> [action_bar|boss_bar] | trigger <objective> [add|set <value>] | gamerule <rule> [value] | weather <clear|rain|thunder> [duration]"
             );
             println!("{}", data::USAGE);
-            println!("{}", crate::commands::item::USAGE);
-            println!("{}", crate::commands::loot::USAGE);
-            println!("{}", crate::commands::attribute::USAGE);
+            println!("{}", rustolia::commands::item::USAGE);
+            println!("{}", rustolia::commands::loot::USAGE);
+            println!("{}", rustolia::commands::attribute::USAGE);
             println!("datapack list [enabled]");
             println!("recipe <give|take> <player|@a> <recipe|*>");
             println!("playsound <sound> <source> <targets> [x y z] [volume] [pitch] [minVolume]");

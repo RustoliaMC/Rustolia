@@ -1,13 +1,13 @@
 mod allay;
 mod bee;
 mod effects;
-mod horse;
 mod happy_ghast;
+mod horse;
 mod nautilus;
 mod nether;
 mod villager;
-mod wolf;
 mod wildlife;
+mod wolf;
 
 use super::{ChickenVariant, Kind, Mob, SpawnOrigin};
 use crate::auxiliary::EntityRecord;
@@ -217,22 +217,42 @@ impl Mob {
         } else if record.id == "minecraft:goat" {
             &["IsScreamingGoat", "HasLeftHorn", "HasRightHorn", "Brain"]
         } else if record.id == "minecraft:piglin" {
-            &["Brain", "IsImmuneToZombification", "TimeInOverworld", "CannotHunt", "Inventory", "Bukkit.BarterList", "Bukkit.InterestList"]
+            &[
+                "Brain",
+                "IsImmuneToZombification",
+                "TimeInOverworld",
+                "CannotHunt",
+                "Inventory",
+                "Bukkit.BarterList",
+                "Bukkit.InterestList",
+            ]
         } else if record.id == "minecraft:piglin_brute" {
             &["Brain", "IsImmuneToZombification", "TimeInOverworld"]
         } else if record.id == "minecraft:hoglin" {
-            &["Brain", "IsImmuneToZombification", "TimeInOverworld", "CannotBeHunted"]
+            &[
+                "Brain",
+                "IsImmuneToZombification",
+                "TimeInOverworld",
+                "CannotBeHunted",
+            ]
         } else if record.id == "minecraft:zoglin" {
             &["Brain"]
         } else if record.id == "minecraft:phantom" {
-            &["size", "anchor_pos", "Paper.SpawningEntity", "Paper.ShouldBurnInDay"]
+            &[
+                "size",
+                "anchor_pos",
+                "Paper.SpawningEntity",
+                "Paper.ShouldBurnInDay",
+            ]
         } else if record.id == "minecraft:dolphin" {
             &["GotFish", "Moistness", "CanPickUpLoot"]
         } else if record.id == "minecraft:glow_squid" {
             &["DarkTicksRemaining"]
         } else if record.id == "minecraft:frog" {
             &["Brain"]
-        } else if let Some(kind) = Kind::from_id(&record.id).filter(|k| k.fish() || *k == Kind::Axolotl) {
+        } else if let Some(kind) =
+            Kind::from_id(&record.id).filter(|k| k.fish() || *k == Kind::Axolotl)
+        {
             super::Fish::keys(kind)
         } else if record.id == "minecraft:elder_guardian" {
             &["home_radius", "home_pos"]
@@ -405,13 +425,21 @@ impl Mob {
             Some(Tag::String(name)) if *name == "DISPENSE_EGG" && !from_spawner => {
                 Some(SpawnOrigin::DispenseEgg)
             }
-            Some(Tag::String(name)) if *name == "BUCKET" && (kind.fish() || kind == Kind::Axolotl) && !from_spawner => {
+            Some(Tag::String(name))
+                if *name == "BUCKET" && (kind.fish() || kind == Kind::Axolotl) && !from_spawner =>
+            {
                 Some(SpawnOrigin::Bucket)
             }
-            Some(Tag::String(name)) if *name == "EGG" && matches!(kind, Kind::Tadpole | Kind::Turtle) && !from_spawner => {
+            Some(Tag::String(name))
+                if *name == "EGG"
+                    && matches!(kind, Kind::Tadpole | Kind::Turtle)
+                    && !from_spawner =>
+            {
                 Some(SpawnOrigin::Egg)
             }
-            Some(Tag::String(name)) if *name == "METAMORPHOSIS" && kind == Kind::Frog && !from_spawner => {
+            Some(Tag::String(name))
+                if *name == "METAMORPHOSIS" && kind == Kind::Frog && !from_spawner =>
+            {
                 Some(SpawnOrigin::Metamorphosis)
             }
             Some(Tag::String(name))
@@ -419,16 +447,36 @@ impl Mob {
             {
                 Some(SpawnOrigin::Duplication)
             }
-            Some(Tag::String(name)) if *name == "REHYDRATION" && kind == Kind::HappyGhast && !from_spawner => {
+            Some(Tag::String(name))
+                if *name == "REHYDRATION" && kind == Kind::HappyGhast && !from_spawner =>
+            {
                 Some(SpawnOrigin::Rehydration)
             }
-            Some(Tag::String(name)) if *name == "LIGHTNING" && kind == Kind::SkeletonHorse && !from_spawner => Some(SpawnOrigin::Lightning),
-            Some(Tag::String(name)) if *name == "TRAP" && kind == Kind::Skeleton && !from_spawner => Some(SpawnOrigin::Trap),
-            Some(Tag::String(name)) if *name == "JOCKEY" && matches!(kind, Kind::SkeletonHorse | Kind::Skeleton) && !from_spawner => Some(SpawnOrigin::Jockey),
-            Some(Tag::String(name)) if *name == "MOUNT" && kind == Kind::Chicken && !from_spawner => {
+            Some(Tag::String(name))
+                if *name == "LIGHTNING" && kind == Kind::SkeletonHorse && !from_spawner =>
+            {
+                Some(SpawnOrigin::Lightning)
+            }
+            Some(Tag::String(name))
+                if *name == "TRAP" && kind == Kind::Skeleton && !from_spawner =>
+            {
+                Some(SpawnOrigin::Trap)
+            }
+            Some(Tag::String(name))
+                if *name == "JOCKEY"
+                    && matches!(kind, Kind::SkeletonHorse | Kind::Skeleton)
+                    && !from_spawner =>
+            {
+                Some(SpawnOrigin::Jockey)
+            }
+            Some(Tag::String(name))
+                if *name == "MOUNT" && kind == Kind::Chicken && !from_spawner =>
+            {
                 Some(SpawnOrigin::Mount)
             }
-            Some(Tag::String(name)) if *name == "SHOULDER_ENTITY" && kind == Kind::Parrot && !from_spawner => {
+            Some(Tag::String(name))
+                if *name == "SHOULDER_ENTITY" && kind == Kind::Parrot && !from_spawner =>
+            {
                 Some(SpawnOrigin::ShoulderEntity)
             }
             Some(Tag::String(name)) if *name == "RAID" && kind.raider() && !from_spawner => {
@@ -454,8 +502,13 @@ impl Mob {
                     && (kind.farm_animal()
                         || matches!(
                             kind,
-                            Kind::Villager | Kind::ZombieVillager | Kind::IronGolem | Kind::Allay | Kind::Parrot
-                                | Kind::Piglin | Kind::PiglinBrute
+                            Kind::Villager
+                                | Kind::ZombieVillager
+                                | Kind::IronGolem
+                                | Kind::Allay
+                                | Kind::Parrot
+                                | Kind::Piglin
+                                | Kind::PiglinBrute
                         ))
                     && !from_spawner =>
             {
@@ -599,8 +652,11 @@ impl Mob {
             };
             if let Some(value) = tag.get("home_pos") {
                 match value {
-                    Tag::IntArray(xyz) if xyz.len() == 3 && xyz.iter().all(|n| n.unsigned_abs() < 30_000_000) =>
-                        turtle.home = [xyz[0], xyz[1], xyz[2]],
+                    Tag::IntArray(xyz)
+                        if xyz.len() == 3 && xyz.iter().all(|n| n.unsigned_abs() < 30_000_000) =>
+                    {
+                        turtle.home = [xyz[0], xyz[1], xyz[2]]
+                    }
                     _ => return Err(invalid("invalid turtle home")),
                 }
             }
@@ -625,7 +681,9 @@ impl Mob {
         if let Some(frog) = &mut mob.frog {
             frog.load(tag)?;
         }
-        if kind == Kind::GlowSquid && let Some(squid) = &mut mob.squid {
+        if kind == Kind::GlowSquid
+            && let Some(squid) = &mut mob.squid
+        {
             squid.dark = match tag.get("DarkTicksRemaining") {
                 Some(&Tag::Int(value @ 0..=100)) => value as u8,
                 None => 0,
@@ -657,7 +715,7 @@ impl Mob {
             };
         } else if ["RaidId", "Wave", "PatrolLeader", "CanJoinRaid"]
             .iter()
-            .any(|k| tag.get(*k).is_some())
+            .any(|k| tag.get(k).is_some())
         {
             return Err(invalid("raid fields on non-raider"));
         }
@@ -708,7 +766,12 @@ impl Mob {
         }
         if matches!(
             kind,
-            Kind::Enderman | Kind::ZombifiedPiglin | Kind::Wolf | Kind::PolarBear | Kind::Bee | Kind::IronGolem
+            Kind::Enderman
+                | Kind::ZombifiedPiglin
+                | Kind::Wolf
+                | Kind::PolarBear
+                | Kind::Bee
+                | Kind::IronGolem
         ) {
             let Some(&Tag::Long(until)) = tag.get("anger_end_time") else {
                 return Err(invalid("missing neutral mob anger timestamp"));
@@ -808,25 +871,40 @@ impl Mob {
                 Some(Tag::Byte(0)) | None => false,
                 _ => return Err(invalid("invalid tadpole age lock")),
             };
-            if tag.get("InLove").is_some() || tag.get("LoveCause").is_some() || tag.get("ForcedAge").is_some() {
+            if tag.get("InLove").is_some()
+                || tag.get("LoveCause").is_some()
+                || tag.get("ForcedAge").is_some()
+            {
                 return Err(invalid("invalid tadpole love or age fields"));
             }
         } else if animal_fields > 0 {
-            if !kind.farm_animal() && !kind.ageable_water() && !matches!(kind, Kind::Villager | Kind::Parrot) {
+            if !kind.farm_animal()
+                && !kind.ageable_water()
+                && !matches!(kind, Kind::Villager | Kind::Parrot)
+            {
                 return Err(invalid("unexpected farm animal fields"));
             }
             mob.load_animal(tag)?;
-            if kind == Kind::Parrot && (mob.age != 0 || mob.forced_age != 0 || mob.in_love != 0 || mob.love_cause.is_some()) {
+            if kind == Kind::Parrot
+                && (mob.age != 0
+                    || mob.forced_age != 0
+                    || mob.in_love != 0
+                    || mob.love_cause.is_some())
+            {
                 return Err(invalid("unexpected parrot breeding fields"));
             }
-            if kind == Kind::CamelHusk && (mob.age < 0 || mob.in_love != 0 || mob.love_cause.is_some()) {
+            if kind == Kind::CamelHusk
+                && (mob.age < 0 || mob.in_love != 0 || mob.love_cause.is_some())
+            {
                 return Err(invalid("invalid camel husk breeding fields"));
             }
             if kind == Kind::Frog && mob.age < 0 {
                 return Err(invalid("frogs cannot be babies"));
             }
             if (kind == Kind::Villager || kind.ageable_water())
-                && ((kind == Kind::Villager && mob.age_locked) || tag.get("InLove").is_some() || tag.get("LoveCause").is_some())
+                && ((kind == Kind::Villager && mob.age_locked)
+                    || tag.get("InLove").is_some()
+                    || tag.get("LoveCause").is_some())
             {
                 return Err(invalid("unexpected age or love fields"));
             }
@@ -850,7 +928,14 @@ impl Mob {
             mob.leash = Some(super::Leash::read(value, mob.uuid)?);
         }
         mob.gear.left = match tag.get("LeftHanded") {
-            Some(Tag::Byte(v @ (0 | 1))) if kind.finalize_equipment() || kind.nether() || kind.wild_group() || matches!(kind, Kind::Phantom(_) | Kind::Parrot) => *v == 1,
+            Some(Tag::Byte(v @ (0 | 1)))
+                if kind.finalize_equipment()
+                    || kind.nether()
+                    || kind.wild_group()
+                    || matches!(kind, Kind::Phantom(_) | Kind::Parrot) =>
+            {
+                *v == 1
+            }
             None => false,
             _ => return Err(invalid("invalid mob handedness")),
         };
@@ -1020,8 +1105,10 @@ impl Mob {
             }
         }
         // Older checkpoints contain only the default temperate chicken.
-        if !matches!(kind, Kind::Wolf | Kind::Cat | Kind::Frog | Kind::ZombieNautilus)
-            && let Some(variant) = tag.get("variant")
+        if !matches!(
+            kind,
+            Kind::Wolf | Kind::Cat | Kind::Frog | Kind::ZombieNautilus
+        ) && let Some(variant) = tag.get("variant")
         {
             let (Kind::Chicken, Tag::String(name)) = (kind, variant) else {
                 return Err(invalid("unexpected mob variant"));
@@ -1076,7 +1163,11 @@ impl Mob {
         } else if !kind.horse_family() {
             mob.attributes = crate::attributes::Attributes::load(tag, false)?;
         }
-        if mob.attributes.keys().any(|key| mob.native_attribute(key).is_none()) {
+        if mob
+            .attributes
+            .keys()
+            .any(|key| mob.native_attribute(key).is_none())
+        {
             return Err(invalid("mob does not support this attribute"));
         }
         mob.attributes.cap_absorption(&mut effects);
@@ -1185,7 +1276,10 @@ impl Mob {
             if let Some(id) = phantom.spawning_entity {
                 tag.insert("Paper.SpawningEntity", player_tag(id));
             }
-            tag.insert("Paper.ShouldBurnInDay", Tag::Byte(phantom.burn_in_day.into()));
+            tag.insert(
+                "Paper.ShouldBurnInDay",
+                Tag::Byte(phantom.burn_in_day.into()),
+            );
         }
         if self.kind == Kind::Bat {
             tag.insert("BatFlags", Tag::Byte(self.bat_flags));
@@ -1215,7 +1309,9 @@ impl Mob {
             tag.insert("Age", Tag::Int(self.age));
             tag.insert("AgeLocked", Tag::Byte(self.age_locked.into()));
         }
-        if self.kind == Kind::GlowSquid && let Some(squid) = &self.squid {
+        if self.kind == Kind::GlowSquid
+            && let Some(squid) = &self.squid
+        {
             tag.insert("DarkTicksRemaining", Tag::Int(squid.dark.into()));
         }
         if let Some(block) = &self.carried_block {
@@ -1290,7 +1386,11 @@ impl Mob {
             tag.insert(PAPER_SPAWNER, Tag::Byte(1));
             tag.insert(CANVAS_SPAWNER, Tag::Byte(1));
         }
-        if !self.kind.horse_family() && !self.kind.nautilus() && self.copper.is_none() && self.saddle_drop {
+        if !self.kind.horse_family()
+            && !self.kind.nautilus()
+            && self.copper.is_none()
+            && self.saddle_drop
+        {
             tag.insert("drop_chances", saddle_slot(Tag::Float(2f32.to_bits())));
         }
         if self.baby_zombie {

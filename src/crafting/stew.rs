@@ -60,7 +60,8 @@ impl StewEffect {
         (duration == -1 || duration > 0).then_some(Self { kind, duration })
     }
 
-    pub(crate) fn parse(tag: &Tag, registry: Option<&RegistrySnapshot>) -> Option<Self> {
+    #[cfg(test)]
+    fn parse(tag: &Tag, registry: Option<&RegistrySnapshot>) -> Option<Self> {
         let Tag::List(entries) = tag else { return None };
         let [Tag::Compound(fields)] = entries.as_slice() else {
             return None;
@@ -89,10 +90,15 @@ impl StewEffect {
         if !(1..=crate::consumption::custom::EFFECTS).contains(&entries.len()) {
             return None;
         }
-        entries.iter().map(|entry| {
-            let Tag::Compound(fields) = entry else { return None };
-            Self::entry(fields, registry)
-        }).collect()
+        entries
+            .iter()
+            .map(|entry| {
+                let Tag::Compound(fields) = entry else {
+                    return None;
+                };
+                Self::entry(fields, registry)
+            })
+            .collect()
     }
 
     pub(crate) fn to_nbt(self) -> Tag {

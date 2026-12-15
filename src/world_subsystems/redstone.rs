@@ -456,11 +456,11 @@ impl<W: NeighborUpdateWorld> CollectingNeighborUpdater<W> {
                 }
             }
             update @ NeighborUpdate::Shape { flags, .. } => {
-                if let Some(state) = world.loaded_state(pos) {
-                    if flags & UPDATE_SKIP_SHAPE_UPDATE_ON_WIRE == 0 || !world.state_is_wire(&state)
-                    {
-                        world.run_update(update, pos, self);
-                    }
+                if let Some(state) = world.loaded_state(pos)
+                    && (flags & UPDATE_SKIP_SHAPE_UPDATE_ON_WIRE == 0
+                        || !world.state_is_wire(&state))
+                {
+                    world.run_update(update, pos, self);
                 }
             }
             update => world.run_update(update, pos, self),

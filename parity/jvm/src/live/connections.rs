@@ -93,7 +93,9 @@ pub extern "C" fn rustolia_live_client_info(id: i32, mode: i32, offset: i32) -> 
 pub extern "C" fn rustolia_live_spectator_target(id: i32, target: i32) -> i32 {
     ffi(|| {
         let target = (target > 0 && target != id).then_some(target);
-        Some(i32::from(live_access()?.players.set_spectator_target(id, target)))
+        Some(i32::from(
+            live_access()?.players.set_spectator_target(id, target),
+        ))
     })
 }
 
@@ -112,7 +114,9 @@ pub extern "C" fn rustolia_live_transfer_server(
         let Some(bytes) = bytes else { return Some(1) };
         let host = std::str::from_utf8(&bytes).ok()?;
         let port = u16::try_from(port).ok()?;
-        Some(i32::from(live_access()?.players.transfer_server(id, host, port)))
+        Some(i32::from(
+            live_access()?.players.transfer_server(id, host, port),
+        ))
     })
 }
 
@@ -127,15 +131,17 @@ pub extern "C" fn rustolia_live_custom_payload(
     count: i32,
 ) -> i32 {
     ffi(|| {
-        let limit = 4 + 32767 * 3 + match mode {
-            0 => 1024 * 1024,
-            1 => 0,
-            2 => 5120,
-            3 | 4 | 6 => 1024 * 1024,
-            5 => 2,
-            7 => 0,
-            _ => return None,
-        };
+        let limit = 4
+            + 32767 * 3
+            + match mode {
+                0 => 1024 * 1024,
+                1 => 0,
+                2 => 5120,
+                3 | 4 | 6 => 1024 * 1024,
+                5 => 2,
+                7 => 0,
+                _ => return None,
+            };
         let bytes = PAYLOAD.with(|input| input.accept(id, mode, offset, word, count, limit))?;
         let Some(bytes) = bytes else { return Some(1) };
         let size = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
@@ -148,7 +154,11 @@ pub extern "C" fn rustolia_live_custom_payload(
             2 if body.len() <= 5120 => live.players.store_cookie(id, name, body),
             3 if name.is_empty() => live.players.send_server_links(id, body),
             4 if name.is_empty() => live.players.send_report_details(id, body),
-            5 => live.players.configuration_transfer(id, name, u16::from_be_bytes(body.try_into().ok()?)),
+            5 => live.players.configuration_transfer(
+                id,
+                name,
+                u16::from_be_bytes(body.try_into().ok()?),
+            ),
             6 if name.is_empty() => live.players.configuration_disconnect(id, body),
             7 if name.is_empty() && body.is_empty() => live.players.configuration_clear_chat(id),
             _ => return None,

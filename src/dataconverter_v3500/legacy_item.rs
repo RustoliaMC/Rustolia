@@ -95,45 +95,44 @@ pub(super) fn convert(d: &mut MapTag) {
             );
         }
     }
-    if let Some(List(list)) = tag.remove("AttributeModifiers") {
-        if !list.is_empty() {
-            let modifiers: Vec<NbtValue> = list
-                .into_iter()
-                .map(|v| {
-                    let mut attr =
-                        compound!("name": "", "amount": 0.0f64, "operation": "add_value");
-                    if let Compound(mut input) = v {
-                        let op = match input.int("Operation", 0) {
-                            1 => "add_multiplied_base",
-                            2 => "add_multiplied_total",
-                            _ => "add_value",
-                        };
-                        attr.extend(take(
-                            &mut input,
-                            &[
-                                ("AttributeName", "type"),
-                                ("Slot", "slot"),
-                                ("UUID", "uuid"),
-                                ("Name", "name"),
-                                ("Amount", "amount"),
-                            ],
-                        ));
-                        attr.set("operation", op);
-                    }
-                    attr.into()
-                })
-                .collect();
-            c.set(
-                "minecraft:attribute_modifiers",
-                visible(compound!("modifiers": modifiers), flags & 2 != 0),
-            );
-        }
+    if let Some(List(list)) = tag.remove("AttributeModifiers")
+        && !list.is_empty()
+    {
+        let modifiers: Vec<NbtValue> = list
+            .into_iter()
+            .map(|v| {
+                let mut attr = compound!("name": "", "amount": 0.0f64, "operation": "add_value");
+                if let Compound(mut input) = v {
+                    let op = match input.int("Operation", 0) {
+                        1 => "add_multiplied_base",
+                        2 => "add_multiplied_total",
+                        _ => "add_value",
+                    };
+                    attr.extend(take(
+                        &mut input,
+                        &[
+                            ("AttributeName", "type"),
+                            ("Slot", "slot"),
+                            ("UUID", "uuid"),
+                            ("Name", "name"),
+                            ("Amount", "amount"),
+                        ],
+                    ));
+                    attr.set("operation", op);
+                }
+                attr.into()
+            })
+            .collect();
+        c.set(
+            "minecraft:attribute_modifiers",
+            visible(compound!("modifiers": modifiers), flags & 2 != 0),
+        );
     }
     if let Some(mut trim) = tag.remove("Trim") {
-        if flags & 128 != 0 {
-            if let Some(m) = trim.as_map_mut() {
-                m.set("show_in_tooltip", false);
-            }
+        if flags & 128 != 0
+            && let Some(m) = trim.as_map_mut()
+        {
+            m.set("show_in_tooltip", false);
         }
         c.set("minecraft:trim", trim);
     }
@@ -170,10 +169,10 @@ pub(super) fn convert(d: &mut MapTag) {
                     ("custom_potion_effects", "custom_effects"),
                 ],
             );
-            if let Some(NbtValue::String(id)) = tag.remove("Potion") {
-                if id != "minecraft:empty" {
-                    potion.set("potion", id);
-                }
+            if let Some(NbtValue::String(id)) = tag.remove("Potion")
+                && id != "minecraft:empty"
+            {
+                potion.set("potion", id);
             }
             if !potion.is_empty() {
                 c.set("minecraft:potion_contents", potion);
@@ -389,22 +388,22 @@ fn display(tag: &mut MapTag, c: &mut MapTag, id: &str, flags: i32) {
 pub(super) fn predicate(s: &str) -> MapTag {
     let stop = s.find(['[', '{']).unwrap_or(s.len());
     let mut ret = compound!("blocks": s[..stop].trim());
-    if let Some((_, tail)) = s.split_once('[') {
-        if let Some((props, _)) = tail.split_once(']') {
-            let state = props
-                .split(',')
-                .filter_map(|p| {
-                    let (k, v) = p.split_once('=')?;
-                    Some((k.trim().to_owned(), NbtValue::from(v)))
-                })
-                .collect::<MapTag>();
-            ret.set("state", state);
-        }
+    if let Some((_, tail)) = s.split_once('[')
+        && let Some((props, _)) = tail.split_once(']')
+    {
+        let state = props
+            .split(',')
+            .filter_map(|p| {
+                let (k, v) = p.split_once('=')?;
+                Some((k.trim().to_owned(), NbtValue::from(v)))
+            })
+            .collect::<MapTag>();
+        ret.set("state", state);
     }
-    if let Some(start) = s.find('{') {
-        if let Some(end) = s[start..].find('}') {
-            ret.set("nbt", &s[start..start + end + 1]);
-        }
+    if let Some(start) = s.find('{')
+        && let Some(end) = s[start..].find('}')
+    {
+        ret.set("nbt", &s[start..start + end + 1]);
     }
     ret
 }
@@ -682,15 +681,15 @@ pub(super) fn particle(s: &str) -> MapTag {
         "minecraft:vibration" => {
             let mut fields = data.split(' ');
             let mut next = || fields.next()?.parse::<f64>().ok().filter(|n| n.is_finite());
-            if let (Some(x), Some(y), Some(z)) = (next(), next(), next()) {
-                if let Some(ticks) = fields.next().and_then(|s| s.parse::<i32>().ok()) {
-                    let pos: Vec<_> = [x, y, z].map(|n| NbtValue::from(n.floor() as i32)).to_vec();
-                    out.set("arrival_in_ticks", ticks);
-                    out.set(
-                        "destination",
-                        compound!("type": "minecraft:block", "pos": pos),
-                    );
-                }
+            if let (Some(x), Some(y), Some(z)) = (next(), next(), next())
+                && let Some(ticks) = fields.next().and_then(|s| s.parse::<i32>().ok())
+            {
+                let pos: Vec<_> = [x, y, z].map(|n| NbtValue::from(n.floor() as i32)).to_vec();
+                out.set("arrival_in_ticks", ticks);
+                out.set(
+                    "destination",
+                    compound!("type": "minecraft:block", "pos": pos),
+                );
             }
         }
         "minecraft:shriek" => {

@@ -130,7 +130,9 @@ pub(super) fn load_vehicle(
             if !id.contains(':') {
                 id = format!("minecraft:{id}");
             }
-            let default = sim.registry.default_block_state(&id)
+            let default = sim
+                .registry
+                .default_block_state(&id)
                 .ok_or_else(|| invalid("unknown minecart display block"))?;
             let mut state = crate::chunk::BlockState::new(id);
             if let Some(props) = display.properties() {
@@ -145,8 +147,11 @@ pub(super) fn load_vehicle(
                     };
                     state = state.with_property(key.clone(), value.clone());
                 }
-                if sim.registry.block_id(&state)
-                    .ok_or_else(|| invalid("unknown minecart display state"))? == default
+                if sim
+                    .registry
+                    .block_id(&state)
+                    .ok_or_else(|| invalid("unknown minecart display state"))?
+                    == default
                 {
                     state = crate::chunk::BlockState::new(state.name().clone());
                 }

@@ -1,7 +1,7 @@
 //! EnderDragon.checkWalls runs once for each of the new head, neck and
 //! body boxes. An accepted removal is visible to the next box immediately.
-use super::*;
 use super::blast::containers;
+use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Wall {
@@ -75,7 +75,9 @@ impl DragonWalls {
             let area = dragon.part_box(index);
             let lo = area.min.map(|v| v.floor() as i32);
             let hi = area.max.map(|v| v.floor() as i32);
-            let Some((blocked, blocks)) = self.scan(chunks, sim, &owner, ground.barrel_rows, lo, hi) else {
+            let Some((blocked, blocks)) =
+                self.scan(chunks, sim, &owner, ground.barrel_rows, lo, hi)
+            else {
                 continue;
             };
             hit |= blocked;
@@ -268,7 +270,11 @@ fn remove(
         if patch.registry.block_id(&new) == Some(id) {
             continue;
         }
-        if patch.registry.block_metadata(id).is_some_and(|m| m.has_block_entity) {
+        if patch
+            .registry
+            .block_metadata(id)
+            .is_some_and(|m| m.has_block_entity)
+        {
             let roll = loot.as_mut().map(|rng| (rng, fraction));
             match containers::destroy(patch, chunks, pos, &state, new, roll) {
                 Ok(Some(removal)) => {
@@ -277,11 +283,19 @@ fn remove(
                     }
                     // EnderDragon.checkWalls pops each stack in place.
                     // ServerExplosion's nearby stack aggregation does not apply.
-                    patch.drops.extend(removal.loot.into_iter()
-                        .map(|(item, _)| (ground::Source::Block(pos), item)));
+                    patch.drops.extend(
+                        removal
+                            .loot
+                            .into_iter()
+                            .map(|(item, _)| (ground::Source::Block(pos), item)),
+                    );
                 }
                 Ok(None) => (),
-                Err(error) if matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::NotFound) => (),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::InvalidData | io::ErrorKind::NotFound
+                    ) => {}
                 Err(error) => return Err(error),
             }
             continue;

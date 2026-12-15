@@ -153,6 +153,10 @@ impl Look<'_> {
 }
 
 impl Simulation {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep owner-local state and inputs explicit at the simulation call site"
+    )]
     pub(super) fn enderman_ai(
         &self,
         mob: &mut Mob,

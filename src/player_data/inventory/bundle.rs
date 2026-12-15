@@ -198,7 +198,9 @@ impl Item {
             let Some(load) = other.bundle_load(registry, |_| true) else {
                 return 0;
             };
-            let Some(total) = unit.add(load) else { return 0 };
+            let Some(total) = unit.add(load) else {
+                return 0;
+            };
             unit = total;
         }
         let room = (used.1 - used.0) * unit.1 / (used.1 * unit.0);

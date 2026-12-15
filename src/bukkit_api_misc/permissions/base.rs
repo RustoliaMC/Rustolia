@@ -139,7 +139,7 @@ impl PermissibleBase {
                 &mut visited,
             );
         }
-        let attachment_data: Vec<(Vec<(String, bool)>, Option<String>)> = self
+        let attachment_data: Vec<_> = self
             .attachments
             .iter()
             .map(|attachment| {

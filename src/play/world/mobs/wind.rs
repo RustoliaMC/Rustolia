@@ -82,6 +82,7 @@ impl Gust<'_> {
         Some(visible as f32 / total as f32)
     }
 
+    #[cfg(test)]
     pub fn impulse(&self, pos: Point, eye: Point, body: CollisionBox) -> Option<Point> {
         self.scaled_impulse(pos, eye, body, 1.)
     }
@@ -278,15 +279,22 @@ impl Simulation {
                 BlastSource::Block { .. } => mob.hurt_anchor(damage),
                 BlastSource::Creeper { entity, .. } => mob.hurt_creeper_blast(damage, entity),
                 BlastSource::Fireball { shot, .. } => {
-                    if mob.kind == Kind::Wither && (shot.spawn || shot.wither.is_some() && shot.owner > 0) {
+                    if mob.kind == Kind::Wither
+                        && (shot.spawn || shot.wither.is_some() && shot.owner > 0)
+                    {
                         return;
                     }
                     mob.hurt_crystal(damage, shot.id, shot.owner);
-                    if shot.player() && (mob.damage_sequence != source.damage_sequence || mob.health < source.health) {
+                    if shot.player()
+                        && (mob.damage_sequence != source.damage_sequence
+                            || mob.health < source.health)
+                    {
                         mob.kill_credit = Some((shot.shooter, 100));
                     }
                 }
-                BlastSource::Tnt { source, .. } => mob.hurt_crystal(damage, source.id, source.player),
+                BlastSource::Tnt { source, .. } => {
+                    mob.hurt_crystal(damage, source.id, source.player)
+                }
                 BlastSource::Crystal {
                     entity, attacker, ..
                 } => mob.hurt_crystal(damage, entity, attacker),
@@ -309,7 +317,10 @@ impl Simulation {
         self.push_tnt(&gust, 1.);
         let vehicles = self.blast_vehicles(chunks, live, ground, &gust, blast)?;
         self.blast_crystals(&gust, live, blast);
-        if !matches!(blast, BlastSource::Creeper { .. } | BlastSource::Tnt { .. } | BlastSource::Fireball { .. }) {
+        if !matches!(
+            blast,
+            BlastSource::Creeper { .. } | BlastSource::Tnt { .. } | BlastSource::Fireball { .. }
+        ) {
             self.players.damaging_blast(&gust, live, blast);
         }
         let shattered = self.blast_stands(chunks, ground, &gust, blast)?;
@@ -366,7 +377,8 @@ impl Simulation {
         } else {
             ground.blast(&gust, chunks, live, true, cause);
         }
-        let feedback = vehicles.into_iter()
+        let feedback = vehicles
+            .into_iter()
             .filter_map(|vehicle| vehicle.publish(self, chunks, ground, &mut impacts))
             .collect::<Vec<_>>();
         self.publish_shattered(ground, shattered);
@@ -597,8 +609,7 @@ impl Simulation {
                 }
                 let pos = mob.pose.pos;
                 let scale = strength * mob.explosion_multiplier();
-                if let Some(impulse) = gust.scaled_impulse(pos, mob.eyes(), mob.body(pos), scale)
-                {
+                if let Some(impulse) = gust.scaled_impulse(pos, mob.eyes(), mob.body(pos), scale) {
                     let mob = &mut Arc::make_mut(&mut group)[i];
                     mob.brain.impulse_revision = mob.brain.impulse_revision.wrapping_add(1);
                     for (v, d) in mob.pose.motion.iter_mut().zip(impulse) {

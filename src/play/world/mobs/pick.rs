@@ -30,9 +30,9 @@ pub(in crate::play) struct Selection {
 impl Request {
     fn slots(&self, item: &Item) -> (i32, i32) {
         let source = self.slots.iter().position(|stack| {
-            stack.as_ref().is_some_and(|stack| {
-                item.id == stack.id && item.components() == stack.components()
-            })
+            stack
+                .as_ref()
+                .is_some_and(|stack| item.id == stack.id && item.components() == stack.components())
         });
         let hotbar = || (0..9).map(|offset| (self.selected + offset) % 9);
         let target = source
@@ -66,16 +66,20 @@ impl Simulation {
             return Some(Entity {
                 bounds: mob.body(mob.pose.pos),
                 key: mob.pose.chunk(),
-                target: PickTarget::Mob(id, HitMob {
-                    uuid: mob.uuid,
-                    kind,
-                    pose: mob.pose,
-                    health: mob.health,
-                }),
+                target: PickTarget::Mob(
+                    id,
+                    HitMob {
+                        uuid: mob.uuid,
+                        kind,
+                        pose: mob.pose,
+                        health: mob.health,
+                    },
+                ),
                 item: Item::new(&format!("{kind}_spawn_egg"), 1).ok()?,
             });
         }
-        if let Some(knot) = groups.iter()
+        if let Some(knot) = groups
+            .iter()
             .flat_map(|g| g.iter())
             .filter_map(|mob| mob.leash?.knot())
             .find(|knot| knot.entity == id)
@@ -124,7 +128,7 @@ impl Simulation {
                     pose: stand.pose,
                     health: stand.health,
                     fire: stand.fire_ticks,
-                    appearance: stand.appearance.clone(),
+                    appearance: stand.appearance,
                     equipment: stand.equipment.clone(),
                 },
                 item: Item::new("armor_stand", 1).ok()?,
@@ -189,12 +193,14 @@ impl World {
         let barrel_rows = self.barrel_rows;
         let registry = self.registry.clone();
         self.call(center, move |chunks| {
-            let registry = registry.as_deref().or_else(|| {
-                Some(residents.get()?.registry.as_ref())
-            })?;
+            let registry = registry
+                .as_deref()
+                .or_else(|| Some(residents.get()?.registry.as_ref()))?;
             let active = chunks.get(&center)?.effects.recipients.get()?.get(player)?;
-            if active.id() as i32 != id || active.is_retired()
-                || active.attached_chunk()? != center || !owner.owns(center)
+            if active.id() as i32 != id
+                || active.is_retired()
+                || active.attached_chunk()? != center
+                || !owner.owns(center)
             {
                 return None;
             }
@@ -213,9 +219,14 @@ impl World {
                 Target::Entity(entity) => {
                     let entity = residents.get()?.pick_entity(center, entity)?;
                     let max = if request.creative { 8.0 } else { 6.0 };
-                    let distance = request.eye.iter().enumerate().map(|(axis, &v)| {
-                        (v - v.clamp(entity.bounds.min[axis], entity.bounds.max[axis])).powi(2)
-                    }).sum::<f64>();
+                    let distance = request
+                        .eye
+                        .iter()
+                        .enumerate()
+                        .map(|(axis, &v)| {
+                            (v - v.clamp(entity.bounds.min[axis], entity.bounds.max[axis])).powi(2)
+                        })
+                        .sum::<f64>();
                     if distance >= max * max {
                         return None;
                     }

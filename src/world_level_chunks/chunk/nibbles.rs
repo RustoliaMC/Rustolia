@@ -26,7 +26,7 @@ impl DataLayer {
     }
 
     fn index(x: usize, y: usize, z: usize) -> Option<usize> {
-        (x < 16 && y < 16 && z < 16).then(|| (y << 8) | (z << 4) | x)
+        (x < 16 && y < 16 && z < 16).then_some((y << 8) | (z << 4) | x)
     }
 
     fn get_index(&self, i: usize) -> i32 {

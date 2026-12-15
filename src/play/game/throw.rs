@@ -57,12 +57,15 @@ impl Player {
         kind: Kind,
     ) -> io::Result<bool> {
         let held = self.inventory[slot].clone();
-        if kind == Kind::Pearl && let Some(item) = &held {
+        if kind == Kind::Pearl
+            && let Some(item) = &held
+        {
             // EnderpearlItem clears the predicted cooldown before re-sending the hand.
             self.correct_item_cooldown(session, item)?;
         }
         self.force_held_slot(session, slot)?;
-        if kind != Kind::Pearl && let Some(item) = &held
+        if kind != Kind::Pearl
+            && let Some(item) = &held
             && (kind == Kind::WindCharge || crate::consumption::custom::cooldown(item).is_some())
         {
             self.correct_item_cooldown(session, item)?;
@@ -147,7 +150,8 @@ impl Player {
             Kind::WindCharge => Some(WIND_TICKS),
             _ => None,
         };
-        self.stats.increment(session, statistics::USED, &original.id, 1);
+        self.stats
+            .increment(session, statistics::USED, &original.id, 1);
         self.complete_item_action(session, slot, &original, default)?;
         if changed {
             self.sync_inventory_hand(session, slot, false)?;
@@ -209,7 +213,9 @@ impl Player {
             self.force_held_slot(session, slot)?;
             return Ok(true);
         }
-        let original = self.inventory[slot].clone().ok_or_else(|| invalid("missing launched eye"))?;
+        let original = self.inventory[slot]
+            .clone()
+            .ok_or_else(|| invalid("missing launched eye"))?;
         let pitch = 0.33 + self.random.next_float() * (0.5 - 0.33);
         if !creative {
             let held = self.inventory[slot].as_mut().unwrap();
@@ -223,7 +229,8 @@ impl Player {
             .effects
             .sound_at(self.pose.pos, launch, 6, 1., pitch, None);
         session.flush_effects(true)?;
-        self.stats.increment(session, statistics::USED, &original.id, 1);
+        self.stats
+            .increment(session, statistics::USED, &original.id, 1);
         self.complete_item_action(session, slot, &original, None)?;
         if !creative {
             self.sync_inventory_hand(session, slot, false)?;

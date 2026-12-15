@@ -1,5 +1,9 @@
 //! Minecraft 26.3 management RPC, OpenRPC discovery and WebSocket transport.
 #![forbid(unsafe_code)]
+#![expect(
+    clippy::result_large_err,
+    reason = "Preserve the public RpcError::Remote fields and error return types"
+)]
 
 pub mod api;
 pub mod connection;

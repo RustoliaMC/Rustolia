@@ -14,7 +14,11 @@ pub(super) fn clear_wild(mob: &mut Mob) {
 }
 
 impl Pack<'_> {
-    pub(in crate::play::world::mobs) fn stray(&self, mob: &mut Mob, free: bool) -> Option<(Point, Point)> {
+    pub(in crate::play::world::mobs) fn stray(
+        &self,
+        mob: &mut Mob,
+        free: bool,
+    ) -> Option<(Point, Point)> {
         if !free || mob.hurt_ticks == 9 || mob.brain.panic > 0 {
             clear_wild(mob);
             return None;
@@ -37,7 +41,8 @@ impl Pack<'_> {
                 nearest = d;
                 fish = Some(p);
             }
-            if !mob.cat.trusting && p.vulnerable
+            if !mob.cat.trusting
+                && p.vulnerable
                 && d < fear
                 && d <= (p.tempt_range * 1.6).powi(2)
                 && crate::targeting::clear_path(

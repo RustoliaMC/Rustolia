@@ -9,12 +9,7 @@ thread_local! {
 
 // SAFETY: this library owns the symbol and receives scalar UTF-8 fragments.
 #[unsafe(no_mangle)]
-pub extern "C" fn rustolia_live_player_message(
-    id: i32,
-    offset: i32,
-    word: i64,
-    size: i32,
-) -> i32 {
+pub extern "C" fn rustolia_live_player_message(id: i32, offset: i32, word: i64, size: i32) -> i32 {
     ffi(|| {
         let offset = usize::try_from(offset).ok()?;
         let bytes = word.to_be_bytes();
@@ -38,7 +33,9 @@ pub extern "C" fn rustolia_live_player_message(
             Some(None)
         })?;
         if let Some(text) = message {
-            crate::plugins::live_access()?.players.plugin_messages(id, vec![text]);
+            crate::plugins::live_access()?
+                .players
+                .plugin_messages(id, vec![text]);
         }
         Some(1)
     })

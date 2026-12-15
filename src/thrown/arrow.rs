@@ -280,7 +280,8 @@ impl Arrow {
             || arrow.shake > 7
             || !(0..=if trident { 5 } else { life }).contains(&arrow.embedded_ticks)
             || (arrow.stray || arrow.bogged || arrow.parched) && arrow.embedded_ticks >= 600
-            || (arrow.pickup == 0 && (arrow.critical || arrow.spectral)
+            || (arrow.pickup == 0
+                && (arrow.critical || arrow.spectral)
                 && data.get("Rustolia.Ownerless").is_none())
             || (!trident && arrow.pickup != 0 && arrow.base_damage() != 2.)
             || arrow.pillager() && (custom || arrow.base_damage() != 2.)
@@ -361,7 +362,10 @@ impl Thrown {
         (difficulty, uncertainty): (i32, i32),
         random: &mut impl RandomSource,
     ) -> io::Result<Self> {
-        let crossbow = matches!(shooter, crate::mobs::Kind::Pillager | crate::mobs::Kind::Piglin);
+        let crossbow = matches!(
+            shooter,
+            crate::mobs::Kind::Pillager | crate::mobs::Kind::Piglin
+        );
         let trident = shooter == crate::mobs::Kind::Drowned;
         // CrossbowItem creates a normal arrow without the skeleton's damage roll.
         let damage = if trident {

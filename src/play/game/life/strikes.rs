@@ -225,13 +225,24 @@ impl Player {
             }
             if let roster::MobContact::Nautilus(refresh) = contact {
                 let kind = crate::effects::Kind::BreathOfTheNautilus;
-                if !self.dead() && self.ride.as_ref().is_some_and(|ride|
-                    ride.underwater_mount() && ride.vehicle_id() == hit.source)
+                if !self.dead()
+                    && self.ride.as_ref().is_some_and(|ride| {
+                        ride.underwater_mount() && ride.vehicle_id() == hit.source
+                    })
                     && (refresh || self.life.effects.get(kind).is_none())
                     && let Some(change) = self.allow_effect(
-                        session, kind, Some(crate::effects::Details {
-                            duration: 60, amplifier: 0, ambient: true, visible: true, icon: true,
-                        }), None, false, crate::play::EffectCause::Nautilus,
+                        session,
+                        kind,
+                        Some(crate::effects::Details {
+                            duration: 60,
+                            amplifier: 0,
+                            ambient: true,
+                            visible: true,
+                            icon: true,
+                        }),
+                        None,
+                        false,
+                        crate::play::EffectCause::Nautilus,
                     )?
                     && let Some(event) = change.apply(&mut self.life.effects)?
                 {
@@ -240,16 +251,30 @@ impl Player {
                 continue;
             }
             if let roster::MobContact::Dolphin = contact {
-                if !self.dead() && self.motion.swimming && self.abilities.mode != GameMode::Spectator
-                    && (0..3).map(|i| (self.pose.pos[i] - hit.pose.pos[i]).powi(2)).sum::<f64>() < 256.
+                if !self.dead()
+                    && self.motion.swimming
+                    && self.abilities.mode != GameMode::Spectator
+                    && (0..3)
+                        .map(|i| (self.pose.pos[i] - hit.pose.pos[i]).powi(2))
+                        .sum::<f64>()
+                        < 256.
                     && let Some(change) = self.allow_effect(
                         session,
                         crate::effects::Kind::DolphinsGrace,
                         Some(crate::effects::Details {
-                            duration: 100, amplifier: 0, ambient: false, visible: true, icon: true,
+                            duration: 100,
+                            amplifier: 0,
+                            ambient: false,
+                            visible: true,
+                            icon: true,
                         }),
-                        Some(hit.source), false,
-                        crate::play::EffectCause::Dolphin { uuid: hit.uuid, pose: hit.pose, health: hit.health },
+                        Some(hit.source),
+                        false,
+                        crate::play::EffectCause::Dolphin {
+                            uuid: hit.uuid,
+                            pose: hit.pose,
+                            health: hit.health,
+                        },
                     )?
                     && let Some(event) = change.apply(&mut self.life.effects)?
                 {
@@ -258,7 +283,8 @@ impl Player {
                 continue;
             }
             if let roster::MobContact::Axolotl(range) = contact {
-                if !self.dead() && self.abilities.mode != GameMode::Spectator
+                if !self.dead()
+                    && self.abilities.mode != GameMode::Spectator
                     && range.intersects_entity(&self.geometry().body(self.pose.pos))
                 {
                     self.axolotl_support(session, &hit)?;
@@ -271,10 +297,12 @@ impl Player {
             if let roster::MobContact::Spit(_, _, projectile) = contact {
                 let amount = scaled_damage(session.difficulty.0, hit.damage);
                 let bounds = self.geometry().body(self.pose.pos);
-                if amount > 0. && (0..3).all(|axis| {
-                    let p = projectile.pos[axis];
-                    p >= bounds.min[axis] - 3. && p <= bounds.max[axis] + 3.
-                }) {
+                if amount > 0.
+                    && (0..3).all(|axis| {
+                        let p = projectile.pos[axis];
+                        p >= bounds.min[axis] - 3. && p <= bounds.max[axis] + 3.
+                    })
+                {
                     self.hurt_from(session, "spit", amount, Some(Impact::Mob(&hit, contact)))?;
                 }
                 continue;
@@ -510,7 +538,10 @@ impl Player {
             pose: source.pose,
             health: source.health,
         };
-        let old = self.life.effects.get(Kind::Regeneration)
+        let old = self
+            .life
+            .effects
+            .get(Kind::Regeneration)
             .map_or(0, |effect| effect.current().duration);
         if (0..=2399).contains(&old)
             && let Some(change) = self.allow_effect(
@@ -531,9 +562,10 @@ impl Player {
         {
             self.effect_events(session, vec![event])?;
         }
-        if let Some(change) = self.allow_effect(
-            session, Kind::MiningFatigue, None, None, false, cause,
-        )? && let Some(event) = change.apply(&mut self.life.effects)? {
+        if let Some(change) =
+            self.allow_effect(session, Kind::MiningFatigue, None, None, false, cause)?
+            && let Some(event) = change.apply(&mut self.life.effects)?
+        {
             self.effect_events(session, vec![event])?;
         }
         Ok(())

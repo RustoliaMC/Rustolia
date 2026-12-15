@@ -33,7 +33,14 @@ pub(super) fn read(
             return Ok(false);
         }
         let mut child = Item::new(name, count as u8)?;
-        if !read_values(data, registry, &mut child, PatchKind::Template, depth + 1, entries_left)? {
+        if !read_values(
+            data,
+            registry,
+            &mut child,
+            PatchKind::Template,
+            depth + 1,
+            entries_left,
+        )? {
             return Ok(false);
         }
         entries.push(child);

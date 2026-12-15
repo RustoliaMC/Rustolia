@@ -64,7 +64,11 @@ impl Vehicle {
             damage: boat.damage,
             paddles: boat.paddles,
             bubble: boat.bubble_time,
-            display: boat.display.as_deref().and_then(|s| registry.block_id(s)).unwrap_or(0),
+            display: boat
+                .display
+                .as_deref()
+                .and_then(|s| registry.block_id(s))
+                .unwrap_or(0),
             display_offset: boat.display_offset,
             fueled: boat.fueled(),
         }
@@ -196,7 +200,7 @@ impl Tracker {
         let mut links = Vec::new();
         for (id, (boat, seats)) in visible {
             let leash = boat.leash.and_then(|l| l.holder);
-            if leash.is_some() || self.seen.get(&id).is_some_and(|s|s.sent_leash.is_some()) {
+            if leash.is_some() || self.seen.get(&id).is_some_and(|s| s.sent_leash.is_some()) {
                 links.push((id, leash));
             }
             let frame = boat.ticks.div_euclid(3);
@@ -210,10 +214,14 @@ impl Tracker {
                         .ok_or_else(|| invalid("missing vehicle entity type"))?;
                     conn.send(0, &[])?;
                     conn.send(wire::ADD_ENTITY, &wire::spawn(id, boat.uuid, pose, kind))?;
-                    data.send(conn, id, &Vehicle {
-                        display_offset: Boat::default_offset(boat.kind),
-                        ..Vehicle::INITIAL
-                    })?;
+                    data.send(
+                        conn,
+                        id,
+                        &Vehicle {
+                            display_offset: Boat::default_offset(boat.kind),
+                            ..Vehicle::INITIAL
+                        },
+                    )?;
                     if !seats.is_empty() {
                         passengers(conn, id, &seats)?;
                     }

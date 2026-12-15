@@ -89,7 +89,7 @@ impl Decimal {
         let round = match self.digits[keep] {
             6.. => true,
             5 if keep + 1 < self.digits.len() => self.digits[keep + 1..].iter().any(|&d| d != 0),
-            5 if self.exact => keep != 0 && self.digits[keep - 1] % 2 != 0,
+            5 if self.exact => keep != 0 && !self.digits[keep - 1].is_multiple_of(2),
             5 => !self.rounded_up,
             _ => false,
         };
@@ -175,8 +175,13 @@ fn legacy_digits(value: f64) -> Decimal {
     }
 
     let normalized = f64::from_bits((1023 << 52) | (fraction & FRACTION_MASK));
+    #[expect(
+        clippy::approx_constant,
+        reason = "Matches the literal in Java FloatingDecimal.estimateDecExp"
+    )]
+    const EXPONENT_SCALE: f64 = 0.301029995663981;
     let estimate =
-        (normalized - 1.5) * 0.289529654 + 0.176091259 + f64::from(exponent) * 0.301029995663981;
+        (normalized - 1.5) * 0.289529654 + 0.176091259 + f64::from(exponent) * EXPONENT_SCALE;
     let decimal_exponent = estimate.floor() as i32;
     let num5 = (-decimal_exponent).max(0);
     let den5 = decimal_exponent.max(0);

@@ -7,7 +7,11 @@ fn ordinary(name: &str, flowers: bool, random: &mut impl RandomSource) -> Option
         return None;
     }
     if name == POPLAR {
-        let colors = ["minecraft:red_poplar", "minecraft:orange_poplar", "minecraft:yellow_poplar"];
+        let colors = [
+            "minecraft:red_poplar",
+            "minecraft:orange_poplar",
+            "minecraft:yellow_poplar",
+        ];
         return Some(colors[random.next_bounded(3) as usize]);
     }
     let fancy = random.next_bounded(if name == OAK { 10 } else { 1 }) == 9;
@@ -124,7 +128,12 @@ pub(in crate::play::world::farming) fn bonemeal(
         CHERRY | POPLAR => 7,
         _ => 5,
     };
-    if !patch.sim.dimension.build_range().contains(&(pos[1] + base_height)) {
+    if !patch
+        .sim
+        .dimension
+        .build_range()
+        .contains(&(pos[1] + base_height))
+    {
         return Ok(false);
     }
     // Java promotes the float to double. A failed roll still consumes a use.

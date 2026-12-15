@@ -6,14 +6,12 @@ pub(super) fn register(r: &mut VersionRegistry) {
     register!(r, 4293 { 0 Converter Entity => on_map!(d, { drop_chances(d); }); });
     register!(r, 4294 {
         0 Converter BlockState => on_map!(d, {
-            if d.str("Name") == "minecraft:creaking_heart" {
-                if let Some(p) = d.map_mut("Properties") {
-                    if let Some(active) = p.get("active").and_then(NbtValue::as_str) {
+            if d.str("Name") == "minecraft:creaking_heart"
+                && let Some(p) = d.map_mut("Properties")
+                    && let Some(active) = p.get("active").and_then(NbtValue::as_str) {
                         let state = if active == "true" { "awake" } else { "uprooted" };
                         p.remove("active"); p.set("creaking_heart_state", state);
                     }
-                }
-            }
         });
     });
     register!(r, 4295 { 0 Converter Chunk => latest::BLENDING; });
@@ -22,15 +20,13 @@ pub(super) fn register(r: &mut VersionRegistry) {
     });
     register!(r, 4297 {
         0 Converter SavedDataTickets => on_map!(d, {
-            if let Some(data) = d.map_mut("data") {
-                if matches!(data.get("Forced"), Some(NbtValue::LongArray(_))) {
-                    if let Some(NbtValue::LongArray(forced)) = data.remove("Forced") {
+            if let Some(data) = d.map_mut("data")
+                && matches!(data.get("Forced"), Some(NbtValue::LongArray(_)))
+                    && let Some(NbtValue::LongArray(forced)) = data.remove("Forced") {
                         data.set("tickets", forced.into_iter().map(|pos| {
                             compound!("type": "minecraft:forced", "level": 31, "ticks_left": 0i64, "chunk_pos": pos).into()
                         }).collect::<Vec<NbtValue>>());
                     }
-                }
-            }
         });
     });
     register!(r, 4299 { 0 Converter ItemStack => on_map!(d, { variants(d); }); });
@@ -62,11 +58,9 @@ pub(super) fn register(r: &mut VersionRegistry) {
     });
     register!(r, 4305 {
         0 Converter BlockState => on_map!(d, {
-            if d.str("Name") == "minecraft:test_block" {
-                if let Some(p) = d.map_mut("Properties") {
-                    if p.get("test_block_mode").and_then(NbtValue::as_str).is_some() { p.rename("test_block_mode", "mode"); }
-                }
-            }
+            if d.str("Name") == "minecraft:test_block"
+                && let Some(p) = d.map_mut("Properties")
+                    && p.get("test_block_mode").and_then(NbtValue::as_str).is_some() { p.rename("test_block_mode", "mode"); }
         });
     });
     register!(r, 4306 {
@@ -100,7 +94,7 @@ pub(super) fn register(r: &mut VersionRegistry) {
     });
     register!(r, 4312 {
         0 Converter Player => on_map!(d, { player_equipment(d); });
-        0 Walker Player => |v, c| traversal::player(v, c);
+        0 Walker Player => traversal::player;
     });
     register!(r, 4314 {
         0 Converter Player => SLEEPING;
@@ -435,13 +429,13 @@ fn respawn(root: &mut MapTag) {
         respawn.set("pos", pos);
         root.set("respawn", respawn);
     }
-    if root.map("enteredNetherPosition").is_some() {
-        if let Some(NbtValue::Compound(pos)) = root.remove("enteredNetherPosition") {
-            let new: Vec<NbtValue> = ["x", "y", "z"]
-                .map(|k| pos.number(k).unwrap_or_default().into())
-                .to_vec();
-            root.set("entered_nether_pos", new);
-        }
+    if root.map("enteredNetherPosition").is_some()
+        && let Some(NbtValue::Compound(pos)) = root.remove("enteredNetherPosition")
+    {
+        let new: Vec<NbtValue> = ["x", "y", "z"]
+            .map(|k| pos.number(k).unwrap_or_default().into())
+            .to_vec();
+        root.set("entered_nether_pos", new);
     }
 }
 

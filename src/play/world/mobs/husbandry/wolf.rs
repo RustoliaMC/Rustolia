@@ -48,7 +48,8 @@ impl Simulation {
     pub(super) fn try_tame_pet(&self, chunks: &Chunks, mob: &mut Mob, player: [u8; 16]) {
         let mut rng = mob.brain.rng();
         let chance = if mob.kind == Kind::Parrot { 10 } else { 3 };
-        let tamed = rng.next_bounded(chance) == 0 && self.pet_event(chunks, mob, player, None).is_some();
+        let tamed =
+            rng.next_bounded(chance) == 0 && self.pet_event(chunks, mob, player, None).is_some();
         mob.brain.random = rng.state().seed;
         if tamed {
             if mob.kind.nautilus() {
@@ -92,8 +93,11 @@ impl World {
         let center = view.center;
         let (player, profile) = (actor.id, actor.profile_id);
         let hook = hand
-            .filter(|item| Kind::Wolf.is_food(&item.id) || Kind::Cat.is_food(&item.id)
-                || Kind::Panda.is_food(&item.id))
+            .filter(|item| {
+                Kind::Wolf.is_food(&item.id)
+                    || Kind::Cat.is_food(&item.id)
+                    || Kind::Panda.is_food(&item.id)
+            })
             .and_then(|food| love::Hook::food(self, player, offhand, food));
         let hand = hand.cloned();
         self.ground_call(view, Some(actor), move |ground, chunks, claim| {
@@ -106,7 +110,12 @@ impl World {
             else {
                 return claim.respond(None);
             };
-            if !live.owns(pos) || chunks[&pos].copied || !matches!(mob.kind, Kind::Wolf | Kind::Cat | Kind::Ocelot | Kind::Parrot | Kind::Panda)
+            if !live.owns(pos)
+                || chunks[&pos].copied
+                || !matches!(
+                    mob.kind,
+                    Kind::Wolf | Kind::Cat | Kind::Ocelot | Kind::Parrot | Kind::Panda
+                )
             {
                 return claim.respond(None);
             }
@@ -124,9 +133,15 @@ impl World {
                 }
                 // Ocelot.mobInteract falls through to Animal when it isn't
                 // tempted or the player is three or more blocks away.
-                if !mob.cat.trusting && mob.brain.tempted.is_some()
-                    && sim.players.mob_targets().iter().any(|p| p.id == player &&
-                        (0..3).map(|i| (mob.pose.pos[i] - p.pos[i]).powi(2)).sum::<f64>() < 9.)
+                if !mob.cat.trusting
+                    && mob.brain.tempted.is_some()
+                    && sim.players.mob_targets().iter().any(|p| {
+                        p.id == player
+                            && (0..3)
+                                .map(|i| (mob.pose.pos[i] - p.pos[i]).powi(2))
+                                .sum::<f64>()
+                                < 9.
+                    })
                 {
                     let mut random = mob.brain.rng();
                     let trust = random.next_bounded(3) == 0
@@ -146,15 +161,18 @@ impl World {
                     if !love::feed(hook, chunks, &mut mob, profile) {
                         return claim.respond(None);
                     }
-                    PetReply::Spend {predicted}
+                    PetReply::Spend { predicted }
                 }
             } else if mob.kind == Kind::Panda {
-                let Some(panda) = mob.panda.as_deref() else { return claim.respond(None) };
+                let Some(panda) = mob.panda.as_deref() else {
+                    return claim.respond(None);
+                };
                 let water = mob.immersion(&sim.registry, &|x, y, z| {
                     let chunk = chunks.get(&ChunkPos::new(x >> 4, z >> 4))?;
                     let data = chunk.chunk.read().unwrap();
                     sim.registry.block_id(data.block(x, y, z)?)
-                })[0] > 0.;
+                })[0]
+                    > 0.;
                 if panda.variant() == 2 && !water && sim.clock.climate().1.is_thundering() {
                     return claim.respond(None);
                 }
@@ -303,7 +321,10 @@ impl World {
                 && owner
                 && item == "minecraft:armadillo_scute"
                 && mob.wolf.seated
-                && let Some(armor) = mob.wolf.armor.as_mut()
+                && let Some(armor) = mob
+                    .wolf
+                    .armor
+                    .as_mut()
                     .filter(|it| !it.unbreakable() && it.damage() > 0)
             {
                 let max = crate::menu::metadata(&sim.registry, armor)?.max_damage;
@@ -331,13 +352,16 @@ impl World {
             };
             sim.check_mob_protection(chunks, &mut mob);
             let origin = mob.pose.pos;
-            let guard = (removed.is_some() || mob.health <= 0.).then(|| sim.rewards.read().unwrap());
+            let guard =
+                (removed.is_some() || mob.health <= 0.).then(|| sim.rewards.read().unwrap());
             let drops = if let Some(held) = removed {
                 // EntityTypes.WOLF passenger attachment, as used by Mob.shearItem.
                 let [x, y, z] = origin;
                 let at = if mob.kind == Kind::Wolf {
                     [x, y + 0.81875, z - 0.0625]
-                } else { origin };
+                } else {
+                    origin
+                };
                 ground.prepare(chunks, ground::Source::Mob(at), vec![held])?
             } else {
                 Vec::new()

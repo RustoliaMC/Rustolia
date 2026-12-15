@@ -67,7 +67,11 @@ pub(super) fn destroy(callback: Dispatch) -> rustolia::play::BlockDestroyEvents 
         if fields.next().is_some() {
             return None;
         }
-        Some(rustolia::play::BlockDestroyReply { effect, experience, drops })
+        Some(rustolia::play::BlockDestroyReply {
+            effect,
+            experience,
+            drops,
+        })
     })
 }
 
@@ -86,7 +90,8 @@ pub(super) fn form(callback: Dispatch) -> FormEvents {
         let proposal = live.registry.block_id(&event.new)?;
         let mut input = payload(event.pos, proposal);
         if let Some((id, mob)) = event.snow_golem.or(event.wither_rose) {
-            if sender != -1 || !event.owner.owns(mob.pose.chunk())
+            if sender != -1
+                || !event.owner.owns(mob.pose.chunk())
                 || !(*event.new.name() == "minecraft:wither_rose" && mob.health <= 0.
                     || *event.new.name() == "minecraft:snow" && mob.kind == "minecraft:snow_golem")
             {
@@ -181,7 +186,8 @@ fn change(event: EntityChangeBlockEvent, callback: Dispatch) -> Option<String> {
             if !Arc::ptr_eq(&shot.owner, &event.owner)
                 || !event.owner.owns(shot.pose.chunk())
                 || !matches!(&shot.hit, rustolia::play::PotionHit::Block(pos, _) if *pos == event.pos)
-                || (*event.old.name() != "minecraft:decorated_pot" && *event.old.name() != "minecraft:tnt"
+                || (*event.old.name() != "minecraft:decorated_pot"
+                    && *event.old.name() != "minecraft:tnt"
                     && *event.old.name() != "minecraft:big_dripleaf")
             {
                 return None;
@@ -231,9 +237,7 @@ pub(super) fn projectile(
     shot: rustolia::play::BottleImpact,
 ) -> Option<(i32, Vec<u8>, u8)> {
     let snapshot = match (&shot.arrow, &shot.fireball, &shot.rocket) {
-        (Some(arrow), None, None)
-            if arrow.id == shot.projectile && arrow.uuid == shot.uuid =>
-        {
+        (Some(arrow), None, None) if arrow.id == shot.projectile && arrow.uuid == shot.uuid => {
             (-1, super::arrows::actor(arrow)?, 1)
         }
         (None, Some(fireball), None)
@@ -242,16 +246,10 @@ pub(super) fn projectile(
             (-1, super::fireballs::actor(fireball)?, 2)
         }
         (None, None, Some(rocket))
-            if rocket.id == shot.projectile
-                && rocket.uuid == shot.uuid
-                && !rocket.attached =>
+            if rocket.id == shot.projectile && rocket.uuid == shot.uuid && !rocket.attached =>
         {
-            let sender = super::animals::shooter(
-                live,
-                &shot.owner,
-                shot.shooter_uuid,
-                shot.shooter,
-            );
+            let sender =
+                super::animals::shooter(live, &shot.owner, shot.shooter_uuid, shot.shooter);
             let mut data = Vec::new();
             crate::commands::rocket_source(&mut data, rocket)?;
             (sender, data, 3)

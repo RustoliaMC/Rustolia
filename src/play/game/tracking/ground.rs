@@ -80,8 +80,8 @@ impl GroundMovement {
                 send(wire::SET_ENTITY_MOTION, &wire::motion(id, pose.motion))?;
             }
         }
-        let angles=wire::angles(pose);
-        let rotation=(self.rotation!=angles).then_some(angles);
+        let angles = wire::angles(pose);
+        let rotation = (self.rotation != angles).then_some(angles);
         if force || position {
             if !force
                 && let Some(axes) = delta(self.position, pose.pos)
@@ -97,7 +97,7 @@ impl GroundMovement {
             let (kind, body) = relative(id, pose.grounded, None, rotation);
             send(kind, &body)?;
         }
-        self.rotation=angles;
+        self.rotation = angles;
         if force {
             self.delay = 0;
             self.grounded = pose.grounded;

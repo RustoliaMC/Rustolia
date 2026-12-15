@@ -247,11 +247,13 @@ impl Tree {
         attempts: i32,
         mut choose: impl FnMut(&mut Random, bool) -> u32,
     ) -> Vec<Pos> {
-        crate::terrain::trees::spread_leaves(random,attachments,attempts,|p,random|{
-            let info = self.info(grid,p);
-            if !info.replaceable || info.persistent { return false; }
-            let wet=grid.state(p).water;
-            grid.set(p,choose(random,wet));
+        crate::terrain::trees::spread_leaves(random, attachments, attempts, |p, random| {
+            let info = self.info(grid, p);
+            if !info.replaceable || info.persistent {
+                return false;
+            }
+            let wet = grid.state(p).water;
+            grid.set(p, choose(random, wet));
             true
         })
     }

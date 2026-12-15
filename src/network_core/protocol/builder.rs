@@ -215,7 +215,7 @@ impl<C> ProtocolInfoBuilder<Box<dyn Packet>, C> {
             packet_type,
             StreamCodec::new(
                 move |input| Ok(Box::new(decoder.decode(input)?) as Box<dyn Packet>),
-                move |output, value: &Box<dyn Packet>| {
+                move |output, value: &_| {
                     let value = (value.as_ref() as &dyn Any).downcast_ref::<T>().ok_or(
                         NetworkError::Invalid("wrong concrete type for packet codec"),
                     )?;

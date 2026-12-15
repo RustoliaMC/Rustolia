@@ -262,7 +262,9 @@ impl Sequence {
 
     // Entity and block loot tables use the same saved sequence as /random.
     // Roll against a private copy, advancing only on a representable result.
-    pub(super) fn by_key<T>(&self, id: &str,
+    pub(super) fn by_key<T>(
+        &self,
+        id: &str,
         roll: impl FnOnce(&mut XoroshiroRandomSource) -> io::Result<T>,
     ) -> io::Result<T> {
         if self.root.is_none() {
@@ -418,13 +420,22 @@ impl Sequence {
         random: &mut impl RandomSource,
         registry: &RegistrySnapshot,
     ) -> io::Result<Vec<Option<Item>>> {
-        self.with_maps(table, pos, |maps| table.roll(
-            random, registry, self.template_enchantments.get(), self.enchantments.get(),
-            self.barrel_rows.get().copied().unwrap_or(3), maps,
-        ))
+        self.with_maps(table, pos, |maps| {
+            table.roll(
+                random,
+                registry,
+                self.template_enchantments.get(),
+                self.enchantments.get(),
+                self.barrel_rows.get().copied().unwrap_or(3),
+                maps,
+            )
+        })
     }
 
-    fn with_maps<T>(&self, table: Template, pos: [i32; 3],
+    fn with_maps<T>(
+        &self,
+        table: Template,
+        pos: [i32; 3],
         roll: impl FnOnce(MapLoot<'_>) -> io::Result<T>,
     ) -> io::Result<T> {
         let maps = self.maps.get();
@@ -443,13 +454,22 @@ impl Sequence {
 
     /// LootTable.getRandomItems stops before LootTable.fill shuffles and
     /// splits stacks. In particular /loot must not consume any shuffle draws.
-    pub(super) fn command_items(&self, table: ChestTable, pos: [i32; 3],
+    pub(super) fn command_items(
+        &self,
+        table: ChestTable,
+        pos: [i32; 3],
         registry: &RegistrySnapshot,
     ) -> io::Result<Vec<Item>> {
         use crate::loot::treasure::*;
         self.for_chest(table, |rng| match table {
             ChestTable::Template(t) => self.with_maps(t, pos, |maps| {
-                t.items(rng, registry, self.template_enchantments.get(), self.enchantments.get(), maps)
+                t.items(
+                    rng,
+                    registry,
+                    self.template_enchantments.get(),
+                    self.enchantments.get(),
+                    maps,
+                )
             }),
             ChestTable::JungleDispenser => jungle_dispenser_items(rng),
             ChestTable::Buried => buried_items(rng),
@@ -466,14 +486,17 @@ impl Sequence {
         registry: &RegistrySnapshot,
     ) -> io::Result<Vec<Option<Item>>> {
         if let ChestTable::Template(template) = table
-            && template.has_map() && self.maps.get().is_some()
+            && template.has_map()
+            && self.maps.get().is_some()
         {
             return self.for_chest(table, |rng| self.template(template, pos, rng, registry));
         }
         self.roll(table, registry)
     }
 
-    fn for_chest<T>(&self, table: ChestTable,
+    fn for_chest<T>(
+        &self,
+        table: ChestTable,
         roll: impl FnOnce(&mut XoroshiroRandomSource) -> io::Result<T>,
     ) -> io::Result<T> {
         if let ChestTable::Template(template) = table
@@ -682,6 +705,7 @@ fn treasure_sequence_resumes_after_restart_and_skips_copied_worlds() -> io::Resu
                 stream.with_random(Dungeon, |random| Ok(random.next_long()))?,
                 dungeon.next_long()
             ),
+            _ => unreachable!("unexpected restart fixture: {table:?}"),
         }
         stream.save()?;
         let mut saved = read_saved(root, FILE)?.unwrap();

@@ -17,7 +17,8 @@ impl Boat {
             None => return Ok(None),
             Some(Tag::String(id)) => BlockState::new(id.clone()),
             Some(Tag::Compound(fields))
-                if fields.len() == 2 && fields.get("id").is_some()
+                if fields.len() == 2
+                    && fields.get("id").is_some()
                     && fields.get("properties").is_some() =>
             {
                 BlockState::from_nbt(fields.clone())
@@ -178,7 +179,9 @@ fn passenger_nearby(boat: &Boat, mob: &Mob) -> bool {
         mob.pose.chunk() == boat.pose.chunk()
     } else {
         // A rear attachment can be across the edge of the vehicle's column.
-        [0, 2].into_iter().all(|i| (mob.pose.pos[i] - boat.pose.pos[i]).abs() <= 1.)
+        [0, 2]
+            .into_iter()
+            .all(|i| (mob.pose.pos[i] - boat.pose.pos[i]).abs() <= 1.)
     }
 }
 

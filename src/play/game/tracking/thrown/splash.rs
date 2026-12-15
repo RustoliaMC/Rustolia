@@ -28,9 +28,14 @@ pub(super) fn impact(
     } else {
         crate::consumption::drink::Bottle::from_item(&shot.item)
     };
-    let effects = bottle.as_ref().and_then(|b| b.raw_effects(brewing)).unwrap_or_default();
-    let color = bottle.and_then(|b| b.color.map(|c| c as u32))
-        .or_else(|| crate::effects::potion_color(&effects)).unwrap_or(0xff385dc6);
+    let effects = bottle
+        .as_ref()
+        .and_then(|b| b.raw_effects(brewing))
+        .unwrap_or_default();
+    let color = bottle
+        .and_then(|b| b.color.map(|c| c as u32))
+        .or_else(|| crate::effects::potion_color(&effects))
+        .unwrap_or(0xff385dc6);
     let (particles, sound): (i32, i32) = if effects.iter().any(|effect| effect.instant) {
         (2007, 1054)
     } else {
@@ -85,7 +90,14 @@ fn splash_level_events_use_block_radius_once_even_without_pairing() -> io::Resul
         };
         let hits = [expected(particles, color), expected(sound, 0)];
         for position in [[0., 1., 1.], [48., 1., 1.], [-1., 65., 1.]] {
-            let mut tracker = Tracker::new(false, false, 100);
+            let mut tracker = Tracker::new(
+                false,
+                false,
+                crate::config::TrackingRange {
+                    horizontal: 100,
+                    vertical: None,
+                },
+            );
             let center = EntityPose {
                 pos: position,
                 ..pose

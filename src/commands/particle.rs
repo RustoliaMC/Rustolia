@@ -12,7 +12,11 @@ pub(crate) enum Point {
 }
 
 impl Point {
-    pub(super) fn parse(input: &str, origin: [f64; 3], center: bool) -> Result<(Self, &str), CommandError> {
+    pub(super) fn parse(
+        input: &str,
+        origin: [f64; 3],
+        center: bool,
+    ) -> Result<(Self, &str), CommandError> {
         if input.starts_with('^') {
             let (pos, tail) = summon::local(input)?;
             Ok((Self::Local(pos), tail))

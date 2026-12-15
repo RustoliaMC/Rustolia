@@ -85,9 +85,11 @@ impl SavedDifficulty {
         } else {
             difficulty
         };
-        let _ = self.current.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-            Some((old & 4) | effective as u8)
-        });
+        let _ = self
+            .current
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+                Some((old & 4) | effective as u8)
+            });
     }
 
     pub(crate) fn save(&self) -> io::Result<()> {

@@ -93,7 +93,8 @@ impl Mob {
                 || m.brain.mob_mount.is_some()
                 || m.front_rider().is_some()
                 || m.mob_passenger().is_some()
-        }) || rider.kind == Kind::Wither || self.id == rider.id
+        }) || rider.kind == Kind::Wither
+            || self.id == rider.id
             || self.uuid == rider.uuid
         {
             return false;

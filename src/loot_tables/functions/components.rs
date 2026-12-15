@@ -42,7 +42,7 @@ pub(super) enum ComponentFunction {
         target: Option<EntityTarget>,
     },
     SetName {
-        name: Option<Component>,
+        name: Option<Box<Component>>,
         target: Option<EntityTarget>,
         key: &'static str,
     },
@@ -214,7 +214,9 @@ impl ComponentFunction {
                 };
                 Self::SetName {
                     name: fields.optional("name", |v| {
-                        ComponentSerialization::from_json(v).map_err(invalid)
+                        ComponentSerialization::from_json(v)
+                            .map(Box::new)
+                            .map_err(invalid)
                     })?,
                     target: target()?,
                     key,
@@ -412,15 +414,14 @@ impl ComponentFunction {
                 let lines = operation.apply(tag_list(stack.component(&prototype, key)), &lore, 256);
                 stack.components.set(key, Tag::List(lines));
             }
-            Self::SetName { name, target, key } => match name {
-                Some(name) => {
+            Self::SetName { name, target, key } => {
+                if let Some(name) = name {
                     let name = resolve_text(name, *target, params);
                     stack
                         .components
                         .set(key, ComponentSerialization::to_nbt(&name).map_err(invalid)?);
                 }
-                None => {}
-            },
+            }
             Self::SetWritableBookPagesFunction(pages, operation) => {
                 let key = "minecraft:writable_book_content";
                 let mut book = compound(stack.component(&prototype, key));
@@ -646,16 +647,16 @@ fn bounded_text(value: &Value, limit: usize) -> io::Result<Tag> {
 }
 
 fn filterable(value: &Value, parse: &impl Fn(&Value) -> io::Result<Tag>) -> io::Result<Tag> {
-    if let Ok(fields) = Fields::new(value) {
-        if let Some(raw) = fields.0.get("raw") {
-            let raw = parse(raw)?;
-            if let Some(filtered) = fields.optional("filtered", parse)? {
-                return Ok(Tag::Compound(
-                    [("raw", raw), ("filtered", filtered)].into_iter().collect(),
-                ));
-            }
-            return Ok(raw);
+    if let Ok(fields) = Fields::new(value)
+        && let Some(raw) = fields.0.get("raw")
+    {
+        let raw = parse(raw)?;
+        if let Some(filtered) = fields.optional("filtered", parse)? {
+            return Ok(Tag::Compound(
+                [("raw", raw), ("filtered", filtered)].into_iter().collect(),
+            ));
         }
+        return Ok(raw);
     }
     parse(value)
 }

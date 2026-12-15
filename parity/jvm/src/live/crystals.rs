@@ -93,21 +93,31 @@ pub(super) fn explode(callback: Dispatch) -> EntityExplodeEvents {
         )?;
         let mut input = Vec::with_capacity(84 + 12 * event.blocks.len());
         let (action, chance) = if let Some(shot) = event.fireball {
-            if !shot.explosion || shot.power.is_none() || shot.id != event.entity
-                || shot.uuid != event.uuid || shot.pose.pos != event.center
+            if !shot.explosion
+                || shot.power.is_none()
+                || shot.id != event.entity
+                || shot.uuid != event.uuid
+                || shot.pose.pos != event.center
                 || !(0.0..=16.).contains(&event.radius)
             {
                 return None;
             }
             input.extend(super::fireballs::actor(&shot)?);
             input.push(u8::from(event.decay));
-            let chance = if event.decay && event.radius > 1. { event.radius.recip() } else { 1. };
+            let chance = if event.decay && event.radius > 1. {
+                event.radius.recip()
+            } else {
+                1.
+            };
             input.extend(chance.to_be_bytes());
             (231, chance)
         } else if let Some(source) = event.tnt {
-            if event.creeper.is_some() || event.dragon.is_some()
-                || source.id != event.entity || source.uuid != event.uuid
-                || !event.radius.is_finite() || event.radius < 0.
+            if event.creeper.is_some()
+                || event.dragon.is_some()
+                || source.id != event.entity
+                || source.uuid != event.uuid
+                || !event.radius.is_finite()
+                || event.radius < 0.
                 || !event.owner.owns(source.pose.chunk())
             {
                 return None;
@@ -117,7 +127,11 @@ pub(super) fn explode(callback: Dispatch) -> EntityExplodeEvents {
             for axis in event.center {
                 input.extend(axis.to_be_bytes());
             }
-            let chance = if event.decay && event.radius > 1. { event.radius.recip() } else { 1. };
+            let chance = if event.decay && event.radius > 1. {
+                event.radius.recip()
+            } else {
+                1.
+            };
             input.push(u8::from(event.decay));
             input.extend(chance.to_be_bytes());
             (204, chance)

@@ -33,7 +33,8 @@ impl Crafter {
         let Some(item) = &self.slots[slot] else {
             return true;
         };
-        if item.metadata(registry)
+        if item
+            .metadata(registry)
             .is_none_or(|meta| item.count >= meta.max_stack_size)
         {
             return false;

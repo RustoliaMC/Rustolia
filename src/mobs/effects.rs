@@ -4,7 +4,8 @@ use crate::effects::Event;
 
 impl Mob {
     pub fn max_health(&self) -> f32 {
-        self.attributes.max_health(self.base_health(), &self.effects)
+        self.attributes
+            .max_health(self.base_health(), &self.effects)
     }
 
     pub fn tick_effects(&mut self) {

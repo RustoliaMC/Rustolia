@@ -65,7 +65,9 @@ impl Simulation {
             Kind::Husk => (Kind::Zombie, ConversionReason::Drowned, 1041),
             Kind::ZombieVillager => (Kind::Villager, ConversionReason::Cured, 1027),
             Kind::Villager => (Kind::ZombieVillager, ConversionReason::Infection, 1026),
-            Kind::Piglin | Kind::PiglinBrute => (Kind::ZombifiedPiglin, ConversionReason::PiglinZombified, 0),
+            Kind::Piglin | Kind::PiglinBrute => {
+                (Kind::ZombifiedPiglin, ConversionReason::PiglinZombified, 0)
+            }
             Kind::Hoglin => (Kind::Zoglin, ConversionReason::PiglinZombified, 0),
             _ => return Ok(false),
         };
@@ -89,7 +91,8 @@ impl Simulation {
         converted.silent = mob.silent;
         if kind == Kind::ZombifiedPiglin {
             converted.baby_zombie = mob.baby();
-            converted.brain.piglin.spear = mob.main_hand()
+            converted.brain.piglin.spear = mob
+                .main_hand()
                 .is_some_and(|it| it.id == "minecraft:golden_spear");
             converted.nether = Some(Box::new(crate::mobs::Nether {
                 weapon: mob.main_hand(),
@@ -102,10 +105,18 @@ impl Simulation {
             self.conversion_buff(chunks, &mut converted, crate::effects::Kind::Nausea, 200)?;
         }
         if let Some(frog) = &mut converted.frog {
-            let [x, y, z] = self.biomes.zoomed_cell(mob.pose.pos.map(|v| v.floor() as i32));
-            let biome = chunks.get(&ChunkPos::new(x >> 4, z >> 4))
-                .and_then(|c| c.chunk.read().unwrap().biome(x, y, z)
-                    .map(|b| b.to_string_lossy()))
+            let [x, y, z] = self
+                .biomes
+                .zoomed_cell(mob.pose.pos.map(|v| v.floor() as i32));
+            let biome = chunks
+                .get(&ChunkPos::new(x >> 4, z >> 4))
+                .and_then(|c| {
+                    c.chunk
+                        .read()
+                        .unwrap()
+                        .biome(x, y, z)
+                        .map(|b| b.to_string_lossy())
+                })
                 .unwrap_or_else(|| "minecraft:plains".to_owned());
             farming::precipitation::with_level_random(|level| {
                 frog.initialize(&biome, level);
@@ -157,9 +168,17 @@ impl Simulation {
                 Kind::PiglinBrute => "minecraft:entity.piglin_brute.converted_to_zombified",
                 _ => "minecraft:entity.piglin.converted_to_zombified",
             };
-            if !mob.silent { self.play_sound(cue, 5, mob.pose.pos, 1., 1.); }
+            if !mob.silent {
+                self.play_sound(cue, 5, mob.pose.pos, 1., 1.);
+            }
         } else if kind == Kind::Frog {
-            self.play_sound("minecraft:entity.tadpole.grow_up", 6, mob.pose.pos, 0.15, 1.);
+            self.play_sound(
+                "minecraft:entity.tadpole.grow_up",
+                6,
+                mob.pose.pos,
+                0.15,
+                1.,
+            );
         } else if let Some(cell) = chunks.get(&ChunkPos::new(at[0] >> 4, at[2] >> 4)) {
             cell.effects.level_event(at, sound);
         }
@@ -170,7 +189,11 @@ impl Simulation {
             // ConversionType.SINGLE transfers the seat. The optional Canvas
             // cure fix makes a baby villager leave the chicken instead.
             if let Some(mount) = mob.brain.mob_mount
-                && !(self.reload.get(self.vanilla_fixes.mc200418, |s| s.vanilla_fixes.mc200418) && kind == Kind::Villager && converted.baby())
+                && !(self
+                    .reload
+                    .get(self.vanilla_fixes.mc200418, |s| s.vanilla_fixes.mc200418)
+                    && kind == Kind::Villager
+                    && converted.baby())
             {
                 converted.brain.mob_mount = Some(mount);
                 converted.brain.previous_rider_id = Some(mob.id);
@@ -231,10 +254,14 @@ fn skeleton_freezing_countdown_reset_and_saved_fields() -> io::Result<()> {
 
 #[test]
 fn converted_stray_uses_player_only_slowness_pool() -> io::Result<()> {
-    let mob = Mob::new(1, Kind::Stray, EntityPose::default(), true)?;
+    let mut mob = Mob::new(1, Kind::Stray, EntityPose::default(), true)?;
+    // Freeze conversion preserves the skeleton's equipment. Use an
+    // unequipped Stray to isolate its base XP and mob loot pools.
+    mob.brain.bow.unarmed = true;
     let restored = Mob::load(2, &mob.save())?;
     assert_eq!(restored.kind, Kind::Stray);
     assert_eq!(restored.uuid, mob.uuid);
+    assert!(restored.main_hand().is_none());
     let mut random = crate::random::XoroshiroRandomSource::new(0);
     for player in [false, true] {
         let mut tipped = 0;

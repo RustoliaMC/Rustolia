@@ -10,7 +10,12 @@ pub(crate) const NO_COOLDOWN: &str = "!minecraft:use_cooldown";
 pub(crate) const NO_PROTECTION: &str = "!minecraft:death_protection";
 
 pub(crate) const KEYS: [&str; 6] = [
-    NO_FOOD, NO_USE, NO_EFFECTS, NO_REMAINDER, NO_COOLDOWN, NO_PROTECTION,
+    NO_FOOD,
+    NO_USE,
+    NO_EFFECTS,
+    NO_REMAINDER,
+    NO_COOLDOWN,
+    NO_PROTECTION,
 ];
 
 pub(crate) fn key(component: &str) -> Option<&'static str> {
@@ -28,7 +33,9 @@ pub(crate) fn key(component: &str) -> Option<&'static str> {
 /// PatchedDataComponentMap.applyPatch discards a removal for an absent
 /// default. Stack templates retain these entries until materialization.
 pub(crate) fn has_default(id: &str, negative: &str) -> bool {
-    let Some(item) = id.strip_prefix("minecraft:") else { return false };
+    let Some(item) = id.strip_prefix("minecraft:") else {
+        return false;
+    };
     match negative {
         NO_EFFECTS => true,
         NO_PROTECTION => id == TOTEM,
@@ -36,15 +43,49 @@ pub(crate) fn has_default(id: &str, negative: &str) -> bool {
         NO_REMAINDER => default_remainder(id).is_some(),
         NO_USE if matches!(item, "milk_bucket" | "potion" | "ominous_bottle") => true,
         // Items registered with Item.Properties.food also receive CONSUMABLE.
-        NO_USE | NO_FOOD => matches!(item,
-            "apple" | "mushroom_stew" | "bread" | "porkchop" | "cooked_porkchop"
-            | "golden_apple" | "enchanted_golden_apple" | "cod" | "salmon" | "tropical_fish"
-            | "pufferfish" | "cooked_cod" | "cooked_salmon" | "cookie" | "melon_slice"
-            | "dried_kelp" | "beef" | "cooked_beef" | "chicken" | "cooked_chicken"
-            | "rotten_flesh" | "spider_eye" | "carrot" | "potato" | "baked_potato"
-            | "poisonous_potato" | "golden_carrot" | "pumpkin_pie" | "rabbit" | "cooked_rabbit"
-            | "rabbit_stew" | "mutton" | "cooked_mutton" | "chorus_fruit" | "beetroot"
-            | "beetroot_soup" | "suspicious_stew" | "sweet_berries" | "glow_berries" | "honey_bottle"),
+        NO_USE | NO_FOOD => matches!(
+            item,
+            "apple"
+                | "mushroom_stew"
+                | "bread"
+                | "porkchop"
+                | "cooked_porkchop"
+                | "golden_apple"
+                | "enchanted_golden_apple"
+                | "cod"
+                | "salmon"
+                | "tropical_fish"
+                | "pufferfish"
+                | "cooked_cod"
+                | "cooked_salmon"
+                | "cookie"
+                | "melon_slice"
+                | "dried_kelp"
+                | "beef"
+                | "cooked_beef"
+                | "chicken"
+                | "cooked_chicken"
+                | "rotten_flesh"
+                | "spider_eye"
+                | "carrot"
+                | "potato"
+                | "baked_potato"
+                | "poisonous_potato"
+                | "golden_carrot"
+                | "pumpkin_pie"
+                | "rabbit"
+                | "cooked_rabbit"
+                | "rabbit_stew"
+                | "mutton"
+                | "cooked_mutton"
+                | "chorus_fruit"
+                | "beetroot"
+                | "beetroot_soup"
+                | "suspicious_stew"
+                | "sweet_berries"
+                | "glow_berries"
+                | "honey_bottle"
+        ),
         _ => false,
     }
 }

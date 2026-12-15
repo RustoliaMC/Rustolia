@@ -35,7 +35,11 @@ impl Simulation {
         else {
             return;
         };
-        let category = if self.reload.get(self.mc245394, |s| s.mc245394) { HOSTILE } else { NEUTRAL };
+        let category = if self.reload.get(self.mc245394, |s| s.mc245394) {
+            HOSTILE
+        } else {
+            NEUTRAL
+        };
         self.players
             .raid_horn(&owner, raid, spawn, seed, sound, category);
     }
@@ -70,7 +74,9 @@ impl Simulation {
     }
 
     pub(super) fn play_ambient(&self, mob: &mut Mob) {
-        if mob.in_shell() {return;}
+        if mob.in_shell() {
+            return;
+        }
         if mob.silent {
             return;
         }
@@ -88,8 +94,15 @@ impl Simulation {
                 return;
             }
         }
-        if matches!(mob.kind, Kind::Bee | Kind::IronGolem | Kind::CopperGolem | Kind::Breeze | Kind::Pufferfish | Kind::Tadpole)
-            || mob.kind == Kind::Creaking && mob.brain.creaking.active
+        if matches!(
+            mob.kind,
+            Kind::Bee
+                | Kind::IronGolem
+                | Kind::CopperGolem
+                | Kind::Breeze
+                | Kind::Pufferfish
+                | Kind::Tadpole
+        ) || mob.kind == Kind::Creaking && mob.brain.creaking.active
             || mob.kind == Kind::Villager && mob.villager.ai.sleeping.is_some()
             || mob.kind.cube_size().is_some()
             || (mob.kind == Kind::Shulker && mob.brain.peek == 0)
@@ -101,7 +114,9 @@ impl Simulation {
             "angry"
         } else if mob.kind == Kind::Piglin && mob.nether.as_ref().is_some_and(|n| n.dancing > 0) {
             "celebrate"
-        } else if matches!(mob.kind, Kind::Piglin | Kind::Hoglin) && mob.nether.as_ref().is_some_and(|n| n.flee.is_some()) {
+        } else if matches!(mob.kind, Kind::Piglin | Kind::Hoglin)
+            && mob.nether.as_ref().is_some_and(|n| n.flee.is_some())
+        {
             "retreat"
         } else if mob.kind == Kind::Turtle {
             if mob.fish.in_water || !mob.pose.grounded || mob.baby() {
@@ -161,10 +176,15 @@ impl Simulation {
         } else if mob.kind == Kind::Enderman && mob.brain.prey.is_some() {
             "scream"
         } else if mob.kind == Kind::Dolphin && mob.fish.in_water
-            || mob.kind == Kind::SkeletonHorse && mob.brain.eyes_in_water {
+            || mob.kind == Kind::SkeletonHorse && mob.brain.eyes_in_water
+        {
             "ambient_water"
         } else if mob.kind == Kind::Axolotl {
-            if mob.fish.in_water { "idle_water" } else { "idle_air" }
+            if mob.fish.in_water {
+                "idle_water"
+            } else {
+                "idle_air"
+            }
         } else {
             "ambient"
         };
@@ -202,7 +222,11 @@ impl Simulation {
             };
             self.voice(mob, cue);
         } else {
-            let cue = if mob.kind == Kind::Turtle && mob.baby() { "death_baby" } else { "death" };
+            let cue = if mob.kind == Kind::Turtle && mob.baby() {
+                "death_baby"
+            } else {
+                "death"
+            };
             self.voice(mob, cue);
         }
         if mob.squid.as_ref().is_some_and(|s| s.attacker.is_some()) {
@@ -227,7 +251,9 @@ impl Simulation {
                 Some(2) => "copper_golem_weathered",
                 _ => "copper_golem",
             },
-            Kind::Goat if cue != "step" && mob.goat.as_ref().is_some_and(|g| g.screaming) => "goat.screaming",
+            Kind::Goat if cue != "step" && mob.goat.as_ref().is_some_and(|g| g.screaming) => {
+                "goat.screaming"
+            }
             Kind::Pufferfish => "puffer_fish",
             Kind::Wolf if mob.baby() => "baby_wolf",
             Kind::Cat if mob.baby() => "baby_cat",
@@ -252,12 +278,8 @@ impl Simulation {
             && matches!(cue, "ambient" | "hurt" | "death")
         {
             format!("minecraft:entity.{kind}.{cue}_water")
-        } else if mob.kind.nautilus() && !mob.brain.eyes_in_water
-            && matches!(cue, "ambient" | "hurt" | "death")
-        {
-            format!("minecraft:entity.{kind}.{cue}_land")
-        } else if mob.kind.guardian()
-            && !mob.brain.guardian.water
+        } else if (mob.kind.nautilus() && !mob.brain.eyes_in_water
+            || mob.kind.guardian() && !mob.brain.guardian.water)
             && matches!(cue, "ambient" | "hurt" | "death")
         {
             format!("minecraft:entity.{kind}.{cue}_land")

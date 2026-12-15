@@ -192,7 +192,8 @@ impl World {
         // Only this loader modifies active. Overlapping pins stay alive
         // until the publication gains its own retention token.
         let missing = grid(center).filter(|&pos| !grid(pos).any(|p| active.contains_key(&p)));
-        let reserved = self.reserve_columns(center, missing, None, Activation::Forced, None, || false)?
+        let reserved = self
+            .reserve_columns(center, missing, None, Activation::Forced, None, || false)?
             .ok_or_else(|| invalid("forced terrain loader stopped"))?;
         let ticket = self.next.fetch_add(1, Ordering::Relaxed);
         if !self

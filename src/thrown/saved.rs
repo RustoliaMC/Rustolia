@@ -31,8 +31,14 @@ impl Thrown {
             || self.id <= 0
             || self.uuid[6] >> 4 != 4
             || self.uuid[8] >> 6 != 2
-            || shooter == [0; 16] && (self.owner != 0 || self.witch || self.snow_golem || self.villager || self.kind == Kind::Spit
-                || self.kind == Kind::Pearl || self.player_arrow())
+            || shooter == [0; 16]
+                && (self.owner != 0
+                    || self.witch
+                    || self.snow_golem
+                    || self.villager
+                    || self.kind == Kind::Spit
+                    || self.kind == Kind::Pearl
+                    || self.player_arrow())
             || shooter == self.uuid
             || (!rocket && self.pose.grounded)
             || self.pose.rotation[1].abs() > 90.
@@ -119,13 +125,18 @@ impl Thrown {
             if let Kind::WitherSkull { dangerous } = self.kind {
                 data.insert("dangerous", Tag::Byte(dangerous.into()));
             }
-            if let Kind::LargeFireball { power, reflected, .. } = self.kind {
+            if let Kind::LargeFireball {
+                power, reflected, ..
+            } = self.kind
+            {
                 data.insert("ExplosionPower", Tag::Byte(power));
                 if reflected {
                     data.insert("Rustolia.Reflected", Tag::Byte(1));
                 }
             }
-            if let Kind::SmallFireball { incendiary } | Kind::LargeFireball { incendiary, .. } = self.kind {
+            if let Kind::SmallFireball { incendiary } | Kind::LargeFireball { incendiary, .. } =
+                self.kind
+            {
                 data.insert("Item", self.item.compound(None));
                 if !incendiary {
                     data.insert("Rustolia.Incendiary", Tag::Byte(0));
@@ -155,11 +166,14 @@ impl Thrown {
             data.insert("id", Tag::String(Kind::Pearl.id().into()));
         }
         let record = EntityRecord::read(&data)?;
-        if record.id != Kind::Pearl.id() || record.uuid != uuid || data.get("Passengers").is_some() {
+        if record.id != Kind::Pearl.id() || record.uuid != uuid || data.get("Passengers").is_some()
+        {
             return Err(invalid("invalid saved Canvas pearl entity"));
         }
         if let Some(value) = data.get("Owner") {
-            let Tag::IntArray(parts) = value else { return Err(invalid("invalid pearl owner")); };
+            let Tag::IntArray(parts) = value else {
+                return Err(invalid("invalid pearl owner"));
+            };
             if parts.len() != 4 || !parts.iter().flat_map(|n| n.to_be_bytes()).eq(shooter) {
                 return Err(invalid("inconsistent pearl owner"));
             }
@@ -177,7 +191,9 @@ impl Thrown {
         shot.ticks = record.ticks_lived.max(i32::from(launched));
         shot.scoreboard_tags = crate::auxiliary::EntityTags::read(&data);
         shot.portal_cooldown = u16::try_from(record.state.portal_cooldown)
-            .ok().filter(|n| *n <= 300).ok_or_else(|| invalid("invalid pearl portal cooldown"))?;
+            .ok()
+            .filter(|n| *n <= 300)
+            .ok_or_else(|| invalid("invalid pearl portal cooldown"))?;
         let _ = shot.save(shooter)?;
         Ok(shot)
     }
@@ -186,8 +202,9 @@ impl Thrown {
         let record = EntityRecord::read(fields)?;
         let shooter = match fields.get("Owner") {
             None if fields.get("Rustolia.Ownerless") == Some(&Tag::Byte(1)) => [0; 16],
-            Some(Tag::IntArray(parts)) if parts.len() == 4 =>
-                std::array::from_fn(|i| parts[i / 4].to_be_bytes()[i % 4]),
+            Some(Tag::IntArray(parts)) if parts.len() == 4 => {
+                std::array::from_fn(|i| parts[i / 4].to_be_bytes()[i % 4])
+            }
             _ => return Err(invalid("invalid projectile owner")),
         };
         let mut bow = None;
@@ -232,7 +249,10 @@ impl Thrown {
                 Some(Tag::Byte(n @ (0 | 1))) => *n != 0,
                 _ => return Err(invalid("invalid wither skull dangerous flag")),
             };
-            (Kind::WitherSkull { dangerous }, Item::new(FIREBALL_PLACEHOLDER, 1)?)
+            (
+                Kind::WitherSkull { dangerous },
+                Item::new(FIREBALL_PLACEHOLDER, 1)?,
+            )
         } else if record.id == "minecraft:fireball" {
             let power = match fields.get("ExplosionPower") {
                 None => 1,

@@ -46,7 +46,7 @@ impl ArmorStand {
             pose: self.pose,
             health: self.health,
             fire: self.fire_ticks,
-            appearance: self.appearance.clone(),
+            appearance: self.appearance,
             equipment: self.equipment.clone(),
         }))
     }

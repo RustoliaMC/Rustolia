@@ -235,7 +235,7 @@ impl Simulation {
             outlet,
         };
         sim.players
-            .sulfur(live, cell, bounds, vent.limit, &affected, |id| {
+            .sulfur(live, cell, bounds, vent.limit, affected, |id| {
                 vent.launch(|| PlateEntity::Player(id))
             });
         sim.sulfur(live, chunks, &vent)?;

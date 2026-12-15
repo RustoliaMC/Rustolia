@@ -66,7 +66,7 @@ impl Simulation {
         for z in lo[2] - 1..=hi[2] + 1 {
             for x in lo[0] - 1..=hi[0] + 1 {
                 for y in lo[1] - 1..=hi[1] + 1 {
-                    let p = [x,y,z];
+                    let p = [x, y, z];
                     let edges = (0..3).filter(|&i| p[i] < lo[i] || p[i] > hi[i]).count();
                     if edges > 1 || !range.contains(&y) {
                         continue;
@@ -78,7 +78,9 @@ impl Simulation {
                     if meta.dynamic_shape {
                         return None;
                     }
-                    if meta.collision.iter()
+                    if meta
+                        .collision
+                        .iter()
                         .any(|b| b.translated(p.map(f64::from)).intersects(&body))
                     {
                         return Some(false);

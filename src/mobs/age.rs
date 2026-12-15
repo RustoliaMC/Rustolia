@@ -103,8 +103,16 @@ impl Kind {
             kind if kind.horse_family() => kind.horse_food(id).is_some(),
             Self::Bee => super::bee_flower(id),
             Self::Axolotl => item == "tropical_fish_bucket",
-            Self::Nautilus | Self::ZombieNautilus => Self::Dolphin.is_food(id)
-                || matches!(item, "cod_bucket" | "salmon_bucket" | "tropical_fish_bucket" | "pufferfish_bucket"),
+            Self::Nautilus | Self::ZombieNautilus => {
+                Self::Dolphin.is_food(id)
+                    || matches!(
+                        item,
+                        "cod_bucket"
+                            | "salmon_bucket"
+                            | "tropical_fish_bucket"
+                            | "pufferfish_bucket"
+                    )
+            }
             Self::Frog | Self::Tadpole => item == "slime_ball",
             Self::Turtle => item == "seagrass",
             Self::Rabbit => matches!(item, "carrot" | "golden_carrot" | "dandelion"),
@@ -113,7 +121,10 @@ impl Kind {
             Self::HappyGhast => item == "snowball",
             Self::Armadillo => item == "spider_eye",
             Self::Goat => item == "wheat",
-            Self::Dolphin => matches!(item, "cod" | "cooked_cod" | "salmon" | "cooked_salmon" | "pufferfish" | "tropical_fish"),
+            Self::Dolphin => matches!(
+                item,
+                "cod" | "cooked_cod" | "salmon" | "cooked_salmon" | "pufferfish" | "tropical_fish"
+            ),
             Self::Wolf => Self::wolf_nutrition(id).is_some(),
             Self::Cat | Self::Ocelot => matches!(item, "cod" | "salmon"),
             Self::Cow | Self::Sheep => item == "wheat",
@@ -139,7 +150,10 @@ impl Mob {
     pub fn baby(&self) -> bool {
         self.baby_zombie
             || self.nether.as_ref().is_some_and(|state| state.baby)
-            || (self.age < 0 && (self.kind.farm_animal() || self.kind.ageable_water() || self.kind == Kind::Villager))
+            || (self.age < 0
+                && (self.kind.farm_animal()
+                    || self.kind.ageable_water()
+                    || self.kind == Kind::Villager))
     }
 
     pub fn can_toggle_age_lock(&self) -> bool {
@@ -147,8 +161,10 @@ impl Mob {
             return self.health > 0. && self.brain.age_lock_timer == 0;
         }
         // All supported farm species allow golden dandelions.
-        self.health > 0. && (self.kind.farm_animal() || self.kind.ageable_water())
-            && self.baby() && self.brain.age_lock_timer == 0
+        self.health > 0.
+            && (self.kind.farm_animal() || self.kind.ageable_water())
+            && self.baby()
+            && self.brain.age_lock_timer == 0
     }
 
     pub fn toggle_age_lock(&mut self) -> Option<bool> {
@@ -158,7 +174,11 @@ impl Mob {
         self.age_locked = !self.age_locked;
         // AgeableMob.setAgeLockedData resets the clock in both directions.
         // It preserves ForcedAge and never clears an existing persistence flag.
-        self.age = if self.kind == Kind::Tadpole { 0 } else { -24000 };
+        self.age = if self.kind == Kind::Tadpole {
+            0
+        } else {
+            -24000
+        };
         self.brain.age_lock_timer = 40;
         self.persistent |= self.age_locked;
         Some(self.age_locked)
@@ -171,21 +191,35 @@ impl Mob {
             return 1.; // EntityDimensions.fixed
         }
         let scale = self.attributes.scale();
-        if self.kind == Kind::HappyGhast { return scale.min(1.) }
-        if self.kind == Kind::Shulker { scale.min(3.) } else { scale }
+        if self.kind == Kind::HappyGhast {
+            return scale.min(1.);
+        }
+        if self.kind == Kind::Shulker {
+            scale.min(3.)
+        } else {
+            scale
+        }
     }
 
     pub fn dimensions(&self) -> [f64; 2] {
         let values = self.default_dimensions();
         let scale = self.body_scale();
-        if scale == 1. { values } else { values.map(|v| f64::from(v as f32 * scale)) }
+        if scale == 1. {
+            values
+        } else {
+            values.map(|v| f64::from(v as f32 * scale))
+        }
     }
 
     /// getDefaultDimensions returns the species' explicit baby dimensions.
     /// A chick is larger than half the size of an adult chicken.
     pub(super) fn default_dimensions(&self) -> [f64; 2] {
         if let Some(goat) = &self.goat {
-            let size = if self.baby() { [0.45f32, 0.65] } else { [0.9, 1.3] };
+            let size = if self.baby() {
+                [0.45f32, 0.65]
+            } else {
+                [0.9, 1.3]
+            };
             return size.map(|v| f64::from(if goat.airborne { v * 0.7 } else { v }));
         }
         if self.kind.camel() {

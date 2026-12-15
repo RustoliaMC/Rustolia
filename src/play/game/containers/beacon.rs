@@ -37,8 +37,11 @@ impl Player {
         let Some(beacon) = current(session, pos) else {
             return Ok(false);
         };
-        let Some(label) = session.view.chunk(ChunkPos::new(pos[0] >> 4, pos[2] >> 4))
-            .and_then(|data| data.machine_name(pos).ok()) else {
+        let Some(label) = session
+            .view
+            .chunk(ChunkPos::new(pos[0] >> 4, pos[2] >> 4))
+            .and_then(|data| data.machine_name(pos).ok())
+        else {
             return Ok(false);
         };
         self.close_screen(session, true)?;

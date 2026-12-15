@@ -295,6 +295,10 @@ pub struct ReloadableServerResources<H: WorldResourceHost> {
 }
 
 impl<H: WorldResourceHost> ReloadableServerResources<H> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep independent operation inputs explicit in the existing interface"
+    )]
     pub fn load_resources(
         host: &mut H,
         resources: &dyn ResourceManager,

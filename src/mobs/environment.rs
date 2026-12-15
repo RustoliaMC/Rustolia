@@ -115,7 +115,9 @@ impl Contact {
                         }
                         "minecraft:bubble_column" => {
                             contact.bubble |= pos == eye_cell;
-                            contact.columns.push(crate::drops::contact::Column::at(view, pos, state)?);
+                            contact
+                                .columns
+                                .push(crate::drops::contact::Column::at(view, pos, state)?);
                         }
                         "minecraft:powder_snow" => {
                             contact.powder = true;
@@ -257,8 +259,13 @@ impl Mob {
             && self.phantom.as_deref().is_none_or(|p| p.burn_in_day)
             && !matches!(
                 self.kind,
-                Kind::Husk | Kind::WitherSkeleton | Kind::ZombifiedPiglin | Kind::Zoglin
-                    | Kind::SkeletonHorse | Kind::Parched | Kind::CamelHusk
+                Kind::Husk
+                    | Kind::WitherSkeleton
+                    | Kind::ZombifiedPiglin
+                    | Kind::Zoglin
+                    | Kind::SkeletonHorse
+                    | Kind::Parched
+                    | Kind::CamelHusk
             )
             && !(12542..23460).contains(&day_time.rem_euclid(24000))
     }
@@ -300,7 +307,8 @@ impl Mob {
             let ignite = random.next_float() * 30. < (brightness - 0.4) * 2.;
             self.brain.random = random.state().seed;
             if ignite && !self.brain.sun_protected && !in_rain && sky_light >= 15 {
-                if matches!(self.kind, Kind::ZombieNautilus | Kind::ZombieHorse) && self.horse.armor.is_some()
+                if matches!(self.kind, Kind::ZombieNautilus | Kind::ZombieHorse)
+                    && self.horse.armor.is_some()
                     || self.gear.block_sun(&mut random)
                 {
                     self.brain.random = random.state().seed;
@@ -397,9 +405,9 @@ impl Mob {
             self.fish.in_water = end.water;
             if !start.submerged || start.bubble {
                 exposure.air = 4800;
-            } else if exposure.breathe_with_effects(
-                true, true, &start_tick.effects, |current| current - 1,
-            ) {
+            } else if exposure
+                .breathe_with_effects(true, true, &start_tick.effects, |current| current - 1)
+            {
                 self.hazard(2., "minecraft:drown");
             }
             if let Some(dolphin) = &mut self.dolphin {
@@ -416,21 +424,31 @@ impl Mob {
             // WaterAnimal.handleAirSupply starts from the pre-baseTick value.
             self.fish.in_water = end.water;
             let axolotl = self.kind == Kind::Axolotl;
-            exposure.air = if self.kind == Kind::ZombieNautilus || start.water || axolotl && self.fish.rain {
-                i32::from(self.kind.air_supply())
-            } else if self.kind == Kind::Nautilus && self.no_ai {
-                exposure.air
-            } else {
-                exposure.air - 1
-            };
+            exposure.air =
+                if self.kind == Kind::ZombieNautilus || start.water || axolotl && self.fish.rain {
+                    i32::from(self.kind.air_supply())
+                } else if self.kind == Kind::Nautilus && self.no_ai {
+                    exposure.air
+                } else {
+                    exposure.air - 1
+                };
             if exposure.air <= -20 {
                 exposure.air = 0;
-                self.hazard(2., if axolotl || self.kind == Kind::Nautilus { "minecraft:dry_out" } else { "minecraft:drown" });
+                self.hazard(
+                    2.,
+                    if axolotl || self.kind == Kind::Nautilus {
+                        "minecraft:dry_out"
+                    } else {
+                        "minecraft:drown"
+                    },
+                );
             }
         } else if exposure.breathe_with_effects(
             start.submerged && !start.bubble,
-            !self.kind.undead() && !matches!(self.kind, Kind::IronGolem | Kind::Frog | Kind::Turtle)
-                && !self.kind.guardian() && !(self.kind == Kind::HappyGhast && self.baby()),
+            !self.kind.undead()
+                && !matches!(self.kind, Kind::IronGolem | Kind::Frog | Kind::Turtle)
+                && !self.kind.guardian()
+                && !(self.kind == Kind::HappyGhast && self.baby()),
             &start_tick.effects,
             |current| {
                 let Some(bonus) = self.custom_value(crate::attributes::Key::Oxygen) else {
@@ -459,8 +477,16 @@ impl Mob {
             || end.powder_feet
             || matches!(
                 self.kind,
-                Kind::Shulker | Kind::Bee | Kind::Vex | Kind::Allay | Kind::Bat | Kind::Parrot
-                | Kind::Ghast | Kind::HappyGhast | Kind::Wither | Kind::Phantom(_)
+                Kind::Shulker
+                    | Kind::Bee
+                    | Kind::Vex
+                    | Kind::Allay
+                    | Kind::Bat
+                    | Kind::Parrot
+                    | Kind::Ghast
+                    | Kind::HappyGhast
+                    | Kind::Wither
+                    | Kind::Phantom(_)
             )
             || (self.kind == Kind::Strider && start.lava)
         {
@@ -483,9 +509,14 @@ impl Mob {
                 )
             {
                 let (damage, landing) = fall_damage(distance, self.safe_fall_distance(), support);
-                let damage = if let Some(multiplier) = self.custom_value(crate::attributes::Key::FallDamage) {
-                    Landing { modifier: landing.modifier * multiplier as f32, ..landing }
-                        .damage(self.safe_fall_distance())
+                let damage = if let Some(multiplier) =
+                    self.custom_value(crate::attributes::Key::FallDamage)
+                {
+                    Landing {
+                        modifier: landing.modifier * multiplier as f32,
+                        ..landing
+                    }
+                    .damage(self.safe_fall_distance())
                 } else {
                     damage
                 };
@@ -556,7 +587,10 @@ impl Mob {
         }
         // A filled cauldron has no FluidState. It neither cushions a fall
         // nor suppresses the periodic on_fire hit in Entity.baseTick.
-        if (end.lava || end.lava_cauldron) && self.creaking_home.is_none() && !self.kind.fire_immune() {
+        if (end.lava || end.lava_cauldron)
+            && self.creaking_home.is_none()
+            && !self.kind.fire_immune()
+        {
             self.ignite(300);
             self.hazard(4., "minecraft:lava");
         }
@@ -579,8 +613,10 @@ impl Mob {
         // Skeleton.canFreeze is false, with separate conversion to a stray.
         let hurt = exposure.freeze(
             end.powder,
-            matches!(self.kind, Kind::Skeleton | Kind::Stray | Kind::PolarBear | Kind::SnowGolem | Kind::Wither)
-                || self.gear.insulated(),
+            matches!(
+                self.kind,
+                Kind::Skeleton | Kind::Stray | Kind::PolarBear | Kind::SnowGolem | Kind::Wither
+            ) || self.gear.insulated(),
             end.fire > 0 || end.lava || end.lava_cauldron,
             self.ticks.unsigned_abs(),
         );

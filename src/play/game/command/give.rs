@@ -93,8 +93,7 @@ impl Player {
         count: u32,
         receipt: Option<Receipt>,
     ) -> io::Result<()> {
-        let Some(display) = display::description(session.registry, item.as_ref())
-        else {
+        let Some(display) = display::description(session.registry, item.as_ref()) else {
             return reject(session, receipt.as_ref(), "Unknown item");
         };
         let slot = session.slot;
@@ -152,11 +151,7 @@ impl Player {
         let reply = team::translated(
             "commands.give.success.single",
             "Gave %s %s to %s",
-            [
-                team::count(count as usize),
-                display,
-                player,
-            ],
+            [team::count(count as usize), display, player],
         );
         // The owner validates real and fake drops before acknowledging.
         // A cancellation also discards the private menu state and sounds.

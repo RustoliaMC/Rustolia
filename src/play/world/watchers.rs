@@ -129,7 +129,8 @@ impl Publication {
             loaded.campfires = None;
         }
         if old.name() != state.name()
-            && (*old.name() == "minecraft:potent_sulfur" || *state.name() == "minecraft:potent_sulfur")
+            && (*old.name() == "minecraft:potent_sulfur"
+                || *state.name() == "minecraft:potent_sulfur")
         {
             loaded.circuit.sulfur_changed();
         }
@@ -150,14 +151,15 @@ impl Publication {
         }
         if old.name() != state.name()
             && (*old.name() == crate::chunk::BEACON || *state.name() == crate::chunk::BEACON)
+            && loaded
+                .circuit
+                .beacon_change(pos, *state.name() == crate::chunk::BEACON)
+            && let Some(id) = loaded
+                .registry
+                .as_ref()
+                .and_then(|r| r.id("minecraft:sound_event", "minecraft:block.beacon.deactivate"))
         {
-            if loaded.circuit.beacon_change(pos, *state.name() == crate::chunk::BEACON)
-                && let Some(id) = loaded.registry.as_ref().and_then(|r| {
-                    r.id("minecraft:sound_event", "minecraft:block.beacon.deactivate")
-                })
-            {
-                loaded.effects.block_sound(pos, id, 1., 1., None);
-            }
+            loaded.effects.block_sound(pos, id, 1., 1., None);
         }
         if loaded.circuit.observed && old.name() != state.name() {
             loaded.circuit.plate_change(old, state);
@@ -218,20 +220,38 @@ impl Publication {
         let entity_tag = if !block_entity {
             None
         } else if crate::chunk::skull(state) {
-            loaded.chunk.read().unwrap().skull_update(pos)
+            loaded
+                .chunk
+                .read()
+                .unwrap()
+                .skull_update(pos)
                 .map(|tag| ("minecraft:skull", tag))
         } else if crate::chunk::Campfire::block(state) {
             loaded.registry.as_ref().and_then(|registry| {
-                loaded.chunk.read().unwrap().campfire(pos, registry).ok()
+                loaded
+                    .chunk
+                    .read()
+                    .unwrap()
+                    .campfire(pos, registry)
+                    .ok()
                     .map(|fire| (crate::chunk::Campfire::ID, fire.update()))
             })
         } else if crate::chunk::WoodenShelf::block(state) {
             loaded.registry.as_ref().and_then(|registry| {
-                loaded.chunk.read().unwrap().wooden_shelf(pos, registry).ok()
+                loaded
+                    .chunk
+                    .read()
+                    .unwrap()
+                    .wooden_shelf(pos, registry)
+                    .ok()
                     .map(|shelf| (crate::chunk::WoodenShelf::ID, shelf.update()))
             })
         } else if *state.name() == crate::chunk::pot::ID {
-            loaded.chunk.read().unwrap().pot_update(pos)
+            loaded
+                .chunk
+                .read()
+                .unwrap()
+                .pot_update(pos)
                 .map(|tag| (crate::chunk::pot::ID, tag))
         } else if crate::chunk::brush::is_brushable(state) {
             let direction = loaded.brushing.get(&pos).map(|p| p.face());
@@ -243,18 +263,34 @@ impl Publication {
                 .ok()
                 .map(|data| (crate::chunk::brush::ID, data.update(direction)))
         } else if *state.name() == crate::chunk::heart::ID {
-            loaded.chunk.read().unwrap().heart_update(pos).ok()
+            loaded
+                .chunk
+                .read()
+                .unwrap()
+                .heart_update(pos)
+                .ok()
                 .map(|tag| (crate::chunk::heart::ID, tag))
         } else if *state.name() == crate::chunk::BEACON {
-            loaded.chunk.read().unwrap().beacon_update(pos).ok()
+            loaded
+                .chunk
+                .read()
+                .unwrap()
+                .beacon_update(pos)
+                .ok()
                 .map(|tag| (crate::chunk::BEACON, tag))
         } else if *state.name() == "minecraft:spawner" {
-            loaded.chunk.read().unwrap().spawner(pos).ok()
+            loaded
+                .chunk
+                .read()
+                .unwrap()
+                .spawner(pos)
+                .ok()
                 .and_then(|spawner| spawner.update_tag())
                 .map(|tag| ("minecraft:mob_spawner", tag))
         } else {
             None
-        }.map(Arc::new);
+        }
+        .map(Arc::new);
         let change = || Change {
             entity_tag: entity_tag.clone(),
             revision,

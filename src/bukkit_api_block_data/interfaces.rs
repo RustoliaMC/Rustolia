@@ -792,7 +792,7 @@ interfaces! {
         }
         PitcherCrop: [Ageable, Bisected] {}
         /// The legacy name for speleothem data.
-        #[deprecated(since = "26.2", note = "Use Speleothem.")]
+        #[deprecated(since = "26.2.0", note = "Use Speleothem.")]
         PointedDripstone: [Speleothem] {}
         /// `potent_sulfur_state` represents the environmental state of the block and whether it can form a geyser.
         PotentSulfur: [BlockData] {

@@ -18,9 +18,9 @@ mod jukebox;
 mod lectern;
 mod pot;
 mod shaped;
-mod statue;
 mod signs;
 mod stairs;
+mod statue;
 mod strip;
 mod vault;
 mod wooden_shelf;
@@ -77,8 +77,11 @@ impl Player {
             let old = session.view.block(pos)?;
             let fluid = registry.fluid_state(registry.chunk_metadata(&old)?.fluid_state)?;
             let wet = fluid.name == "minecraft:water";
-            let [x,y,z] = pos;
-            let hay = session.view.block([x,y-1,z]).is_some_and(|s| *s.name()=="minecraft:hay_block");
+            let [x, y, z] = pos;
+            let hay = session
+                .view
+                .block([x, y - 1, z])
+                .is_some_and(|s| *s.name() == "minecraft:hay_block");
             let dir = (self.pose.rotation[0] / 90. + 0.5).floor() as i32 & 3;
             let state = BlockState::new(item.id.as_str())
                 .with_property("facing", ["south", "west", "north", "east"][dir as usize])
@@ -89,13 +92,15 @@ impl Player {
             return Some(state);
         }
         if item.id == "minecraft:tnt" {
-            return (!session.world.copied()).then(|| {
-                BlockState::new("minecraft:tnt").with_property("unstable", "false")
-            });
+            return (!session.world.copied())
+                .then(|| BlockState::new("minecraft:tnt").with_property("unstable", "false"));
         }
         if item.id == world::farming::turtle::EGGS {
-            return (!session.world.copied()).then(|| BlockState::new(item.id.as_str())
-                .with_property("eggs", "1").with_property("hatch", "0"));
+            return (!session.world.copied()).then(|| {
+                BlockState::new(item.id.as_str())
+                    .with_property("eggs", "1")
+                    .with_property("hatch", "0")
+            });
         }
         if item.id == world::flower_pot::EMPTY {
             // FlowerPotBlock inherits BlockBehaviour.canSurvive.
@@ -133,12 +138,15 @@ impl Player {
         }
         // Item use, cooldown and stack limits stay on the held stack.
         // Only reject components that would require unsupported block data.
-        let block_data = item.components().iter()
+        let block_data = item
+            .components()
+            .iter()
             .any(|(key, _)| !crate::consumption::custom::use_only(&key.to_string_lossy()));
         if (item.id == crate::chunk::LECTERN && block_data)
             || (item.id == crate::chunk::SHELF
                 && item.components().iter().any(|(key, _)| {
-                    *key != Item::CONTAINER && !crate::consumption::custom::use_only(&key.to_string_lossy())
+                    *key != Item::CONTAINER
+                        && !crate::consumption::custom::use_only(&key.to_string_lossy())
                 }))
         {
             return None;
@@ -169,8 +177,10 @@ impl Player {
             let wet = fluid.name == "minecraft:water"
                 || fluid.name == "minecraft:flowing_water"
                     && fluid.pairs().any(|(k, v)| k == "level" && v == "8");
-            return Some(BlockState::new(crate::chunk::CONDUIT)
-                .with_property("waterlogged", if wet { "true" } else { "false" }));
+            return Some(
+                BlockState::new(crate::chunk::CONDUIT)
+                    .with_property("waterlogged", if wet { "true" } else { "false" }),
+            );
         }
         if item.id == world::farming::DRIED_GHAST {
             if session.world.copied() || block_data {
@@ -190,11 +200,11 @@ impl Player {
             if session.world.copied() || block_data {
                 return None;
             }
-            let axis = ["y","y","z","z","x","x"].get(face)?;
+            let axis = ["y", "y", "z", "z", "x", "x"].get(face)?;
             let state = BlockState::new(item.id.as_str())
-                .with_property("creaking_heart_state","uprooted")
+                .with_property("creaking_heart_state", "uprooted")
                 .with_property("axis", *axis)
-                .with_property("natural","false");
+                .with_property("natural", "false");
             registry.block_id(&state)?;
             return Some(state);
         }
@@ -290,10 +300,15 @@ impl Player {
         if crate::chunk::statue::named(&item.id) && !session.world.copied() {
             let heading = (self.pose.rotation[0] * 4. / 360. + 0.5).floor() as i32 & 3;
             let old = session.view.block(pos)?;
-            let wet = registry.fluid_state(registry.chunk_metadata(&old)?.fluid_state)?.name
+            let wet = registry
+                .fluid_state(registry.chunk_metadata(&old)?.fluid_state)?
+                .name
                 == "minecraft:water";
             let state = BlockState::new(item.id.as_str())
-                .with_property("facing", ["north", "east", "south", "west"][heading as usize])
+                .with_property(
+                    "facing",
+                    ["north", "east", "south", "west"][heading as usize],
+                )
                 .with_property("waterlogged", if wet { "true" } else { "false" })
                 .with_property(crate::chunk::statue::POSE, item.statue_pose().ok()?);
             registry.block_id(&state)?;
@@ -461,7 +476,11 @@ impl Player {
     }
 
     pub(super) fn block_range(&self) -> f64 {
-        let default = if self.abilities.mode == GameMode::Creative { 5. } else { 4.5 };
+        let default = if self.abilities.mode == GameMode::Creative {
+            5.
+        } else {
+            4.5
+        };
         self.command_value(crate::attributes::Key::BlockRange, default)
     }
 
@@ -500,7 +519,9 @@ impl Player {
         if world::Cushion::color(&item.id).is_some() {
             let mut eye = self.pose.pos;
             eye[1] += self.geometry().eye();
-            if self.dead() || self.has_transient_items() || self.menus.active.id() != 0
+            if self.dead()
+                || self.has_transient_items()
+                || self.menus.active.id() != 0
                 || !session.world.place_cushion(
                     &session.view,
                     session.slot,
@@ -566,11 +587,21 @@ impl Player {
             }
             let result = if item.id == "minecraft:painting" {
                 session.world.place_painting(
-                    &session.view, session.slot, pos, face as u8, item.clone(), hand,
+                    &session.view,
+                    session.slot,
+                    pos,
+                    face as u8,
+                    item.clone(),
+                    hand,
                 )?
             } else {
                 session.world.place_frame(
-                    &session.view, session.slot, pos, face as u8, item.clone(), hand,
+                    &session.view,
+                    session.slot,
+                    pos,
+                    face as u8,
+                    item.clone(),
+                    hand,
                 )?
             };
             match result {
@@ -625,14 +656,18 @@ impl Player {
         let statue = crate::chunk::statue::named(&item.id);
         let named_storage = crate::chunk::ChestPair::named_variant(&item.id)
             || ((matches!(item.id.as_str(), "minecraft:chest" | "minecraft:barrel")
-                || crate::chunk::ChunkData::nameable_machine(&item.id)) && item.custom_name().is_some())
+                || crate::chunk::ChunkData::nameable_machine(&item.id))
+                && item.custom_name().is_some())
             || crate::chunk::StorageGrid::dispenser_item(&item.id);
         let special = sculk
             || item.id == world::farming::DRIED_GHAST
             || item.id == crate::chunk::heart::ID
             || item.has_container()
             || snow_bucket
-            || matches!(redstone::kind(&item.id), Kind::Note | Kind::Daylight | Kind::Skull | Kind::WoodenShelf)
+            || matches!(
+                redstone::kind(&item.id),
+                Kind::Note | Kind::Daylight | Kind::Skull | Kind::WoodenShelf
+            )
             || item.id == crate::chunk::JUKEBOX
             || crate::chunk::Campfire::named(&item.id)
             || item.id == crate::hopper::compost::ID
@@ -667,7 +702,10 @@ impl Player {
                         *key != Item::CONTAINER
                             && !crate::consumption::custom::use_only(&name)
                             && !(redstone::kind(&item.id) == Kind::Skull
-                                && matches!(name.as_str(), Item::PROFILE | Item::NOTE_SOUND | crate::anvil::CUSTOM_NAME))
+                                && matches!(
+                                    name.as_str(),
+                                    Item::PROFILE | Item::NOTE_SOUND | crate::anvil::CUSTOM_NAME
+                                ))
                     }))
                 || crate::menu::metadata(session.registry, item).is_err())
         {
@@ -675,14 +713,14 @@ impl Player {
             return Ok(false);
         }
         let shaped = sign || banner || shaped::supports(&item.id);
-        let (pos, target, state) = if turtle_egg && !self.motion.shift
+        let (pos, target, state) = if turtle_egg
+            && !self.motion.shift
             && let Some((at, old)) = [against, pos].into_iter().find_map(|at| {
                 let state = session.view.block(at)?;
                 (*state.name() == world::farming::turtle::EGGS
                     && world::farming::turtle::count(&state) < 4)
                     .then_some((at, state))
-            })
-        {
+            }) {
             let count = world::farming::turtle::count(&old) + 1;
             let state = old.clone().with_property("eggs", count.to_string());
             (at, old, state)
@@ -714,7 +752,10 @@ impl Player {
             };
             if !session.registry.is_air(&target)
                 && !(*target.name() == "minecraft:water"
-                    && (pot || conduit || sensor || crate::chunk::Campfire::block(&state)
+                    && (pot
+                        || conduit
+                        || sensor
+                        || crate::chunk::Campfire::block(&state)
                         || *state.name() == world::farming::DRIED_GHAST
                         || *state.name() == "minecraft:chest"
                         || world::farming::gravity::powder(&state)))
@@ -809,20 +850,34 @@ impl Player {
             && let Some(profile) = session.world.block_sounds(session.registry, &placed)
         {
             let sound = if snow_bucket {
-                session.registry.id("minecraft:sound_event", "minecraft:item.bucket.empty_powder_snow")
+                session
+                    .registry
+                    .id(
+                        "minecraft:sound_event",
+                        "minecraft:item.bucket.empty_powder_snow",
+                    )
                     .unwrap_or(profile.place)
             } else {
                 profile.place
             };
             session.world.effects.block_sound(
-                against, sound, (profile.volume + 1.) * 0.5, profile.pitch * 0.8, Some(session.slot.id),
+                against,
+                sound,
+                (profile.volume + 1.) * 0.5,
+                profile.pitch * 0.8,
+                Some(session.slot.id),
             );
         }
         let original = item.clone();
         if self.abilities.mode == GameMode::Survival {
             if snow_bucket {
-                self.stats.increment(session, statistics::USED, &original.id, 1);
-                return self.exchange_container(session, index, Some(Item::new("minecraft:bucket", 1)?));
+                self.stats
+                    .increment(session, statistics::USED, &original.id, 1);
+                return self.exchange_container(
+                    session,
+                    index,
+                    Some(Item::new("minecraft:bucket", 1)?),
+                );
             }
             let stack = self.inventory[index].as_mut().unwrap();
             stack.count -= 1;
@@ -999,16 +1054,24 @@ impl Player {
                         matches!(i.id.as_str(), "minecraft:glass_bottle" | "minecraft:shears")
                     });
                 let interact_item = self.inventory[held].as_ref().is_some_and(|s| {
-                    matches!(s.id.as_str(), "minecraft:brush" | "minecraft:painting"
-                        | "minecraft:item_frame" | "minecraft:glow_item_frame")
-                        || world::Cushion::color(&s.id).is_some()
+                    matches!(
+                        s.id.as_str(),
+                        "minecraft:brush"
+                            | "minecraft:painting"
+                            | "minecraft:item_frame"
+                            | "minecraft:glow_item_frame"
+                    ) || world::Cushion::color(&s.id).is_some()
                 });
-                let usable = self.inventory[held].as_ref()
+                let usable = self.inventory[held]
+                    .as_ref()
                     .is_some_and(|item| Self::has_item_action(session, item));
-                let on_cooldown = self.inventory[held].as_ref()
+                let on_cooldown = self.inventory[held]
+                    .as_ref()
                     .is_some_and(|item| self.on_item_cooldown(item));
                 self.life.clicked_item = None;
-                let decision = if eye || usable || on_cooldown
+                let decision = if eye
+                    || usable
+                    || on_cooldown
                     || world::farming::cake::block(&name)
                     || crate::chunk::Bed::is_pair(&name)
                     || interact_item
@@ -1144,7 +1207,8 @@ impl Player {
                     true
                 } else if suppress {
                     allowed && !decision.deny_item && self.place(session, pos, hand, face, hit)?
-                } else if hand == 0 && crate::chunk::WoodenShelf::named(&name)
+                } else if hand == 0
+                    && crate::chunk::WoodenShelf::named(&name)
                     && self.abilities.mode != GameMode::Spectator
                     && let Some(state) = target.as_ref()
                     && self.use_wooden_shelf(session, against, state, face, hit)?
@@ -1167,7 +1231,9 @@ impl Player {
                 {
                     self.abilities.mode == GameMode::Spectator
                         || self.use_flower_pot(session, against, state, hand)?
-                        || (allowed && !decision.deny_item && self.place(session, pos, hand, face, hit)?)
+                        || (allowed
+                            && !decision.deny_item
+                            && self.place(session, pos, hand, face, hit)?)
                 } else if name == crate::chunk::vault::ID
                     && self.abilities.mode != GameMode::Spectator
                     && self.inventory[held].is_some()
@@ -1243,7 +1309,12 @@ impl Player {
                 } else if self.abilities.mode != GameMode::Spectator
                     && let Some(clicked) = target.as_ref()
                     && ((hand == 0
-                        && matches!(name.as_str(), "minecraft:sweet_berry_bush" | "minecraft:cave_vines" | "minecraft:cave_vines_plant")
+                        && matches!(
+                            name.as_str(),
+                            "minecraft:sweet_berry_bush"
+                                | "minecraft:cave_vines"
+                                | "minecraft:cave_vines_plant"
+                        )
                         && self.harvest_berries(session, against, clicked, face)?)
                         || self.use_cauldron(session, against, clicked, hand, face)?)
                 {
@@ -1267,10 +1338,11 @@ impl Player {
                         redstone::kind(&name),
                         Kind::Wire | Kind::Repeater | Kind::Comparator | Kind::Daylight
                     ) || self.abilities.mode.may_build())
-                    && !(name == redstone::music::NOTE && face == 1
-                        && self.inventory[held].as_ref().is_some_and(|item| {
-                            redstone::kind(&item.id) == Kind::Skull
-                        }))
+                    && !(name == redstone::music::NOTE
+                        && face == 1
+                        && self.inventory[held]
+                            .as_ref()
+                            .is_some_and(|item| redstone::kind(&item.id) == Kind::Skull))
                 {
                     match session.world.use_switch(
                         &session.view,
@@ -1286,7 +1358,9 @@ impl Player {
                             true
                         }
                         world::SwitchUse::Pass => {
-                            allowed && !decision.deny_item && self.place(session, pos, hand, face, hit)?
+                            allowed
+                                && !decision.deny_item
+                                && self.place(session, pos, hand, face, hit)?
                         }
                         // Correct the switch below without redirecting a
                         // stale click to an adjacent block placement.

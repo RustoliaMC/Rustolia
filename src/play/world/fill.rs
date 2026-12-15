@@ -1,13 +1,13 @@
 //! Loaded-column fill. Stage palettes on the command worker, then validate
 //! every source snapshot in a single region before publishing any changes.
-mod clone;
 mod biome;
+mod clone;
 mod place;
-pub(super) use biome::BiomeUpdates;
 use super::*;
 use crate::chunk_wire::ChunkIds;
 use crate::commands::{Fill, FillMode};
 use crate::nbt::Tag;
+pub(super) use biome::BiomeUpdates;
 use clone::Updates;
 use std::collections::HashSet;
 
@@ -334,7 +334,9 @@ impl World {
                     )?;
                 }
             }
-            if !updates.fluids.is_empty() && let Some(flow) = fluids.get() {
+            if !updates.fluids.is_empty()
+                && let Some(flow) = fluids.get()
+            {
                 flow.schedule_placed(chunks, updates.fluids)?;
             }
             Ok(batch.edits.len())

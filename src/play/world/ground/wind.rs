@@ -53,8 +53,13 @@ impl Ground {
                 let cell = ChunkPos::new(x, z);
                 if chunks.contains_key(&cell) && live.owns(cell) && gust.loaded(cell) {
                     if let Some(cause) = cause {
-                        self.impact_cell(cell, affect_items, Some((chunks, cause)), None,
-                            |pos, eye, bounds| gust.impact(pos, eye, bounds, 1.));
+                        self.impact_cell(
+                            cell,
+                            affect_items,
+                            Some((chunks, cause)),
+                            None,
+                            |pos, eye, bounds| gust.impact(pos, eye, bounds, 1.),
+                        );
                     } else {
                         self.push_cell(cell, affect_items, |pos, eye, bounds| {
                             gust.scaled_impulse(pos, eye, bounds, strength)
@@ -79,7 +84,9 @@ impl Ground {
             .item()
             .ok_or_else(|| invalid("missing destroyed container"))?;
         let contents = if item.has_container() {
-            let size = item.container_capacity().ok_or_else(|| invalid("unsupported destroyed container"))?;
+            let size = item
+                .container_capacity()
+                .ok_or_else(|| invalid("unsupported destroyed container"))?;
             item.placed_contents(size)?.into_iter().flatten().collect()
         } else {
             item.bundle_contents()
@@ -110,14 +117,31 @@ impl Ground {
                 empty.set_container_items(&[])?;
             }
             let item = terminal.destroyed_container(empty);
-            let owner = sim.owner.upgrade().filter(|owner| owner.owns(item.chunk()))
+            let owner = sim
+                .owner
+                .upgrade()
+                .filter(|owner| owner.owns(item.chunk()))
                 .ok_or_else(|| invalid("unowned destroyed item"))?;
-            let chunk = chunks.get(&item.chunk()).ok_or_else(|| invalid("missing destroyed item chunk"))?
-                .chunk.read().unwrap().clone();
-            batch.retain(|drop| handler(GroundDamageEvent {
-                item: item.clone(), action: 3, drop: Some(drop.clone()), cause: "minecraft:generic",
-                damage: 0., pos: None, owner: owner.clone(), chunk: chunk.clone(),
-            }).is_some());
+            let chunk = chunks
+                .get(&item.chunk())
+                .ok_or_else(|| invalid("missing destroyed item chunk"))?
+                .chunk
+                .read()
+                .unwrap()
+                .clone();
+            batch.retain(|drop| {
+                handler(GroundDamageEvent {
+                    item: item.clone(),
+                    action: 3,
+                    drop: Some(drop.clone()),
+                    cause: "minecraft:generic",
+                    damage: 0.,
+                    pos: None,
+                    owner: owner.clone(),
+                    chunk: chunk.clone(),
+                })
+                .is_some()
+            });
         }
         Ok(batch)
     }
@@ -198,9 +222,7 @@ impl Ground {
                 if let Some((damage, push)) = impulse(pos, eye, list[i].bounds()) {
                     let entity = &mut Arc::make_mut(list)[i];
                     let container = (damage > 0.
-                        && entity
-                            .item()
-                            .is_some_and(|i| i.spills_contents()))
+                        && entity.item().is_some_and(|i| i.spills_contents()))
                     .then(|| entity.clone());
                     if let Some(approve) = lightning {
                         if !approve(entity) {
@@ -213,7 +235,11 @@ impl Ground {
                     }
                     if entity.is_removed() {
                         if let Some(old) = container {
-                            let Ok(contents) = self.spill_container(&old, entity, contact.map(|(chunks, _)| chunks)) else {
+                            let Ok(contents) = self.spill_container(
+                                &old,
+                                entity,
+                                contact.map(|(chunks, _)| chunks),
+                            ) else {
                                 // Never lose a partial batch if entity ID
                                 // allocation or random UUID generation failed.
                                 *entity = old;

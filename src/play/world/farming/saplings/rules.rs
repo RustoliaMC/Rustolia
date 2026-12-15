@@ -42,8 +42,15 @@ impl Rules {
             table == BLOCK
                 && matches!(
                     key,
-                    REPLACEABLE | LOGS | SOIL | PODZOL | PREVENTS_DECAY | LEAVES | FLOWERS
-                        | MANGROVE_LOGS | MANGROVE_ROOTS
+                    REPLACEABLE
+                        | LOGS
+                        | SOIL
+                        | PODZOL
+                        | PREVENTS_DECAY
+                        | LEAVES
+                        | FLOWERS
+                        | MANGROVE_LOGS
+                        | MANGROVE_ROOTS
                 )
         })?;
         let members = |key: &'static str| {

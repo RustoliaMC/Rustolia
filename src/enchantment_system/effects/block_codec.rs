@@ -268,10 +268,11 @@ fn noise(value: &Value) -> io::Result<()> {
             "noise parameters outside their permitted range",
         ));
     }
-    if let Some(normalize) = value.get("normalize") {
-        if !normalize.is_boolean() && normalize.as_str() != Some("legacy") {
-            return Err(codec::invalid("invalid noise normalization"));
-        }
+    if let Some(normalize) = value.get("normalize")
+        && !normalize.is_boolean()
+        && normalize.as_str() != Some("legacy")
+    {
+        return Err(codec::invalid("invalid noise normalization"));
     }
     if let Some(modifiers) = value.get("amplitude_modifiers") {
         let modifiers: Vec<f64> = codec::decode(modifiers)?;

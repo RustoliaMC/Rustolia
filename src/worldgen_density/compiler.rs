@@ -445,7 +445,11 @@ impl DensityFunctionCompiler {
                         .iter()
                         .map(|f| self.compile(f))
                         .collect::<Result<_, _>>()?,
-                    select: move |value: f32| thresholds.partition_point(|cut| !(value < *cut)),
+                    select: move |value: f32| {
+                        thresholds.partition_point(|cut| {
+                            value.partial_cmp(cut) != Some(std::cmp::Ordering::Less)
+                        })
+                    },
                 })
             }
             Lerp {

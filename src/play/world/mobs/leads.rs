@@ -56,7 +56,11 @@ fn distance(mob: &Endpoint, player: &Target) -> f64 {
     length(difference(pos, center(player)))
 }
 
-fn lead_drop(chunks: &Chunks, ground: &ground::Ground, mob: &Endpoint) -> io::Result<Vec<GroundItem>> {
+fn lead_drop(
+    chunks: &Chunks,
+    ground: &ground::Ground,
+    mob: &Endpoint,
+) -> io::Result<Vec<GroundItem>> {
     ground.prepare(
         chunks,
         ground::Source::Mob(mob.pose.pos),
@@ -106,9 +110,7 @@ impl Simulation {
             holder_mob: holder
                 .filter(|link| link.animal_holder())
                 .or_else(|| mob.leash.filter(Leash::animal_holder))
-                .and_then(|link| {
-                    self.holder_endpoint(pos, link).map(|m| (m.id, m.event()))
-                }),
+                .and_then(|link| self.holder_endpoint(pos, link).map(|m| (m.id, m.event()))),
             knot: holder
                 .and_then(Leash::knot)
                 .or_else(|| mob.leash.and_then(Leash::knot)),
@@ -151,10 +153,13 @@ impl Simulation {
         boat: &Boat,
         drops: &mut Vec<GroundItem>,
     ) -> io::Result<()> {
-        if boat.leash.and_then(|l|l.holder).is_some() {
+        if boat.leash.and_then(|l| l.holder).is_some() {
             // AbstractBoat.remove explicitly defaults to dropping the lead.
             let source = Endpoint::boat(boat);
-            if self.lead_event(chunks, &source, Change::AnimalGone, true).unwrap_or(true) {
+            if self
+                .lead_event(chunks, &source, Change::AnimalGone, true)
+                .unwrap_or(true)
+            {
                 drops.extend(lead_drop(chunks, ground, &source)?);
             }
         }
@@ -171,11 +176,19 @@ impl Simulation {
         in_water: bool,
     ) -> io::Result<()> {
         let mut source = Endpoint::boat(boat);
-        self.pull_leash(chunks, ground, &mut source, &|x, y, z| {
-            let key = ChunkPos::new(x >> 4,z >> 4);
-            let chunk = chunks.get(&key)?.chunk.read().unwrap();
-            self.registry.block_id(chunk.block(x,y,z)?)
-        }, drops, knots, || in_water)?;
+        self.pull_leash(
+            chunks,
+            ground,
+            &mut source,
+            &|x, y, z| {
+                let key = ChunkPos::new(x >> 4, z >> 4);
+                let chunk = chunks.get(&key)?.chunk.read().unwrap();
+                self.registry.block_id(chunk.block(x, y, z)?)
+            },
+            drops,
+            knots,
+            || in_water,
+        )?;
         boat.pose = source.pose;
         boat.leash = source.leash;
         Ok(())
@@ -194,12 +207,16 @@ impl Simulation {
             return Ok(None);
         }
         let mut source = Endpoint::animal(mob);
-        let result = self.pull_leash(chunks, ground, &mut source, block, drops, knots, ||
-            mob.immersion(&self.registry, block).into_iter().any(|d| d > 0.)
-        )?;
+        let result = self.pull_leash(chunks, ground, &mut source, block, drops, knots, || {
+            mob.immersion(&self.registry, block)
+                .into_iter()
+                .any(|d| d > 0.)
+        })?;
         mob.pose = source.pose;
         mob.leash = source.leash;
-        let Some((target, elastic)) = result else {return Ok(None)};
+        let Some((target, elastic)) = result else {
+            return Ok(None);
+        };
         if elastic {
             if mob.kind.camel() {
                 mob.camel.leash_pull = true;
@@ -211,7 +228,11 @@ impl Simulation {
 
         // PathfinderMob.closeRangeLeashBehaviour navigates to a point two
         // blocks short, reusing normal collision and panic goals.
-        if mob.kind == Kind::HappyGhast || elastic || mob.passenger().is_some() || mob.brain.panic > 0 {
+        if mob.kind == Kind::HappyGhast
+            || elastic
+            || mob.passenger().is_some()
+            || mob.brain.panic > 0
+        {
             return Ok(None);
         }
         let delta = difference(target.pos, mob.pose.pos);
@@ -233,7 +254,7 @@ impl Simulation {
         chunks: &Chunks,
         ground: &ground::Ground,
         mob: &mut Endpoint,
-        block: &dyn Fn(i32,i32,i32) -> Option<u32>,
+        block: &dyn Fn(i32, i32, i32) -> Option<u32>,
         drops: &mut Vec<GroundItem>,
         knots: &mut Knots,
         in_liquid: impl FnOnce() -> bool,
@@ -257,7 +278,11 @@ impl Simulation {
         } else {
             let animal = || {
                 self.holder_endpoint(mob.pose.chunk(), link).map(|holder| {
-                    (holder.target(), holder.pose.motion, live.owns(holder.pose.chunk()))
+                    (
+                        holder.target(),
+                        holder.pose.motion,
+                        live.owns(holder.pose.chunk()),
+                    )
                 })
             };
             if link.animal_holder() {
@@ -318,7 +343,8 @@ impl Simulation {
             let quad = if mob.quad() && link.animal_holder() {
                 self.holder_mob(mob.pose.chunk(), link, |holder| {
                     (holder.kind == Kind::HappyGhast).then_some(holder.pose.rotation[0])
-                }).flatten()
+                })
+                .flatten()
             } else {
                 None
             };
@@ -345,7 +371,7 @@ impl Simulation {
         link.momentum *= friction;
         mob.leash = Some(link);
 
-        Ok(Some((target,elastic)))
+        Ok(Some((target, elastic)))
     }
 }
 
@@ -392,7 +418,9 @@ fn spring(
         taut = true;
         let displacement = delta.map(|v| v / d * (d - slack));
         torque += arm[2] * displacement[0] - arm[0] * displacement[2];
-        let dot = (0..3).map(|i| displacement[i] * mob.pose.motion[i]).sum::<f64>();
+        let dot = (0..3)
+            .map(|i| displacement[i] * mob.pose.motion[i])
+            .sum::<f64>();
         let damping = if dot >= 0. { f64::from(0.3f32) } else { 1. };
         for i in 0..3 {
             force[i] += displacement[i] * damping;
@@ -428,7 +456,9 @@ impl Simulation {
         }
         let boats = self.boats.lock().unwrap();
         for boat in chunks.keys().filter_map(|key| boats.get(key)).flatten() {
-            if !boat.is_cart() && let Some(link) = boat.leash {
+            if !boat.is_cart()
+                && let Some(link) = boat.leash
+            {
                 holders.insert(link.uuid);
             }
         }
@@ -460,8 +490,11 @@ impl World {
             let Some((eye, creative)) = sim.players.chest_viewer(player, profile) else {
                 return claim.respond(None);
             };
-            let Some(Candidate{key:pos, index, mob}) =
-                sim.leash_target(chunks, center, id, eye, if creative { 8. } else { 6. })
+            let Some(Candidate {
+                key: pos,
+                index,
+                mob,
+            }) = sim.leash_target(chunks, center, id, eye, if creative { 8. } else { 6. })
             else {
                 return claim.respond(None);
             };
@@ -582,9 +615,16 @@ impl World {
             let origin = mob.pose.pos;
             let mut committed = false;
             claim.commit(|| {
-                let link = matches!(result, LeadUse::Attach)
-                    .then(|| Leash::new(profile, Some(player)));
-                committed = sim.commit_links(vec![(Candidate {key:pos, index, mob},link)]);
+                let link =
+                    matches!(result, LeadUse::Attach).then(|| Leash::new(profile, Some(player)));
+                committed = sim.commit_links(vec![(
+                    Candidate {
+                        key: pos,
+                        index,
+                        mob,
+                    },
+                    link,
+                )]);
                 if !committed {
                     return Ok(Some(LeadUse::Denied(attach)));
                 }

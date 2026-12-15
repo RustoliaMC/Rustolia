@@ -105,7 +105,9 @@ pub(in crate::play) fn resolve(
             return Ok(Resolved::Fill(level, request));
         }
         Run::Place(request) => {
-            let request = request.resolve(origin).map_err(|error| team::failure(error.to_string()))?;
+            let request = request
+                .resolve(origin)
+                .map_err(|error| team::failure(error.to_string()))?;
             return Ok(Resolved::Place(level, request));
         }
         Run::FillBiome(request) => {

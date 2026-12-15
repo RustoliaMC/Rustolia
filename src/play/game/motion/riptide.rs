@@ -42,7 +42,13 @@ impl Player {
         let velocity = impulse(self.pose.rotation, level);
         if session.controls.is_some()
             && self
-                .life_event(session, PlayerControl::Riptide { item: item.clone(), velocity })?
+                .life_event(
+                    session,
+                    PlayerControl::Riptide {
+                        item: item.clone(),
+                        velocity,
+                    },
+                )?
                 .cancelled
         {
             // The event occurs after hurtWithoutBreaking. Keep the worn
@@ -119,11 +125,12 @@ impl Player {
         spin.remaining -= 1;
         spin.velocity = step.velocity;
         self.motion.spin = Some(spin);
-        let bounds = self
-            .geometry()
-            .body(self.pose.pos)
-            .swept(step.displacement);
-        let contacts = if session.world.visual_settings().dont_track_players_in_entity_tracking {
+        let bounds = self.geometry().body(self.pose.pos).swept(step.displacement);
+        let contacts = if session
+            .world
+            .visual_settings()
+            .dont_track_players_in_entity_tracking
+        {
             Vec::new()
         } else {
             session.slot.spin_contacts(bounds)

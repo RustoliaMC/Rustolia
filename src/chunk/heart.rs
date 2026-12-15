@@ -20,7 +20,7 @@ fn link(data: &Compound) -> io::Result<Option<Uuid>> {
         return Err(invalid("invalid creaking UUID length"));
     }
     let mut id = [0; 16];
-    for (chunk, part) in id.chunks_exact_mut(4).zip(parts) {
+    for (chunk, part) in id.as_chunks_mut::<4>().0.iter_mut().zip(parts) {
         chunk.copy_from_slice(&part.to_be_bytes());
     }
     Ok(Some(id))
@@ -31,8 +31,10 @@ fn write(data: &mut Compound, uuid: Option<Uuid>) {
         data.insert(
             "creaking",
             Tag::IntArray(
-                id.chunks_exact(4)
-                    .map(|p| i32::from_be_bytes(p.try_into().unwrap()))
+                id.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&p| i32::from_be_bytes(p))
                     .collect(),
             ),
         );

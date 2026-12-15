@@ -20,15 +20,22 @@ impl ArmorStand {
             registry: &sim.registry,
             block: |x: i32, y: i32, z: i32| {
                 let loaded = chunks.get(&ChunkPos::new(x >> 4, z >> 4))?;
-                sim.registry.block_id(loaded.chunk.read().unwrap().block(x, y, z)?)
+                sim.registry
+                    .block_id(loaded.chunk.read().unwrap().block(x, y, z)?)
             },
         };
-        let eye = self.pose.pos[1] + if self.appearance.small() { 0.9875 } else { 1.7775 };
+        let eye = self.pose.pos[1]
+            + if self.appearance.small() {
+                0.9875
+            } else {
+                1.7775
+            };
         let fluid = match sim.fluids.as_deref() {
             Some(table) => blocks.contact(table, body, eye)?,
             None => Default::default(),
         };
-        let speed = fluid.push(self.pose.motion, false, sim.dimension.water_evaporates())
+        let speed = fluid
+            .push(self.pose.motion, false, sim.dimension.water_evaporates())
             .map(|v| if v.abs() < 0.003 { 0. } else { v });
         let sweep = body.swept(speed);
         let first = sweep.min.map(|v| v.floor() as i32 >> 4);
@@ -36,8 +43,11 @@ impl ArmorStand {
         for z in first[2]..=last[2] {
             for x in first[0]..=last[0] {
                 let key = ChunkPos::new(x, z);
-                if key != self.pose.chunk() && (!live.owns(key) || !chunks.get(&key)
-                    .is_some_and(|loaded| loaded.editable && !loaded.copied && loaded.writing.strong_count() == 0))
+                if key != self.pose.chunk()
+                    && (!live.owns(key)
+                        || !chunks.get(&key).is_some_and(|loaded| {
+                            loaded.editable && !loaded.copied && loaded.writing.strong_count() == 0
+                        }))
                 {
                     return Ok([0.; 3]);
                 }
@@ -251,7 +261,9 @@ impl Simulation {
             }
             // A stand moving across a boundary must be visited only once.
             // The original snapshot precedes any newly appended arrivals.
-            if let Some(mut current) = all.remove(&key) && current.len() > residents {
+            if let Some(mut current) = all.remove(&key)
+                && current.len() > residents
+            {
                 stands.extend(current.drain(residents..));
             }
             for i in (0..stands.len()).rev() {

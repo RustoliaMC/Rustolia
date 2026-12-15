@@ -103,14 +103,24 @@ impl Simulation {
             let sand = matches!(name, "sand" | "red_sand" | "suspicious_sand")
                 || name.ends_with("_concrete_powder");
             let cue = if mob.kind == Kind::CamelHusk {
-                if sand { "minecraft:entity.camel_husk.step_sand" } else { "minecraft:entity.camel_husk.step" }
+                if sand {
+                    "minecraft:entity.camel_husk.step_sand"
+                } else {
+                    "minecraft:entity.camel_husk.step"
+                }
             } else if sand {
                 "minecraft:entity.camel.step_sand"
             } else {
                 "minecraft:entity.camel.step"
             };
             if !mob.silent {
-                self.play_sound(cue, 6, pos, if mob.kind == Kind::CamelHusk { 0.4 } else { 1. }, 1.);
+                self.play_sound(
+                    cue,
+                    6,
+                    pos,
+                    if mob.kind == Kind::CamelHusk { 0.4 } else { 1. },
+                    1.,
+                );
             }
             return;
         }

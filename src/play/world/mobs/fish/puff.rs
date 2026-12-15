@@ -5,8 +5,11 @@ use crate::play::operators::format_uuid;
 
 fn scary(mob: &Mob) -> bool {
     // The native subset of #not_scary_for_pufferfish.
-    !mob.kind.fish() && !mob.kind.ageable_water() && !mob.kind.guardian()
-        && !mob.kind.nautilus() && mob.kind != Kind::Turtle
+    !mob.kind.fish()
+        && !mob.kind.ageable_water()
+        && !mob.kind.guardian()
+        && !mob.kind.nautilus()
+        && mob.kind != Kind::Turtle
 }
 
 impl Schools<'_> {
@@ -98,7 +101,11 @@ impl Schools<'_> {
             let allied = |name: &str| {
                 team.is_some_and(|a| teams.by_member(name).is_some_and(|b| std::ptr::eq(a, b)))
             };
-            if hit.health > 0. || !self.sim.reload.get(self.sim.vanilla_fixes.mc155509, |s| s.vanilla_fixes.mc155509) {
+            if hit.health > 0.
+                || !self.sim.reload.get(self.sim.vanilla_fixes.mc155509, |s| {
+                    s.vanilla_fixes.mc155509
+                })
+            {
                 // The session rechecks its exact pickup box, including the
                 // current passenger vehicle, before dealing any damage.
                 let nearby = inflate(body, 3.);

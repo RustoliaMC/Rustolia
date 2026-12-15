@@ -50,8 +50,13 @@ impl Simulation {
             ),
             StandCause::Fireball(hit) => (
                 hit.pose.chunk(),
-                if hit.wither.is_some() { if hit.owner > 0 { 8. } else { 5. } }
-                else if hit.power.is_some() { 6. } else { 5. },
+                if hit.wither.is_some() {
+                    if hit.owner > 0 { 8. } else { 5. }
+                } else if hit.power.is_some() {
+                    6.
+                } else {
+                    5.
+                },
                 hit.player().then_some(hit.owner),
                 hit.shooter_mob.is_some(),
                 // UNATTRIBUTED_FIREBALL is not in ALWAYS_KILLS_ARMOR_STANDS.

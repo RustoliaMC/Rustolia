@@ -37,7 +37,14 @@ pub(super) fn survives(patch: &Patch<'_>, pos: Pos) -> bool {
 }
 
 pub(super) fn random_tick(patch: &mut Patch<'_>, pos: Pos, state: &BlockState) -> io::Result<()> {
-    if patch.sim.reload.get(patch.sim.disable_snow_light_checks, |s| s.disable_snow_light_checks) || layers(state).is_none() {
+    if patch
+        .sim
+        .reload
+        .get(patch.sim.disable_snow_light_checks, |s| {
+            s.disable_snow_light_checks
+        })
+        || layers(state).is_none()
+    {
         return Ok(());
     }
     let (_, block) = patch.light.sample(&patch.terrain, patch.registry, pos)?;

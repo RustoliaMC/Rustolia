@@ -54,7 +54,15 @@ impl Orb {
         fluids: Option<&Fluids>,
         block: impl FnMut(i32, i32, i32) -> Option<u32>,
     ) -> io::Result<OrbTick> {
-        self.tick_with_lids(settings, registry, players, fluids, block, &Lids::default(), |_, _| Ok(true))
+        self.tick_with_lids(
+            settings,
+            registry,
+            players,
+            fluids,
+            block,
+            &Lids::default(),
+            |_, _| Ok(true),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

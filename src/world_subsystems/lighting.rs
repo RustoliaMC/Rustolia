@@ -6,6 +6,8 @@ use std::{
     sync::Arc,
 };
 
+type LayerCacheEntry = (SectionPos, Arc<DataLayer>);
+
 pub type SectionPos = [i32; 3];
 pub type ChunkColumn = [i32; 2];
 
@@ -98,7 +100,7 @@ impl DataLayer {
             Self::Uniform(_) => self.clone(),
             Self::Packed(input) => {
                 let mut bytes = Box::new([0; 2048]);
-                for plane in bytes.chunks_exact_mut(128) {
+                for plane in bytes.as_chunks_mut::<128>().0 {
                     plane.copy_from_slice(&input[..128]);
                 }
                 Self::Packed(bytes)
@@ -111,7 +113,7 @@ impl DataLayer {
 pub struct DataLayerStorageMap {
     layers: HashMap<SectionPos, Arc<DataLayer>>,
     // The updating map has a local two-entry read cache. Published copies need no cache.
-    cache: Option<[Option<(SectionPos, Arc<DataLayer>)>; 2]>,
+    cache: Option<[Option<LayerCacheEntry>; 2]>,
 }
 
 impl DataLayerStorageMap {
@@ -375,10 +377,10 @@ impl DynamicGraphMinFixedPoint {
         } else {
             self.clamp(graph.computed_level(to, from, from_level))
         };
-        if let Some(old) = queued {
-            if new == level || level.min(old) != level.min(new) {
-                self.queue.dequeue(to, level.min(old));
-            }
+        if let Some(old) = queued
+            && (new == level || level.min(old) != level.min(new))
+        {
+            self.queue.dequeue(to, level.min(old));
         }
         if new == level {
             self.computed.remove(&to);
@@ -641,10 +643,10 @@ impl LayerLightSectionStorage {
         for &section in &removed {
             let queued = self.queued.remove(&section);
             let stored = self.updating.remove_layer(section);
-            if self.retain.contains(&column(section)) {
-                if let Some(data) = queued.or(stored) {
-                    self.queued.insert(section, data);
-                }
+            if self.retain.contains(&column(section))
+                && let Some(data) = queued.or(stored)
+            {
+                self.queued.insert(section, data);
             }
             self.changed = true;
         }

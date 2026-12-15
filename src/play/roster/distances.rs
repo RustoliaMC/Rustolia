@@ -41,7 +41,10 @@ impl Slot {
 
     pub(in crate::play) fn can_generate(&self, world: &World) -> bool {
         !self.distances.spectator.load(Ordering::Relaxed)
-            || world.time.as_ref().is_none_or(|level| level.rules().spectators_generate_chunks)
+            || world
+                .time
+                .as_ref()
+                .is_none_or(|level| level.rules().spectators_generate_chunks)
     }
 
     pub(in crate::play) fn set_client_view_distance(&self, radius: i8) {

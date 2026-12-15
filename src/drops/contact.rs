@@ -113,7 +113,8 @@ impl Column {
             pos,
             precise: true,
             down: state.pairs().any(|pair| pair == ("drag", "true")),
-            open: blocks.at([x, y + 1, z])?
+            open: blocks
+                .at([x, y + 1, z])?
                 .is_none_or(|(_, meta)| meta.collision.is_empty() && !meta.has_fluid),
         })
     }
@@ -127,9 +128,8 @@ impl Column {
     ) -> io::Result<()> {
         if !columns.iter().any(|column| column.pos == pos) {
             let mut column = Self::at(blocks, pos, state)?;
-            column.precise = target.is_none_or(|(lo, hi)| {
-                (0..3).all(|i| (lo[i]..=hi[i]).contains(&pos[i]))
-            });
+            column.precise =
+                target.is_none_or(|(lo, hi)| (0..3).all(|i| (lo[i]..=hi[i]).contains(&pos[i])));
             columns.push(column);
         }
         Ok(())
@@ -142,21 +142,26 @@ impl Column {
         delta: [f64; 3],
     ) -> io::Result<Vec<Self>> {
         let mut columns = Vec::new();
-        visit(start, delta, delta[0].abs() < delta[2].abs(), |lo, hi, _, target| {
-            for x in lo[0]..=hi[0] {
-                for y in lo[1]..=hi[1] {
-                    for z in lo[2]..=hi[2] {
-                        let pos = [x, y, z];
-                        if let Some((state, _)) = blocks.at(pos)?
-                            && state.name == "minecraft:bubble_column"
-                        {
-                            Self::record(blocks, state, pos, target, &mut columns)?;
+        visit(
+            start,
+            delta,
+            delta[0].abs() < delta[2].abs(),
+            |lo, hi, _, target| {
+                for x in lo[0]..=hi[0] {
+                    for y in lo[1]..=hi[1] {
+                        for z in lo[2]..=hi[2] {
+                            let pos = [x, y, z];
+                            if let Some((state, _)) = blocks.at(pos)?
+                                && state.name == "minecraft:bubble_column"
+                            {
+                                Self::record(blocks, state, pos, target, &mut columns)?;
+                            }
                         }
                     }
                 }
-            }
-            Ok(())
-        })?;
+                Ok(())
+            },
+        )?;
         Ok(columns)
     }
 
@@ -294,5 +299,9 @@ fn collect(
         }
         Ok(())
     })?;
-    Ok(Exposure { in_lava, cells, columns })
+    Ok(Exposure {
+        in_lava,
+        cells,
+        columns,
+    })
 }

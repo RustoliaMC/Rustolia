@@ -143,7 +143,11 @@ impl Mob {
         }
         let yaw = if self.kind.nautilus() || self.kind == Kind::HappyGhast {
             let input = seat.input.load(std::sync::atomic::Ordering::Relaxed);
-            let forward = match input & 3 { 1 => 1., 2 => -0.5, _ => 0. };
+            let forward = match input & 3 {
+                1 => 1.,
+                2 => -0.5,
+                _ => 0.,
+            };
             let (sin, _) = crate::physics::sin_cos_degrees(pitch);
             self.brain.flight[1] = -sin * forward;
             let angle = self.pose.rotation[0];
@@ -156,7 +160,9 @@ impl Mob {
                 0.5
             };
             angle + ((yaw - angle + 180.).rem_euclid(360.) - 180.) * speed
-        } else { yaw };
+        } else {
+            yaw
+        };
         self.pose.rotation = [yaw, pitch * 0.5];
         self.brain.head_yaw = yaw;
         self.brain.body_yaw = yaw;
@@ -168,7 +174,11 @@ impl Mob {
     pub(super) fn ridden_speed(&self) -> f64 {
         let multiplier = match self.kind {
             kind if kind.equine() => 1.,
-            kind if kind.nautilus() => f64::from(if self.fish.in_water { 0.0325f32 } else { 0.02f32 }),
+            kind if kind.nautilus() => f64::from(if self.fish.in_water {
+                0.0325f32
+            } else {
+                0.02f32
+            }),
             Kind::HappyGhast => 1.,
             Kind::Pig => 0.225,
             Kind::Strider if self.brain.cold => f64::from(0.35f32),

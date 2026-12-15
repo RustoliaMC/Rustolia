@@ -35,7 +35,9 @@ fn source(state: &BlockState) -> Option<Source> {
     let power = match state.name.as_str() {
         crate::chunk::heart::ID if prop(state, "creaking_heart_state") == "uprooted" => 0,
         crate::chunk::heart::ID | crate::chunk::JUKEBOX => return Some(Source::Inventory),
-        name if crate::chunk::WoodenShelf::named(name) => return Some(Source::Shelf(direction(state))),
+        name if crate::chunk::WoodenShelf::named(name) => {
+            return Some(Source::Shelf(direction(state)));
+        }
         "minecraft:sculk_sensor" | "minecraft:calibrated_sculk_sensor" => {
             if prop(state, "sculk_sensor_phase") == "active" {
                 return Some(Source::Inventory);
@@ -47,7 +49,10 @@ fn source(state: &BlockState) -> Option<Source> {
         "minecraft:beehive" | "minecraft:bee_nest" => level("honey_level"),
         name if crate::chunk::statue::named(name) => {
             let pose = prop(state, crate::chunk::statue::POSE);
-            crate::chunk::statue::POSES.iter().position(|p| *p == pose)? as u8 + 1
+            crate::chunk::statue::POSES
+                .iter()
+                .position(|p| *p == pose)? as u8
+                + 1
         }
         "minecraft:lava_cauldron" => 3,
         "minecraft:composter" | "minecraft:water_cauldron" | "minecraft:powder_snow_cauldron" => {

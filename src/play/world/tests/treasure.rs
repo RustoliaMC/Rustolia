@@ -98,6 +98,7 @@ fn racing_opens(table: ChestTable, seed: i64) {
             assert_eq!(thorns.stored_enchantment("thorns"), 3);
             3
         }
+        _ => panic!("no expected loot for race fixture {table:?}"),
     };
     assert_eq!(slots(&right.chunk(CENTER).unwrap()), contents);
     for opened in results {

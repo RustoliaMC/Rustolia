@@ -121,21 +121,21 @@ impl KeepAlive {
     }
     pub fn respond(&self, challenge: i64, now_ns: i64) -> KeepAliveReply {
         let mut state = lock(&self.0);
-        if let Some(index) = state.pending.iter().position(|p| p.challenge == challenge) {
-            if let Some(pending) = state.pending.remove(index) {
-                if index != 0 {
-                    return KeepAliveReply::OutOfOrder;
-                }
-                let response = KeepAliveResponse {
-                    tx_ns: pending.tx_ns,
-                    rx_ns: now_ns,
-                };
-                state.minute.update(response);
-                state.five_seconds.update(response);
-                return KeepAliveReply::Accepted {
-                    latency_ms: state.five_seconds.average_ms(),
-                };
+        if let Some(index) = state.pending.iter().position(|p| p.challenge == challenge)
+            && let Some(pending) = state.pending.remove(index)
+        {
+            if index != 0 {
+                return KeepAliveReply::OutOfOrder;
             }
+            let response = KeepAliveResponse {
+                tx_ns: pending.tx_ns,
+                rx_ns: now_ns,
+            };
+            state.minute.update(response);
+            state.five_seconds.update(response);
+            return KeepAliveReply::Accepted {
+                latency_ms: state.five_seconds.average_ms(),
+            };
         }
         KeepAliveReply::UnknownChallenge
     }

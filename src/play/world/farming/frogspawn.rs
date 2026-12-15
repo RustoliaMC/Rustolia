@@ -9,7 +9,9 @@ pub(in crate::play::world) fn water(registry: &RegistrySnapshot, id: u32, laying
         return false;
     };
     // The pinned SUPPORTS_FROGSPAWN tag contains only source water.
-    registry.fluid_state(block.fluid_state).is_some_and(|fluid| fluid.name == "minecraft:water")
+    registry
+        .fluid_state(block.fluid_state)
+        .is_some_and(|fluid| fluid.name == "minecraft:water")
         && (!laying
             || !block
                 .collision

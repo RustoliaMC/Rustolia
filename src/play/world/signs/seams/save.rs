@@ -34,7 +34,7 @@ impl Seams {
         }
         let height = save.dimension().build_range();
         let mut previous = None;
-        for pair in values.chunks_exact(2) {
+        for pair in values.as_chunks::<2>().0 {
             let at = unpack_position(pair[0]);
             let from = unpack_position(pair[1]);
             if !height.contains(&at[1])

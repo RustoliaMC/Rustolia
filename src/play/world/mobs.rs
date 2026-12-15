@@ -14,18 +14,18 @@ mod alerts;
 mod allays;
 mod armor_stands;
 mod attributes;
-mod view;
-mod command_ride;
-mod waypoints;
-mod spyglass;
-mod reinforcement;
 mod bat;
-mod phantom;
+mod command_ride;
 mod harm;
+mod phantom;
 mod protection;
+mod reinforcement;
+mod spyglass;
 mod summon;
-pub(crate) use summon::can_summon;
+mod view;
+mod waypoints;
 pub(in crate::play) use armor_stands::{ArmorStand, StandAction, StandReply};
+pub(crate) use summon::can_summon;
 mod arrows;
 pub(in crate::play) use arrows::ArrowReply;
 pub use arrows::ArrowSource;
@@ -34,11 +34,11 @@ mod blaze;
 mod breeze;
 mod construct;
 mod copper;
-mod dispensed;
 mod cure_effect;
+mod dispensed;
+mod nether;
 pub(in crate::play) mod pick;
 mod piglin;
-mod nether;
 pub(super) mod portal;
 mod portal_piglin;
 pub use blaze::FireballHit;
@@ -62,11 +62,10 @@ mod crystals;
 mod cure;
 mod reputation;
 pub(in crate::play) use crystals::Crystal;
+mod creaking;
+mod egg_goal;
 mod eggs;
 mod enderman;
-mod creaking;
-mod wither;
-mod egg_goal;
 mod endermite;
 mod equine;
 mod exposure;
@@ -75,8 +74,9 @@ mod falling;
 mod fang_damage;
 mod fangs;
 mod ominous;
-pub(super) mod tnt;
 mod placed_crystals;
+pub(super) mod tnt;
+mod wither;
 pub(in crate::play) use falling::Falling;
 mod falling_damage;
 mod family;
@@ -85,13 +85,13 @@ mod raids;
 mod village;
 mod wandering;
 pub(super) use village::Sites;
-mod frames;
 mod cushions;
-mod name_tag;
 mod decorations;
+mod frames;
+mod name_tag;
 mod paintings;
-pub(in crate::play) use paintings::Painting;
 pub(in crate::play) use cushions::{Cushion, CushionPlacement};
+pub(in crate::play) use paintings::Painting;
 mod residents;
 pub(in crate::play) use frames::{Frame, FrameAction, FrameResult};
 mod ghastling;
@@ -105,10 +105,10 @@ mod hatch;
 mod husbandry;
 mod illagers;
 mod infestation;
-mod ravager;
 mod jockey;
-mod skeleton_trap;
+mod ravager;
 mod shrieker;
+mod skeleton_trap;
 mod warden;
 pub(in crate::play) use husbandry::{AnimalAction, AnimalUse, PetReply};
 mod fishing;
@@ -131,12 +131,12 @@ mod shulker;
 mod shulker_support;
 mod silverfish;
 mod snow;
-mod sulfur;
 mod sonic;
 mod sounds;
 mod spawner;
 mod splash;
 mod splash_hook;
+mod sulfur;
 pub(super) use spawner::Spawners;
 mod store;
 mod sweep;
@@ -145,17 +145,17 @@ mod thrown;
 mod thrown_mobs;
 use sweep::Impact;
 pub(in crate::play) use sweep::Sweep;
+mod conduit;
 mod enderman_blocks;
-mod weaving;
-mod wind;
-mod wither_break;
-mod wind_event;
-mod witch_potion;
-mod puffer_state;
 mod fish;
 mod fish_bucket;
+mod puffer_state;
 mod shoulder;
-mod conduit;
+mod weaving;
+mod wind;
+mod wind_event;
+mod witch_potion;
+mod wither_break;
 pub(in crate::play) use wind::Gust;
 pub(super) use wind::rays as explosion_rays;
 mod targeting;
@@ -408,9 +408,15 @@ pub(super) struct Simulation {
 
 impl Mob {
     fn contact_entity(&self) -> crate::play::PlateEntity {
-        crate::play::PlateEntity::Mob(self.id, crate::play::HitMob {
-            uuid: self.uuid, kind: self.kind.id(), pose: self.pose, health: self.health,
-        })
+        crate::play::PlateEntity::Mob(
+            self.id,
+            crate::play::HitMob {
+                uuid: self.uuid,
+                kind: self.kind.id(),
+                pose: self.pose,
+                health: self.health,
+            },
+        )
     }
 }
 
@@ -420,11 +426,19 @@ impl Simulation {
     }
 
     pub(super) fn spawner_settings(&self) -> crate::config::Spawner {
-        self.reload.current().as_deref().map_or(&self.spawner, |s| &s.spawner).clone()
+        self.reload
+            .current()
+            .as_deref()
+            .map_or(&self.spawner, |s| &s.spawner)
+            .clone()
     }
 
     fn combat_settings(&self) -> crate::config::Combat {
-        self.reload.current().as_deref().map_or(&self.combat, |s| &s.combat).clone()
+        self.reload
+            .current()
+            .as_deref()
+            .map_or(&self.combat, |s| &s.combat)
+            .clone()
     }
 
     // Take a small snapshot by persistent shooter ID, including suspended
@@ -488,7 +502,10 @@ impl Simulation {
         {
             let groups = self.state.lock().unwrap();
             for group in keys.iter().filter_map(|k| groups.by_chunk.get(k)) {
-                for mob in group.iter().filter(|m| m.health > 0. && m.kind != Kind::Bat) {
+                for mob in group
+                    .iter()
+                    .filter(|m| m.health > 0. && m.kind != Kind::Bat)
+                {
                     scan.visit(mob.body(mob.pose.pos), true, || {
                         Some(crate::play::PlateEntity::Mob(
                             mob.id,
@@ -537,7 +554,9 @@ impl Simulation {
             // flight index before looking at any other entity collection.
             let flights = {
                 let shots = self.shots.lock().unwrap();
-                keys.iter().filter_map(|k| shots.get(k).cloned()).collect::<Vec<_>>()
+                keys.iter()
+                    .filter_map(|k| shots.get(k).cloned())
+                    .collect::<Vec<_>>()
             };
             for group in flights {
                 for flight in group
@@ -632,7 +651,9 @@ impl Simulation {
     }
 
     fn creative_damage(&self, player: i32) -> bool {
-        self.players.state(player).is_some_and(|p| p.mode == crate::properties::GameMode::Creative)
+        self.players
+            .state(player)
+            .is_some_and(|p| p.mode == crate::properties::GameMode::Creative)
     }
 
     fn player_damage(&self, mob: &mut Mob, damage: f32, knockback: [f64; 2], player: i32) -> bool {
@@ -981,7 +1002,14 @@ impl Simulation {
                 self.portals.checkpoint_objects(store::ResidentGroups {
                     riders: Default::default(),
                     falls: self.falls.lock().unwrap().values().cloned().collect(),
-                    tnt: self.tnt.lock().unwrap().values().flatten().copied().collect(),
+                    tnt: self
+                        .tnt
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .flatten()
+                        .copied()
+                        .collect(),
                     frames: self.frames.lock().unwrap().clone(),
                     cushions: self.cushions.lock().unwrap().clone(),
                     paintings: self.paintings.lock().unwrap().clone(),
@@ -1114,15 +1142,26 @@ impl Simulation {
         let decisions = targeting::Decisions::new(self, live, &terrain, &players, &groups);
         let filter = |mob: &Mob, old, next, reason| decisions.decide(mob, old, next, reason);
         let hunt = enderman::Hunt::new(&groups, &players);
-        let dolphin_items = if groups.iter().any(|(_, members)| members.iter().any(|m| m.kind == Kind::Dolphin)) {
+        let dolphin_items = if groups
+            .iter()
+            .any(|(_, members)| members.iter().any(|m| m.kind == Kind::Dolphin))
+        {
             ground.village_items(chunks)
         } else {
             HashMap::new()
         };
         let mut fish = fish::Schools::new(self, live, &groups, &players, &block, &dolphin_items);
         let mut illagers = illagers::Goals::new(self, live, &groups, &players, &block);
-        let mut pickups = nether::Pickups::new(chunks, ground, self.clock.rules().mob_griefing
-            && groups.iter().any(|(_, members)| members.iter().any(|m| matches!(m.kind, Kind::Piglin | Kind::Fox | Kind::Panda))));
+        let mut pickups = nether::Pickups::new(
+            chunks,
+            ground,
+            self.clock.rules().mob_griefing
+                && groups.iter().any(|(_, members)| {
+                    members
+                        .iter()
+                        .any(|m| matches!(m.kind, Kind::Piglin | Kind::Fox | Kind::Panda))
+                }),
+        );
         let wolves = wolf::Pack::new(self, chunks, live, &block, &players, &groups);
         let mut caravans = wolf::Caravans::default();
         let residents = groups.iter().any(|(_, group)| {
@@ -1164,8 +1203,14 @@ impl Simulation {
         let mut food = tempt::Foods::collect(&players, |pos| terrain.contains_key(&pos));
         food.filter = Some(&filter);
         let live_settings = self.reload.current();
-        let fixes = live_settings.as_deref().map_or(&self.vanilla_fixes, |s| &s.vanilla_fixes);
-        let skip_death = live_settings.as_deref().map_or(self.remove_red_death_animation, |s| s.combat.remove_red_death_animation);
+        let fixes = live_settings
+            .as_deref()
+            .map_or(&self.vanilla_fixes, |s| &s.vanilla_fixes);
+        let skip_death = live_settings
+            .as_deref()
+            .map_or(self.remove_red_death_animation, |s| {
+                s.combat.remove_red_death_animation
+            });
         for &(pos, ref group) in &groups {
             debug_assert!(live.owns(pos));
             next.entry(pos).or_default();
@@ -1181,12 +1226,14 @@ impl Simulation {
                 if ticking && peaceful && source.kind.hostile() {
                     continue;
                 }
-                riding |=
-                    source.brain.mob_mount.is_some() || source.mob_passenger().is_some();
+                riding |= source.brain.mob_mount.is_some() || source.mob_passenger().is_some();
                 let mut mob = source.clone();
                 // Aerial goals may cross empty sections without a palette.
                 // Missing chunks still stop movement at the loaded boundary.
-                let airborne = matches!(mob.kind, Kind::Bat | Kind::Parrot | Kind::Ghast | Kind::HappyGhast | Kind::Wither) || mob.phantom.is_some();
+                let airborne = matches!(
+                    mob.kind,
+                    Kind::Bat | Kind::Parrot | Kind::Ghast | Kind::HappyGhast | Kind::Wither
+                ) || mob.phantom.is_some();
                 let block = |x, y, z| {
                     block(x, y, z).or_else(|| {
                         if !airborne || !self.dimension.build_range().contains(&y) {
@@ -1203,10 +1250,18 @@ impl Simulation {
                     if mob.kind == Kind::HappyGhast && leash_holders.contains(&mob.uuid) {
                         mob.brain.ghast.holder_ticks = 5;
                     }
-                    if mob.kind == Kind::HappyGhast && mob.health > 0.
-                        && mob.tick_ghast_seats(&players) && !mob.silent
+                    if mob.kind == Kind::HappyGhast
+                        && mob.health > 0.
+                        && mob.tick_ghast_seats(&players)
+                        && !mob.silent
                     {
-                        self.play_sound("minecraft:entity.happy_ghast.harness_goggles_up", 6, mob.pose.pos, 1., 1.);
+                        self.play_sound(
+                            "minecraft:entity.happy_ghast.harness_goggles_up",
+                            6,
+                            mob.pose.pos,
+                            1.,
+                            1.,
+                        );
                     }
                     if mob.kind == Kind::Creaking {
                         self.creaking_life(live, chunks, &mut mob);
@@ -1243,10 +1298,12 @@ impl Simulation {
                     {
                         continue;
                     }
-                    if mob.kind == Kind::SkeletonHorse && mob.health > 0. && mob.horse.trap {
-                        if !self.skeleton_trap(chunks, &mut mob, &players, &mut horsemen)? {
-                            continue;
-                        }
+                    if mob.kind == Kind::SkeletonHorse
+                        && mob.health > 0.
+                        && mob.horse.trap
+                        && !self.skeleton_trap(chunks, &mut mob, &players, &mut horsemen)?
+                    {
+                        continue;
                     }
                     if mob.kind == Kind::Creeper && mob.health > 0. {
                         if self.creeper_fuse(&mut mob) {
@@ -1276,10 +1333,14 @@ impl Simulation {
                             mob.effects.remove(strength);
                         }
                     }
-                    if mob.health > 0. && mob.zombifies(self.dimension != crate::level::BuiltinDimension::Nether) {
+                    if mob.health > 0.
+                        && mob.zombifies(self.dimension != crate::level::BuiltinDimension::Nether)
+                    {
                         let mut cargo = mob.nether.as_ref().unwrap().inventory.clone();
                         cargo.extend(mob.offhand());
-                        let loose = if cargo.is_empty() { Vec::new() } else {
+                        let loose = if cargo.is_empty() {
+                            Vec::new()
+                        } else {
                             ground.prepare(chunks, ground::Source::Mob(mob.pose.pos), cargo)?
                         };
                         if self.convert_mob(&mob, chunks, &mut next)? {
@@ -1311,7 +1372,10 @@ impl Simulation {
                         mob.tick_bee(wet);
                     }
                     let mut sequence = source.damage_sequence;
-                    if mob.brain.infested_hits > 0 || !mob.brain.reinforcement_targets.is_empty() || mob.health <= 0. {
+                    if mob.brain.infested_hits > 0
+                        || !mob.brain.reinforcement_targets.is_empty()
+                        || mob.health <= 0.
+                    {
                         // A timed effect hit uses the victim's pre-AI pose.
                         self.hurt_effects(chunks, &mut mob, sequence, &mut silverfish)?;
                         sequence = mob.damage_sequence;
@@ -1325,7 +1389,8 @@ impl Simulation {
                             mob.death_ticks + 1
                         };
                         if mob.death_ticks >= if tearing { 46 } else { 20 } {
-                            if mob.creaking_home.is_some() && (tearing || source.death_ticks >= 20) {
+                            if mob.creaking_home.is_some() && (tearing || source.death_ticks >= 20)
+                            {
                                 self.crumble_creaking(&mob);
                             }
                             // LivingEntity.tickDeath precedes tickEffects. Test the
@@ -1390,25 +1455,40 @@ impl Simulation {
                             None
                         };
                         if mob.kind == Kind::Armadillo {
-                            wolves.armadillo(&mut mob, ground, &mut staged_drops, &mut animal_events)?;
+                            wolves.armadillo(
+                                &mut mob,
+                                ground,
+                                &mut staged_drops,
+                                &mut animal_events,
+                            )?;
                         }
                         let previous_prey = mob.brain.prey;
                         let caravan = if mob.kind.llama() {
                             caravans.follow(&wolves, &mut mob)
-                        } else { None };
+                        } else {
+                            None
+                        };
                         let ocelot_goal = if mob.kind == Kind::Ocelot {
                             mob.cat.stalking = false;
                             wolves.stray(&mut mob, true)
-                        } else {None};
+                        } else {
+                            None
+                        };
                         let mut opponent = if mob.kind == Kind::SnowGolem {
                             wolves.snow_target(&mut mob)
                         } else if mob.kind.llama() {
                             wolves.llama_target(&mut mob)
-                        } else if matches!(mob.kind, Kind::IronGolem | Kind::PolarBear | Kind::Ocelot) {
+                        } else if matches!(
+                            mob.kind,
+                            Kind::IronGolem | Kind::PolarBear | Kind::Ocelot
+                        ) {
                             wolves.opponent(&mut mob, None)
                         } else if matches!(mob.kind, Kind::Fox | Kind::Panda) {
                             wolves.wild_animal(
-                                &mut mob, climate.bright_outside(), ground, &mut staged_drops,
+                                &mut mob,
+                                climate.bright_outside(),
+                                ground,
+                                &mut staged_drops,
                             )?
                         } else if residents
                             && matches!(
@@ -1420,7 +1500,8 @@ impl Simulation {
                         } else {
                             None
                         };
-                        let pet_goal = if matches!(mob.kind, Kind::Wolf | Kind::Cat | Kind::Parrot) {
+                        let pet_goal = if matches!(mob.kind, Kind::Wolf | Kind::Cat | Kind::Parrot)
+                        {
                             wolves.goal(&mut mob, &mut opponent)
                         } else {
                             None
@@ -1430,7 +1511,8 @@ impl Simulation {
                             || caravan.is_some()
                             || mob.cat.threat.is_some()
                             || mob.cat.rest.as_ref().is_some_and(|r| r.target.is_some())
-                            || mob.brain.tempted.is_some() && matches!(mob.kind, Kind::Cat | Kind::Ocelot)
+                            || mob.brain.tempted.is_some()
+                                && matches!(mob.kind, Kind::Cat | Kind::Ocelot)
                             || opponent.is_some()
                             || mob.wolf.sit_goal == Some(true)
                             || mob.wolf.teleport.is_some()
@@ -1441,7 +1523,8 @@ impl Simulation {
                         } else {
                             mates.approach(&mut mob)
                         };
-                        let lure = if mob.kind.llama() && (opponent.is_some() || caravan.is_some()) {
+                        let lure = if mob.kind.llama() && (opponent.is_some() || caravan.is_some())
+                        {
                             mob.brain.tempted = None;
                             None
                         } else {
@@ -1451,7 +1534,8 @@ impl Simulation {
                             pet_goal.or(mate)
                         } else if mob.kind == Kind::Ocelot {
                             ocelot_goal.or(mate)
-                        } else if mob.kind.farm_animal() && mob.kind != Kind::Rabbit
+                        } else if mob.kind.farm_animal()
+                            && mob.kind != Kind::Rabbit
                             && mob.baby()
                             && mob.brain.tempted.is_none()
                             && mob.brain.panic <= 0
@@ -1463,21 +1547,33 @@ impl Simulation {
                             mate.or(lure)
                         };
                         let goal = if mob.kind == Kind::Rabbit {
-                            grazing.rabbit_goal(self, chunks, &mut mob, &players, &groups, &block, goal)?
+                            grazing.rabbit_goal(
+                                self, chunks, &mut mob, &players, &groups, &block, goal,
+                            )?
                         } else if matches!(mob.kind, Kind::Fox | Kind::Panda) {
-                            if mob.brain.avoiding || mob.brain.avoid_target.is_some()
-                                || mob.brain.panic > 0 || mob.brain.prey.is_some()
+                            if mob.brain.avoiding
+                                || mob.brain.avoid_target.is_some()
+                                || mob.brain.panic > 0
+                                || mob.brain.prey.is_some()
                                 || mob.fox.as_ref().is_some_and(|f| f.sleeping())
                                 || mob.panda.as_ref().is_some_and(|p| p.blocked())
-                                || following.is_some() || goal.is_some()
+                                || following.is_some()
+                                || goal.is_some()
                             {
                                 following.or(goal)
                             } else {
                                 let pickup = pickups.mouth_item(self, &mob).map(|p| (p, p));
                                 if mob.kind == Kind::Fox {
-                                    grazing.berries(
-                                        self, chunks, &mut mob, &block, ground, &mut staged_drops,
-                                    )?.or(pickup)
+                                    grazing
+                                        .berries(
+                                            self,
+                                            chunks,
+                                            &mut mob,
+                                            &block,
+                                            ground,
+                                            &mut staged_drops,
+                                        )?
+                                        .or(pickup)
                                 } else {
                                     pickup
                                 }
@@ -1485,17 +1581,22 @@ impl Simulation {
                         } else if mob.kind == Kind::Villager {
                             village.goal(self, chunks, &block, &mut mob)?
                         } else if let Some(copper) = &mob.copper {
-                            following.or_else(|| copper.target.map(|p| {
-                                let center = p.map(|v| f64::from(v) + 0.5);
-                                (center, center)
-                            }))
+                            following.or_else(|| {
+                                copper.target.map(|p| {
+                                    let center = p.map(|v| f64::from(v) + 0.5);
+                                    (center, center)
+                                })
+                            })
                         } else if mob.kind == Kind::WanderingTrader {
                             self.trader_goal(&mut mob, &groups)?
                         } else if self.zombies_target_turtle_eggs
                             && matches!(
                                 mob.kind,
-                                Kind::Zombie | Kind::Husk | Kind::Drowned
-                                    | Kind::ZombieVillager | Kind::ZombifiedPiglin
+                                Kind::Zombie
+                                    | Kind::Husk
+                                    | Kind::Drowned
+                                    | Kind::ZombieVillager
+                                    | Kind::ZombifiedPiglin
                             )
                             && !mob.brain.piglin.unaware
                             && !mob.no_ai
@@ -1509,206 +1610,286 @@ impl Simulation {
                         let trading = matches!(mob.kind, Kind::Villager | Kind::WanderingTrader)
                             && mob.villager.trades.customer().is_some();
                         let resting_or_ordered_to_sit = mob.wolf.sit_goal == Some(true)
-                            || (mob.leash.is_none() && mob.copper.as_ref().is_some_and(|c| c.waiting || c.action != 0))
+                            || (mob.leash.is_none()
+                                && mob
+                                    .copper
+                                    .as_ref()
+                                    .is_some_and(|c| c.waiting || c.action != 0))
                             || mob.in_shell()
                             || mob.cat.still()
                             || mob.panda.as_ref().is_some_and(|p| p.blocked())
-                            || mob.fox.as_ref().is_some_and(|f| f.sleeping() || f.flags & 4 != 0)
+                            || mob
+                                .fox
+                                .as_ref()
+                                .is_some_and(|f| f.sleeping() || f.flags & 4 != 0)
                             || sleeping
                             || mob.kind == Kind::WanderingTrader && mob.trader.drinking > 0
                             || trading;
-                        let (input, jump, strike) =
-                            if resting_or_ordered_to_sit || mob.wolf.teleport.is_some() {
-                                ([0.; 2], false, None)
-                            } else if mob.kind == Kind::Wither {
-                                self.tick_wither(chunks, live, &mut mob, &players, &groups, &block,
-                                    &filter, &mut wither_actions)?;
-                                ([0.; 2], false, None)
-                            } else if mob.kind == Kind::Creaking {
-                                self.creaking_ai(&mut mob, &block, &players, &filter)
-                            } else if mob.kind == Kind::Warden {
-                                self.warden_ai(
-                                    chunks,
-                                    live,
-                                    &mut mob,
-                                    &block,
-                                    &players,
-                                    &groups,
-                                    &signals,
-                                    &mut sonic_hits,
-                                )?
-                            } else if let Some(enemy) = opponent {
-                                mob.steer(&self.registry, &block, &[enemy], None)
-                            } else if matches!(
-                                mob.kind,
-                                Kind::Evoker
-                                    | Kind::Pillager
-                                    | Kind::Vindicator
-                                    | Kind::Vex
-                                    | Kind::Ravager
-                                    | Kind::Witch
-                            ) {
-                                illagers.tick(&mut mob, chunks, &village, &decisions)?
-                            } else if mob.kind.nether() {
-                                illagers.nether_tick(&mut mob, chunks, &decisions, goal, &mut pickups, ground, &mut staged_drops)?
-                            } else if mob.kind == Kind::Allay {
-                                let (input, jump) = couriers.steer(chunks, &mut mob);
-                                (input, jump, None)
-                            } else if mob.kind == Kind::Bee {
-                                bees.steer(&mut mob, goal, &players, live, &decisions)
-                            } else if mob.kind == Kind::Parrot {
-                                let input = bees.parrot(&mut mob, pet_goal, &groups)?;
-                                (input, false, None)
-                            } else if mob.kind == Kind::Bat {
-                                let input = self.bat_ai(chunks, &block, &players, &mut mob);
-                                (input, false, None)
-                            } else if mob.phantom.is_some() {
-                                let attack = self.phantom_ai(
-                                    &mut mob, chunks, &players, &groups, &filter,
-                                    &block, &mut hissing_cats,
-                                )?;
-                                ([0.; 2], false, attack)
-                            } else if mob.armed_archer() {
-                                let (steering, shot) = mob.bow_attack(
+                        let (input, jump, strike) = if resting_or_ordered_to_sit
+                            || mob.wolf.teleport.is_some()
+                        {
+                            ([0.; 2], false, None)
+                        } else if mob.kind == Kind::Wither {
+                            self.tick_wither(
+                                chunks,
+                                live,
+                                &mut mob,
+                                &players,
+                                &groups,
+                                &block,
+                                &filter,
+                                &mut wither_actions,
+                            )?;
+                            ([0.; 2], false, None)
+                        } else if mob.kind == Kind::Creaking {
+                            self.creaking_ai(&mut mob, &block, &players, &filter)
+                        } else if mob.kind == Kind::Warden {
+                            self.warden_ai(
+                                chunks,
+                                live,
+                                &mut mob,
+                                &block,
+                                &players,
+                                &groups,
+                                &signals,
+                                &mut sonic_hits,
+                            )?
+                        } else if let Some(enemy) = opponent {
+                            mob.steer(&self.registry, &block, &[enemy], None)
+                        } else if matches!(
+                            mob.kind,
+                            Kind::Evoker
+                                | Kind::Pillager
+                                | Kind::Vindicator
+                                | Kind::Vex
+                                | Kind::Ravager
+                                | Kind::Witch
+                        ) {
+                            illagers.tick(&mut mob, chunks, &village, &decisions)?
+                        } else if mob.kind.nether() {
+                            illagers.nether_tick(
+                                &mut mob,
+                                chunks,
+                                &decisions,
+                                goal,
+                                &mut pickups,
+                                ground,
+                                &mut staged_drops,
+                            )?
+                        } else if mob.kind == Kind::Allay {
+                            let (input, jump) = couriers.steer(chunks, &mut mob);
+                            (input, jump, None)
+                        } else if mob.kind == Kind::Bee {
+                            bees.steer(&mut mob, goal, &players, live, &decisions)
+                        } else if mob.kind == Kind::Parrot {
+                            let input = bees.parrot(&mut mob, pet_goal, &groups)?;
+                            (input, false, None)
+                        } else if mob.kind == Kind::Bat {
+                            let input = self.bat_ai(chunks, &block, &players, &mut mob);
+                            (input, false, None)
+                        } else if mob.phantom.is_some() {
+                            let attack = self.phantom_ai(
+                                &mut mob,
+                                chunks,
+                                &players,
+                                &groups,
+                                &filter,
+                                &block,
+                                &mut hissing_cats,
+                            )?;
+                            ([0.; 2], false, attack)
+                        } else if mob.armed_archer() {
+                            let (steering, shot) = mob.bow_attack(
+                                &self.registry,
+                                &block,
+                                &players,
+                                self.difficulty() == Difficulty::Hard,
+                                &filter,
+                            );
+                            if let Some(target) = shot
+                                && self.mob_projectile(chunks, live, &mut mob, target)?
+                            {
+                                self.play_sound(
+                                    "minecraft:entity.skeleton.shoot",
+                                    5,
+                                    mob.pose.pos,
+                                    1.,
+                                    mob.bow_pitch(),
+                                );
+                            }
+                            steering
+                        } else if mob.kind == Kind::Turtle {
+                            fish.turtle(&mut mob, chunks, goal)
+                        } else if mob.kind == Kind::Frog {
+                            fish.frog(&mut mob, goal)
+                        } else if mob.kind == Kind::Goat {
+                            wolves.goat(&mut mob, goal, &fish, ground, &mut staged_drops)?
+                        } else if let Some(goal) = caravan {
+                            mob.steer(&self.registry, &block, &players, Some(goal))
+                        } else if mob.kind == Kind::SnowGolem
+                            || (mob.kind.llama()
+                                && opponent.is_some()
+                                && mob.passenger().is_none()
+                                && (mob.kind != Kind::TraderLlama || mob.brain.panic <= 0))
+                        {
+                            wolves.ranged_attack(&mut mob, opponent)?
+                        } else if mob.kind.aquatic() {
+                            fish.steer(&mut mob, chunks, goal)
+                        } else if mob.kind.guardian() {
+                            // ElderGuardian.customServerAiStep staggers pulses by entity id.
+                            if mob.kind == Kind::ElderGuardian
+                                && mob.ticks.wrapping_add(mob.id) % 1200 == 0
+                            {
+                                elders.push(mob.guardian_strike(0));
+                            }
+                            fish.guardian(&mut mob)
+                        } else if mob.kind == Kind::Breeze {
+                            let (input, jump) =
+                                self.breeze_ai(chunks, live, &mut mob, &block, &players, &groups)?;
+                            (input, jump, None)
+                        } else if mob.kind == Kind::HappyGhast {
+                            let height = self.dimension.build_range();
+                            let input = mob.happy_flight(
+                                &self.registry,
+                                &block,
+                                &players,
+                                goal.map(|g| g.0),
+                                |point| {
+                                    let [x, y, z] = point.map(|v| v.floor() as i32);
+                                    terrain
+                                        .get(&ChunkPos::new(x >> 4, z >> 4))
+                                        .and_then(|chunk| {
+                                            chunk
+                                                .heightmap(
+                                                    "MOTION_BLOCKING",
+                                                    x,
+                                                    z,
+                                                    height.len() as u32,
+                                                )
+                                                .ok()
+                                                .flatten()
+                                        })
+                                        .is_some_and(|top| height.start < top && top < y)
+                                },
+                            )?;
+                            (input, false, None)
+                        } else if mob.kind == Kind::Ghast {
+                            let (warn, shot) =
+                                mob.ghast_attack(&self.registry, &block, &players, &filter);
+                            if (warn || shot.is_some()) && !mob.silent {
+                                let at = mob.pose.pos.map(|v| v.floor() as i32);
+                                if let Some(cell) = chunks.get(&mob.pose.chunk()) {
+                                    cell.effects.level_event_data(
+                                        at,
+                                        if warn { 1015 } else { 1016 },
+                                        0,
+                                    );
+                                }
+                            }
+                            if let Some(volley) = shot {
+                                self.launch_fireball(chunks, live, &mob, volley)?;
+                            }
+                            let height = self.dimension.build_range();
+                            mob.ghast_float(&self.registry, &block, |point| {
+                                let [x, y, z] = point.map(|v| v.floor() as i32);
+                                terrain
+                                    .get(&ChunkPos::new(x >> 4, z >> 4))
+                                    .and_then(|chunk| {
+                                        chunk
+                                            .heightmap("MOTION_BLOCKING", x, z, height.len() as u32)
+                                            .ok()
+                                            .flatten()
+                                    })
+                                    .is_some_and(|top| height.start < top && top < y)
+                            })?;
+                            ([0.; 2], false, None)
+                        } else if mob.kind == Kind::Blaze {
+                            let (steering, shot) =
+                                mob.blaze_attack(&self.registry, &block, &players, &filter);
+                            if let Some(volley) = shot {
+                                self.launch_fireball(chunks, live, &mob, volley)?;
+                            }
+                            steering
+                        } else if mob.kind == Kind::Shulker {
+                            self.shulker_ai(&mut mob, chunks, &block, &players, peaceful, &filter)?;
+                            ([0.; 2], false, None)
+                        } else if mob.kind == Kind::Enderman {
+                            let light = terrain.get(&pos).map_or(0., |chunk| {
+                                climate.enderman_daylight(&mob, chunk, &self.registry)
+                            });
+                            self.enderman_ai(
+                                &mut mob, chunks, live, &block, &hunt, light, &decisions,
+                            )
+                        } else if mob.kind == Kind::Endermite
+                            && let Some(enemy) = hunt.retaliation(&mob)
+                        {
+                            mob.steer(&self.registry, &block, &[enemy], None)
+                        } else if mob.brain.piglin.unaware {
+                            // Paper nerfed portal mobs still experience gravity,
+                            // pushes and hazards, but skip Mob.serverAiStep.
+                            ([0.; 2], false, None)
+                        } else if mob.kind == Kind::ZombifiedPiglin {
+                            self.piglin_ai(&mut mob, chunks, &block, &players, &decisions);
+                            mob.steer(&self.registry, &block, &players, goal)
+                        } else if mob.kind == Kind::Silverfish {
+                            infestation.steer(self, &mut mob, &block, &players, &filter)
+                        } else if (mob.kind.undead_horse() || mob.kind == Kind::CamelHusk)
+                            && let Some(rider) = mob.mob_passenger()
+                            && let Some(prey) = group
+                                .iter()
+                                .find(|m| m.id == rider && m.health > 0.)
+                                .and_then(|r| r.brain.prey)
+                            && let Some(enemy) =
+                                players.iter().find(|p| p.id == prey && p.vulnerable)
+                        {
+                            // Navigate with the mount's dimensions. The passenger keeps
+                            // its own melee cooldown or bow draw and visibility checks.
+                            let [x, _, z] = enemy.pos;
+                            let pursue = matches!(mob.kind, Kind::ZombieHorse | Kind::CamelHusk)
+                                || (mob.pose.pos[0] - x).hypot(mob.pose.pos[2] - z) > 15.;
+                            mob.brain.tempted = None;
+                            if pursue {
+                                mob.steer(
                                     &self.registry,
                                     &block,
                                     &players,
-                                    self.difficulty() == Difficulty::Hard,
-                                    &filter,
-                                );
-                                if let Some(target) = shot
-                                    && self.mob_projectile(chunks, live, &mut mob, target)?
-                                {
-                                    self.play_sound(
-                                        "minecraft:entity.skeleton.shoot",
-                                        5,
-                                        mob.pose.pos,
-                                        1.,
-                                        mob.bow_pitch(),
-                                    );
-                                }
-                                steering
-                            } else if mob.kind == Kind::Turtle {
-                                fish.turtle(&mut mob, chunks, goal)
-                            } else if mob.kind == Kind::Frog {
-                                fish.frog(&mut mob, goal)
-                            } else if mob.kind == Kind::Goat {
-                                wolves.goat(&mut mob, goal, &fish, ground, &mut staged_drops)?
-                            } else if let Some(goal) = caravan {
-                                mob.steer(&self.registry, &block, &players, Some(goal))
-                            } else if mob.kind == Kind::SnowGolem
-                                || (mob.kind.llama() && opponent.is_some() && mob.passenger().is_none()
-                                    && (mob.kind != Kind::TraderLlama || mob.brain.panic <= 0))
-                            {
-                                wolves.ranged_attack(&mut mob, opponent)?
-                            } else if mob.kind.aquatic() {
-                                fish.steer(&mut mob, chunks, goal)
-                            } else if mob.kind.guardian() {
-                                // ElderGuardian.customServerAiStep staggers pulses by entity id.
-                                if mob.kind == Kind::ElderGuardian
-                                    && mob.ticks.wrapping_add(mob.id) % 1200 == 0
-                                {
-                                    elders.push(mob.guardian_strike(0));
-                                }
-                                fish.guardian(&mut mob)
-                            } else if mob.kind == Kind::Breeze {
-                                let (input, jump) = self
-                                    .breeze_ai(chunks, live, &mut mob, &block, &players, &groups)?;
-                                (input, jump, None)
-                            } else if mob.kind == Kind::HappyGhast {
-                                let height = self.dimension.build_range();
-                                let input = mob.happy_flight(&self.registry, &block, &players, goal.map(|g| g.0), |point| {
-                                    let [x, y, z] = point.map(|v| v.floor() as i32);
-                                    terrain.get(&ChunkPos::new(x >> 4, z >> 4))
-                                        .and_then(|chunk| chunk.heightmap("MOTION_BLOCKING", x, z, height.len() as u32).ok().flatten())
-                                        .is_some_and(|top| height.start < top && top < y)
-                                })?;
-                                (input, false, None)
-                            } else if mob.kind == Kind::Ghast {
-                                let (warn, shot) =
-                                    mob.ghast_attack(&self.registry, &block, &players, &filter);
-                                if (warn || shot.is_some()) && !mob.silent {
-                                    let at = mob.pose.pos.map(|v| v.floor() as i32);
-                                    if let Some(cell) = chunks.get(&mob.pose.chunk()) {
-                                        cell.effects.level_event_data(at, if warn { 1015 } else { 1016 }, 0);
-                                    }
-                                }
-                                if let Some(volley) = shot {
-                                    self.launch_fireball(chunks, live, &mob, volley)?;
-                                }
-                                let height = self.dimension.build_range();
-                                mob.ghast_float(&self.registry, &block, |point| {
-                                    let [x, y, z] = point.map(|v| v.floor() as i32);
-                                    terrain.get(&ChunkPos::new(x >> 4, z >> 4))
-                                        .and_then(|chunk| chunk.heightmap("MOTION_BLOCKING", x, z, height.len() as u32).ok().flatten())
-                                        .is_some_and(|top| height.start < top && top < y)
-                                })?;
-                                ([0.; 2], false, None)
-                            } else if mob.kind == Kind::Blaze {
-                                let (steering, shot) =
-                                    mob.blaze_attack(&self.registry, &block, &players, &filter);
-                                if let Some(volley) = shot {
-                                    self.launch_fireball(chunks, live, &mob, volley)?;
-                                }
-                                steering
-                            } else if mob.kind == Kind::Shulker {
-                                self.shulker_ai(&mut mob, chunks, &block, &players, peaceful, &filter)?;
-                                ([0.; 2], false, None)
-                            } else if mob.kind == Kind::Enderman {
-                                let light = terrain.get(&pos).map_or(0., |chunk| {
-                                    climate.enderman_daylight(&mob, chunk, &self.registry)
-                                });
-                                self.enderman_ai(&mut mob, chunks, live, &block, &hunt, light, &decisions)
-                            } else if mob.kind == Kind::Endermite
-                                && let Some(enemy) = hunt.retaliation(&mob)
-                            {
-                                mob.steer(&self.registry, &block, &[enemy], None)
-                            } else if mob.brain.piglin.unaware {
-                                // Paper nerfed portal mobs still experience gravity,
-                                // pushes and hazards, but skip Mob.serverAiStep.
-                                ([0.; 2], false, None)
-                            } else if mob.kind == Kind::ZombifiedPiglin {
-                                self.piglin_ai(&mut mob, chunks, &block, &players, &decisions);
-                                mob.steer(&self.registry, &block, &players, goal)
-                            } else if mob.kind == Kind::Silverfish {
-                                infestation.steer(self, &mut mob, &block, &players, &filter)
-                            } else if (mob.kind.undead_horse() || mob.kind == Kind::CamelHusk)
-                                && let Some(rider) = mob.mob_passenger()
-                                && let Some(prey) = group.iter()
-                                    .find(|m| m.id == rider && m.health > 0.)
-                                    .and_then(|r| r.brain.prey)
-                                && let Some(enemy) = players.iter().find(|p| p.id == prey && p.vulnerable)
-                            {
-                                // Navigate with the mount's dimensions. The passenger keeps
-                                // its own melee cooldown or bow draw and visibility checks.
-                                let [x, _, z] = enemy.pos;
-                                let pursue = matches!(mob.kind, Kind::ZombieHorse | Kind::CamelHusk) ||
-                                    (mob.pose.pos[0] - x).hypot(mob.pose.pos[2] - z) > 15.;
-                                mob.brain.tempted = None;
-                                if pursue {
-                                    mob.steer(&self.registry, &block, &players, Some((enemy.pos, [x, enemy.eye, z])))
-                                } else {
-                                    mob.brain.path.clear();
-                                    ([0.; 2], false, None)
-                                }
-                            } else if mob.kind.horse_family() {
-                                self.equine_ai(&mut mob, chunks, &block, &players, goal)
-                            } else if mob.saddle.is_some() && mob.steer_rider() {
-                                ([0., 1.], false, None)
-                            } else if mob.kind == Kind::Sheep
-                                && mob.brain.mate.is_none()
-                                && mob.brain.parent.is_none()
-                                && mob.brain.tempted.is_none()
-                                && grazing.tick(self, chunks, &mut mob, &block)?
-                            {
-                                ([0., 0.], false, None)
+                                    Some((enemy.pos, [x, enemy.eye, z])),
+                                )
                             } else {
-                                mob.steer_with_merge(&self.registry, &block, &players, goal, None, Some(&filter))
-                            };
+                                mob.brain.path.clear();
+                                ([0.; 2], false, None)
+                            }
+                        } else if mob.kind.horse_family() {
+                            self.equine_ai(&mut mob, chunks, &block, &players, goal)
+                        } else if mob.saddle.is_some() && mob.steer_rider() {
+                            ([0., 1.], false, None)
+                        } else if mob.kind == Kind::Sheep
+                            && mob.brain.mate.is_none()
+                            && mob.brain.parent.is_none()
+                            && mob.brain.tempted.is_none()
+                            && grazing.tick(self, chunks, &mut mob, &block)?
+                        {
+                            ([0., 0.], false, None)
+                        } else {
+                            mob.steer_with_merge(
+                                &self.registry,
+                                &block,
+                                &players,
+                                goal,
+                                None,
+                                Some(&filter),
+                            )
+                        };
                         let (input, jump) = if mob.kind == Kind::Rabbit {
                             let [water, lava] = mob.immersion(&self.registry, &block);
-                            mob.rabbit_jump(input, jump, water > mob.fluid_jump_threshold() || lava > 0.)
-                        } else { (input, jump) };
+                            mob.rabbit_jump(
+                                input,
+                                jump,
+                                water > mob.fluid_jump_threshold() || lava > 0.,
+                            )
+                        } else {
+                            (input, jump)
+                        };
                         if std::mem::take(&mut mob.brain.drowned.release)
                             && let Some(id) = mob.brain.prey
                             && let Some(target) = opponent
@@ -1732,7 +1913,13 @@ impl Simulation {
                             }
                             if mob.bear_standing && mob.bear_warning == 0 {
                                 if !mob.silent {
-                                    self.play_sound("minecraft:entity.polar_bear.warning", 6, mob.pose.pos, 1., 1.);
+                                    self.play_sound(
+                                        "minecraft:entity.polar_bear.warning",
+                                        6,
+                                        mob.pose.pos,
+                                        1.,
+                                        1.,
+                                    );
                                 }
                                 mob.bear_warning = 40;
                             }
@@ -1803,12 +1990,21 @@ impl Simulation {
                                 &lid_boxes,
                             )?;
                         }
-                        if mob.kind == Kind::Rabbit && mob.rabbit.jumps != source.rabbit.jumps && !mob.silent {
+                        if mob.kind == Kind::Rabbit
+                            && mob.rabbit.jumps != source.rabbit.jumps
+                            && !mob.silent
+                        {
                             use crate::random::RandomSource;
                             let mut rng = mob.brain.rng();
                             let pitch = ((rng.next_float() - rng.next_float()) * 0.2 + 1.) * 0.8;
                             mob.brain.random = rng.state().seed;
-                            self.play_sound("minecraft:entity.rabbit.jump", 6, source.pose.pos, 1., pitch);
+                            self.play_sound(
+                                "minecraft:entity.rabbit.jump",
+                                6,
+                                source.pose.pos,
+                                1.,
+                                pitch,
+                            );
                         }
                         mob.pose.validate()?;
                         if !terrain.contains_key(&mob.pose.chunk()) {
@@ -1858,8 +2054,11 @@ impl Simulation {
                                 || (!source.pose.grounded && source.pose.pos[1] > mob.pose.pos[1]))
                                 && !matches!(
                                     mob.kind,
-                                    Kind::Zombie | Kind::Drowned | Kind::Husk
-                                        | Kind::ZombieVillager | Kind::ZombifiedPiglin
+                                    Kind::Zombie
+                                        | Kind::Drowned
+                                        | Kind::Husk
+                                        | Kind::ZombieVillager
+                                        | Kind::ZombifiedPiglin
                                 );
                             let entity = crate::play::PlateEntity::Mob(
                                 mob.id,
@@ -1880,8 +2079,19 @@ impl Simulation {
                             self.camel_before_travel(&mut mob, chunks, &block);
                         }
                         if mob.saddle.is_some() && mob.steer_rider() {
-                            let input = if mob.kind.equine() { mob.ridden_input() } else { [0., 1.] };
-                            mob.travel_among_lids(&self.registry, fluids, &block, input, false, &lid_boxes)?;
+                            let input = if mob.kind.equine() {
+                                mob.ridden_input()
+                            } else {
+                                [0., 1.]
+                            };
+                            mob.travel_among_lids(
+                                &self.registry,
+                                fluids,
+                                &block,
+                                input,
+                                false,
+                                &lid_boxes,
+                            )?;
                             if !terrain.contains_key(&mob.pose.chunk()) {
                                 mob.pose = source.pose;
                             }
@@ -1895,18 +2105,20 @@ impl Simulation {
                             bat::after_travel(&mut mob);
                         }
                         mob.fish.rain = matches!(mob.kind, Kind::Axolotl | Kind::Dolphin)
-                            && terrain.get(&mob.pose.chunk()).is_some_and(|chunk| {
-                                climate.in_rain(&mob, chunk, &self.registry)
-                            });
+                            && terrain
+                                .get(&mob.pose.chunk())
+                                .is_some_and(|chunk| climate.in_rain(&mob, chunk, &self.registry));
                         mob.environment(
                             &self.registry,
                             fluids,
                             &block,
                             source,
                             |mob, pos, kind| match kind {
-                                BeforeExtinguish::Column(column) => farming::bubble::inside(
-                                    self, chunks, column, || mob.contact_entity()
-                                ),
+                                BeforeExtinguish::Column(column) => {
+                                    farming::bubble::inside(self, chunks, column, || {
+                                        mob.contact_entity()
+                                    })
+                                }
                                 BeforeExtinguish::Powder => {
                                     melting.push((pos, powder::source(mob)));
                                     Ok(false)
@@ -1930,19 +2142,33 @@ impl Simulation {
                         if mob.kind == Kind::SnowGolem && mob.health > 0. {
                             let pos = mob.pose.pos.map(|v| v.floor() as i32);
                             if self.dimension == crate::level::BuiltinDimension::Nether
-                                || natural::habitat::biome(self, &terrain, pos).is_some_and(|biome| {
-                                    matches!(biome.to_string_lossy().as_ref(),
-                                        "minecraft:desert" | "minecraft:badlands" | "minecraft:eroded_badlands"
-                                        | "minecraft:wooded_badlands" | "minecraft:savanna"
-                                        | "minecraft:windswept_savanna" | "minecraft:savanna_plateau")
-                                })
+                                || natural::habitat::biome(self, &terrain, pos).is_some_and(
+                                    |biome| {
+                                        matches!(
+                                            biome.to_string_lossy().as_ref(),
+                                            "minecraft:desert"
+                                                | "minecraft:badlands"
+                                                | "minecraft:eroded_badlands"
+                                                | "minecraft:wooded_badlands"
+                                                | "minecraft:savanna"
+                                                | "minecraft:windswept_savanna"
+                                                | "minecraft:savanna_plateau"
+                                        )
+                                    },
+                                )
                             {
                                 mob.melt_snow();
                             }
                             if self.clock.rules().mob_griefing {
-                                snow_trails.push((mob.id, events::HitMob {
-                                    uuid: mob.uuid, kind: mob.kind.id(), pose: mob.pose, health: mob.health,
-                                }));
+                                snow_trails.push((
+                                    mob.id,
+                                    events::HitMob {
+                                        uuid: mob.uuid,
+                                        kind: mob.kind.id(),
+                                        pose: mob.pose,
+                                        health: mob.health,
+                                    },
+                                ));
                             }
                         }
                         if self.outside_world(mob.pose.pos[1]) {
@@ -1965,13 +2191,18 @@ impl Simulation {
                             if mob.kind == Kind::Villager {
                                 mob.villager.decay_gossip(self.clock.game_time());
                             }
-                            if mob.kind == Kind::Turtle && mob.age == -1 && !mob.age_locked
+                            if mob.kind == Kind::Turtle
+                                && mob.age == -1
+                                && !mob.age_locked
                                 && self.clock.rules().mob_drops
                             {
                                 staged_drops.extend(ground.prepare(
                                     chunks,
                                     ground::Source::Mob(mob.pose.pos),
-                                    vec![crate::player_data::Item::new("minecraft:turtle_scute", 1)?],
+                                    vec![crate::player_data::Item::new(
+                                        "minecraft:turtle_scute",
+                                        1,
+                                    )?],
                                 )?);
                             }
                             mob.age_tick();
@@ -2001,11 +2232,18 @@ impl Simulation {
                 {
                     continue;
                 }
-                if ticking && !mob.no_ai && mob.kind == Kind::Allay && mob.health > 0. && mob.allay.held.is_some()
+                if ticking
+                    && !mob.no_ai
+                    && mob.kind == Kind::Allay
+                    && mob.health > 0.
+                    && mob.allay.held.is_some()
                 {
                     couriers.reached(&mob);
                 }
-                if ticking && !mob.no_ai && mob.kind == Kind::Bee && (mob.bee.request_entry || mob.bee.grow_crops)
+                if ticking
+                    && !mob.no_ai
+                    && mob.kind == Kind::Bee
+                    && (mob.bee.request_entry || mob.bee.grow_crops)
                 {
                     bee_actions.push((mob.pose.chunk(), mob.id));
                 }
@@ -2020,7 +2258,9 @@ impl Simulation {
                 if ticking && mob.kind == Kind::Dolphin && mob.health > 0. && !mob.no_ai {
                     dolphins.push((mob.pose.chunk(), mob.id));
                 }
-                if ticking && let Some(request) = self.portal_contact(&mut mob, source, &terrain, chunks) {
+                if ticking
+                    && let Some(request) = self.portal_contact(&mut mob, source, &terrain, chunks)
+                {
                     departures.push(request);
                 }
                 next.entry(mob.pose.chunk()).or_default().push(mob);
@@ -2028,7 +2268,14 @@ impl Simulation {
         }
         sentries.push_mobs(&mut next, &self.registry, &block, &lid_boxes, live)?;
         let released = wolves.resolve(&mut next, &mut strikes, &mut deaths, &mut silverfish)?;
-        hunt.resolve(chunks, self, &mut next, &mut strikes, &mut deaths, &mut silverfish)?;
+        hunt.resolve(
+            chunks,
+            self,
+            &mut next,
+            &mut strikes,
+            &mut deaths,
+            &mut silverfish,
+        )?;
         self.sonic_impacts(chunks, sonic_hits, &mut next, &mut deaths, &mut silverfish)?;
         ravagers.roar(chunks, self, &mut next, &mut deaths, &mut silverfish)?;
         for (pos, entity, fall) in stepped_eggs {
@@ -2037,13 +2284,23 @@ impl Simulation {
         }
         egg_goals.finish(self, &mut next, chunks, ground, flow)?;
         for id in hissing_cats {
-            if let Some(cat) = next.values_mut().flatten().find(|m| m.id == id && m.health > 0.) {
+            if let Some(cat) = next
+                .values_mut()
+                .flatten()
+                .find(|m| m.id == id && m.health > 0.)
+            {
                 self.voice(cat, "hiss");
             }
         }
         fish.lay_eggs(&mut next, chunks, ground, flow)?;
         fish.lay_spawn(&mut next, chunks, ground, flow)?;
-        fish.resolve(chunks, &mut next, &mut strikes, &mut deaths, &mut silverfish)?;
+        fish.resolve(
+            chunks,
+            &mut next,
+            &mut strikes,
+            &mut deaths,
+            &mut silverfish,
+        )?;
         let raid_doors = std::mem::take(&mut illagers.doors);
         illagers.finish(&mut next);
         if residents {
@@ -2059,8 +2316,12 @@ impl Simulation {
         }
         crate::mobs::push_groups(
             &mut next,
-            self.reload.get(self.collision_mode, |s| s.entity_collision_mode),
-            self.reload.get(self.spawner.spawned_entities_have_no_collision, |s| s.spawner.spawned_entities_have_no_collision),
+            self.reload
+                .get(self.collision_mode, |s| s.entity_collision_mode),
+            self.reload
+                .get(self.spawner.spawned_entities_have_no_collision, |s| {
+                    s.spawner.spawned_entities_have_no_collision
+                }),
             |pos| {
                 live.tick_readiness(pos)
                     .is_some_and(|state| state.status == FullChunkStatus::EntityTicking)
@@ -2127,8 +2388,10 @@ impl Simulation {
         sentries.push_players(&self.players, live);
         // The hook can inspect both mob and block state. Finish earlier block
         // edits first and hold no rewards or publication locks over listeners.
-        if !animal_events.is_empty() && let Some(shared) = self.circuit.upgrade()
-            && let Some(circuit) = shared.get() {
+        if !animal_events.is_empty()
+            && let Some(shared) = self.circuit.upgrade()
+            && let Some(circuit) = shared.get()
+        {
             for (origin, event, actor) in animal_events {
                 circuit.contact_event_at(chunks, self, origin, event, Some(&actor));
             }
@@ -2206,7 +2469,10 @@ impl Simulation {
         }
         for strike in strikes {
             if let Some(&value) = knockback.get(&strike.source) {
-                self.players.mob_contact(crate::play::roster::MobContact::AttackKnockback(value), strike);
+                self.players.mob_contact(
+                    crate::play::roster::MobContact::AttackKnockback(value),
+                    strike,
+                );
             } else {
                 self.players.mob_strike(strike);
             }
@@ -2289,7 +2555,9 @@ impl Simulation {
         let mut silverfish = Vec::new();
         for impact in impacts {
             self.check_mob_protection(chunks, &mut impact.mob);
-            if impact.mob.brain.infested_hits > 0 || !impact.mob.brain.reinforcement_targets.is_empty() {
+            if impact.mob.brain.infested_hits > 0
+                || !impact.mob.brain.reinforcement_targets.is_empty()
+            {
                 self.hurt_effects(chunks, &mut impact.mob, impact.sequence, &mut silverfish)?;
                 // The hurt sound has already consumed its pitch draws.
                 impact.sequence = impact.mob.damage_sequence;
@@ -2402,7 +2670,10 @@ impl Simulation {
             let mut batch = ground.prepare(chunks, ground::Source::Mob(mob.pose.pos), items)?;
             if mob.kind == Kind::Wither {
                 for item in &mut batch {
-                    if item.item().is_some_and(|stack|stack.id == "minecraft:nether_star") {
+                    if item
+                        .item()
+                        .is_some_and(|stack| stack.id == "minecraft:nether_star")
+                    {
                         item.set_age(-6000);
                     }
                 }
@@ -2433,7 +2704,11 @@ impl Simulation {
         for (uuid, kind, member, captain, reflected) in credits {
             self.players.credit_mob(uuid, kind);
             if kind == "minecraft:ghast" {
-                self.players.ghast_kill(uuid, reflected, self.dimension == crate::level::BuiltinDimension::Overworld);
+                self.players.ghast_kill(
+                    uuid,
+                    reflected,
+                    self.dimension == crate::level::BuiltinDimension::Overworld,
+                );
             }
             if captain {
                 self.players.raid_captain(uuid);
@@ -2573,7 +2848,10 @@ impl World {
         hit: &Hit,
         bounds: crate::registry::CollisionBox,
     ) -> io::Result<usize> {
-        if hit.sweep.is_none() || self.combat_settings().disable_sweeping_edge || self.mobs.get().is_none() {
+        if hit.sweep.is_none()
+            || self.combat_settings().disable_sweeping_edge
+            || self.mobs.get().is_none()
+        {
             return Ok(0);
         }
         let center = view.center;
@@ -2604,9 +2882,11 @@ impl World {
         }
         let dimension = self.dimension();
         let mut sim = Simulation {
-            spawn_limits: self.spawn_limits.clone().unwrap_or_else(|| Arc::new(
-                crate::play::limits::WorldLimits::new(players.limits.clone())
-            )),
+            spawn_limits: self.spawn_limits.clone().unwrap_or_else(|| {
+                Arc::new(crate::play::limits::WorldLimits::new(
+                    players.limits.clone(),
+                ))
+            }),
             dimension,
             border: self.border.clone(),
             biomes: exposure::Biomes::load(&registry, self.seed().unwrap_or_default())?,
@@ -2635,7 +2915,8 @@ impl World {
             disable_creeper_lingering_effect: settings.disable_creeper_lingering_effect,
             zombies_target_turtle_eggs: settings.zombies_target_turtle_eggs,
             piglins_guard_chests: settings.piglins_guard_chests,
-            parrots_are_unaffected_by_player_movement: settings.parrots_are_unaffected_by_player_movement,
+            parrots_are_unaffected_by_player_movement: settings
+                .parrots_are_unaffected_by_player_movement,
             animal_foods: settings.consumables.clone(),
             piglin_guarded: registry
                 .tag_ids("minecraft:block", "minecraft:guarded_by_piglins")?
@@ -2648,7 +2929,9 @@ impl World {
             spawner: settings.spawner.clone(),
             farming: settings.farming.clone(),
             combat: settings.combat.clone(),
-            projectiles: std::sync::RwLock::new(Arc::new(thrown::Loading::new(&settings.projectiles))),
+            projectiles: std::sync::RwLock::new(Arc::new(thrown::Loading::new(
+                &settings.projectiles,
+            ))),
             default_mode: self.default_mode.clone(),
             shots: Mutex::default(),
             clouds: Mutex::default(),
@@ -2905,7 +3188,10 @@ impl World {
                 .id("minecraft:entity_type", boat.kind)
                 .is_none()
                 || sim.registry.id("minecraft:item", boat.kind).is_none()
-                || boat.display.as_deref().is_some_and(|s| sim.registry.block_id(s).is_none())
+                || boat
+                    .display
+                    .as_deref()
+                    .is_some_and(|s| sim.registry.block_id(s).is_none())
             {
                 return Err(invalid("saved boat absent from active registry"));
             }
@@ -2999,7 +3285,9 @@ impl World {
             {
                 crate::menu::metadata(&sim.registry, stack)?;
             }
-            if mob.kind == Kind::CopperGolem && let Some(poppy) = &mob.saddle {
+            if mob.kind == Kind::CopperGolem
+                && let Some(poppy) = &mob.saddle
+            {
                 crate::menu::metadata(&sim.registry, poppy)?;
             }
             if let Some(item) = mob.mouth.as_deref() {
@@ -3032,7 +3320,9 @@ impl World {
             if let Some(player) = boat_riders.remove(&mob.uuid) {
                 let Some(Parked::Boat(boat, rider)) =
                     sim.state.get_mut().unwrap().parked.get_mut(&player)
-                else { return Err(invalid("missing parked passenger vehicle")) };
+                else {
+                    return Err(invalid("missing parked passenger vehicle"));
+                };
                 if mob.brain.cart != Some(boat.id) || rider.is_some() {
                     return Err(invalid("invalid parked passenger"));
                 }
@@ -3131,7 +3421,11 @@ impl World {
     }
 
     pub(in crate::play) fn summon_egg_stack(
-        &self, view: &View, name: &str, pos: [f64; 3], item: &crate::player_data::Item,
+        &self,
+        view: &View,
+        name: &str,
+        pos: [f64; 3],
+        item: &crate::player_data::Item,
         source: Option<crate::targeting::Hit>,
     ) -> io::Result<i32> {
         match (item.spawn_egg_name()?, source) {
@@ -3141,11 +3435,21 @@ impl World {
     }
 
     fn summon_with(
-        &self, view: &View, name: &str, pos: [f64; 3], egg: bool,
-        custom: Option<String>, source: Option<crate::targeting::Hit>,
+        &self,
+        view: &View,
+        name: &str,
+        pos: [f64; 3],
+        egg: bool,
+        custom: Option<String>,
+        source: Option<crate::targeting::Hit>,
     ) -> io::Result<i32> {
         let kind = Kind::from_id(name).ok_or_else(|| invalid("unsupported mob type"))?;
-        if !game::allowed(pos) || !self.dimension().build_range().contains(&(pos[1].floor() as i32)) {
+        if !game::allowed(pos)
+            || !self
+                .dimension()
+                .build_range()
+                .contains(&(pos[1].floor() as i32))
+        {
             return Err(invalid("summon position outside world"));
         }
         let chunk = ChunkPos::new((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
@@ -3155,7 +3459,15 @@ impl World {
         let simulation = self.mobs.clone();
         // Resolve edge biomes before dispatch. No terrain generation on
         // the region owner and no neighbor chunk acquisition for a coat.
-        let spawn_biome = if kind.wild_group() || matches!(kind, Kind::Wolf | Kind::Frog | Kind::Villager | Kind::ZombieVillager | Kind::ZombieNautilus) {
+        let spawn_biome = if kind.wild_group()
+            || matches!(
+                kind,
+                Kind::Wolf
+                    | Kind::Frog
+                    | Kind::Villager
+                    | Kind::ZombieVillager
+                    | Kind::ZombieNautilus
+            ) {
             let sim = simulation
                 .get()
                 .ok_or_else(|| invalid("mob simulation unavailable"))?;
@@ -3190,13 +3502,20 @@ impl World {
             if !sim.allowed(kind) {
                 return Err(invalid("hostile mob unavailable on peaceful difficulty"));
             }
-            if !chunks.get(&chunk).is_some_and(|c| c.editable && !(egg && c.copied)) {
+            if !chunks
+                .get(&chunk)
+                .is_some_and(|c| c.editable && !(egg && c.copied))
+            {
                 return Err(invalid("summon position is not loaded"));
             }
             if let Some(hit) = source {
                 let [x, y, z] = hit.pos;
                 let current = chunks[&chunk].chunk.read().unwrap();
-                if current.block(x, y, z).and_then(|b| sim.registry.block_id(b)) != Some(hit.state) {
+                if current
+                    .block(x, y, z)
+                    .and_then(|b| sim.registry.block_id(b))
+                    != Some(hit.state)
+                {
                     return Err(invalid("spawn egg liquid source changed"));
                 }
             }

@@ -215,7 +215,7 @@ fn encode_limited_string(value: &str, limit: usize, output: &mut Vec<u8>) -> io:
     Ok(())
 }
 
-fn encode_short_string(value: &String, output: &mut Vec<u8>) -> io::Result<()> {
+fn encode_short_string(value: &str, output: &mut Vec<u8>) -> io::Result<()> {
     encode_limited_string(value, 255, output)
 }
 

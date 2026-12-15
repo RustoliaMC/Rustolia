@@ -123,7 +123,8 @@ impl Simulation {
         if let Some(holder) = self.circuit.upgrade()
             && let Some(power) = holder.get()
         {
-            let actor = player.map(|(id, _)| crate::play::PlateEntity::Player(id))
+            let actor = player
+                .map(|(id, _)| crate::play::PlateEntity::Player(id))
                 .or_else(|| villager.map(|(id, m)| crate::play::PlateEntity::Mob(id, m)));
             power.contact_event(chunks, self, pos, "minecraft:block_change", actor.as_ref());
         }

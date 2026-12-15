@@ -14,15 +14,23 @@ pub(in crate::play::world::mobs) fn wild_floor(
     point @ [x, y, z]: [i32; 3],
     random: &mut impl RandomSource,
 ) -> bool {
-    let Some(floor) = terrain.get(&ChunkPos::new(x >> 4, z >> 4))
-        .and_then(|c| c.block(x, y-1, z)) else {return false};
+    let Some(floor) = terrain
+        .get(&ChunkPos::new(x >> 4, z >> 4))
+        .and_then(|c| c.block(x, y - 1, z))
+    else {
+        return false;
+    };
     if kind == Kind::Ocelot {
-        return random.next_bounded(3) != 0 && y >= sim.sea_level
+        return random.next_bounded(3) != 0
+            && y >= sim.sea_level
             && (*floor.name() == "minecraft:grass_block"
                 || floor.name().to_string_lossy().ends_with("_leaves"));
     }
-    if kind == Kind::PolarBear && biome(sim, terrain, point).is_some_and(|name|
-        *name == "minecraft:frozen_ocean" || *name == "minecraft:deep_frozen_ocean") {
+    if kind == Kind::PolarBear
+        && biome(sim, terrain, point).is_some_and(|name| {
+            *name == "minecraft:frozen_ocean" || *name == "minecraft:deep_frozen_ocean"
+        })
+    {
         return *floor.name() == "minecraft:ice";
     }
     kind.animal_floor(floor.name())
@@ -58,25 +66,40 @@ pub(in crate::play::world::mobs) fn fish_depth(
     };
     let sea = sim.sea_level;
     if kind == Kind::Axolotl {
-        return Ok(chunk.block(x, y - 1, z).is_some_and(|s| *s.name() == "minecraft:clay"));
+        return Ok(chunk
+            .block(x, y - 1, z)
+            .is_some_and(|s| *s.name() == "minecraft:clay"));
     }
     if kind == Kind::GlowSquid {
         return Ok(y <= sea - 33
-            && chunk.block(x, y, z).is_some_and(|s| *s.name() == "minecraft:water")
+            && chunk
+                .block(x, y, z)
+                .is_some_and(|s| *s.name() == "minecraft:water")
             && light.sample(terrain, &sim.registry, point)? == (0, 0));
     }
-    let depth = if kind.nautilus() { sea - 25..=sea - 5 } else { sea - 13..=sea };
+    let depth = if kind.nautilus() {
+        sea - 25..=sea - 5
+    } else {
+        sea - 13..=sea
+    };
     if !depth.contains(&y)
         && !(kind == Kind::TropicalFish
             && biome(sim, terrain, point).is_some_and(|b| *b == "minecraft:lush_caves"))
     {
         return Ok(false);
     }
-    let Some(below) = chunk.block(x, y - 1, z).and_then(|s| sim.registry.chunk_metadata(s)) else {
+    let Some(below) = chunk
+        .block(x, y - 1, z)
+        .and_then(|s| sim.registry.chunk_metadata(s))
+    else {
         return Ok(false);
     };
-    Ok(matches!(sim.registry.fluid_properties(below)?, Some(("water", _)))
-        && chunk.block(x, y + 1, z).is_some_and(|s| *s.name() == "minecraft:water"))
+    Ok(
+        matches!(sim.registry.fluid_properties(below)?, Some(("water", _)))
+            && chunk
+                .block(x, y + 1, z)
+                .is_some_and(|s| *s.name() == "minecraft:water"),
+    )
 }
 
 pub(super) struct Habitat {
@@ -194,8 +217,10 @@ impl Pass<'_> {
             {
                 return Some(tables::MONUMENT);
             }
-            BuiltinDimension::Overworld if matches!(category, Category::Monster | Category::Creature)
-                && chunk.hut_contains(point) => {
+            BuiltinDimension::Overworld
+                if matches!(category, Category::Monster | Category::Creature)
+                    && chunk.hut_contains(point) =>
+            {
                 return Some(match category {
                     Category::Creature => tables::HUT_CAT,
                     Category::Monster => tables::HUT,
@@ -270,8 +295,16 @@ impl Pass<'_> {
     ) -> io::Result<bool> {
         let registry = &*self.sim.registry;
         match kind {
-            Kind::Drowned | Kind::Guardian | Kind::Cod | Kind::Salmon | Kind::Pufferfish
-            | Kind::TropicalFish | Kind::Axolotl | Kind::Squid | Kind::GlowSquid | Kind::Dolphin
+            Kind::Drowned
+            | Kind::Guardian
+            | Kind::Cod
+            | Kind::Salmon
+            | Kind::Pufferfish
+            | Kind::TropicalFish
+            | Kind::Axolotl
+            | Kind::Squid
+            | Kind::GlowSquid
+            | Kind::Dolphin
             | Kind::Nautilus => {
                 let chunk = &self.terrain[&ChunkPos::new(x >> 4, z >> 4)];
                 let meta = |h| {
@@ -365,7 +398,12 @@ impl Pass<'_> {
             }
             Kind::Bat => {
                 return super::super::bat::can_spawn(
-                    self.sim, &self.terrain, &mut self.light, point, rng, self.habitat.darkness,
+                    self.sim,
+                    &self.terrain,
+                    &mut self.light,
+                    point,
+                    rng,
+                    self.habitat.darkness,
                 );
             }
             Kind::Horse
@@ -395,7 +433,9 @@ impl Pass<'_> {
                 if !wild_floor(self.sim, &self.terrain, kind, point, rng) {
                     return Ok(false);
                 }
-                if kind == Kind::Ocelot { return Ok(true); }
+                if kind == Kind::Ocelot {
+                    return Ok(true);
+                }
                 // Animal.isBrightEnoughToSpawn ignores daylight darkening.
                 let (sky, block) = self.light.sample(&self.terrain, registry, point)?;
                 return Ok(sky.max(block) > 8);
@@ -473,7 +513,10 @@ impl Charge {
         point: [i32; 3],
     ) -> Option<Self> {
         if sim.dimension != BuiltinDimension::Nether
-            || !matches!(kind, Kind::Skeleton | Kind::Strider | Kind::Enderman | Kind::Ghast)
+            || !matches!(
+                kind,
+                Kind::Skeleton | Kind::Strider | Kind::Enderman | Kind::Ghast
+            )
         {
             return None;
         }

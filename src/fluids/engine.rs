@@ -568,8 +568,12 @@ impl<F: FnMut(i32, i32, i32) -> Option<u32>> Context<'_, F> {
             for face in [WEST, EAST, NORTH, SOUTH, DOWN, UP] {
                 if let Some(cell) = self.get(step(pos, face))
                     && let Some(fluid) = cell.state.fluid
-                    && (cell.state.container() || !cell.state.liquid && self.registry
-                        .block_state(cell.id).is_some_and(|s| s.name == "minecraft:bubble_column"))
+                    && (cell.state.container()
+                        || !cell.state.liquid
+                            && self
+                                .registry
+                                .block_state(cell.id)
+                                .is_some_and(|s| s.name == "minecraft:bubble_column"))
                 {
                     self.schedule(cell.pos, fluid.kind, fluid.kind.delay(self.settings));
                 }

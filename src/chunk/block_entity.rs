@@ -18,9 +18,18 @@ fn missing() -> io::Error {
 impl ChunkData {
     /// The template plan has already verified the block state against the
     /// registry. Never replace an inventory or orphaned saved record here.
-    pub(crate) fn install_template_record(&mut self, pos: [i32; 3], mut data: Compound) -> io::Result<()> {
-        let Some(Tag::String(id)) = data.get("id") else { return Err(invalid("missing template entity id")); };
-        if self.find_block_entity_id(pos, &id.to_string_lossy())?.is_some() {
+    pub(crate) fn install_template_record(
+        &mut self,
+        pos: [i32; 3],
+        mut data: Compound,
+    ) -> io::Result<()> {
+        let Some(Tag::String(id)) = data.get("id") else {
+            return Err(invalid("missing template entity id"));
+        };
+        if self
+            .find_block_entity_id(pos, &id.to_string_lossy())?
+            .is_some()
+        {
             return Err(invalid("duplicate template entity"));
         }
         for (name, value) in ["x", "y", "z"].into_iter().zip(pos) {
@@ -29,7 +38,9 @@ impl ChunkData {
         if self.fields.get("block_entities").is_none() {
             self.fields.insert("block_entities", Tag::List(Vec::new()));
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else { unreachable!() };
+        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+            unreachable!()
+        };
         entries.push(Tag::Compound(data));
         Ok(())
     }
@@ -205,14 +216,15 @@ impl ChunkData {
         };
         // This block is only a viewer location. An inventory, lock or
         // deferred loot at this position is not a vanilla ender chest.
-        *state.name() == ENDER_CHEST && root.iter().all(|(key, value)| {
-            match key.to_string_lossy().as_str() {
-                "id" | "x" | "y" | "z" => true,
-                "components" => matches!(value, Tag::Compound(c) if c.is_empty()),
-                "keepPacked" => matches!(value, Tag::Byte(0)),
-                _ => false,
-            }
-        })
+        *state.name() == ENDER_CHEST
+            && root
+                .iter()
+                .all(|(key, value)| match key.to_string_lossy().as_str() {
+                    "id" | "x" | "y" | "z" => true,
+                    "components" => matches!(value, Tag::Compound(c) if c.is_empty()),
+                    "keepPacked" => matches!(value, Tag::Byte(0)),
+                    _ => false,
+                })
     }
 
     pub(crate) fn has_end_exit(&self, pos: [i32; 3], gateway: bool) -> io::Result<bool> {
@@ -282,7 +294,11 @@ impl ChunkData {
         self.add_empty_entity_id([x, y, z], kind)
     }
 
-    pub(super) fn add_empty_entity_id(&mut self, [x, y, z]: [i32; 3], kind: &str) -> io::Result<bool> {
+    pub(super) fn add_empty_entity_id(
+        &mut self,
+        [x, y, z]: [i32; 3],
+        kind: &str,
+    ) -> io::Result<bool> {
         if self.find_block_entity_id([x, y, z], kind)?.is_some() {
             return Ok(false);
         }

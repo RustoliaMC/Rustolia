@@ -29,7 +29,10 @@ pub(super) fn prepare_provider(callback: Dispatch) -> InventoryPrepareEvents {
             let mut input = vec![u8::from(event.push)];
             encode_inventory(&mut input, &frame, &live, &event.source)?;
             encode_inventory(&mut input, &frame, &live, &event.destination)?;
-            frame.event_reply(&live.players, callback, -1, 189, input)?.parse::<u64>().ok()
+            frame
+                .event_reply(&live.players, callback, -1, 189, input)?
+                .parse::<u64>()
+                .ok()
         };
         // A malformed mask cannot authorize a transfer.
         attempt().unwrap_or(u64::MAX)
@@ -141,8 +144,9 @@ pub(super) fn dispense(callback: Dispatch) -> rustolia::play::DispenseEvents {
                     match target {
                         rustolia::play::PlateEntity::Player(id)
                             if live.players.owns_entity(id)
-                                && i32::from(super::dimensions::code(live.players.dimension(id)?))
-                                    == frame.dimension() =>
+                                && i32::from(super::dimensions::code(
+                                    live.players.dimension(id)?,
+                                )) == frame.dimension() =>
                         {
                             data.push(0);
                             data.extend(id.to_be_bytes());
@@ -152,7 +156,9 @@ pub(super) fn dispense(callback: Dispatch) -> rustolia::play::DispenseEvents {
                         {
                             data.push(1);
                             data.extend(id.to_be_bytes());
-                            super::write_mob(&live, &mut data, mob.uuid, mob.kind, mob.pose, mob.health)?;
+                            super::write_mob(
+                                &live, &mut data, mob.uuid, mob.kind, mob.pose, mob.health,
+                            )?;
                         }
                         _ => return None,
                     }
@@ -180,10 +186,20 @@ pub(super) fn dispense(callback: Dispatch) -> rustolia::play::DispenseEvents {
                         return None;
                     }
                     data.push(7);
-                    data.extend(live.registry.id("minecraft:entity_type", kind)?.to_be_bytes());
+                    data.extend(
+                        live.registry
+                            .id("minecraft:entity_type", kind)?
+                            .to_be_bytes(),
+                    );
                     None
                 }
-                DispenseAction::ArmorStand { entity, uuid, pose, appearance, name } => {
+                DispenseAction::ArmorStand {
+                    entity,
+                    uuid,
+                    pose,
+                    appearance,
+                    name,
+                } => {
                     if entity <= 0 || !event.owner.owns(pose.chunk()) || !appearance.valid() {
                         return None;
                     }
@@ -196,7 +212,12 @@ pub(super) fn dispense(callback: Dispatch) -> rustolia::play::DispenseEvents {
                     }
                     None
                 }
-                DispenseAction::Launch { item, entity, uuid, pose } if item.count == 1 => {
+                DispenseAction::Launch {
+                    item,
+                    entity,
+                    uuid,
+                    pose,
+                } if item.count == 1 => {
                     if entity <= 0 || !event.owner.owns(pose.chunk()) {
                         return None;
                     }
@@ -234,7 +255,9 @@ pub(super) fn dispense(callback: Dispatch) -> rustolia::play::DispenseEvents {
             if reply == "allow" {
                 return Some(DispenseReply::Allow);
             }
-            if place || target.is_some() && proposal.as_ref().is_some_and(|i| i.id == "minecraft:tnt") {
+            if place
+                || target.is_some() && proposal.as_ref().is_some_and(|i| i.id == "minecraft:tnt")
+            {
                 let mut fields = reply.strip_prefix("place ")?.split_ascii_whitespace();
                 let mut velocity = [0.0_f64; 3];
                 for value in &mut velocity {
@@ -457,7 +480,11 @@ fn dispatch(event: InventoryMoveEvent, callback: Dispatch) -> Option<InventoryMo
     let crafting = event.push
         && event.source.vehicle.is_none()
         && event.source.slots.len() == 9
-        && *frame.chunk(ChunkPos::new(x >> 4, z >> 4))?.block(x, y, z)?.name() == "minecraft:crafter";
+        && *frame
+            .chunk(ChunkPos::new(x >> 4, z >> 4))?
+            .block(x, y, z)?
+            .name()
+            == "minecraft:crafter";
     if crafting {
         // The output and its remainders do not occupy an input slot.
         if event.slot != 0 || event.item.count == 0 {

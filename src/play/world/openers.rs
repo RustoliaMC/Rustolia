@@ -171,7 +171,13 @@ impl Effects {
     }
 
     fn entity_sound(
-        &self, origin: [f64; 3], id: u32, entity: i32, category: u8, volume: f32, except: Option<i32>,
+        &self,
+        origin: [f64; 3],
+        id: u32,
+        entity: i32,
+        category: u8,
+        volume: f32,
+        except: Option<i32>,
     ) {
         if let Some(players) = self.recipients.get() {
             let seed = self.random.lock().unwrap().seed.next_long();
@@ -182,7 +188,12 @@ impl Effects {
             payload.extend(volume.to_be_bytes());
             payload.extend(1f32.to_be_bytes());
             payload.extend(seed.to_be_bytes());
-            players.broadcast_except(origin, 16. * f64::from(volume), Packet { id: 118, payload }, except);
+            players.broadcast_except(
+                origin,
+                16. * f64::from(volume),
+                Packet { id: 118, payload },
+                except,
+            );
         }
     }
 
@@ -237,7 +248,13 @@ impl Effects {
         self.level_event_except(pos, kind, data, None);
     }
 
-    pub(in crate::play) fn level_event_except(&self, pos: Pos, kind: i32, data: u32, except: Option<i32>) {
+    pub(in crate::play) fn level_event_except(
+        &self,
+        pos: Pos,
+        kind: i32,
+        data: u32,
+        except: Option<i32>,
+    ) {
         if let Some(players) = self.recipients.get() {
             let mut payload = kind.to_be_bytes().to_vec();
             payload.extend(pack_position(pos).to_be_bytes());
@@ -409,17 +426,25 @@ pub(super) fn open_for_golem(
     let mut targets = Vec::new();
     for pos @ [x, y, z] in positions.iter().copied() {
         let data = chunks[&key(pos)].chunk.read().unwrap();
-        let state = data.block(x, y, z).ok_or_else(|| invalid("missing golem chest"))?;
+        let state = data
+            .block(x, y, z)
+            .ok_or_else(|| invalid("missing golem chest"))?;
         targets.push(Lid::new(registry, pos, state)?);
     }
     let mut tokens = Vec::new();
     for target in targets {
         let loaded = chunks.get_mut(&key(target.pos)).unwrap();
-        let counter = loaded.lids.entry(target.pos).or_insert_with(|| Counter::new(target));
+        let counter = loaded
+            .lids
+            .entry(target.pos)
+            .or_insert_with(|| Counter::new(target));
         let old = current(counter.count);
         tokens.push(counter.enter(&loaded.effects));
         if target.trapped {
-            loaded.circuit.lids.push(LidChange::Trapped(target.pos, old, current(counter.count)));
+            loaded
+                .circuit
+                .lids
+                .push(LidChange::Trapped(target.pos, old, current(counter.count)));
         }
         if old == 0 {
             loaded.circuit.lids.push(LidChange::Open(target.pos, None));
@@ -429,7 +454,8 @@ pub(super) fn open_for_golem(
 }
 
 pub(super) fn has_viewers(chunks: &Chunks, pos: Pos) -> bool {
-    chunks.get(&ChunkPos::new(pos[0] >> 4, pos[2] >> 4))
+    chunks
+        .get(&ChunkPos::new(pos[0] >> 4, pos[2] >> 4))
         .and_then(|c| c.lids.get(&pos))
         .is_some_and(|counter| counter.handles.strong_count() != 0)
 }
@@ -542,7 +568,9 @@ impl Loaded {
         if let Some(counter) = self.lids.get(&pos) {
             self.effects.lid(counter.target, 0);
             if counter.target.trapped && counter.count > 0 && !self.copied {
-                self.circuit.lids.push(LidChange::Trapped(pos, current(counter.count), 0));
+                self.circuit
+                    .lids
+                    .push(LidChange::Trapped(pos, current(counter.count), 0));
             }
         }
         self.forget_lid(pos);
@@ -557,12 +585,16 @@ impl Loaded {
             let previous = counter.count;
             let keep = counter.tick(&self.effects);
             if counter.target.trapped && previous != counter.count && !self.copied {
-                self.circuit
-                    .lids
-                    .push(LidChange::Trapped(pos, current(previous), current(counter.count)));
+                self.circuit.lids.push(LidChange::Trapped(
+                    pos,
+                    current(previous),
+                    current(counter.count),
+                ));
             }
             if previous > 0 && counter.count == 0 && !self.copied {
-                let player = counter.closer.as_ref()
+                let player = counter
+                    .closer
+                    .as_ref()
                     .map(|last| last.load(Ordering::Acquire))
                     .filter(|id| *id >= 0);
                 self.circuit.lids.push(LidChange::Close(pos, player));
@@ -605,7 +637,10 @@ impl<'a> From<&'a View> for Opening<'a> {
 
 impl<'a> From<(&'a View, i32)> for Opening<'a> {
     fn from((view, player): (&'a View, i32)) -> Self {
-        Self { view, player: Some(player) }
+        Self {
+            view,
+            player: Some(player),
+        }
     }
 }
 
@@ -786,14 +821,18 @@ impl World {
                     closer = Some((id.clone(), player.unwrap_or(-1)));
                 }
                 if target.trapped && !loaded.copied {
-                    loaded
-                        .circuit
-                        .lids
-                        .push(LidChange::Trapped(target.pos, old, current(counter.count)));
+                    loaded.circuit.lids.push(LidChange::Trapped(
+                        target.pos,
+                        old,
+                        current(counter.count),
+                    ));
                     flush = true;
                 }
                 if old == 0 && !loaded.copied {
-                    loaded.circuit.lids.push(LidChange::Open(target.pos, player));
+                    loaded
+                        .circuit
+                        .lids
+                        .push(LidChange::Open(target.pos, player));
                     flush = true;
                 }
                 token
@@ -804,9 +843,7 @@ impl World {
                 second: second.map(open),
                 closer,
             };
-            if flush
-                && let (Some(power), Some(ground)) = (circuits.get(), ground.get())
-            {
+            if flush && let (Some(power), Some(ground)) = (circuits.get(), ground.get()) {
                 power.flush_container_changes(chunks, ground)?;
             }
             // ChestBlock, ShulkerBoxBlock and EnderChestBlock notify

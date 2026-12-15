@@ -17,7 +17,11 @@ pub(super) fn target(
     // Same UUID and type prefix as write_mob lets ProjectileHitEvent
     // select the correct adapter before parsing variable-length items.
     data.extend(target.uuid);
-    data.extend(live.registry.id("minecraft:entity_type", target.kind)?.to_be_bytes());
+    data.extend(
+        live.registry
+            .id("minecraft:entity_type", target.kind)?
+            .to_be_bytes(),
+    );
     for value in target.pose.pos.into_iter().chain(target.pose.motion) {
         data.extend(value.to_be_bytes());
     }
@@ -42,15 +46,19 @@ pub(super) fn provider(callback: Dispatch) -> DecorationEvents {
     Arc::new(move |event| {
         let live = live_access()?;
         let frame = Frame::local(&live, &event.owner, event.chunk)?;
-        if !event.owner.owns(event.pose.chunk()) || !frame.captures(event.pos)
-            || event.hand > 1 || !event.damage.is_finite()
+        if !event.owner.owns(event.pose.chunk())
+            || !frame.captures(event.pos)
+            || event.hand > 1
+            || !event.damage.is_finite()
             || !matches!(event.action, 0..=4 | 6 | 7)
             || (event.action == 4) != event.projectile.is_some()
         {
             return None;
         }
-        if event.action <= 1 && (!live.players.owns_entity(event.player)
-            || i32::from(dimensions::code(live.players.dimension(event.player)?)) != frame.dimension())
+        if event.action <= 1
+            && (!live.players.owns_entity(event.player)
+                || i32::from(dimensions::code(live.players.dimension(event.player)?))
+                    != frame.dimension())
         {
             return None;
         }
@@ -73,7 +81,11 @@ pub(super) fn provider(callback: Dispatch) -> DecorationEvents {
             let (shooter, data, tag) = super::environment::projectile(&live, *shot)?;
             (shooter, data, Some(tag))
         } else {
-            (if event.action < 2 { event.player } else { -1 }, Vec::new(), None)
+            (
+                if event.action < 2 { event.player } else { -1 },
+                Vec::new(),
+                None,
+            )
         };
         data.extend([event.action, event.hand]);
         data.extend(event.damage.to_be_bytes());
@@ -91,7 +103,10 @@ pub(super) fn provider(callback: Dispatch) -> DecorationEvents {
         if event.action != 4 || attachment.displayed.is_none() {
             return None;
         }
-        live.apply_item(&mut attachment.displayed, answer.strip_prefix("item ")?.parse().ok()?)?;
+        live.apply_item(
+            &mut attachment.displayed,
+            answer.strip_prefix("item ")?.parse().ok()?,
+        )?;
         if let Some(stack) = attachment.displayed.as_mut() {
             stack.count = 1;
         }

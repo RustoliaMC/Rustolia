@@ -40,24 +40,37 @@ impl Player {
         let tnt = *expected.name() == "minecraft:tnt" && !self.motion.shift;
         let ignited_tnt = tnt && session.level_time.rules().tnt_explodes;
         let result = if ignited_tnt {
-            if !session.world.ignite_tnt(&session.view, against, session.slot)? {
+            if !session
+                .world
+                .ignite_tnt(&session.view, against, session.slot)?
+            {
                 // A veto consumes the interaction, without wearing the tool.
                 self.force_held_slot(session, index)?;
                 self.swing_interaction(session, hand == 1, true)?;
                 return Ok(true);
             }
-            self.stats.increment(session, statistics::USED, &stack.id, 1);
-            Ignition::Lit { pos: against, pitch: 1. }
+            self.stats
+                .increment(session, statistics::USED, &stack.id, 1);
+            Ignition::Lit {
+                pos: against,
+                pitch: 1.,
+            }
         } else {
             if tnt {
                 use crate::nbt::{Compound, Tag, write_network};
                 let mut message = Compound::new();
-                message.insert("translate", Tag::String("block.minecraft.tnt.disabled".into()));
-                let mut payload = write_network(&Tag::Compound(message)).map_err(io::Error::other)?;
+                message.insert(
+                    "translate",
+                    Tag::String("block.minecraft.tnt.disabled".into()),
+                );
+                let mut payload =
+                    write_network(&Tag::Compound(message)).map_err(io::Error::other)?;
                 payload.push(1);
                 session.conn.send(124, &payload)?;
             }
-            session.world.ignite(&session.view, expected, session.slot, face, placement)?
+            session
+                .world
+                .ignite(&session.view, expected, session.slot, face, placement)?
         };
         let lit = match result {
             Ignition::Denied => {

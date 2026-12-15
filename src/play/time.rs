@@ -125,7 +125,10 @@ impl GameRuleAccess {
                 "Clock changes require the global owner",
             ));
         }
-        let state = self.state.upgrade().ok_or_else(|| invalid("Clock store closed"))?;
+        let state = self
+            .state
+            .upgrade()
+            .ok_or_else(|| invalid("Clock store closed"))?;
         let mut state = state.lock().unwrap();
         edit(&mut state.clocks)?;
         state.revision = state.revision.wrapping_add(1);
@@ -261,7 +264,10 @@ impl Time {
                 sleep: Default::default(),
                 sleeping: Default::default(),
                 weather_rng: Self::weather_rng()?,
-                events: events.map(|rules| TimeEvents { rules: Some(rules), weather: None }),
+                events: events.map(|rules| TimeEvents {
+                    rules: Some(rules),
+                    weather: None,
+                }),
                 tick: 0,
                 revision: 0,
             },
@@ -307,7 +313,10 @@ impl Time {
                 sleep: Default::default(),
                 sleeping: settings.sleeping.clone(),
                 weather_rng: Self::weather_rng()?,
-                events: settings.rule_events(id).map(|rules| TimeEvents { rules: Some(rules), weather: None }),
+                events: settings.rule_events(id).map(|rules| TimeEvents {
+                    rules: Some(rules),
+                    weather: None,
+                }),
                 tick: 0,
                 revision: 0,
             },
@@ -594,7 +603,13 @@ impl Time {
         // A listener may read the current value or change another rule.
         // Never hold the world clock mutex across plugin code or overwrite
         // another edit with an old snapshot after returning from it.
-        let events = self.0.lock().unwrap().events.as_ref().and_then(|events| events.rules.clone());
+        let events = self
+            .0
+            .lock()
+            .unwrap()
+            .events
+            .as_ref()
+            .and_then(|events| events.rules.clone());
         let accepted = match events {
             None => value,
             Some(handler) => match handler(sender, rule, value) {

@@ -98,7 +98,14 @@ pub(super) fn random_tick(
         }
         return Ok(());
     }
-    if !patch.sim.reload.get(patch.sim.disable_grass_light_checks, |s| s.disable_grass_light_checks) && patch.local_brightness([x, y + 1, z])? < 9 {
+    if !patch
+        .sim
+        .reload
+        .get(patch.sim.disable_grass_light_checks, |s| {
+            s.disable_grass_light_checks
+        })
+        && patch.local_brightness([x, y + 1, z])? < 9
+    {
         return Ok(());
     }
     for _ in 0..4 {

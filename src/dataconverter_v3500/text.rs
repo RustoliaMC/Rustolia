@@ -95,10 +95,10 @@ fn normalize_hover(v: &mut NbtValue, c: Context<'_>, depth: usize) {
                         }
                     }
                     "show_item" => {
-                        if let Some(raw) = h.remove("value") {
-                            if let Some(item) = raw.as_str().and_then(parse::snbt) {
-                                h.set("contents", item);
-                            }
+                        if let Some(raw) = h.remove("value")
+                            && let Some(item) = raw.as_str().and_then(parse::snbt)
+                        {
+                            h.set("contents", item);
                         }
                         let kind = if h.get("contents").and_then(NbtValue::as_str).is_some() {
                             ItemName
@@ -108,14 +108,13 @@ fn normalize_hover(v: &mut NbtValue, c: Context<'_>, depth: usize) {
                         c.field(kind, h, "contents");
                     }
                     "show_entity" => {
-                        if let Some(raw) = h.remove("value") {
-                            if let Some(mut e) = raw.as_str().and_then(parse::snbt) {
-                                e.retain(|k, v| {
-                                    ["name", "type", "id"].contains(&k.as_str())
-                                        && v.as_str().is_some()
-                                });
-                                h.set("contents", e);
-                            }
+                        if let Some(raw) = h.remove("value")
+                            && let Some(mut e) = raw.as_str().and_then(parse::snbt)
+                        {
+                            e.retain(|k, v| {
+                                ["name", "type", "id"].contains(&k.as_str()) && v.as_str().is_some()
+                            });
+                            h.set("contents", e);
                         }
                         c.field(EntityName, h, "type");
                         if let Some(v) = h.get_mut("name") {
@@ -133,10 +132,10 @@ fn normalize_hover(v: &mut NbtValue, c: Context<'_>, depth: usize) {
             if let Some(separator) = root.get_mut("separator") {
                 normalize_hover(separator, c, depth + 1);
             }
-            if let Some(click) = root.map_mut("clickEvent") {
-                if matches!(click.str("action"), "run_command" | "suggest_command") {
-                    c.field(Command, click, "value");
-                }
+            if let Some(click) = root.map_mut("clickEvent")
+                && matches!(click.str("action"), "run_command" | "suggest_command")
+            {
+                c.field(Command, click, "value");
             }
         }
         _ => {}

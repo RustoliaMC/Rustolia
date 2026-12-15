@@ -27,19 +27,33 @@ pub(super) fn pick(
         block_item(registry, state, &name)?
     };
     let nameable = ChunkData::nameable_machine(&item.id);
-    if request.creative && request.include_data
-        && (item.container_capacity().is_some() || item.is_hive() || nameable || crate::chunk::skull(state))
+    if request.creative
+        && request.include_data
+        && (item.container_capacity().is_some()
+            || item.is_hive()
+            || nameable
+            || crate::chunk::skull(state))
     {
         // CraftDefaultPermissions defaults minecraft.nbt.copy to true.
         // A failed live permission lookup must not disclose the contents.
-        let permitted = request.permissions.as_ref().is_none_or(|provider| {
-            provider(player, "minecraft.nbt.copy") == Some(true)
-        });
+        let permitted = request
+            .permissions
+            .as_ref()
+            .is_none_or(|provider| provider(player, "minecraft.nbt.copy") == Some(true));
         if item.is_hive() {
             // BeehiveBlock supplies the honey level before the permission
             // check. The occupants come from the block entity afterwards.
-            let honey = state.property("honey_level")?.to_string_lossy().parse().ok()?;
-            let hive = if permitted { chunk.hive(x, y, z) } else { item.hive() }.ok()?;
+            let honey = state
+                .property("honey_level")?
+                .to_string_lossy()
+                .parse()
+                .ok()?;
+            let hive = if permitted {
+                chunk.hive(x, y, z)
+            } else {
+                item.hive()
+            }
+            .ok()?;
             item.set_hive(&hive, honey).ok()?;
         } else if permitted {
             if crate::chunk::skull(state) {
@@ -64,8 +78,8 @@ pub(super) fn pick(
 fn block_item(registry: &RegistrySnapshot, state: &BlockState, name: &str) -> Option<Item> {
     let path = name.strip_prefix("minecraft:")?;
     let id = match path {
-        "air" | "void_air" | "cave_air" | "water" | "lava" | "frosted_ice"
-        | "moving_piston" | "end_gateway" | "end_portal" | "nether_portal" => return None,
+        "air" | "void_air" | "cave_air" | "water" | "lava" | "frosted_ice" | "moving_piston"
+        | "end_gateway" | "end_portal" | "nether_portal" => return None,
         "piston_head" if *state.property("type")? == "sticky" => "sticky_piston",
         "piston_head" => "piston",
         "sweet_berry_bush" => "sweet_berries",

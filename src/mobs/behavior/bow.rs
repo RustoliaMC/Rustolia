@@ -16,7 +16,10 @@ pub(crate) struct BowGoal {
 
 impl Mob {
     pub(crate) fn armed_archer(&self) -> bool {
-        matches!(self.kind, Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched) && !self.brain.bow.unarmed
+        matches!(
+            self.kind,
+            Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched
+        ) && !self.brain.bow.unarmed
     }
 
     pub(crate) fn bow_attack(
@@ -28,7 +31,8 @@ impl Mob {
         filter: &TargetFilter<'_>,
     ) -> (([f32; 2], bool, Option<Strike>), Option<Target>) {
         let select = self.ticks <= 1 || self.ticks.wrapping_add(self.id) & 1 == 0;
-        let Some((target, seen)) = self.ranged_target(registry, block, players, select, filter) else {
+        let Some((target, seen)) = self.ranged_target(registry, block, players, select, filter)
+        else {
             self.brain.bow.drawing = 0;
             self.brain.bow.strafing = 0;
             self.brain.bow.sight = 0;

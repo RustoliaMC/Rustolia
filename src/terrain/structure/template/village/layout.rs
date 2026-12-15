@@ -158,11 +158,15 @@ pub(super) fn grow(
     if aliases.values().any(|key| !catalog.pools.contains_key(key)) {
         return Err(invalid("missing trial spawner pool"));
     }
-    let (distance, pad) = if command_depth.is_some() { (128, 0) } else {match catalog.family {
-        Family::Trial => (116, 10),
-        Family::AncientCity => (116, 0),
-        _ => (80, 0),
-    }};
+    let (distance, pad) = if command_depth.is_some() {
+        (128, 0)
+    } else {
+        match catalog.family {
+            Family::Trial => (116, 10),
+            Family::AncientCity => (116, 0),
+            _ => (80, 0),
+        }
+    };
     let mut placer = Placer {
         catalog,
         heights,

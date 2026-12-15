@@ -258,15 +258,17 @@ impl Simulation {
         mut data: Compound,
     ) -> io::Result<()> {
         let same = |id, uuid| id == t.id && uuid == t.uuid;
-        if ground_entity(t.kind) && editable(old,&data,&["Tags"]).is_ok() {
-            let Some(tags) = ground.and_then(|g|g.actor_tags(key,t,Some(crate::auxiliary::EntityTags::read(&data)))) else {
-                return Err(invalid(MISSING))
+        if ground_entity(t.kind) && editable(old, &data, &["Tags"]).is_ok() {
+            let Some(tags) = ground.and_then(|g| {
+                g.actor_tags(key, t, Some(crate::auxiliary::EntityTags::read(&data)))
+            }) else {
+                return Err(invalid(MISSING));
             };
             drop(tags);
             return Ok(());
         }
         if t.kind == "minecraft:item" {
-            editable(old, &data, &["Item", "PickupDelay", "Age","Tags"])?;
+            editable(old, &data, &["Item", "PickupDelay", "Age", "Tags"])?;
             let tags = crate::auxiliary::EntityTags::read(&data);
             let Some(Tag::Compound(raw)) = data.remove("Item") else {
                 return Err(invalid("Invalid item stack"));
@@ -305,9 +307,9 @@ impl Simulation {
                 .ok_or_else(|| invalid(MISSING))?;
             let mut next = stand.clone();
             self.load_stand(&mut next, fields)?;
-            next.waypoint.revision = stand.waypoint.revision.wrapping_add(
-                u64::from(old.get("locator_bar_icon") != data.get("locator_bar_icon"))
-            );
+            next.waypoint.revision = stand.waypoint.revision.wrapping_add(u64::from(
+                old.get("locator_bar_icon") != data.get("locator_bar_icon"),
+            ));
             *stand = next;
             return Ok(());
         }
@@ -318,7 +320,7 @@ impl Simulation {
                 .get_mut(&key)
                 .and_then(|g| g.iter_mut().find(|b| same(b.id, b.uuid)))
                 .ok_or_else(|| invalid(MISSING))?;
-            if editable(old,&data,&["Tags"]).is_ok(){
+            if editable(old, &data, &["Tags"]).is_ok() {
                 boat.scoreboard_tags = crate::auxiliary::EntityTags::read(&data);
                 return Ok(());
             }
@@ -331,12 +333,15 @@ impl Simulation {
             return Ok(());
         }
         if Kind::from_id(t.kind).is_none() {
-            editable(old,&data,&["Tags"])?;
+            editable(old, &data, &["Tags"])?;
             let mut groups = self.shots.lock().unwrap();
-            let flights = groups.get_mut(&key).ok_or_else(||invalid(MISSING))?;
-            let i = flights.iter().position(|f| same(f.shot.id,f.shot.uuid) && f.shot.hit.is_none())
-                .ok_or_else(||invalid(MISSING))?;
-            Arc::make_mut(flights)[i].shot.scoreboard_tags = crate::auxiliary::EntityTags::read(&data);
+            let flights = groups.get_mut(&key).ok_or_else(|| invalid(MISSING))?;
+            let i = flights
+                .iter()
+                .position(|f| same(f.shot.id, f.shot.uuid) && f.shot.hit.is_none())
+                .ok_or_else(|| invalid(MISSING))?;
+            Arc::make_mut(flights)[i].shot.scoreboard_tags =
+                crate::auxiliary::EntityTags::read(&data);
             return Ok(());
         }
         let mut state = self.state.lock().unwrap();
@@ -417,7 +422,12 @@ fn edit_mob(
         // paired client even when the entire record disappeared.
         for key in mob.attributes.keys() {
             if !attributes.has(key) {
-                attributes.set(key, mob.native_attribute(key).ok_or_else(|| invalid(UNSUPPORTED))?.base);
+                attributes.set(
+                    key,
+                    mob.native_attribute(key)
+                        .ok_or_else(|| invalid(UNSUPPORTED))?
+                        .base,
+                );
             }
         }
         attributes.save(&mut data);
@@ -455,9 +465,9 @@ fn edit_mob(
     }
     next.health = loaded.health;
     next.waypoint = loaded.waypoint;
-    next.waypoint.revision = mob.waypoint.revision.wrapping_add(
-        u64::from(old.get("locator_bar_icon") != data.get("locator_bar_icon"))
-    );
+    next.waypoint.revision = mob.waypoint.revision.wrapping_add(u64::from(
+        old.get("locator_bar_icon") != data.get("locator_bar_icon"),
+    ));
     next.attributes = loaded.attributes;
     next.attributes.cap_absorption(&mut next.effects);
     next.fire_ticks = loaded.fire_ticks;
@@ -498,46 +508,75 @@ fn edit_mob(
 
 impl World {
     pub(in crate::play) fn selector_properties(
-        &self, actor: Candidate,
-    ) -> Option<([f32;2],[f64;2],crate::auxiliary::EntityTags)> {
-        let key = EntityPose {pos:actor.pos,..Default::default()}.chunk();
+        &self,
+        actor: Candidate,
+    ) -> Option<([f32; 2], [f64; 2], crate::auxiliary::EntityTags)> {
+        let key = EntityPose {
+            pos: actor.pos,
+            ..Default::default()
+        }
+        .chunk();
         let sim = self.mobs.get()?;
-        let same = |id,uuid| actor.id == id && actor.uuid == uuid;
+        let same = |id, uuid| actor.id == id && actor.uuid == uuid;
         if ground_entity(actor.kind) {
-            let tags = self.ground.get()?.actor_tags(key,actor,None)?;
-            let size = if actor.kind == "minecraft:item" {0.25} else {0.5};
-            return Some(([0.;2],[size;2],tags));
+            let tags = self.ground.get()?.actor_tags(key, actor, None)?;
+            let size = if actor.kind == "minecraft:item" {
+                0.25
+            } else {
+                0.5
+            };
+            return Some(([0.; 2], [size; 2], tags));
         }
         if actor.kind == armor_stands::ID {
             let group = sim.stands.lock().unwrap();
-            let stand = group.get(&key)?.iter().find(|s| same(s.id,s.uuid))?;
+            let stand = group.get(&key)?.iter().find(|s| same(s.id, s.uuid))?;
             let bounds = stand.body();
-            return Some((stand.pose.rotation, [bounds.max[0]-bounds.min[0],bounds.max[1]-bounds.min[1]],stand.scoreboard_tags.clone()));
+            return Some((
+                stand.pose.rotation,
+                [bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1]],
+                stand.scoreboard_tags.clone(),
+            ));
         }
         if Kind::from_id(actor.kind).is_some() {
             let state = sim.state.lock().unwrap();
-            let mob = state.by_chunk.get(&key)?.iter().find(|m|same(m.id,m.uuid))?;
-            return Some((mob.pose.rotation,mob.dimensions(),mob.scoreboard_tags.clone()));
+            let mob = state
+                .by_chunk
+                .get(&key)?
+                .iter()
+                .find(|m| same(m.id, m.uuid))?;
+            return Some((
+                mob.pose.rotation,
+                mob.dimensions(),
+                mob.scoreboard_tags.clone(),
+            ));
         }
-        if objects::vehicle(actor.kind).is_some(){
+        if objects::vehicle(actor.kind).is_some() {
             let groups = sim.boats.lock().unwrap();
-            let boat = groups.get(&key)?.iter().find(|v|same(v.id,v.uuid))?;
+            let boat = groups.get(&key)?.iter().find(|v| same(v.id, v.uuid))?;
             let bounds = boat.body();
-            return Some((boat.pose.rotation,[bounds.max[0]-bounds.min[0],bounds.max[1]-bounds.min[1]],boat.scoreboard_tags.clone()));
+            return Some((
+                boat.pose.rotation,
+                [bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1]],
+                boat.scoreboard_tags.clone(),
+            ));
         }
-        if let Some(group)=sim.shots.lock().unwrap().get(&key)
-            && let Some(flight)=group.iter().find(|s|same(s.shot.id,s.shot.uuid))
+        if let Some(group) = sim.shots.lock().unwrap().get(&key)
+            && let Some(flight) = group.iter().find(|s| same(s.shot.id, s.shot.uuid))
         {
-            return Some((flight.shot.pose.rotation, [0.25;2],flight.shot.scoreboard_tags.clone()));
+            return Some((
+                flight.shot.pose.rotation,
+                [0.25; 2],
+                flight.shot.scoreboard_tags.clone(),
+            ));
         }
         let size = match actor.kind {
-            "minecraft:ender_dragon" => [16.,8.],
-            "minecraft:end_crystal" => [2.;2],
-            "minecraft:falling_block" | "minecraft:tnt" => [0.98;2],
-            "minecraft:experience_orb" => [0.5;2],
-            "minecraft:evoker_fangs" => [0.5,0.8],
-            _ => [0.25;2],
+            "minecraft:ender_dragon" => [16., 8.],
+            "minecraft:end_crystal" => [2.; 2],
+            "minecraft:falling_block" | "minecraft:tnt" => [0.98; 2],
+            "minecraft:experience_orb" => [0.5; 2],
+            "minecraft:evoker_fangs" => [0.5, 0.8],
+            _ => [0.25; 2],
         };
-        Some(([0.;2],size,Default::default()))
+        Some(([0.; 2], size, Default::default()))
     }
 }

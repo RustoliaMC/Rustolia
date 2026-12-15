@@ -228,7 +228,10 @@ impl Player {
             .as_ref()
             .map(|stack| stack.id.as_str());
         let changed = self.attack.since.is_none() || self.attack.held.as_deref() != held;
-        let legacy = session.world.combat_settings().restore_old_attack_delay_mechanics;
+        let legacy = session
+            .world
+            .combat_settings()
+            .restore_old_attack_delay_mechanics;
         if changed {
             let previous = self.attack.held.as_deref().and_then(held_speed);
             self.attack.held = held.map(str::to_owned);
@@ -296,8 +299,10 @@ impl Player {
         } else {
             modifier
         };
-        let speed = self.command_value(crate::attributes::Key::AttackSpeed,
-            self.life.effects.attack_speed().value(modifier));
+        let speed = self.command_value(
+            crate::attributes::Key::AttackSpeed,
+            self.life.effects.attack_speed().value(modifier),
+        );
         let charge = attack_scale(speed, elapsed, legacy, 0.5);
         let level = |name| held.map_or(0., |item| f32::from(item.enchantment(name)));
         let sharpness = level("sharpness");
@@ -310,7 +315,11 @@ impl Player {
         let mut base = if spin_slot.is_some() {
             scaled_damage(8., 0., charge)
         } else if self.attributes.has(crate::attributes::Key::AttackDamage) {
-            scaled_damage(self.command_value(crate::attributes::Key::AttackDamage, 1.) as f32, 0., charge)
+            scaled_damage(
+                self.command_value(crate::attributes::Key::AttackDamage, 1.) as f32,
+                0.,
+                charge,
+            )
         } else {
             scaled_damage(damage, self.life.effects.attack_damage_modifier(), charge)
         };
@@ -335,15 +344,19 @@ impl Player {
             eye,
             reach,
             self.abilities.mode == GameMode::Creative,
-        )? || session.world.use_frame(
-            &session.view,
-            session.slot,
-            entity,
-            eye,
-            reach,
-            self.abilities.mode == GameMode::Creative,
-            world::FrameAction::Hit(0.),
-        )?.is_some() {
+        )? || session
+            .world
+            .use_frame(
+                &session.view,
+                session.slot,
+                entity,
+                eye,
+                reach,
+                self.abilities.mode == GameMode::Creative,
+                world::FrameAction::Hit(0.),
+            )?
+            .is_some()
+        {
             return Ok(());
         }
         let can_damage = base > 0. || magic > 0.;
@@ -425,7 +438,8 @@ impl Player {
         );
         base = attack.damage(base, combat);
         let knockback = self.command_value(crate::attributes::Key::Knockback, 0.) as f32;
-        let extra = f64::from(knockback + level("knockback")) * 0.5 + if attack.sprint { 0.5 } else { 0. };
+        let extra =
+            f64::from(knockback + level("knockback")) * 0.5 + if attack.sprint { 0.5 } else { 0. };
         let (sin, cos) = crate::physics::sin_cos_degrees(self.pose.rotation[0]);
         let eligible = attack.full && !attack.critical && self.can_sweep(id);
         let sweep = eligible && !combat.disable_sweeping_edge;
@@ -466,7 +480,9 @@ impl Player {
             knockback: [-f64::from(sin) * extra, f64::from(cos) * extra],
             sweep: sweep.then(|| {
                 let n = level("sweeping_edge");
-                let ratio = self.command_value(crate::attributes::Key::Sweep, f64::from(n / (n + 1.))) as f32;
+                let ratio = self
+                    .command_value(crate::attributes::Key::Sweep, f64::from(n / (n + 1.)))
+                    as f32;
                 world::Sweep {
                     origin: self.pose.pos,
                     direction: [-sin, cos],
@@ -606,7 +622,13 @@ impl Player {
                 (outcome.lost * 10.).round() as i32,
             );
         }
-        if !session.world.visual_settings().particles.disable_new_combat_particles && outcome.lost > 2. {
+        if !session
+            .world
+            .visual_settings()
+            .particles
+            .disable_new_combat_particles
+            && outcome.lost > 2.
+        {
             feedback::damage_hearts(session, outcome.center, outcome.lost)?;
         }
         if self.vulnerable() {

@@ -22,7 +22,7 @@ const DYE: &str = "minecraft:dyed_color";
 #[derive(Clone, Debug)]
 pub(super) enum ItemFunction {
     DiscardItem,
-    SetItemFunction(String),
+    SetItem(String),
     SetCount(IntProvider, bool),
     LimitCount(IntLimit),
     SetItemDamageFunction(FloatProvider, bool),
@@ -49,7 +49,7 @@ pub(super) enum ItemFunction {
     SetRandomPotionFunction(Option<RegistrySet<String>>),
     SetRandomDyesFunction(IntProvider),
     SetStewEffectFunction(Vec<(String, IntProvider)>),
-    SmeltItemFunction(bool),
+    Smelt(bool),
     ApplyBonus {
         enchantment: String,
         formula: BonusFormula,
@@ -78,7 +78,7 @@ impl ItemFunction {
         Ok(match name {
             "discard" => Self::DiscardItem,
             "set_item" => {
-                Self::SetItemFunction(holder(fields.required("item")?, "minecraft:item", codecs)?)
+                Self::SetItem(holder(fields.required("item")?, "minecraft:item", codecs)?)
             }
             "set_count" => Self::SetCount(int("count")?, fields.default("add", false)?),
             "limit_count" => {
@@ -152,7 +152,7 @@ impl ItemFunction {
                 }
                 Self::SetStewEffectFunction(effects)
             }
-            "furnace_smelt" => Self::SmeltItemFunction(fields.default("use_input_count", true)?),
+            "furnace_smelt" => Self::Smelt(fields.default("use_input_count", true)?),
             "explosion_decay" => Self::ExplosionDecay,
             "apply_bonus" => {
                 let enchantment = holder(fields.required("enchantment")?, ENCHANTMENT, codecs)?;
@@ -218,7 +218,7 @@ impl ItemFunction {
             .is_some();
         match self {
             Self::DiscardItem => *stack = LootStack::new("minecraft:air", 0),
-            Self::SetItemFunction(item) => {
+            Self::SetItem(item) => {
                 if !stack.is_empty() {
                     stack.id.clone_from(item);
                 } else {
@@ -337,14 +337,13 @@ impl ItemFunction {
                 }
             }
             Self::FillPlayerHead(target) => {
-                if stack.id == "minecraft:player_head" {
-                    if let Some(profile) = params
+                if stack.id == "minecraft:player_head"
+                    && let Some(profile) = params
                         .entity(*target)
                         .filter(|entity| entity.player().is_some())
                         .and_then(|entity| world.profile(entity))
-                    {
-                        stack.components.set("minecraft:profile", profile);
-                    }
+                {
+                    stack.components.set("minecraft:profile", profile);
                 }
             }
             Self::SetInstrumentFunction(options) => {
@@ -378,39 +377,38 @@ impl ItemFunction {
                 }
             }
             Self::SetStewEffectFunction(effects) => {
-                if stack.id == "minecraft:suspicious_stew" {
-                    if let Some((effect, duration)) = choose(effects, state.evaluation.random) {
-                        let mut duration = state.int(duration)?;
-                        if !matches!(
-                            effect.as_str(),
-                            "minecraft:instant_health"
-                                | "minecraft:instant_damage"
-                                | "minecraft:saturation"
-                        ) {
-                            duration = duration.wrapping_mul(20);
-                        }
-                        let key = "minecraft:suspicious_stew_effects";
-                        let prototype = world.item_components(&stack.id);
-                        let mut effects =
-                            super::components::tag_list(stack.component(&prototype, key)).to_vec();
-                        let mut entry = Compound::new();
-                        entry.insert("id", Tag::String(effect.as_str().into()));
-                        entry.insert("duration", Tag::Int(duration));
-                        effects.push(Tag::Compound(entry));
-                        stack.components.set(key, Tag::List(effects));
+                if stack.id == "minecraft:suspicious_stew"
+                    && let Some((effect, duration)) = choose(effects, state.evaluation.random)
+                {
+                    let mut duration = state.int(duration)?;
+                    if !matches!(
+                        effect.as_str(),
+                        "minecraft:instant_health"
+                            | "minecraft:instant_damage"
+                            | "minecraft:saturation"
+                    ) {
+                        duration = duration.wrapping_mul(20);
                     }
+                    let key = "minecraft:suspicious_stew_effects";
+                    let prototype = world.item_components(&stack.id);
+                    let mut effects =
+                        super::components::tag_list(stack.component(&prototype, key)).to_vec();
+                    let mut entry = Compound::new();
+                    entry.insert("id", Tag::String(effect.as_str().into()));
+                    entry.insert("duration", Tag::Int(duration));
+                    effects.push(Tag::Compound(entry));
+                    stack.components.set(key, Tag::List(effects));
                 }
             }
-            Self::SmeltItemFunction(use_input_count) => {
-                if !stack.is_empty() {
-                    if let Some(mut result) = world.smelt(stack).filter(|result| !result.is_empty())
-                    {
-                        let count = if *use_input_count { stack.count } else { 1 };
-                        result.count = count
-                            .wrapping_mul(result.count)
-                            .min(result.max_stack_size(&world.item_components(&result.id)));
-                        *stack = result;
-                    }
+            Self::Smelt(use_input_count) => {
+                if !stack.is_empty()
+                    && let Some(mut result) = world.smelt(stack).filter(|result| !result.is_empty())
+                {
+                    let count = if *use_input_count { stack.count } else { 1 };
+                    result.count = count
+                        .wrapping_mul(result.count)
+                        .min(result.max_stack_size(&world.item_components(&result.id)));
+                    *stack = result;
                 }
             }
             Self::ExplosionDecay => {

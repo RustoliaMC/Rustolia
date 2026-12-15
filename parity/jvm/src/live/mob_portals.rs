@@ -2,6 +2,7 @@
 //! The current entity is captured only on its actual region and dimension.
 use super::{Frame, animals::write_mob, dimensions::code, live_access};
 use crate::commands::{Dispatch, movement};
+use rustolia::chunk_wire::ChunkIds;
 use rustolia::level::BuiltinDimension;
 use rustolia::play::{MobPortalAction, MobPortalDecision, MobPortalEvents, PortalActor};
 use std::sync::Arc;
@@ -24,7 +25,12 @@ pub(super) fn provider(callback: Dispatch) -> MobPortalEvents {
         if i32::from(code(current)) != frame.dimension() || !frame.captures(event.pos) {
             return None;
         }
-        let mut data = vec![action, u8::from(event.end), code(event.from), code(event.to)];
+        let mut data = vec![
+            action,
+            u8::from(event.end),
+            code(event.from),
+            code(event.to),
+        ];
         for value in event.pos {
             data.extend(value.to_be_bytes());
         }
@@ -40,12 +46,21 @@ pub(super) fn provider(callback: Dispatch) -> MobPortalEvents {
                     return None;
                 }
                 data.extend(event.id.to_be_bytes());
-                write_mob(&live, &mut data, event.uuid, event.kind, event.pose, event.health)?;
+                write_mob(
+                    &live,
+                    &mut data,
+                    event.uuid,
+                    event.kind,
+                    event.pose,
+                    event.health,
+                )?;
                 (-1, 185)
             }
             PortalActor::Item(item) => {
-                if item.id() != event.id || item.uuid() != event.uuid
-                    || item.chunk() != key || item.item().is_none()
+                if item.id() != event.id
+                    || item.uuid() != event.uuid
+                    || item.chunk() != key
+                    || item.item().is_none()
                 {
                     return None;
                 }
@@ -61,7 +76,12 @@ pub(super) fn provider(callback: Dispatch) -> MobPortalEvents {
                 data.extend(crate::commands::experience::encode(&orb, 0)?);
                 (-1, 185)
             }
-            PortalActor::Bullet { shooter, target, ticks, left_owner } => {
+            PortalActor::Bullet {
+                shooter,
+                target,
+                ticks,
+                left_owner,
+            } => {
                 data.push(0);
                 super::entity_pose(&mut data, (event.id, event.uuid, event.pose));
                 data.extend(shooter);
@@ -72,7 +92,11 @@ pub(super) fn provider(callback: Dispatch) -> MobPortalEvents {
                 }
                 (-1, 197)
             }
-            PortalActor::DragonFireball { shooter, ticks, left_owner } => {
+            PortalActor::DragonFireball {
+                shooter,
+                ticks,
+                left_owner,
+            } => {
                 data.push(1);
                 super::entity_pose(&mut data, (event.id, event.uuid, event.pose));
                 data.extend(shooter);
@@ -81,25 +105,50 @@ pub(super) fn provider(callback: Dispatch) -> MobPortalEvents {
                 (-1, 197)
             }
             PortalActor::Vehicle(vehicle) => {
-                if vehicle.id != event.id || vehicle.uuid != event.uuid || vehicle.pose != event.pose {
+                if vehicle.id != event.id
+                    || vehicle.uuid != event.uuid
+                    || vehicle.pose != event.pose
+                {
                     return None;
                 }
                 data.push(2);
                 super::boats::encode(&mut data, &live, vehicle)?;
                 (-1, 197)
             }
-            PortalActor::Falling { state, start, ticks } => {
+            PortalActor::Falling {
+                state,
+                start,
+                ticks,
+            } => {
                 data.push(3);
                 for axis in start {
                     data.extend(axis.to_be_bytes());
                 }
-                super::falling(&mut data, event.id, event.uuid, event.pose, live.registry.block_id(&state)?, ticks);
+                super::falling(
+                    &mut data,
+                    event.id,
+                    event.uuid,
+                    event.pose,
+                    live.registry.block_id(&state)?,
+                    ticks,
+                );
                 (-1, 197)
             }
-            PortalActor::Stand { fire, appearance, equipment } => {
+            PortalActor::Stand {
+                fire,
+                appearance,
+                equipment,
+            } => {
                 data.push(4);
                 data.extend(event.id.to_be_bytes());
-                write_mob(&live, &mut data, event.uuid, event.kind, event.pose, event.health)?;
+                write_mob(
+                    &live,
+                    &mut data,
+                    event.uuid,
+                    event.kind,
+                    event.pose,
+                    event.health,
+                )?;
                 data.extend(fire.to_be_bytes());
                 super::stands::write_appearance(&mut data, &appearance);
                 for item in equipment.iter() {
@@ -107,16 +156,28 @@ pub(super) fn provider(callback: Dispatch) -> MobPortalEvents {
                 }
                 (-1, 197)
             }
-            PortalActor::Tnt { source, fuse, incendiary, yield_radius } => {
+            PortalActor::Tnt {
+                source,
+                fuse,
+                incendiary,
+                yield_radius,
+            } => {
                 data.push(5);
                 super::tnt::primed(
-                    &mut data, (event.id, event.uuid, event.pose), fuse, yield_radius, incendiary, source,
+                    &mut data,
+                    (event.id, event.uuid, event.pose),
+                    fuse,
+                    yield_radius,
+                    incendiary,
+                    source,
                 )?;
                 (-1, 197)
             }
             PortalActor::Projectile(impact) => {
-                if !Arc::ptr_eq(&event.owner, &impact.owner) || impact.projectile != event.id
-                    || impact.uuid != event.uuid || impact.pose != event.pose
+                if !Arc::ptr_eq(&event.owner, &impact.owner)
+                    || impact.projectile != event.id
+                    || impact.uuid != event.uuid
+                    || impact.pose != event.pose
                 {
                     return None;
                 }
@@ -129,7 +190,10 @@ pub(super) fn provider(callback: Dispatch) -> MobPortalEvents {
         };
         let reply = frame.event_reply(&live.players, callback, sender, route, data)?;
         if action != 2 || reply == "allow" {
-            return (reply == "allow").then_some(MobPortalDecision { to: event.to, destination: None });
+            return (reply == "allow").then_some(MobPortalDecision {
+                to: event.to,
+                destination: None,
+            });
         }
         let route = reply.strip_prefix("world ")?;
         let (key, destination) = if event.gateway.is_some() {
@@ -138,9 +202,15 @@ pub(super) fn provider(callback: Dispatch) -> MobPortalEvents {
         } else {
             (route, None)
         };
-        let to = [BuiltinDimension::Overworld, BuiltinDimension::Nether, BuiltinDimension::End]
-            .into_iter()
-            .find(|&dimension| dimension.id() == key && live.dimension(i32::from(code(dimension))).is_some())?;
+        let to = [
+            BuiltinDimension::Overworld,
+            BuiltinDimension::Nether,
+            BuiltinDimension::End,
+        ]
+        .into_iter()
+        .find(|&dimension| {
+            dimension.id() == key && live.dimension(i32::from(code(dimension))).is_some()
+        })?;
         Some(MobPortalDecision { to, destination })
     })
 }

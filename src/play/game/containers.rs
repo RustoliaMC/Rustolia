@@ -254,7 +254,11 @@ impl Player {
         self.menus.lid = None;
         if let Some(boat) = self.menus.boat.take() {
             session.world.chest_vehicle_event(
-                &session.view, session.slot.id, boat.id, boat.uuid, false,
+                &session.view,
+                session.slot.id,
+                boat.id,
+                boat.uuid,
+                false,
             )?;
         }
         if let Some(shared) = &mut self.menus.shared
@@ -277,9 +281,13 @@ impl Player {
         let mut closing = self.menus.active.clone();
         let payment = closing.take_beacon_payment();
         let inventory = settle(
-            closing, self.inventory.clone(), self.selected, session.registry,
+            closing,
+            self.inventory.clone(),
+            self.selected,
+            session.registry,
             |index, item| updates.push((index, item.clone())),
-        )?.ok_or_else(|| invalid("no room for transient inventory"))?;
+        )?
+        .ok_or_else(|| invalid("no room for transient inventory"))?;
         self.broadcast_hidden_equipment(session)?;
         if server && self.menus.active.id() != 0 {
             session
@@ -573,9 +581,16 @@ impl Player {
 
     fn bookshelves(session: &Session<'_>, pos: [i32; 3]) -> u8 {
         session.world.enchanting.as_ref().map_or(0, |tables| {
-            tables.bookshelves(pos, session.world.reload.get(session.world.full_chiseled_bookshelves, |s| s.full_chiseled_bookshelves), |at| {
-                session.registry.block_id(&session.view.block(at)?)
-            })
+            tables.bookshelves(
+                pos,
+                session
+                    .world
+                    .reload
+                    .get(session.world.full_chiseled_bookshelves, |s| {
+                        s.full_chiseled_bookshelves
+                    }),
+                |at| session.registry.block_id(&session.view.block(at)?),
+            )
         })
     }
 
@@ -824,7 +839,10 @@ impl Player {
         let id = self.menus.next_id;
         self.menus.next_id = 1 + id % 100;
         let barrel = if grid.is_barrel() && self.abilities.mode != GameMode::Spectator {
-            let Some(viewer) = session.world.open_barrel((&session.view, session.slot.id), pos)? else {
+            let Some(viewer) = session
+                .world
+                .open_barrel((&session.view, session.slot.id), pos)?
+            else {
                 return Ok(false);
             };
             Some(viewer)
@@ -848,7 +866,10 @@ impl Player {
             } else {
                 world::OpenLid::Single(pos)
             };
-            let Some(viewer) = session.world.open_lid((&session.view, session.slot.id), source)? else {
+            let Some(viewer) = session
+                .world
+                .open_lid((&session.view, session.slot.id), source)?
+            else {
                 return Ok(false);
             };
             self.menus.lid = Some(viewer);

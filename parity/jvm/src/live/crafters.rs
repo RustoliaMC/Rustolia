@@ -16,7 +16,12 @@ pub(super) fn provider(callback: Dispatch) -> CrafterEvents {
         }
         let recipe = live.registry.id("minecraft:recipe", &event.recipe)?;
         input.extend(recipe.to_be_bytes());
-        hoppers::encode_crafter(&mut input, &live.registry, &event.crafter, &event.crafter.slots)?;
+        hoppers::encode_crafter(
+            &mut input,
+            &live.registry,
+            &event.crafter,
+            &event.crafter.slots,
+        )?;
         rustolia::menu::write_stack(&mut input, &live.registry, Some(&event.result)).ok()?;
         let reply = frame.event_reply(&live.players, callback, -1, 186, input)?;
         let mut output = Some(event.result);

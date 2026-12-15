@@ -120,8 +120,9 @@ impl World {
             }
             match target.kind {
                 "minecraft:item" | "minecraft:experience_orb" => {
-                    return Ok(ground
-                        .and_then(|g| g.command_hurt(chunks, sim, key, target, source.kind, source.amount)));
+                    return Ok(ground.and_then(|g| {
+                        g.command_hurt(chunks, sim, key, target, source.kind, source.amount)
+                    }));
                 }
                 "minecraft:painting"
                 | "minecraft:item_frame"

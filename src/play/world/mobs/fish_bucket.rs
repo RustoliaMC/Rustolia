@@ -4,6 +4,10 @@ use super::*;
 use crate::player_data::Item;
 
 impl World {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep owner-local state and inputs explicit at the simulation call site"
+    )]
     pub(in crate::play) fn catch_fish(
         &self,
         view: &View,
@@ -149,8 +153,11 @@ impl Simulation {
                 loaded.effects.sound_at(center, id, 6, 1., 1., player);
             }
         }
-        let spawn = self.spawn_center(&base, [x, y, z], kind, true)
-            .unwrap_or([center[0], f64::from(y), center[2]]);
+        let spawn = self.spawn_center(&base, [x, y, z], kind, true).unwrap_or([
+            center[0],
+            f64::from(y),
+            center[2],
+        ]);
         let mut mob = self.spawn(kind, spawn, false)?;
         self.egg_spawn(&mut mob)?;
         mob.spawn_origin = Some(crate::mobs::SpawnOrigin::Bucket);

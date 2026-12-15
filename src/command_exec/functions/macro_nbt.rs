@@ -128,7 +128,7 @@ fn snbt(tag: &Tag, out: &mut Vec<u16>) {
         }
         Tag::Compound(compound) => {
             let mut entries: Vec<_> = compound.iter().collect();
-            entries.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+            entries.sort_unstable_by_key(|(left, _)| *left);
             out.push(u16::from(b'{'));
             separated(out, entries, |out, (key, value)| {
                 if unquoted_key(key) {

@@ -19,7 +19,9 @@ impl Player {
         slot: usize,
         on_block: bool,
     ) -> io::Result<()> {
-        let held = self.inventory[slot].as_mut().ok_or_else(|| invalid("missing placement item"))?;
+        let held = self.inventory[slot]
+            .as_mut()
+            .ok_or_else(|| invalid("missing placement item"))?;
         let original = held.clone();
         let consume = self.abilities.mode != GameMode::Creative;
         if consume {
@@ -31,7 +33,8 @@ impl Player {
         if on_block {
             self.complete_block_action(session, slot, &original)?;
         } else {
-            self.stats.increment(session, statistics::USED, &original.id, 1);
+            self.stats
+                .increment(session, statistics::USED, &original.id, 1);
             self.complete_item_action(session, slot, &original, None)?;
         }
         if consume {
@@ -51,7 +54,10 @@ impl Player {
 
     pub(in crate::play::game) fn on_item_cooldown(&self, item: &Item) -> bool {
         let custom = custom::cooldown(item);
-        let group = custom.as_ref().and_then(|c| c.group.as_deref()).unwrap_or(&item.id);
+        let group = custom
+            .as_ref()
+            .and_then(|c| c.group.as_deref())
+            .unwrap_or(&item.id);
         self.remaining_cooldown(group) > 0
     }
 
@@ -61,7 +67,10 @@ impl Player {
         item: &Item,
     ) -> io::Result<()> {
         let cooldown = custom::cooldown(item);
-        let group = cooldown.as_ref().and_then(|c| c.group.as_deref()).unwrap_or(&item.id);
+        let group = cooldown
+            .as_ref()
+            .and_then(|c| c.group.as_deref())
+            .unwrap_or(&item.id);
         send(session, group, self.remaining_cooldown(group))
     }
 
@@ -95,7 +104,8 @@ impl Player {
         slot: usize,
         original: &Item,
     ) -> io::Result<()> {
-        self.stats.increment(session, statistics::USED, &original.id, 1);
+        self.stats
+            .increment(session, statistics::USED, &original.id, 1);
         self.apply_item_side_effects(session, slot, original, None)
     }
 
@@ -107,7 +117,9 @@ impl Player {
         default: Option<i32>,
     ) -> io::Result<()> {
         if self.abilities.mode != GameMode::Creative
-            && self.inventory[slot].as_ref().is_none_or(|item| item.count < original.count)
+            && self.inventory[slot]
+                .as_ref()
+                .is_none_or(|item| item.count < original.count)
             && let Some(mut extra) = custom::remainder(original, session.registry)
         {
             if self.inventory[slot].is_none() {
@@ -140,7 +152,11 @@ impl Player {
         item: &Item,
         default: Option<i32>,
     ) -> io::Result<()> {
-        if item.components().get(custom::removal::NO_COOLDOWN).is_some() {
+        if item
+            .components()
+            .get(custom::removal::NO_COOLDOWN)
+            .is_some()
+        {
             return Ok(());
         }
         let (ticks, group) = match custom::cooldown(item) {
@@ -162,11 +178,14 @@ impl Player {
     ) -> io::Result<()> {
         let key = group.as_deref().unwrap_or(&item.id);
         if session.controls.is_some() {
-            let reply = self.life_event(session, PlayerControl::ItemCooldown {
-                item: item.id.clone(),
-                group: group.clone(),
-                ticks,
-            })?;
+            let reply = self.life_event(
+                session,
+                PlayerControl::ItemCooldown {
+                    item: item.id.clone(),
+                    group: group.clone(),
+                    ticks,
+                },
+            )?;
             match (reply.cancelled, reply.life) {
                 (false, Some(LifeChange::ItemCooldown(value @ 0..))) => ticks = value,
                 (false, None) => (),
@@ -196,7 +215,8 @@ impl Player {
     }
 
     pub(in crate::play::game) fn tick_item_cooldowns(
-        &mut self, session: &mut Session<'_>,
+        &mut self,
+        session: &mut Session<'_>,
     ) -> io::Result<()> {
         let mut result = Ok(());
         self.life.item_cooldowns.retain(|key, ticks| {

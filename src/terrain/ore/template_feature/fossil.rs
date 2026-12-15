@@ -86,7 +86,11 @@ impl Fossil {
         let turn = random.next_bounded(4) as usize;
         let (base, overlay) = &self.shapes[random.next_bounded(self.shapes.len() as i32) as usize];
         let [w, height, d] = base.size;
-        let (width, depth) = if turn % 2 == 0 { (w, d) } else { (d, w) };
+        let (width, depth) = if turn.is_multiple_of(2) {
+            (w, d)
+        } else {
+            (d, w)
+        };
         let (x0, z0) = (x - width / 2, z - depth / 2);
         for u in x0..x0 + width {
             for v in z0..z0 + depth {

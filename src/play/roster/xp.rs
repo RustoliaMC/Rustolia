@@ -31,12 +31,13 @@ impl ExperienceEdit {
                 let points = f64::from(n);
                 let level = match n {
                     ..=352 => (points + 9.).sqrt() - 3.,
-                    ..=1507 => 8.1 + (0.4 * (points - 7839. / 40.)).sqrt(),
+                    353..=1507 => 8.1 + (0.4 * (points - 7839. / 40.)).sqrt(),
                     _ => 325. / 18. + (2. / 9. * (points - 54215. / 72.)).sqrt(),
-                }.floor();
+                }
+                .floor();
                 let spent = match level as i32 {
                     ..=16 => level * level + 6. * level,
-                    ..=31 => 2.5 * level * level - 40.5 * level + 360.,
+                    17..=31 => 2.5 * level * level - 40.5 * level + 360.,
                     _ => 4.5 * level * level - 162.5 * level + 2220.,
                 };
                 xp.level = level as i32;
@@ -92,13 +93,20 @@ impl PlayerEntities {
             return None;
         }
         let view = self.details(id)?;
-        let candidates: Vec<_> = [view.selected, 40, 36, 37, 38, 39].into_iter()
-            .filter(|&index| view.inventory[index].as_ref().is_some_and(|item| {
-                item.count == 1 && !item.unbreakable() && item.damage() > 0
-                    && item.enchantment("minecraft:mending") > 0
-            }))
+        let candidates: Vec<_> = [view.selected, 40, 36, 37, 38, 39]
+            .into_iter()
+            .filter(|&index| {
+                view.inventory[index].as_ref().is_some_and(|item| {
+                    item.count == 1
+                        && !item.unbreakable()
+                        && item.damage() > 0
+                        && item.enchantment("minecraft:mending") > 0
+                })
+            })
             .collect();
-        candidates.get((roll as usize).checked_rem(candidates.len())?).copied()
+        candidates
+            .get((roll as usize).checked_rem(candidates.len())?)
+            .copied()
     }
 
     pub fn apply_mending(
@@ -109,31 +117,47 @@ impl PlayerEntities {
         repair: i32,
         registry: &RegistrySnapshot,
     ) -> bool {
-        if !self.owns_entity(id) || expected.unbreakable() || expected.damage() == 0
+        if !self.owns_entity(id)
+            || expected.unbreakable()
+            || expected.damage() == 0
             || expected.enchantment("minecraft:mending") == 0
         {
             return false;
         }
-        let Some(meta) = expected.metadata(registry) else { return false };
+        let Some(meta) = expected.metadata(registry) else {
+            return false;
+        };
         if !meta.enabled || expected.count != 1 || expected.damage() > meta.max_damage {
             return false;
         }
-        let after = (expected.damage() as i32).wrapping_sub(repair).clamp(0, meta.max_damage as i32);
+        let after = (expected.damage() as i32)
+            .wrapping_sub(repair)
+            .clamp(0, meta.max_damage as i32);
         let mut updated = expected.clone();
         if updated.set_damage(after as u32).is_err() {
             return false;
         }
-        let Some(staged) = self.staged(id) else { return false };
+        let Some(staged) = self.staged(id) else {
+            return false;
+        };
         let mut staged = staged.lock().unwrap();
-        let Some(current) = staged.as_mut() else { return false };
+        let Some(current) = staged.as_mut() else {
+            return false;
+        };
         if current.in_view(self).is_none() || current.mends.len() >= 128 {
             return false;
         }
-        let Some(view) = current.details.as_deref_mut() else { return false };
+        let Some(view) = current.details.as_deref_mut() else {
+            return false;
+        };
         if index != view.selected && !(36..=40).contains(&index) {
             return false;
         }
-        let mend = Mend { slot: index, before: expected.clone(), after: updated };
+        let mend = Mend {
+            slot: index,
+            before: expected.clone(),
+            after: updated,
+        };
         if !mend.apply(Arc::make_mut(&mut view.inventory)) {
             return false;
         }
@@ -145,13 +169,19 @@ impl PlayerEntities {
         if !self.owns_entity(id) {
             return false;
         }
-        let Some(staged) = self.staged(id) else { return false };
+        let Some(staged) = self.staged(id) else {
+            return false;
+        };
         let mut staged = staged.lock().unwrap();
-        let Some(current) = staged.as_mut() else { return false };
+        let Some(current) = staged.as_mut() else {
+            return false;
+        };
         if current.in_view(self).is_none() || current.xp_edits.len() >= 4096 {
             return false;
         }
-        let Some(view) = current.details.as_deref_mut() else { return false };
+        let Some(view) = current.details.as_deref_mut() else {
+            return false;
+        };
         if !edit.apply(&mut view.experience, &mut view.xp_delay) {
             return false;
         }
@@ -176,7 +206,9 @@ impl Slot {
 
     pub(in crate::play) fn receive_experience(&self, xp: &mut Experience, delay: &mut i32) -> bool {
         let mut staged = self.staged.lock().unwrap();
-        let Some(current) = staged.as_mut() else { return false };
+        let Some(current) = staged.as_mut() else {
+            return false;
+        };
         if current.xp_edits.is_empty() {
             return false;
         }

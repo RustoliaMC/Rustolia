@@ -18,18 +18,22 @@ const HORIZONTAL: [[i32; 2]; 4] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 
 /// RandomSpreadFoliagePlacer. Draw the block provider only after a
 /// successful site check so later offset draws remain aligned.
-pub(crate) fn spread_leaves<R:RandomSource>(
-    random:&mut R,attachments:Vec<Pos>,attempts:i32,
-    mut place:impl FnMut(Pos,&mut R)->bool
-)->Vec<Pos>{
-    let mut foliage=Vec::new();
-    for attachment in attachments{
-        for _ in 0..attempts{
-            let mut p=attachment;
-            for (n,bound) in p.iter_mut().zip([3,2,3]){
-                *n+=random.next_bounded(bound)-random.next_bounded(bound);
+pub(crate) fn spread_leaves<R: RandomSource>(
+    random: &mut R,
+    attachments: Vec<Pos>,
+    attempts: i32,
+    mut place: impl FnMut(Pos, &mut R) -> bool,
+) -> Vec<Pos> {
+    let mut foliage = Vec::new();
+    for attachment in attachments {
+        for _ in 0..attempts {
+            let mut p = attachment;
+            for (n, bound) in p.iter_mut().zip([3, 2, 3]) {
+                *n += random.next_bounded(bound) - random.next_bounded(bound);
             }
-            if place(p,random){foliage.push(p);}
+            if place(p, random) {
+                foliage.push(p);
+            }
         }
     }
     foliage

@@ -49,15 +49,21 @@ impl Simulation {
     ) -> io::Result<Option<crate::registry::CollisionBox>> {
         // Drowned.finalizeSpawn rolls after equipment, including the
         // optional shell. Only adult trident bearers outside rivers mount.
-        if mob.kind == Kind::Drowned && mob.spawn_origin == Some(SpawnOrigin::Natural)
-            && mob.main_hand().is_some_and(|item| item.id == "minecraft:trident")
-            && random.next_float() < 0.5 && !mob.baby()
+        if mob.kind == Kind::Drowned
+            && mob.spawn_origin == Some(SpawnOrigin::Natural)
+            && mob
+                .main_hand()
+                .is_some_and(|item| item.id == "minecraft:trident")
+            && random.next_float() < 0.5
+            && !mob.baby()
         {
             let base = chunk();
             let [x, y, z] = mob.pose.pos.map(|v| v.floor() as i32);
             let biome = base.biome(x, y, z);
             let mut body = None;
-            if let Some(name) = biome.filter(|b| **b != "minecraft:river" && **b != "minecraft:frozen_river") {
+            if let Some(name) =
+                biome.filter(|b| **b != "minecraft:river" && **b != "minecraft:frozen_river")
+            {
                 let mut mount = self.spawn_at(Kind::ZombieNautilus, mob.pose, false)?;
                 mount.nautilus.variant = u8::from(*name == "minecraft:warm_ocean");
                 mount.spawn_origin = Some(SpawnOrigin::Natural);
@@ -83,7 +89,9 @@ impl Simulation {
                 Some(true) => Some(Kind::Chicken),
                 None => None,
             }
-        } else if mob.kind == Kind::ZombieHorse && matches!(mob.spawn_origin, Some(SpawnOrigin::Natural)) {
+        } else if mob.kind == Kind::ZombieHorse
+            && matches!(mob.spawn_origin, Some(SpawnOrigin::Natural))
+        {
             Some(Kind::Zombie)
         } else if mob.kind == Kind::Spider && random.next_bounded(100) == 0 {
             Some(Kind::Skeleton)

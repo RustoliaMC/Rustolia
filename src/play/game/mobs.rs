@@ -12,11 +12,19 @@ mod effects;
 pub(super) fn resend_mob(session: &mut Session<'_>, entity: i32) -> io::Result<()> {
     let groups = session.world.mob_snapshot(session.view.center);
     let hidden = session.slot.visibility.hidden_mobs();
-    if let Some(mob) = groups.iter().flat_map(|group| group.iter()).find(|mob| mob.id == entity)
+    if let Some(mob) = groups
+        .iter()
+        .flat_map(|group| group.iter())
+        .find(|mob| mob.id == entity)
         && !hidden.contains(&mob.uuid)
         && session.sent_chunk(mob.pose.chunk())
     {
-        let data = Metadata::of(mob, &session.world.visual_settings(), Metadata::INITIAL, session.registry);
+        let data = Metadata::of(
+            mob,
+            &session.world.visual_settings(),
+            Metadata::INITIAL,
+            session.registry,
+        );
         data.send(session.conn, mob, Metadata::INITIAL, session.registry)?;
     }
     Ok(())
@@ -72,7 +80,7 @@ struct Observed {
     wolf_events: [u32; 3],
     villager_events: [u32; 3],
     golem_swings: u32,
-    creaking_events: [u32;2],
+    creaking_events: [u32; 2],
     boar_attacks: u32,
     ravager_events: [u32; 3],
     warden_events: [u32; 3],
@@ -114,7 +122,11 @@ impl Tracker {
             .collect();
         for (&vehicle, seen) in &mut self.known {
             let holder = seen.leash.filter(|id| {
-                *id == me || peers.shown(*id) || boats.shown(*id) || self.knots.contains_key(id) || holders.contains(id)
+                *id == me
+                    || peers.shown(*id)
+                    || boats.shown(*id)
+                    || self.knots.contains_key(id)
+                    || holders.contains(id)
             });
             if holder != seen.sent_leash {
                 send_link(conn, vehicle, holder)?;
@@ -253,9 +265,15 @@ impl Tracker {
             }
             if let Some(state) = &mob.wither {
                 use crate::nbt::Tag;
-                use crate::protocol::boss::{Bar,Color};
+                use crate::protocol::boss::{Bar, Color};
                 let title = mob.custom_name.as_ref().map_or_else(
-                    || Tag::Compound([("translate",Tag::String("entity.minecraft.wither".into()))].into_iter().collect()),
+                    || {
+                        Tag::Compound(
+                            [("translate", Tag::String("entity.minecraft.wither".into()))]
+                                .into_iter()
+                                .collect(),
+                        )
+                    },
                     |name| Tag::String(name.as_str().into()),
                 );
                 let mut id = mob.uuid;
@@ -267,7 +285,8 @@ impl Tracker {
                     1. - state.invulnerable as f32 / 220.
                 } else {
                     mob.health / mob.max_health()
-                }.clamp(0.,1.);
+                }
+                .clamp(0., 1.);
                 bars.push(bar);
             }
             match self.known.entry(id) {
@@ -280,7 +299,8 @@ impl Tracker {
                 }
             }
         }
-        self.withers.sync(&bars, |id, body| session.conn.send(id,body))
+        self.withers
+            .sync(&bars, |id, body| session.conn.send(id, body))
     }
 }
 
@@ -331,11 +351,18 @@ impl WolfData {
         let cat = mob.kind == Kind::Cat;
         Self {
             parrot: (mob.kind == Kind::Parrot).then_some(mob.parrot_variant),
-            nautilus: mob.kind.nautilus().then_some((mob.nautilus.dash >= 34, mob.nautilus.variant)),
+            nautilus: mob
+                .kind
+                .nautilus()
+                .then_some((mob.nautilus.dash >= 34, mob.nautilus.variant)),
             cat,
             lying: mob.cat.rest.as_ref().is_some_and(|r| r.lying),
             relaxing: mob.cat.rest.as_ref().is_some_and(|r| r.relaxing),
-            owner: if mob.kind.nautilus() { mob.horse.owner } else { wolf.owner },
+            owner: if mob.kind.nautilus() {
+                mob.horse.owner
+            } else {
+                wolf.owner
+            },
             seated: wolf.seated,
             interested: wolf.interested,
             collar: wolf.collar,
@@ -365,8 +392,13 @@ impl WolfData {
                 data.extend([20, 8, u8::from(dash)]);
             }
             if variant != old_variant {
-                let name = if variant == 1 { "minecraft:warm" } else { "minecraft:temperate" };
-                let id = registry.id("minecraft:zombie_nautilus_variant", name)
+                let name = if variant == 1 {
+                    "minecraft:warm"
+                } else {
+                    "minecraft:temperate"
+                };
+                let id = registry
+                    .id("minecraft:zombie_nautilus_variant", name)
                     .ok_or_else(|| invalid("missing zombie nautilus variant"))?;
                 data.extend([21, 32]);
                 put_varint(data, id as usize);
@@ -510,9 +542,9 @@ struct Metadata {
     shulker_face: u8,
     creepy: bool,
     stared: bool,
-    wither: [i32;4],
-    creaking: [bool;3],
-    creaking_home: Option<[i32;3]>,
+    wither: [i32; 4],
+    creaking: [bool; 3],
+    creaking_home: Option<[i32; 3]>,
     peek: u8,
     chicken_variant: ChickenVariant,
     converting: bool,
@@ -592,8 +624,8 @@ impl Metadata {
         shulker_face: 0,
         creepy: false,
         stared: false,
-        wither: [0;4],
-        creaking: [true,false,false],
+        wither: [0; 4],
+        creaking: [true, false, false],
         creaking_home: None,
         peek: 0,
         chicken_variant: ChickenVariant::Temperate,
@@ -660,7 +692,9 @@ impl Metadata {
             effects.flags |= 16;
         }
         if (mob.cat.fleeing || mob.kind == Kind::Ocelot && mob.brain.pursuing)
-            && mob.cat.running && !mob.brain.path.is_empty() {
+            && mob.cat.running
+            && !mob.brain.path.is_empty()
+        {
             effects.flags |= 8;
         }
         Self {
@@ -674,7 +708,10 @@ impl Metadata {
             arrows: mob.brain.arrows,
             baby: mob.baby(),
             age_locked: mob.age_locked,
-            nether: mob.nether.as_ref().map_or([false; 3], |n| [n.immune, n.charging, n.dancing > 0]),
+            nether: mob
+                .nether
+                .as_ref()
+                .map_or([false; 3], |n| [n.immune, n.charging, n.dancing > 0]),
             converting: mob.conversion_time.is_some(),
             cold: mob.brain.cold,
             boost: mob.brain.boost_total,
@@ -685,17 +722,31 @@ impl Metadata {
             // Tadpole.fromBucket() always returns true, but overrides the
             // setter and leaves AbstractFish's synchronized field untouched.
             fish_bucket: mob.fish.from_bucket && mob.kind != Kind::Tadpole,
-            turtle_eggs: mob.turtle.as_ref().map_or([false; 2], |t| [t.has_egg, t.digging > 0]),
+            turtle_eggs: mob
+                .turtle
+                .as_ref()
+                .map_or([false; 2], |t| [t.has_egg, t.digging > 0]),
             got_fish: mob.dolphin.as_ref().is_some_and(|d| d.got_fish),
             moisture: mob.dolphin.as_ref().map_or(2400, |d| d.moistness),
-            frog_variant: mob.frog.as_ref().map_or("minecraft:temperate", |f| f.variant),
+            frog_variant: mob
+                .frog
+                .as_ref()
+                .map_or("minecraft:temperate", |f| f.variant),
             rabbit_variant: mob.rabbit.variant,
             animal_pose: mob.bear_standing || mob.cat.trusting,
             shell: mob.armadillo.as_ref().map_or(0, |a| a.state as u8),
-            goat: mob.goat.as_ref().map_or([false, true, true], |g| [g.screaming, g.horns[0], g.horns[1]]),
-            fox: mob.fox.as_ref().map_or((false, 0, [None; 2]), |f| (f.snow, f.flags, f.trusted)),
+            goat: mob.goat.as_ref().map_or([false, true, true], |g| {
+                [g.screaming, g.horns[0], g.horns[1]]
+            }),
+            fox: mob
+                .fox
+                .as_ref()
+                .map_or((false, 0, [None; 2]), |f| (f.snow, f.flags, f.trusted)),
             panda: mob.panda.as_ref().map_or(([0; 3], [0; 3]), |p| {
-                ([p.unhappy, p.sneeze, p.eat], [p.genes[0], p.genes[1], p.flags])
+                (
+                    [p.unhappy, p.sneeze, p.eat],
+                    [p.genes[0], p.genes[1], p.flags],
+                )
             }),
             tongue: mob.frog.as_ref().and_then(|f| f.tongue),
             named: mob.custom_name.is_some(),
@@ -707,7 +758,11 @@ impl Metadata {
             playing_dead: mob.fish.playing_dead != 0,
             fish_variant: match mob.kind {
                 Kind::Axolotl if mob.fish.axolotl != 0 => Some(mob.fish.axolotl.into()),
-                Kind::GlowSquid => mob.squid.as_ref().filter(|s| s.dark != 0).map(|s| s.dark.into()),
+                Kind::GlowSquid => mob
+                    .squid
+                    .as_ref()
+                    .filter(|s| s.dark != 0)
+                    .map(|s| s.dark.into()),
                 Kind::Salmon if mob.fish.salmon != 1 => Some(i32::from(mob.fish.salmon)),
                 Kind::TropicalFish if mob.fish.tropical != 0 => Some(mob.fish.tropical),
                 Kind::Pufferfish if mob.fish.puff != 0 => Some(i32::from(mob.fish.puff)),
@@ -736,10 +791,18 @@ impl Metadata {
                     unhappy: mob.villager.unhappy_ticks,
                 },
             ),
-            special_pose: if mob.goat.as_ref().is_some_and(|g| g.airborne) { 6 } else { mob
-                .warden
-                .as_ref()
-                .map_or_else(|| mob.frog.as_ref().map_or_else(|| mob.breeze_pose(), |f| f.pose), |w| w.pose) },
+            special_pose: if mob.goat.as_ref().is_some_and(|g| g.airborne) {
+                6
+            } else {
+                mob.warden.as_ref().map_or_else(
+                    || {
+                        mob.frog
+                            .as_ref()
+                            .map_or_else(|| mob.breeze_pose(), |f| f.pose)
+                    },
+                    |w| w.pose,
+                )
+            },
             warden_anger: mob.warden.as_ref().map_or(0, |w| w.anger),
             sleeping: mob.villager.ai.sleeping,
             bee_flags: mob.bee.flags(),
@@ -788,12 +851,20 @@ impl Metadata {
             shulker_face: mob.brain.shulker_face,
             creepy: mob.kind == Kind::Enderman && mob.brain.prey.is_some(),
             stared: mob.brain.enderman.stared_at,
-            creaking: [!mob.brain.creaking.frozen, mob.brain.creaking.active, mob.brain.creaking.tearing],
-            wither: mob.wither.as_ref().map_or([0;4], |state|state.data()),
+            creaking: [
+                !mob.brain.creaking.frozen,
+                mob.brain.creaking.active,
+                mob.brain.creaking.tearing,
+            ],
+            wither: mob.wither.as_ref().map_or([0; 4], |state| state.data()),
             creaking_home: mob.creaking_home,
             peek: mob.brain.peek,
             slime_size: mob.kind.cube_size().unwrap_or(1),
-            phantom_size: if let Kind::Phantom(size) = mob.kind { size } else { 0 },
+            phantom_size: if let Kind::Phantom(size) = mob.kind {
+                size
+            } else {
+                0
+            },
             charging: mob.charging_crossbow(),
             drawing_bow: mob.charging_crossbow()
                 || mob.nether.as_ref().is_some_and(|n| n.charging)
@@ -808,7 +879,10 @@ impl Metadata {
                 .unwrap_or(0),
             bogged_sheared: mob.kind == Kind::Bogged && mob.sheared,
             pumpkin: mob.kind != Kind::SnowGolem || !mob.sheared,
-            copper: mob.copper.as_ref().map_or([0; 2], |c| [c.weather, c.action]),
+            copper: mob
+                .copper
+                .as_ref()
+                .map_or([0; 2], |c| [c.weather, c.action]),
             wool: if mob.kind == Kind::Sheep {
                 (mob.wool_color & 15) | (u8::from(mob.sheared) << 4)
             } else {
@@ -905,7 +979,8 @@ impl Metadata {
             data.extend([
                 15,
                 0,
-                (u8::from(self.aggressive) << 2) | (u8::from(self.left_handed) << 1)
+                (u8::from(self.aggressive) << 2)
+                    | (u8::from(self.left_handed) << 1)
                     | u8::from(self.no_ai),
             ]); // Mob.DATA_MOB_FLAGS_ID
         }
@@ -937,7 +1012,9 @@ impl Metadata {
         // Salmon's default size is medium. Its wire default differs from
         // the packed variant of tropical fish and the deflated puff state.
         if self.fish_variant != previous.fish_variant && mob.kind.fish() {
-            let variant = self.fish_variant.unwrap_or(i32::from(mob.kind == Kind::Salmon));
+            let variant = self
+                .fish_variant
+                .unwrap_or(i32::from(mob.kind == Kind::Salmon));
             data.extend([17, 1]);
             put_varint(&mut data, variant as usize);
         }
@@ -995,7 +1072,9 @@ impl Metadata {
             for (i, uuid) in self.fox.2.into_iter().enumerate() {
                 if uuid != previous.fox.2[i] {
                     data.extend([19 + i as u8, 13, u8::from(uuid.is_some())]);
-                    if let Some(id) = uuid { data.extend(id); }
+                    if let Some(id) = uuid {
+                        data.extend(id);
+                    }
                 }
             }
         }
@@ -1067,7 +1146,8 @@ impl Metadata {
             }
         }
         if self.frog_variant != previous.frog_variant {
-            let id = registry.id("minecraft:frog_variant", self.frog_variant)
+            let id = registry
+                .id("minecraft:frog_variant", self.frog_variant)
                 .ok_or_else(|| invalid("missing frog variant"))?;
             data.extend([18, 27]);
             put_varint(&mut data, id as usize);
@@ -1334,7 +1414,9 @@ impl Observed {
         if mob.kind == Kind::Villager && mob.ticks == 0 && mob.villager.ai.hearts != 0 {
             event(session.conn, mob.id, 12)?;
         }
-        if mob.brain.creaking.poof { event(session.conn, mob.id, 60)?; }
+        if mob.brain.creaking.poof {
+            event(session.conn, mob.id, 60)?;
+        }
         if mob.brain.spawn_animation {
             // Mob.spawnAnim sends SILVERFISH_MERGE_ANIM after the level
             // event. Wait for pairing so the client can resolve the id.
@@ -1405,21 +1487,36 @@ impl Observed {
         mob: &Mob,
         filter_velocity: bool,
     ) -> io::Result<()> {
-        let metadata = Metadata::of(mob, &session.world.visual_settings(), self.metadata, session.registry);
+        let metadata = Metadata::of(
+            mob,
+            &session.world.visual_settings(),
+            self.metadata,
+            session.registry,
+        );
         let modifiers = Modifiers::of(mob);
         // A stronger hit during the damage cooldown can change health
         // without another ClientboundDamageEventPacket.
         let hit = mob.damage_sequence != self.damage_sequence;
         self.damage_sequence = mob.damage_sequence;
-        if let Some(a) = &mob.armadillo && self.armadillo_peeks != a.peeks {
+        if let Some(a) = &mob.armadillo
+            && self.armadillo_peeks != a.peeks
+        {
             event(session.conn, mob.id, 64)?;
             self.armadillo_peeks = a.peeks;
         }
-        if let Some(goat) = &mob.goat && self.lowering_head != goat.lower_head() {
+        if let Some(goat) = &mob.goat
+            && self.lowering_head != goat.lower_head()
+        {
             self.lowering_head = goat.lower_head();
-            event(session.conn, mob.id, if self.lowering_head { 58 } else { 59 })?;
+            event(
+                session.conn,
+                mob.id,
+                if self.lowering_head { 58 } else { 59 },
+            )?;
         }
-        if let Some(fox) = &mob.fox && self.fox_chew != fox.chew {
+        if let Some(fox) = &mob.fox
+            && self.fox_chew != fox.chew
+        {
             self.fox_chew = fox.chew;
             event(session.conn, mob.id, 45)?; // EntityEvent.FOX_EAT
         }
@@ -1448,11 +1545,15 @@ impl Observed {
                 session.conn.send(123, &animation.body(mob.id))?;
             }
         }
-        if matches!(mob.kind, Kind::Wolf | Kind::Cat | Kind::Ocelot | Kind::Parrot) || mob.kind.nautilus() {
+        if matches!(
+            mob.kind,
+            Kind::Wolf | Kind::Cat | Kind::Ocelot | Kind::Parrot
+        ) || mob.kind.nautilus()
+        {
             let ocelot = mob.kind == Kind::Ocelot;
             for (index, (revision, code)) in [
-                (mob.wolf.tame_sequence, if ocelot {41} else {7}),
-                (mob.wolf.smoke_sequence, if ocelot {40} else {6}),
+                (mob.wolf.tame_sequence, if ocelot { 41 } else { 7 }),
+                (mob.wolf.smoke_sequence, if ocelot { 40 } else { 6 }),
                 (mob.wolf.broken_sequence, 65),
             ]
             .into_iter()
@@ -1483,7 +1584,9 @@ impl Observed {
             event(session.conn, mob.id, 16)?; // EntityEvent.ZOMBIE_CONVERTING
             self.cure_sequence = mob.villager.cure_sequence;
         }
-        if let Some(squid) = &mob.squid && self.squid_sequence != squid.sync {
+        if let Some(squid) = &mob.squid
+            && self.squid_sequence != squid.sync
+        {
             event(session.conn, mob.id, 19)?; // EntityEvent.SQUID_ANIM_SYNCH
             self.squid_sequence = squid.sync;
         }
@@ -1521,12 +1624,15 @@ impl Observed {
             event(session.conn, mob.id, 4)?;
             self.golem_swings = mob.golem.swings;
         }
-        if let Some(state) = &mob.nether && self.boar_attacks != state.attacks {
+        if let Some(state) = &mob.nether
+            && self.boar_attacks != state.attacks
+        {
             event(session.conn, mob.id, 4)?;
             self.boar_attacks = state.attacks;
         }
         let enderman_teleported = self.teleports != mob.brain.enderman.teleports;
-        let teleported = enderman_teleported || self.wolf_teleports != mob.wolf.teleports
+        let teleported = enderman_teleported
+            || self.wolf_teleports != mob.wolf.teleports
             || self.protection_teleport != mob.brain.protection_teleport;
         self.wolf_teleports = mob.wolf.teleports;
         if enderman_teleported {
@@ -1599,8 +1705,11 @@ impl Observed {
 
         self.delay += periods.max(1);
         let pose = mob.pose;
-        let force = teleported || self.delay > 400 || self.base.grounded != pose.grounded
-            || (mob.kind == Kind::HappyGhast && mob.brain.ghast.still > 0
+        let force = teleported
+            || self.delay > 400
+            || self.base.grounded != pose.grounded
+            || (mob.kind == Kind::HappyGhast
+                && mob.brain.ghast.still > 0
                 && (!self.metadata.ghast_still || self.base.pos != pose.pos));
         // The client positions passengers from their vehicle. On release
         // restart with an absolute baseline before ordinary relative moves.

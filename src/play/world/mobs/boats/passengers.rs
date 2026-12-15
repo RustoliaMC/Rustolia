@@ -187,7 +187,8 @@ impl Riders {
                     | "minecraft:zombie_nautilus"
                     | "minecraft:sulfur_cube"
             );
-            if boat.occupied() || !rider.can_board
+            if boat.occupied()
+                || !rider.can_board
                 || rider.bounds.max[0] - rider.bounds.min[0] >= WIDTH
                 || excluded
             {
@@ -199,9 +200,10 @@ impl Riders {
                 }
                 continue;
             }
-            if !boat.underwater() && [RideAction::Enter, RideAction::Mount]
-                .into_iter()
-                .all(|a| sim.cart_event(terrain, boat, || rider.action(Some(a), false)))
+            if !boat.underwater()
+                && [RideAction::Enter, RideAction::Mount]
+                    .into_iter()
+                    .all(|a| sim.cart_event(terrain, boat, || rider.action(Some(a), false)))
             {
                 rider.cart = Some(boat.id);
                 boat.occupant = Some(Box::new((rider.id, rider.mob.clone())));

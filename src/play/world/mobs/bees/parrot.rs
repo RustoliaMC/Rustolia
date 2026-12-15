@@ -232,8 +232,9 @@ impl Flight<'_> {
                 }
                 mob.brain.cooldown = 100;
             }
-            if mob.bee.wander.is_none() && mob.ticks.wrapping_add(mob.id) % 10 == 0 {
-                if let Some(destination) = groups
+            if mob.bee.wander.is_none()
+                && mob.ticks.wrapping_add(mob.id) % 10 == 0
+                && let Some(destination) = groups
                     .iter()
                     .flat_map(|(_, g)| g.iter())
                     .find(|other| {
@@ -242,10 +243,9 @@ impl Flight<'_> {
                             && (9.0..=49.0).contains(&distance(other.pose.pos, pos))
                     })
                     .map(|other| other.pose.pos)
-                {
-                    mob.bee.wander = Some(destination);
-                    mob.brain.cooldown = 10;
-                }
+            {
+                mob.bee.wander = Some(destination);
+                mob.brain.cooldown = 10;
             }
             if let Some(point) = mob.bee.wander {
                 mob.brain.cooldown -= 1;

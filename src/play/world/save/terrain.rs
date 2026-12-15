@@ -48,7 +48,9 @@ impl Pristine {
         let build = self.claim(pos);
         match build.get_or_init(|| {
             let mut chunk = generator.generate(pos)?;
-            chunk.prepare_preview(generator.stage()).map_err(io::Error::other)?;
+            chunk
+                .prepare_preview(generator.stage())
+                .map_err(io::Error::other)?;
             Save::validate_dimension(&chunk, false, generator.dimension())?;
             Ok(Arc::new(chunk))
         }) {
@@ -56,7 +58,10 @@ impl Pristine {
             Err(error) => {
                 // A new request can retry a failed build. A late waiter
                 // must not discard a replacement for the same coordinates.
-                self.0.lock().unwrap().retain(|(_, b)| !Arc::ptr_eq(b, &build));
+                self.0
+                    .lock()
+                    .unwrap()
+                    .retain(|(_, b)| !Arc::ptr_eq(b, &build));
                 Err(io::Error::new(error.kind(), error.to_string()))
             }
         }

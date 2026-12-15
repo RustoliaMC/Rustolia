@@ -13,10 +13,10 @@ pub(super) fn pre_walk(kind: DataTypeId, value: &mut NbtValue) {
             }
         }
         ItemName | BlockName | EntityName | Biome => {
-            if let Some(s) = value.as_str() {
-                if let std::borrow::Cow::Owned(s) = namespaced(s) {
-                    *value = s.into();
-                }
+            if let Some(s) = value.as_str()
+                && let std::borrow::Cow::Owned(s) = namespaced(s)
+            {
+                *value = s.into();
             }
         }
         _ => {}

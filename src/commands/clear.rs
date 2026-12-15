@@ -39,7 +39,9 @@ pub(crate) fn component_target(
     registry: &RegistrySnapshot,
 ) -> Result<crate::player_data::Item, CommandError> {
     let (name, fields, tail) = give::components::parse(input, registry)?;
-    if fields.is_empty() || !tail.is_empty() { return Err(UNKNOWN); }
+    if fields.is_empty() || !tail.is_empty() {
+        return Err(UNKNOWN);
+    }
     let stack = give::components::item(name, &fields, registry)?;
     if stack.components().len() != fields.len() {
         return Err(CommandError("Unsupported default component predicate"));
@@ -49,7 +51,9 @@ pub(crate) fn component_target(
 
 pub(super) fn parse(args: &str, registry: &RegistrySnapshot) -> Result<Command, CommandError> {
     let args = if args.is_empty() { "@s" } else { args };
-    let (target, next) = args.split_once(' ').map_or((args, None), |(t, n)| (t, Some(n)));
+    let (target, next) = args
+        .split_once(' ')
+        .map_or((args, None), |(t, n)| (t, Some(n)));
     if !give::target_name(target) {
         return Err(CommandError("Expected a player name or @s"));
     }
@@ -57,7 +61,10 @@ pub(super) fn parse(args: &str, registry: &RegistrySnapshot) -> Result<Command, 
         let (raw, fields, tail) = give::components::parse(input, registry)?;
         let mut item = predicate(raw, registry)?;
         if !fields.is_empty() {
-            let id = item.as_ref().filter(|id| !id.starts_with('#')).ok_or(UNKNOWN)?;
+            let id = item
+                .as_ref()
+                .filter(|id| !id.starts_with('#'))
+                .ok_or(UNKNOWN)?;
             let bracket = &input[raw.len()..input.len() - tail.len()];
             let qualified = format!("{id}{bracket}");
             component_target(&qualified, registry)?;

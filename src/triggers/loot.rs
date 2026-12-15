@@ -107,13 +107,12 @@ impl LootTerms {
             return Ok(Self::Tag(tag));
         }
         if let Some(entries) = value.as_array() {
-            if let Some(first) = entries.first() {
-                if entries
+            if let Some(first) = entries.first()
+                && entries
                     .iter()
                     .any(|entry| entry.is_string() != first.is_string())
-                {
-                    return Err(invalid("mixed inline and referenced loot conditions"));
-                }
+            {
+                return Err(invalid("mixed inline and referenced loot conditions"));
             }
             return list(value, |value| LootCondition::from_json(value, codecs)).map(Self::Direct);
         }

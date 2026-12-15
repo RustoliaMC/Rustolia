@@ -1,11 +1,11 @@
 //! Ghast.RandomFloatAroundGoal, GhastMoveControl and GhastShootFireballGoal.
 use super::{Kind, Mob, Seat, Target, TargetFilter, Volley, aim_degrees};
-use std::sync::{Arc, Weak};
 use crate::attributes::Key;
 use crate::drops::motion::Blocks;
 use crate::random::RandomSource;
 use crate::registry::{CollisionBox, RegistrySnapshot};
 use std::io;
+use std::sync::{Arc, Weak};
 
 mod happy;
 
@@ -53,7 +53,11 @@ fn length_squared(d: Point) -> f64 {
 
 fn normalize(d: Point) -> Point {
     let length = length_squared(d).sqrt();
-    if length < f64::from(1e-5f32) { [0.; 3] } else { d.map(|n| n / length) }
+    if length < f64::from(1e-5f32) {
+        [0.; 3]
+    } else {
+        d.map(|n| n / length)
+    }
 }
 
 impl Mob {
@@ -89,8 +93,12 @@ impl Mob {
     }
 
     pub(crate) fn ghast_attachment(&self, seat: &Arc<Seat>) -> [f64; 3] {
-        let index = self.ghast_seats().position(|rider| Arc::ptr_eq(&rider, seat)).unwrap_or(0);
-        let (sin, cos) = crate::physics::sin_cos_degrees(self.pose.rotation[0] + index as f32 * 90.);
+        let index = self
+            .ghast_seats()
+            .position(|rider| Arc::ptr_eq(&rider, seat))
+            .unwrap_or(0);
+        let (sin, cos) =
+            crate::physics::sin_cos_degrees(self.pose.rotation[0] + index as f32 * 90.);
         [-1.7 * f64::from(sin), 4., 1.7 * f64::from(cos)]
     }
 
@@ -105,7 +113,8 @@ impl Mob {
         let from = self.pose.pos;
         let body = self.body(from);
         let bounds = self.body(to);
-        if self.kind == Kind::HappyGhast && !self.baby()
+        if self.kind == Kind::HappyGhast
+            && !self.baby()
             && !self.careful_ghast_path(registry, block, body, bounds, to)
         {
             return Ok(false);
@@ -144,8 +153,13 @@ impl Mob {
             })
         {
             flight.wanted = Some(happy::destination(
-                from, flight.home, self.kind == Kind::HappyGhast,
-                registry, block, &mut random, above_surface,
+                from,
+                flight.home,
+                self.kind == Kind::HappyGhast,
+                registry,
+                block,
+                &mut random,
+                above_surface,
             ));
         }
         if let Some(to) = flight.wanted {
@@ -154,7 +168,11 @@ impl Mob {
                 flight.duration += random.next_bounded(5) + 2;
                 let [x, y, z] = to.map(|n| n.floor() as i32);
                 if block(x, y, z).is_some() && self.ghast_path(registry, block, to)? {
-                    let base = if self.kind == Kind::HappyGhast { 0.05 } else { 0.06 };
+                    let base = if self.kind == Kind::HappyGhast {
+                        0.05
+                    } else {
+                        0.06
+                    };
                     let speed = self.custom_value(Key::FlyingSpeed).unwrap_or(base) * 5. / 3.;
                     let direction = normalize(difference(to, from));
                     for (v, d) in self.pose.motion.iter_mut().zip(direction) {
@@ -204,13 +222,20 @@ impl Mob {
         *charge = -40;
         let [x, y, z] = from;
         let [dx, _, dz] = crate::targeting::view_vector(self.pose.rotation);
-        let pos = [x + dx * 4., y + self.dimensions()[1] * 0.5 + 0.5, z + dz * 4.];
+        let pos = [
+            x + dx * 4.,
+            y + self.dimensions()[1] * 0.5 + 0.5,
+            z + dz * 4.,
+        ];
         let mut at = player.pos;
         at[1] = (player.body.min[1] + player.body.max[1]) * 0.5;
-        (false, Some(Volley {
-            pos,
-            direction: normalize(difference(at, pos)),
-            rotation: self.pose.rotation,
-        }))
+        (
+            false,
+            Some(Volley {
+                pos,
+                direction: normalize(difference(at, pos)),
+                rotation: self.pose.rotation,
+            }),
+        )
     }
 }

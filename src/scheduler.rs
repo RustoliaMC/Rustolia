@@ -5,8 +5,8 @@
 
 mod chunks;
 mod migration;
-pub use migration::RegionMigration;
 pub use chunks::ChunkState;
+pub use migration::RegionMigration;
 mod entities;
 mod loads;
 mod metrics;
@@ -361,7 +361,10 @@ impl Scheduler {
                     self.migration.merge(
                         from,
                         into,
-                        target.schedule.current.wrapping_sub(source.schedule.current),
+                        target
+                            .schedule
+                            .current
+                            .wrapping_sub(source.schedule.current),
                     );
                     target.merge(*source, self.rate);
                     self.enqueue(into);

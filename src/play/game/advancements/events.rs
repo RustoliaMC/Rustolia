@@ -3,9 +3,12 @@ use crate::advancements::Event;
 
 impl Session<'_> {
     pub(super) fn triggers_disabled(&self) -> bool {
-        self.world.reload.get(self.worlds
-            .and_then(|worlds| worlds.get(self.world.dimension()))
-            .is_some_and(|level| level.settings.disable_criterion_trigger), |s| s.disable_criterion_trigger)
+        self.world.reload.get(
+            self.worlds
+                .and_then(|worlds| worlds.get(self.world.dimension()))
+                .is_some_and(|level| level.settings.disable_criterion_trigger),
+            |s| s.disable_criterion_trigger,
+        )
     }
 }
 
@@ -24,9 +27,16 @@ impl Player {
             return Ok(());
         };
         if session.triggers_disabled()
-            || !progress.tree.events.get(&Event::Spyglass).is_some_and(|entries| {
-                entries.values().flatten().any(|&criterion| !progress.granted(criterion))
-            })
+            || !progress
+                .tree
+                .events
+                .get(&Event::Spyglass)
+                .is_some_and(|entries| {
+                    entries
+                        .values()
+                        .flatten()
+                        .any(|&criterion| !progress.granted(criterion))
+                })
         {
             return Ok(());
         }
@@ -34,9 +44,12 @@ impl Player {
         from[1] += self.geometry().eye();
         let direction = crate::targeting::view_vector(self.pose.rotation);
         let end = std::array::from_fn(|i| from[i] + 100. * direction[i]);
-        if let Some(key) = session.world.spyglass_target(
-            session.tracking_view(), from, end, || session.slot.rocket_contacts(),
-        ) {
+        if let Some(key) = session
+            .world
+            .spyglass_target(session.tracking_view(), from, end, || {
+                session.slot.rocket_contacts()
+            })
+        {
             self.advance_event(session, Event::Spyglass, key)?;
         }
         Ok(())

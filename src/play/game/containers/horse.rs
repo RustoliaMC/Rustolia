@@ -35,7 +35,11 @@ impl Player {
             .into_iter()
             .find_map(|group| {
                 let (index, mob) = group.iter().enumerate().find(|(_, mob)| mob.id == entity)?;
-                if !(mob.kind.horse_family() || mob.kind.nautilus()) || mob.health <= 0. || mob.baby() || !mob.horse.tamed {
+                if !(mob.kind.horse_family() || mob.kind.nautilus())
+                    || mob.health <= 0.
+                    || mob.baby()
+                    || !mob.horse.tamed
+                {
                     return None;
                 }
                 let bounds = mob.body(mob.pose.pos);

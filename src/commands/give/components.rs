@@ -20,24 +20,32 @@ pub(crate) fn parse<'a>(
     if let Some(list) = rest.strip_prefix('[') {
         rest = list.trim_start();
         while !rest.starts_with(']') {
-            if values.len() >= 16 { return Err(BAD); }
+            if values.len() >= 16 {
+                return Err(BAD);
+            }
             let n = rest.find(['=', ',', ']']).ok_or(BAD)?;
             let key = rest[..n].trim_end();
             let name = qualified(key.strip_prefix('!').unwrap_or(key));
             let negative = custom::removal::key(&name);
             if values.get(&name).is_some()
                 || negative.is_some_and(|key| values.get(key).is_some())
-                || registry.id("minecraft:data_component_type", &name).is_none()
+                || registry
+                    .id("minecraft:data_component_type", &name)
+                    .is_none()
                 || !supported(&name)
             {
                 return Err(BAD);
             }
             if key.starts_with('!') {
-                if rest[n..].starts_with('=') { return Err(BAD); }
+                if rest[n..].starts_with('=') {
+                    return Err(BAD);
+                }
                 values.insert(negative.ok_or(BAD)?, Tag::Compound(Compound::new()));
                 rest = &rest[n..];
             } else {
-                if !rest[n..].starts_with('=') { return Err(BAD); }
+                if !rest[n..].starts_with('=') {
+                    return Err(BAD);
+                }
                 let (tag, remaining) = snbt::prefix(&rest[n + 1..]).map_err(|_| BAD)?;
                 values.insert(name, tag);
                 rest = remaining.trim_start();
@@ -50,22 +58,50 @@ pub(crate) fn parse<'a>(
         }
         rest = rest.strip_prefix(']').ok_or(BAD)?;
     }
-    if !rest.is_empty() && !rest.starts_with(' ') { return Err(BAD); }
+    if !rest.is_empty() && !rest.starts_with(' ') {
+        return Err(BAD);
+    }
     Ok((item, values, rest))
 }
 
 pub(crate) fn supported(name: &str) -> bool {
-    if custom::removal::KEYS.contains(&name) { return true; }
-    matches!(name,
-        custom::FOOD | custom::USE | custom::REMAINDER | custom::COOLDOWN | custom::USE_EFFECTS
-        | CONTENTS | drink::SCALE | stew::COMPONENT | Item::OMINOUS_AMPLIFIER | Item::INSTRUMENT
-        | Item::RECIPES | Item::MAX_STACK_SIZE | Item::MAX_DAMAGE | Item::UNBREAKABLE
-        | Item::PROFILE | Item::NOTE_SOUND
-        | custom::DEATH_PROTECTION | Item::CONTAINER
-        | WRITABLE_CONTENT | WRITTEN_CONTENT
-        | enchantments::ACTIVE | enchantments::STORED | crate::anvil::CUSTOM_NAME | Item::LORE
-        | "minecraft:damage" | Item::DAMAGE_RESISTANT | "minecraft:repair_cost" | "minecraft:dyed_color" | Item::MAP_ID
-        | fireworks::EXPLOSION | fireworks::FIREWORKS | crate::smithing::TRIM
+    if custom::removal::KEYS.contains(&name) {
+        return true;
+    }
+    matches!(
+        name,
+        custom::FOOD
+            | custom::USE
+            | custom::REMAINDER
+            | custom::COOLDOWN
+            | custom::USE_EFFECTS
+            | CONTENTS
+            | drink::SCALE
+            | stew::COMPONENT
+            | Item::OMINOUS_AMPLIFIER
+            | Item::INSTRUMENT
+            | Item::RECIPES
+            | Item::MAX_STACK_SIZE
+            | Item::MAX_DAMAGE
+            | Item::UNBREAKABLE
+            | Item::PROFILE
+            | Item::NOTE_SOUND
+            | custom::DEATH_PROTECTION
+            | Item::CONTAINER
+            | WRITABLE_CONTENT
+            | WRITTEN_CONTENT
+            | enchantments::ACTIVE
+            | enchantments::STORED
+            | crate::anvil::CUSTOM_NAME
+            | Item::LORE
+            | "minecraft:damage"
+            | Item::DAMAGE_RESISTANT
+            | "minecraft:repair_cost"
+            | "minecraft:dyed_color"
+            | Item::MAP_ID
+            | fireworks::EXPLOSION
+            | fireworks::FIREWORKS
+            | crate::smithing::TRIM
     )
 }
 
@@ -80,13 +116,19 @@ pub(crate) fn item(
     fields.insert("components", Tag::Compound(patch));
     let mut item = Item::parse(&fields).map_err(|_| BAD)?;
     if item.components().get(Item::MAX_STACK_SIZE).is_some() {
-        let default = registry.id("minecraft:item", &item.id)
-            .and_then(|id| registry.item_metadata(id)).ok_or(BAD)?.max_stack_size;
+        let default = registry
+            .id("minecraft:item", &item.id)
+            .and_then(|id| registry.item_metadata(id))
+            .ok_or(BAD)?
+            .max_stack_size;
         item.set_stack_size(item.stack_size(default).ok_or(BAD)?, default, false);
     }
     if let Some(Tag::Int(max @ 1..)) = item.components().get(Item::MAX_DAMAGE) {
-        let default = registry.id("minecraft:item", &item.id)
-            .and_then(|id| registry.item_metadata(id)).ok_or(BAD)?.max_damage;
+        let default = registry
+            .id("minecraft:item", &item.id)
+            .and_then(|id| registry.item_metadata(id))
+            .ok_or(BAD)?
+            .max_damage;
         item.set_durability(*max as u32, default).map_err(|_| BAD)?;
     }
     crate::menu::metadata(registry, &item).map_err(|_| BAD)?;
@@ -123,7 +165,9 @@ fn unsigned(fields: &mut Compound, key: &str) -> Option<()> {
             Tag::Int(n) => u8::try_from(n).ok()?,
             _ => return None,
         };
-        if n > 0 { fields.insert(key, Tag::Byte(n as i8)); }
+        if n > 0 {
+            fields.insert(key, Tag::Byte(n as i8));
+        }
     }
     Some(())
 }
@@ -141,7 +185,9 @@ fn identifier(tag: &mut Tag) -> Option<()> {
 }
 
 fn optional_id(fields: &mut Compound, key: &str) -> Option<()> {
-    if let Some(id) = fields.get_mut(key) { identifier(id)?; }
+    if let Some(id) = fields.get_mut(key) {
+        identifier(id)?;
+    }
     Some(())
 }
 
@@ -149,7 +195,9 @@ fn list(fields: &mut Compound, key: &str, edit: fn(&mut Compound) -> Option<()>)
     if let Some(tag) = fields.get_mut(key) {
         let Tag::List(values) = tag else { return None };
         for entry in values {
-            let Tag::Compound(data) = entry else { return None };
+            let Tag::Compound(data) = entry else {
+                return None;
+            };
             edit(data)?;
         }
     }
@@ -163,7 +211,10 @@ fn effect(fields: &mut Compound) -> Option<()> {
     omit(fields, "ambient", Tag::Byte(0));
     omit(fields, "show_particles", Tag::Byte(1));
     if fields.get("show_icon").is_none() {
-        let particles = fields.get("show_particles").cloned().unwrap_or(Tag::Byte(1));
+        let particles = fields
+            .get("show_particles")
+            .cloned()
+            .unwrap_or(Tag::Byte(1));
         fields.insert("show_icon", particles);
     }
     Some(())
@@ -171,7 +222,9 @@ fn effect(fields: &mut Compound) -> Option<()> {
 
 fn step(fields: &mut Compound) -> Option<()> {
     identifier(fields.get_mut("type")?)?;
-    let Tag::String(name) = fields.get("type")? else { return None };
+    let Tag::String(name) = fields.get("type")? else {
+        return None;
+    };
     match name.to_string_lossy().as_str() {
         "minecraft:apply_effects" => {
             list(fields, "effects", effect)?;
@@ -180,8 +233,12 @@ fn step(fields: &mut Compound) -> Option<()> {
         "minecraft:remove_effects" => {
             let input = fields.get_mut("effects")?;
             if let Tag::List(entries) = input {
-                for entry in entries.iter_mut() { identifier(entry)?; }
-                if entries.len() == 1 { *input = entries.remove(0); }
+                for entry in entries.iter_mut() {
+                    identifier(entry)?;
+                }
+                if entries.len() == 1 {
+                    *input = entries.remove(0);
+                }
             } else {
                 identifier(input)?;
             }
@@ -200,7 +257,9 @@ fn step(fields: &mut Compound) -> Option<()> {
 fn explosion(fields: &mut Compound) -> Option<()> {
     for key in ["colors", "fade_colors"] {
         if let Some(tag @ Tag::IntArray(_)) = fields.get_mut(key) {
-            let Tag::IntArray(values) = tag else { return None };
+            let Tag::IntArray(values) = tag else {
+                return None;
+            };
             *tag = Tag::List(values.iter().copied().map(Tag::Int).collect());
         }
         omit(fields, key, Tag::List(Vec::new()));
@@ -214,12 +273,17 @@ fn explosion(fields: &mut Compound) -> Option<()> {
 // Only signed pages use the text component codec. Keep rich text opaque.
 fn book_text(value: &mut Tag, signed_page: bool) -> Option<()> {
     fn literal(value: &mut Tag, signed: bool) -> Option<()> {
-        if signed && let Tag::Compound(fields) = value && fields.len() == 1 {
+        if signed
+            && let Tag::Compound(fields) = value
+            && fields.len() == 1
+        {
             *value = fields.remove("text")?;
         }
         matches!(value, Tag::String(_)).then_some(())
     }
-    if let Tag::Compound(fields) = value && fields.get("raw").is_some() {
+    if let Tag::Compound(fields) = value
+        && fields.get("raw").is_some()
+    {
         literal(fields.get_mut("raw")?, signed_page)?;
         if let Some(filtered) = fields.get_mut("filtered") {
             literal(filtered, signed_page)?;
@@ -248,14 +312,18 @@ fn normalize(key: &str, mut value: Tag, depth: u8) -> Option<Tag> {
                 return None;
             }
             for entry in entries.iter_mut() {
-                let Tag::Compound(slot) = entry else { return None };
+                let Tag::Compound(slot) = entry else {
+                    return None;
+                };
                 let item = slot.get_mut("item")?;
                 if let Tag::String(id) = item {
                     let mut fields = Compound::new();
                     fields.insert("id", Tag::String(id.clone()));
                     *item = Tag::Compound(fields);
                 }
-                let Tag::Compound(fields) = item else { return None };
+                let Tag::Compound(fields) = item else {
+                    return None;
+                };
                 identifier(fields.get_mut("id")?)?;
                 omit(fields, "count", Tag::Int(1));
                 omit(fields, "components", Tag::Compound(Compound::new()));
@@ -272,27 +340,25 @@ fn normalize(key: &str, mut value: Tag, depth: u8) -> Option<Tag> {
             });
         }
         (Item::INSTRUMENT, tag) => identifier(tag)?,
-        (Item::DAMAGE_RESISTANT, Tag::Compound(fields)) => {
-            match fields.get_mut("types")? {
-                Tag::String(name) => {
-                    let key = String::from_utf16(name.as_utf16()).ok()?;
-                    *name = match key.strip_prefix('#') {
-                        Some(tag) => format!("#{}", qualified(tag)).into(),
-                        None => qualified(&key).into(),
-                    };
-                }
-                Tag::List(entries) => {
-                    for entry in entries.iter_mut() {
-                        identifier(entry)?;
-                    }
-                    if entries.len() == 1 {
-                        let single = entries.pop()?;
-                        fields.insert("types", single);
-                    }
-                }
-                _ => return None,
+        (Item::DAMAGE_RESISTANT, Tag::Compound(fields)) => match fields.get_mut("types")? {
+            Tag::String(name) => {
+                let key = String::from_utf16(name.as_utf16()).ok()?;
+                *name = match key.strip_prefix('#') {
+                    Some(tag) => format!("#{}", qualified(tag)).into(),
+                    None => qualified(&key).into(),
+                };
             }
-        }
+            Tag::List(entries) => {
+                for entry in entries.iter_mut() {
+                    identifier(entry)?;
+                }
+                if entries.len() == 1 {
+                    let single = entries.pop()?;
+                    fields.insert("types", single);
+                }
+            }
+            _ => return None,
+        },
         (WRITABLE_CONTENT | WRITTEN_CONTENT, Tag::Compound(fields)) => {
             let signed = key == WRITTEN_CONTENT;
             if signed {
@@ -338,9 +404,11 @@ fn normalize(key: &str, mut value: Tag, depth: u8) -> Option<Tag> {
             omit(fields, "count", Tag::Int(1));
             omit(fields, "components", Tag::Compound(Compound::new()));
             if let Some(Tag::Compound(patch)) = fields.get_mut("components") {
-                if patch.len() > 16 || patch.iter().any(|(key, _)| {
-                    !custom::remainder_key(&qualified(&key.to_string_lossy()))
-                }) {
+                if patch.len() > 16
+                    || patch
+                        .iter()
+                        .any(|(key, _)| !custom::remainder_key(&qualified(&key.to_string_lossy())))
+                {
                     return None;
                 }
                 *patch = normalize_patch(patch, depth + 1)?;
@@ -359,7 +427,9 @@ fn normalize(key: &str, mut value: Tag, depth: u8) -> Option<Tag> {
         }
         (stew::COMPONENT, Tag::List(entries)) => {
             for entry in entries {
-                let Tag::Compound(fields) = entry else { return None };
+                let Tag::Compound(fields) = entry else {
+                    return None;
+                };
                 identifier(fields.get_mut("id")?)?;
                 omit(fields, "duration", Tag::Int(160));
             }
@@ -368,7 +438,9 @@ fn normalize(key: &str, mut value: Tag, depth: u8) -> Option<Tag> {
             let mut entries = Compound::new();
             for (name, value) in fields.iter() {
                 let key = qualified(&String::from_utf16(name.as_utf16()).ok()?);
-                if entries.insert(key, value.clone()).is_some() { return None; }
+                if entries.insert(key, value.clone()).is_some() {
+                    return None;
+                }
             }
             *fields = entries;
         }
@@ -402,7 +474,9 @@ fn normalize_patch(input: &Compound, depth: u8) -> Option<Compound> {
         let raw = String::from_utf16(key.as_utf16()).ok()?;
         let name = if let Some(removed) = raw.strip_prefix('!') {
             let component = qualified(removed);
-            if !matches!(tag, Tag::Compound(body) if body.is_empty()) || result.get(&component).is_some() {
+            if !matches!(tag, Tag::Compound(body) if body.is_empty())
+                || result.get(&component).is_some()
+            {
                 return None;
             }
             custom::removal::key(&component)?.to_owned()

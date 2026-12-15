@@ -11,7 +11,11 @@ impl Simulation {
         // A copper golem spawns at the pumpkin. Other constructs spawn
         // at the foot of the pattern, even when constructed sideways.
         let (kind, foot, reason) = match (blocks.len(), wither_yaw) {
-            (2, None) => (Kind::CopperGolem, 0, events::CreatureSpawnReason::BuildCopperGolem),
+            (2, None) => (
+                Kind::CopperGolem,
+                0,
+                events::CreatureSpawnReason::BuildCopperGolem,
+            ),
             (3, None) => (
                 Kind::SnowGolem,
                 2,

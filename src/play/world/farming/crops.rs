@@ -53,15 +53,21 @@ fn growing(state: &BlockState) -> Option<(Crop, u8)> {
 }
 
 pub(super) fn ticks(state: &BlockState) -> bool {
-    bamboo::ticks(state) || growing(state).is_some() || nether::nylium(state) || vines::ticks(state)
+    bamboo::ticks(state)
+        || growing(state).is_some()
+        || nether::nylium(state)
+        || vines::ticks(state)
         || garden::ticks(state)
         || garden::pitcher::ticks(state)
         || (*state.name() == chorus::FLOWER && state.property("age").is_none_or(|a| *a != "5"))
 }
 
 fn aged(state: &BlockState, age: u8) -> BlockState {
-    if *state.name()=="minecraft:cocoa" && state.property("facing").is_none(){
-        state.clone().with_property("facing","north").with_property("age",age.to_string())
+    if *state.name() == "minecraft:cocoa" && state.property("facing").is_none() {
+        state
+            .clone()
+            .with_property("facing", "north")
+            .with_property("age", age.to_string())
     } else if *state.name() == "minecraft:torchflower_crop" && age == 2 {
         BlockState::new("minecraft:torchflower")
     } else {
@@ -265,7 +271,8 @@ fn column_tick(
         }
         // SugarCaneBlock always resets the old tip. CactusBlock tests
         // whether the growth event actually allowed the new segment.
-        let grew = !patch.sim.dimension.build_range().contains(&above[1]) || grow(patch, above, aged(state, 0))?;
+        let grew = !patch.sim.dimension.build_range().contains(&above[1])
+            || grow(patch, above, aged(state, 0))?;
         if !grew && crop == Crop::Cactus {
             return Ok(());
         }
@@ -276,7 +283,10 @@ fn column_tick(
                 return Ok(());
             };
             let chance = if tall { 0.25 } else { 0.1 };
-            if survives && random.next_double() <= chance && patch.sim.dimension.build_range().contains(&above[1]) {
+            if survives
+                && random.next_double() <= chance
+                && patch.sim.dimension.build_range().contains(&above[1])
+            {
                 grow(patch, above, BlockState::new("minecraft:cactus_flower"))?;
             }
         }
@@ -317,7 +327,9 @@ pub(super) fn bonemeal(
                 let source = [x, top + dy, z];
                 if !patch.sim.dimension.build_range().contains(&growth[1])
                     || !air(patch, growth)
-                    || !patch.block(source).is_some_and(|s| s.name() == state.name())
+                    || !patch
+                        .block(source)
+                        .is_some_and(|s| s.name() == state.name())
                 {
                     break;
                 }

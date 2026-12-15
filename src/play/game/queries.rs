@@ -89,10 +89,10 @@ impl Player {
         // SelectedItem is synthetic and used only for command predicate matching.
         fields.remove("SelectedItem");
         for query in queries {
-            if query.dimension == session.world.dimension() {
-                if let Ok(packet) = response(query.transaction, Some(&fields)) {
-                    query.reply(packet)
-                }
+            if query.dimension == session.world.dimension()
+                && let Ok(packet) = response(query.transaction, Some(&fields))
+            {
+                query.reply(packet)
             }
         }
     }

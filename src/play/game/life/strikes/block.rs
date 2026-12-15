@@ -9,7 +9,14 @@ fn blocked_velocity(
     resistance: f32,
     fresh: bool,
 ) -> [f64; 3] {
-    blocked_motion(random, [0.; 3], toward_attacker, grounded, resistance, fresh)
+    blocked_motion(
+        random,
+        [0.; 3],
+        toward_attacker,
+        grounded,
+        resistance,
+        fresh,
+    )
 }
 
 fn blocked_motion(

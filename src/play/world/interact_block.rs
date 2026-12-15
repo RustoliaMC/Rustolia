@@ -20,7 +20,8 @@ impl World {
         let Some(expected) = view.block(click.pos) else {
             return Ok(BlockUse::DENY);
         };
-        if !click.usable && *expected.name() != crate::chunk::SHELF
+        if !click.usable
+            && *expected.name() != crate::chunk::SHELF
             && !crate::chunk::WoodenShelf::block(&expected)
             && !crate::chunk::Bed::is_pair(&expected.name().to_string_lossy())
             && !flower_pot::is_pot(&expected.name().to_string_lossy())
@@ -35,9 +36,13 @@ impl World {
             && *expected.name() != crate::chunk::CRAFTER
             && *expected.name() != crate::hopper::compost::ID
             && !click.item.as_ref().is_some_and(|item| {
-                matches!(item.id.as_str(), "minecraft:brush" | "minecraft:painting"
-                    | "minecraft:item_frame" | "minecraft:glow_item_frame")
-                    || Cushion::color(&item.id).is_some()
+                matches!(
+                    item.id.as_str(),
+                    "minecraft:brush"
+                        | "minecraft:painting"
+                        | "minecraft:item_frame"
+                        | "minecraft:glow_item_frame"
+                ) || Cushion::color(&item.id).is_some()
             })
             && *expected.name() != crate::chunk::pot::ID
             && *expected.name() != "minecraft:bell"
@@ -54,10 +59,7 @@ impl World {
             && !crate::chunk::statue::named(&expected.name().to_string_lossy())
             && *expected.name() != "minecraft:bee_nest"
             && !(crate::chunk::Banner::dye(&expected).is_some()
-                && click
-                    .item
-                    .as_ref()
-                    .is_some_and(|item| item.is_map()))
+                && click.item.as_ref().is_some_and(|item| item.is_map()))
             && !((*expected.name() == "minecraft:obsidian"
                 || *expected.name() == "minecraft:bedrock")
                 && click

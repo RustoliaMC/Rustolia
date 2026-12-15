@@ -128,15 +128,15 @@ impl Simulation {
         // with no due strike haven't cloned terrain or inspected any palette.
         let terrain: Terrain = chunks
             .iter()
-            .filter_map(|(&key, loaded)| {
-                (loaded.editable
+            .filter(|&(&key, loaded)| {
+                loaded.editable
                     && !loaded.copied
                     && attempts.iter().any(|(_, center)| {
                         center.x.abs_diff(key.x) <= 8 && center.z.abs_diff(key.z) <= 8
                     })
-                    && live.owns(key))
-                .then(|| (key, loaded.chunk.read().unwrap().clone()))
+                    && live.owns(key)
             })
+            .map(|(&key, loaded)| (key, loaded.chunk.read().unwrap().clone()))
             .collect();
         let rods = rods(self, &terrain)?;
         for (_, key) in attempts {
@@ -162,8 +162,9 @@ impl Simulation {
                 // ServerLevel checks SPAWN_MOBS before the draw and the
                 // lightning rod after it.
                 let trap = self.clock.rules().spawn_mobs
-                    && rng.next_double() < f64::from(self.clock.effective_difficulty(self.difficulty()))
-                        * self.skeleton_horse_chance
+                    && rng.next_double()
+                        < f64::from(self.clock.effective_difficulty(self.difficulty()))
+                            * self.skeleton_horse_chance
                     && !rods.contains(&[pos[0], pos[1] - 1, pos[2]]);
                 Ok(Some((pos, trap)))
             })?;
@@ -185,7 +186,11 @@ impl Simulation {
                 self.strike_lightning(
                     chunks,
                     [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5],
-                    if trap { LightningAction::WeatherTrap } else { LightningAction::Weather },
+                    if trap {
+                        LightningAction::WeatherTrap
+                    } else {
+                        LightningAction::Weather
+                    },
                 )?;
             }
         }

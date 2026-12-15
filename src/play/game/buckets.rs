@@ -47,9 +47,11 @@ fn logged(registry: &RegistrySnapshot, id: u32, wet: bool) -> Option<BlockState>
                 k,
                 if k == "waterlogged" {
                     if wet { "true" } else { "false" }
-                } else if wet && k == "lit"
+                } else if wet
+                    && k == "lit"
                     && (world::farming::cake::candle(&state.name)
-                        || crate::chunk::Campfire::named(&state.name)) {
+                        || crate::chunk::Campfire::named(&state.name))
+                {
                     "false"
                 } else {
                     v
@@ -311,14 +313,26 @@ impl Player {
                 _ => "minecraft:item.bucket.fill",
             }),
             Content::Lava => Some("minecraft:item.bucket.empty_lava"),
-            Content::Water if !fish && !session.world.water_evaporates() => Some("minecraft:item.bucket.empty"),
+            Content::Water if !fish && !session.world.water_evaporates() => {
+                Some("minecraft:item.bucket.empty")
+            }
             _ => None,
         };
         if let Some(id) = sound.and_then(|key| registry.id("minecraft:sound_event", key)) {
             if content == Content::Empty {
-                session.world.effects.sound_at(self.pose.pos, id, crate::protocol::sound::PLAYERS, 1., 1., Some(session.slot.id));
+                session.world.effects.sound_at(
+                    self.pose.pos,
+                    id,
+                    crate::protocol::sound::PLAYERS,
+                    1.,
+                    1.,
+                    Some(session.slot.id),
+                );
             } else {
-                session.world.effects.block_sound(change.pos, id, 1., 1., Some(session.slot.id));
+                session
+                    .world
+                    .effects
+                    .block_sound(change.pos, id, 1., 1., Some(session.slot.id));
             }
         }
         self.exchange_used_item(session, slot, result)
@@ -426,9 +440,12 @@ impl Player {
         slot: usize,
         result: Option<Item>,
     ) -> io::Result<bool> {
-        let original = self.inventory[slot].clone().ok_or_else(|| invalid("missing used stack"))?;
+        let original = self.inventory[slot]
+            .clone()
+            .ok_or_else(|| invalid("missing used stack"))?;
         self.exchange_container(session, slot, result)?;
-        self.stats.increment(session, statistics::USED, &original.id, 1);
+        self.stats
+            .increment(session, statistics::USED, &original.id, 1);
         let hand = self.inventory[slot].clone();
         self.complete_item_action(session, slot, &original, None)?;
         if self.inventory[slot] != hand {
@@ -478,7 +495,11 @@ impl Player {
         Ok(true)
     }
 
-    pub(super) fn drop_container_result(&mut self, session: &mut Session<'_>, extra: Item) -> io::Result<()> {
+    pub(super) fn drop_container_result(
+        &mut self,
+        session: &mut Session<'_>,
+        extra: Item,
+    ) -> io::Result<()> {
         if session.player_details {
             session.slot.refresh_details(self.details());
         }

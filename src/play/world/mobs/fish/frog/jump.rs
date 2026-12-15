@@ -72,11 +72,19 @@ impl Schools<'_> {
         None
     }
 
-    pub(in crate::play::world::mobs) fn jump_target(&self, mob: &Mob, rng: &mut impl RandomSource) -> Option<Point> {
+    pub(in crate::play::world::mobs) fn jump_target(
+        &self,
+        mob: &Mob,
+        rng: &mut impl RandomSource,
+    ) -> Option<Point> {
         let [x, y, z] = cell(mob.pose.pos);
         let mut choices = Vec::new();
         let mut total = 0;
-        let (radius, height) = if mob.kind == Kind::Goat { (5, 5) } else { (4, 2) };
+        let (radius, height) = if mob.kind == Kind::Goat {
+            (5, 5)
+        } else {
+            (4, 2)
+        };
         for dx in -radius..=radius {
             for dz in -radius..=radius {
                 if dx == 0 && dz == 0 || !self.active(ChunkPos::new((x + dx) >> 4, (z + dz) >> 4)) {

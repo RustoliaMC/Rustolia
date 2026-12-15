@@ -32,7 +32,9 @@ impl<'a> Contacts<'a> {
 
 impl Environment for Contacts<'_> {
     fn column(&self, item: &GroundItem, column: crate::drops::contact::Column) -> io::Result<bool> {
-        let Some(sim) = self.climate else { return Ok(true) };
+        let Some(sim) = self.climate else {
+            return Ok(true);
+        };
         farming::bubble::inside(sim, self.chunks, column, || {
             crate::play::PlateEntity::Item(Box::new(item.clone()))
         })

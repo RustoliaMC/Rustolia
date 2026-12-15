@@ -179,6 +179,7 @@ fn broadcasts_use_a_strict_three_dimensional_range_for_each_recipient() {
     let target = Lid {
         pos: [40, 64, 40],
         block: 1,
+        trapped: false,
         cue: Some(Cue {
             origin: [40.5, 64.5, 40.5],
             open: 2,

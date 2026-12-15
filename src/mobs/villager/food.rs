@@ -87,7 +87,8 @@ impl Villager {
             || self.profession == FARMER && requested(&item.id))
             && self.inventory.iter().any(|slot| {
                 slot.as_ref().is_none_or(|s| {
-                    s.id == item.id && s.components() == item.components()
+                    s.id == item.id
+                        && s.components() == item.components()
                         && s.stack_size(64).is_some_and(|max| s.count < max)
                 })
             })
@@ -96,7 +97,9 @@ impl Villager {
     /// The supported crops and foods have a prototype count limit of 64.
     /// Fill partial stacks before the first empty slot, in inventory order.
     pub(crate) fn add_food(inventory: &mut [Option<Item>], mut stack: Item) -> Option<Item> {
-        let Some(maximum) = stack.stack_size(64) else { return Some(stack) };
+        let Some(maximum) = stack.stack_size(64) else {
+            return Some(stack);
+        };
         if stack.count > maximum {
             return Some(stack);
         }

@@ -49,11 +49,10 @@ pub(super) fn register(r: &mut VersionRegistry) {
     register!(r, 4061 { 0 Converter TileEntity["minecraft:trial_spawner"] => on_map!(d, { spawner_config(d); }); });
     register!(r, 4064 {
         0 Converter ItemStack => on_map!(d, {
-            if let Some(c) = d.map_mut("components") {
-                if c.remove("minecraft:fire_resistant").is_some() {
+            if let Some(c) = d.map_mut("components")
+                && c.remove("minecraft:fire_resistant").is_some() {
                     c.set("minecraft:damage_resistant", compound!("types": "#minecraft:is_fire"));
                 }
-            }
         });
     });
     register!(r, 4067 {
@@ -118,16 +117,15 @@ const ATTRIBUTES: Op = on_map!(d, {
     entity_attributes(d);
 });
 const OMINOUS_BANNER: Op = on_map!(d, {
-    if let Some(c) = d.map_mut("components") {
-        if text::translation(c.str("minecraft:item_name")).as_deref()
+    if let Some(c) = d.map_mut("components")
+        && text::translation(c.str("minecraft:item_name")).as_deref()
             == Some("block.minecraft.ominous_banner")
-        {
-            c.set("minecraft:rarity", "uncommon");
-            c.set(
-                "minecraft:item_name",
-                text::translatable("block.minecraft.ominous_banner"),
-            );
-        }
+    {
+        c.set("minecraft:rarity", "uncommon");
+        c.set(
+            "minecraft:item_name",
+            text::translatable("block.minecraft.ominous_banner"),
+        );
     }
 });
 const UNPREFIX: Op = on_map!(d, {
@@ -353,13 +351,11 @@ fn boat_item(d: &mut MapTag) {
     if let Some(kind) = BOATS
         .iter()
         .find(|kind| boat_id(kind, false) == id || boat_id(kind, true) == id)
-    {
-        if let Some(e) = d
+        && let Some(e) = d
             .map_mut("components")
             .and_then(|c| c.map_mut("minecraft:entity_data"))
-        {
-            e.set("Type", *kind);
-        }
+    {
+        e.set("Type", *kind);
     }
 }
 
@@ -382,14 +378,14 @@ fn boat_entity(d: &mut MapTag) {
 }
 
 fn lock(d: &mut MapTag, src: &str, dst: &str) {
-    if let Some(NbtValue::String(raw)) = d.remove(src) {
-        if !raw.is_empty() {
-            let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
-            d.set(
-                dst,
-                compound!("components": compound!("minecraft:custom_name": escaped)),
-            );
-        }
+    if let Some(NbtValue::String(raw)) = d.remove(src)
+        && !raw.is_empty()
+    {
+        let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
+        d.set(
+            dst,
+            compound!("components": compound!("minecraft:custom_name": escaped)),
+        );
     }
 }
 

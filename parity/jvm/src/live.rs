@@ -23,46 +23,46 @@ mod animals;
 pub(crate) mod arrows;
 pub(crate) use animals::write_mob;
 mod advancement_events;
+mod beacons;
 mod boats;
 mod border;
-mod beacons;
 mod buckets;
 mod campfires;
 mod cauldrons;
+mod connections;
 mod conversion;
+mod copper;
+mod crafters;
 pub(crate) mod creepers;
 pub(crate) mod crystals;
-pub(crate) mod tnt;
+mod cushions;
+mod decorations;
 pub(super) mod dimensions;
 pub(super) mod drops;
 mod endermen;
 mod environment;
 pub(super) mod explosion;
 mod eyes;
+mod feedback;
 mod fire;
 pub(crate) mod fireballs;
 mod fishing;
 pub(super) mod garden;
-mod growth;
-mod crafters;
+pub(crate) mod growth;
 mod hoppers;
 mod interactions;
 mod inventory;
 mod item_frames;
 mod lecterns;
 mod lightning;
+mod limits;
 mod locate;
 mod machines;
-mod mob_portals;
-mod limits;
-mod operators;
-mod visibility;
-mod connections;
-mod packs;
-mod feedback;
-mod viewer;
-mod copper;
 mod maps;
+mod mob_portals;
+mod operators;
+mod packs;
+mod picking;
 mod pistons;
 mod plates;
 pub(super) mod portal_creation;
@@ -75,11 +75,11 @@ mod stands;
 mod statistics;
 mod targets;
 mod teleports;
-mod cushions;
-mod decorations;
-mod picking;
+pub(crate) mod tnt;
 mod trial;
+mod viewer;
 mod villagers;
+mod visibility;
 mod warden;
 mod witch;
 
@@ -843,7 +843,10 @@ pub extern "C" fn rustolia_live_run_debug(
             }),
             block_events: Some(Arc::new(move |event| {
                 if let Some(commands) = commands
-                    && event.place.as_ref().is_some_and(|place| place.item.has_components())
+                    && event
+                        .place
+                        .as_ref()
+                        .is_some_and(|place| place.item.has_components())
                 {
                     return interactions::placement(event, commands).unwrap_or(false);
                 }
@@ -894,7 +897,9 @@ pub extern "C" fn rustolia_live_run_debug(
         let mut finished = true;
         let shutdown = server
             .shutdown_with(|| {
-                if let Some(finish) = finish && registration.is_some() {
+                if let Some(finish) = finish
+                    && registration.is_some()
+                {
                     finished = regions::finish_plugins(finish) == 0;
                 }
             })

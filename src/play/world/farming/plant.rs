@@ -27,7 +27,9 @@ pub(super) fn needs_support(state: &BlockState) -> bool {
             | "minecraft:cactus"
             | "minecraft:cactus_flower"
             | "minecraft:cocoa"
-    ) || saplings::is_sapling(&name) || cake::block(&name) || nether::vegetation(&name)
+    ) || saplings::is_sapling(&name)
+        || cake::block(&name)
+        || nether::vegetation(&name)
         || aquatic::plant(&name)
         || (name != garden::hanging::ID && garden::sound(&name).is_some())
 }
@@ -92,7 +94,10 @@ pub(super) fn plant(
         next
     };
     let placed = if item.id == aquatic::GRASS {
-        if !patch.block(pos).is_some_and(|s| aquatic::full_water(registry, &s)) {
+        if !patch
+            .block(pos)
+            .is_some_and(|s| aquatic::full_water(registry, &s))
+        {
             return Ok(None);
         }
         BlockState::new(aquatic::GRASS)
@@ -211,8 +216,12 @@ fn check(
 ) -> io::Result<bool> {
     let below = offset(pos, 0);
     match state.name().to_string_lossy().as_str() {
-        name if cake::cake(name) => Ok(patch.block(below).and_then(|s| patch.solid(&s)).unwrap_or(unknown)),
-        name if cake::candle(name) => Ok(patch.block(below)
+        name if cake::cake(name) => Ok(patch
+            .block(below)
+            .and_then(|s| patch.solid(&s))
+            .unwrap_or(unknown)),
+        name if cake::candle(name) => Ok(patch
+            .block(below)
             .and_then(|s| patch.registry.chunk_metadata(&s))
             .is_none_or(|meta| meta.center_support_faces & 2 != 0)),
         "minecraft:snow" => Ok(snow::survives(patch, pos)),
@@ -233,22 +242,25 @@ fn check(
             .block(below)
             .is_some_and(|s| *s.name() == "minecraft:soul_sand")),
         "minecraft:sugar_cane" => Ok(cane(patch, below).unwrap_or(unknown)),
-        name if aquatic::plant(name) => Ok(aquatic::supported(patch, pos, state).unwrap_or(unknown)),
-        name if matches!(name, "minecraft:cocoa" | dripleaf::STEM) || garden::sound(name).is_some() => garden::survives(patch, pos, state, unknown),
-        name if nether::vegetation(name) => Ok(patch.block(below)
+        name if aquatic::plant(name) => {
+            Ok(aquatic::supported(patch, pos, state).unwrap_or(unknown))
+        }
+        name if matches!(name, "minecraft:cocoa" | dripleaf::STEM)
+            || garden::sound(name).is_some() =>
+        {
+            garden::survives(patch, pos, state, unknown)
+        }
+        name if nether::vegetation(name) => Ok(patch
+            .block(below)
             .is_some_and(|s| nether::supports(&s.name().to_string_lossy()))),
         "minecraft:cactus" => Ok(patch
             .block(below)
             .is_some_and(|s| *s.name() == "minecraft:cactus" || sand(&s.name().to_string_lossy()))
             && crops::cactus_survives(patch, pos).unwrap_or(unknown)),
         // VegetationBlock checks only the support tag, even for saplings in the dark.
-        name if name == "minecraft:sweet_berry_bush"
-            || saplings::is_sapling(name) =>
-        {
-            Ok(patch
-                .block(below)
-                .is_some_and(|s| supports_vegetation(&s.name().to_string_lossy())))
-        }
+        name if name == "minecraft:sweet_berry_bush" || saplings::is_sapling(name) => Ok(patch
+            .block(below)
+            .is_some_and(|s| supports_vegetation(&s.name().to_string_lossy()))),
         "minecraft:cactus_flower" => Ok(patch.block(below).is_some_and(|s| {
             *s.name() == "minecraft:cactus"
                 || *s.name() == "minecraft:farmland"

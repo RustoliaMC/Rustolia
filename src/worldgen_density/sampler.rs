@@ -178,15 +178,16 @@ impl DensitySampler for CachingDensitySampler {
     fn sample_value(&self, cx: &mut SamplerContext, pos: BlockPos) -> f32 {
         if let Some(caches) = &cx.caches {
             if let Some(cell) = caches.get(&self.id) {
-                if let Some((key, value)) = cell.point {
-                    if key == pos && !value.is_nan() {
-                        return value;
-                    }
+                if let Some((key, value)) = cell.point
+                    && key == pos
+                    && !value.is_nan()
+                {
+                    return value;
                 }
-                if let Some((volume, buffer)) = &cell.volume {
-                    if let Some(index) = volume.index_of_block(pos) {
-                        return buffer.get(index);
-                    }
+                if let Some((volume, buffer)) = &cell.volume
+                    && let Some(index) = volume.index_of_block(pos)
+                {
+                    return buffer.get(index);
                 }
             }
             let sampled = self.input.sample_value(cx, pos);
@@ -213,11 +214,11 @@ impl DensitySampler for CachingDensitySampler {
             return;
         };
         let cell = caches.entry(self.id).or_default();
-        if let Some((cached_volume, buffer)) = &cell.volume {
-            if *cached_volume == volume {
-                out.copy_from(buffer);
-                return;
-            }
+        if let Some((cached_volume, buffer)) = &cell.volume
+            && *cached_volume == volume
+        {
+            out.copy_from(buffer);
+            return;
         }
         cell.volume = None;
         let mut buffer = cx.acquire_buffer(volume);

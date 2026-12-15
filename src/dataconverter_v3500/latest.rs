@@ -46,9 +46,8 @@ pub(super) fn register(r: &mut VersionRegistry) {
     register!(r, 4648 {});
     register!(r, 4649 {
         0 Converter DataComponents => on_map!(d, {
-            if let Some(c) = d.map_mut("minecraft:consumable") {
-                if c.str("animation") == "spear" { c.set("animation", "trident"); }
-            }
+            if let Some(c) = d.map_mut("minecraft:consumable")
+                && c.str("animation") == "spear" { c.set("animation", "trident"); }
         });
     });
     register!(r, 4651 {
@@ -132,15 +131,14 @@ pub(super) fn register(r: &mut VersionRegistry) {
     });
     register!(r, 5009 {
         0 Converter Chunk => on_map!(d, {
-            if let Some(b) = d.map_mut("blending_data") {
-                if b.contains_key("heights") {
+            if let Some(b) = d.map_mut("blending_data")
+                && b.contains_key("heights") {
                     let heights: Vec<_> = b.list("heights").iter().map(|v| {
                         let h = v.as_f64().unwrap_or(f64::MAX);
                         NbtValue::from(if h == f64::MAX { f32::MAX } else { h as f32 })
                     }).collect();
                     b.set("heights", heights);
                 }
-            }
         });
         0 Converter Entity => on_map!(d, {
             if let Some(memories) = d.map_mut("Brain").and_then(|b| b.map_mut("memories")) { memories.remove("minecraft:is_tempted"); }
@@ -153,11 +151,10 @@ pub(super) fn register(r: &mut VersionRegistry) {
     });
     register!(r, 5016 {
         0 Converter ItemStack["minecraft:map"] => on_map!(d, {
-            if let Some(name) = d.map_mut("components").and_then(|c| c.map_mut("minecraft:item_name")) {
-                if name.len() == 1 && name.str("translate") == "filled_map.buried_treasure" {
+            if let Some(name) = d.map_mut("components").and_then(|c| c.map_mut("minecraft:item_name"))
+                && name.len() == 1 && name.str("translate") == "filled_map.buried_treasure" {
                     name.set("translate", "item.minecraft.buried_treasure_map");
                 }
-            }
         });
     });
 }
@@ -311,15 +308,15 @@ fn remove_chunk_beds(d: &mut MapTag, c: Context<'_>) {
             else {
                 return true;
             };
-            if let (Some(level_identifier), Some(notify)) = (level.as_deref(), c.removal_hook) {
-                if ["x", "y", "z"].iter().all(|key| bed.number(key).is_some()) {
-                    notify(BlockEntityRemoval {
-                        level_identifier,
-                        id: "minecraft:bed",
-                        position: ["x", "y", "z"].map(|key| bed.int(key, 0)),
-                        persistent_data: bed.map("PublicBukkitValues"),
-                    });
-                }
+            if let (Some(level_identifier), Some(notify)) = (level.as_deref(), c.removal_hook)
+                && ["x", "y", "z"].iter().all(|key| bed.number(key).is_some())
+            {
+                notify(BlockEntityRemoval {
+                    level_identifier,
+                    id: "minecraft:bed",
+                    position: ["x", "y", "z"].map(|key| bed.int(key, 0)),
+                    persistent_data: bed.map("PublicBukkitValues"),
+                });
             }
             false
         });

@@ -11,12 +11,12 @@
 //!   StaticCache2D.
 //! - [`filesystem`]: DummyFileAttributes, FileSystemUtil, FileUtil, FileZipper.
 //! - [`graph`]: DependencySorter, Graph.
-//! - [`hash_ops`]: HashOps.
+//! - [`hash_ops`][]: HashOps.
 //! - [`io`]: CsvOutput, DelegateDataOutput, FastBufferedInputStream, HttpUtil,
 //!   PngInfo.
 //! - [`math`]: BlockUtil, Brightness, LightCoordsUtil,
 //!   LinearCongruentialGenerator, SegmentedAnglePrecision, SmoothDouble.
-//! - [`particles`]: ParticleUtils.
+//! - [`particles`][]: ParticleUtils.
 //! - [`support`]: AbortableIterationConsumer, AbstractListBuilder,
 //!   BoundedFloatFunction, CommonColors, CommonLinks, Continuation,
 //!   CryptException, ExceptionCollector, MemoryReserve, ModCheck,
@@ -30,7 +30,7 @@
 //!   PriorityConsecutiveExecutor, ReentrantBlockableEventLoop, StrictQueue,
 //!   TaskChainer, TaskScheduler.
 //! - [`time`]: SpecialDates, TickThrottler, TimeSource, TimeUtil.
-//! - [`worldupdate`]: UpgradeStatusTranslator.
+//! - [`worldupdate`][]: UpgradeStatusTranslator.
 //!
 //! The five `package-info` declarations for `util`, `util.context`,
 //! `util.random`, `util.thread`, and `util.worldupdate` all specify the

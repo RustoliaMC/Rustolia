@@ -393,10 +393,10 @@ impl PathTypeCache {
     ) -> PathType {
         let key = super::pack_block_pos(pos);
         let slot = &mut self.slots[Self::index(key)];
-        if let Some((cached, kind)) = *slot {
-            if cached == key {
-                return kind;
-            }
+        if let Some((cached, kind)) = *slot
+            && cached == key
+        {
+            return kind;
         }
         let kind = compute(pos);
         *slot = Some((key, kind));
@@ -682,13 +682,11 @@ impl SwimNodeEvaluator {
             if [first, second]
                 .into_iter()
                 .all(|dir| direct[dir as usize].is_some_and(|node| node.cost_malus >= 0.0))
-            {
-                if let Some(node) = self
+                && let Some(node) = self
                     .accepted_node(world, mob, relative(relative(pos, first), second))
                     .filter(|node| !node.closed)
-                {
-                    result.push(node);
-                }
+            {
+                result.push(node);
             }
         }
         result
@@ -767,13 +765,12 @@ impl FlyNodeEvaluator {
         } else {
             pos[1] = (position.y + 0.5).floor() as i32;
         }
-        if mob.get(self.cached_type(context, mob, pos)) < 0.0 {
-            if let Some(candidate) = candidates()
+        if mob.get(self.cached_type(context, mob, pos)) < 0.0
+            && let Some(candidate) = candidates()
                 .into_iter()
                 .find(|&pos| mob.get(self.cached_type(context, mob, pos)) >= 0.0)
-            {
-                pos = candidate;
-            }
+        {
+            pos = candidate;
         }
         let kind = self.cached_type(context, mob, pos);
         let mut node = PathNode::new(pos);
@@ -856,11 +853,11 @@ impl FlyNodeEvaluator {
             let full = (1 << directions.len()) - 1;
             let at = offset(full);
             let node = self.accepted_node(context, mob, at);
-            if let Some(node) = node {
-                if !node.closed && (1..full).all(|mask| accepted.get(&offset(mask)) == Some(&true))
-                {
-                    result.push(node);
-                }
+            if let Some(node) = node
+                && !node.closed
+                && (1..full).all(|mask| accepted.get(&offset(mask)) == Some(&true))
+            {
+                result.push(node);
             }
             accepted.insert(at, node.is_some_and(|node| node.cost_malus >= 0.0));
         };
@@ -976,6 +973,10 @@ impl AmphibiousNodeEvaluator {
     }
 
     /// Uses the walking evaluator's accepted-node and floor-height rules for vertical steps.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Expose accepted-node inputs and callback in the existing evaluator API"
+    )]
     pub fn neighbors(
         &self,
         context: &mut PathfindingContext<'_, impl PathfindingWorld>,
@@ -1006,14 +1007,13 @@ impl AmphibiousNodeEvaluator {
                 direction,
                 current_type,
             });
-            if let Some(node) = candidate {
-                if !node.closed
-                    && node.path_type == PathType::Water
-                    && (node.cost_malus >= 0.0 || current.cost_malus < 0.0)
-                    && (direction != Down || current_type != PathType::Trapdoor)
-                {
-                    walking.push(node);
-                }
+            if let Some(node) = candidate
+                && !node.closed
+                && node.path_type == PathType::Water
+                && (node.cost_malus >= 0.0 || current.cost_malus < 0.0)
+                && (direction != Down || current_type != PathType::Trapdoor)
+            {
+                walking.push(node);
             }
         }
         if self.prefers_shallow_swimming {

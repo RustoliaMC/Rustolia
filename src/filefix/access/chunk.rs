@@ -43,6 +43,10 @@ impl ChunkNbt {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep conversion context and progress reporting explicit"
+    )]
     pub(crate) fn update_region(
         &self,
         fs: &mut CopyOnWriteFileSystem,
@@ -158,8 +162,8 @@ impl RegionStage {
         let mut header = [0; 2 * SECTOR];
         file.read_exact(&mut header)?;
         let mut allocated = BTreeMap::new();
-        for location in header[..SECTOR].chunks_exact(4) {
-            let location = u32::from_be_bytes(location.try_into().expect("sector table word"));
+        for location in header[..SECTOR].as_chunks::<4>().0 {
+            let location = u32::from_be_bytes(*location);
             if location == 0 {
                 continue;
             }

@@ -354,13 +354,21 @@ pub(in crate::play::world) fn subject(
             Some(EntityChangeSource::Mob(*id, mob.clone()))
         }
         PlateEntity::Stand(stand) => match stand.as_ref() {
-            crate::play::PickTarget::Stand { id, uuid, pose, health, .. }
-                if pose.grounded && pose.pos[1] > threshold =>
-            {
-                Some(EntityChangeSource::Mob(*id, crate::play::HitMob {
-                    uuid: *uuid, pose: *pose, health: *health, kind: "minecraft:armor_stand",
-                }))
-            }
+            crate::play::PickTarget::Stand {
+                id,
+                uuid,
+                pose,
+                health,
+                ..
+            } if pose.grounded && pose.pos[1] > threshold => Some(EntityChangeSource::Mob(
+                *id,
+                crate::play::HitMob {
+                    uuid: *uuid,
+                    pose: *pose,
+                    health: *health,
+                    kind: "minecraft:armor_stand",
+                },
+            )),
             _ => None,
         },
         _ => None,

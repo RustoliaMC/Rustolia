@@ -289,7 +289,8 @@ impl Schools<'_> {
             let previous = target.damage_sequence;
             let push = sweep::push(target, [-d[0], -d[2]]);
             if target.hurt_by_mob(10., push, id) {
-                self.sim.hurt_effects(chunks, target, previous, silverfish)?;
+                self.sim
+                    .hurt_effects(chunks, target, previous, silverfish)?;
                 if target.health <= 0. {
                     target.brain.eaten_by_frog = Some(variant);
                     deaths.push(target.clone());

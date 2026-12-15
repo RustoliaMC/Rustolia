@@ -89,7 +89,10 @@ pub(super) fn despawn(
     if let Some(chunk) = terrain.get(&mob.pose.chunk()) {
         let bright = if matches!(mob.kind, Kind::Blaze | Kind::Vex) {
             true
-        } else if mob.kind.cube_size().is_some() || mob.kind.aquatic() || matches!(mob.kind, Kind::Bat | Kind::Ghast) {
+        } else if mob.kind.cube_size().is_some()
+            || mob.kind.aquatic()
+            || matches!(mob.kind, Kind::Bat | Kind::Ghast)
+        {
             false
         } else {
             let (sky, block, dark) = climate.eye_levels(mob, chunk, &sim.registry)?;
@@ -211,8 +214,12 @@ impl Simulation {
         let monsters =
             self.populate && rules.spawn_monsters && self.difficulty() != Difficulty::Peaceful;
         // ServerChunkCache uses the owner redstone clock independently of daylight.
-        let creatures =
-            self.populate && self.dimension != BuiltinDimension::End && self.spawn_limits.due(Category::Creature as usize, redstone_time) > 0;
+        let creatures = self.populate
+            && self.dimension != BuiltinDimension::End
+            && self
+                .spawn_limits
+                .due(Category::Creature as usize, redstone_time)
+                > 0;
         let fish = self.populate && self.dimension == BuiltinDimension::Overworld;
         let thunder = self.thundering();
         if !monsters && !creatures && !fish && !thunder {
@@ -294,7 +301,11 @@ impl Simulation {
         let mut bodies: Vec<_> = players.iter().map(|p| p.body).collect();
         for mob in groups.iter().flat_map(|g| g.iter()) {
             if counts_toward_cap(mob) {
-                let category = if mob.kind.hostile() || matches!(mob.kind, Kind::ZombieHorse | Kind::CamelHusk | Kind::ZombieNautilus) {
+                let category = if mob.kind.hostile()
+                    || matches!(
+                        mob.kind,
+                        Kind::ZombieHorse | Kind::CamelHusk | Kind::ZombieNautilus
+                    ) {
                     Category::Monster
                 } else if mob.kind == Kind::Bat {
                     Category::Ambient
@@ -381,7 +392,11 @@ impl Simulation {
                     key,
                     &chunks[&key].fortresses,
                     rng,
-                    allowance.min(if category == Category::WaterAmbient { 8 } else { 4 }),
+                    allowance.min(if category == Category::WaterAmbient {
+                        8
+                    } else {
+                        4
+                    }),
                 )?;
                 if added != 0 {
                     for cap in &mut caps {
@@ -501,7 +516,8 @@ impl Pass<'_> {
                     && self.try_spawn(kind, &chunk, point, pos, rng, &mut data)?
                 {
                     added += 1;
-                    if added >= limit || kind == Kind::Ghast || (kind == Kind::Salmon && added >= 5) {
+                    if added >= limit || kind == Kind::Ghast || (kind == Kind::Salmon && added >= 5)
+                    {
                         return Ok(added);
                     }
                     if data.solitary {
@@ -594,7 +610,10 @@ impl Pass<'_> {
             let camel = Kind::CamelHusk.body([x + 0.5, y, z + 0.5]);
             boats::loaded(&self.terrain, camel)
                 && view.obstacles(camel)?.is_empty()
-                && !self.bodies.iter().any(|other| camel.intersects_entity(other))
+                && !self
+                    .bodies
+                    .iter()
+                    .any(|other| camel.intersects_entity(other))
         } else {
             false
         };
@@ -685,7 +704,9 @@ impl Pass<'_> {
             // The first two are adults. Every successive axolotl is a
             // juvenile, drawn from the same two common colors.
             mob.fish.axolotl = farming::precipitation::with_level_random(|level| {
-                let variants = data.axolotls.get_or_insert_with(|| crate::mobs::Fish::axolotl_group(level));
+                let variants = data
+                    .axolotls
+                    .get_or_insert_with(|| crate::mobs::Fish::axolotl_group(level));
                 Ok(variants[level.next_bounded(2) as usize])
             })?;
             let size = group.unwrap_or(0);
@@ -702,17 +723,23 @@ impl Pass<'_> {
         // the mount. The secondary creatures do not increase the pack count.
         let mut camel = None;
         let mut parched = None;
-        if kind == Kind::Husk && farming::precipitation::with_level_random(|level| {
-            level.next_float(); // Husk's second canPickUpLoot draw
-            Ok(room_for_camel && level.next_float() < 0.1)
-        })? {
+        if kind == Kind::Husk
+            && farming::precipitation::with_level_random(|level| {
+                level.next_float(); // Husk's second canPickUpLoot draw
+                Ok(room_for_camel && level.next_float() < 0.1)
+            })?
+        {
             mob.jockey_spear();
             let mut mount = self.sim.spawn(Kind::CamelHusk, pos, false)?;
             mount.spawn_origin = Some(crate::mobs::SpawnOrigin::Natural);
             mount.camel.stand_at(self.sim.clock.game_time());
             mount.camel.animation_time = self.sim.clock.game_time();
             if mount.mount_jockey(&mut mob)
-                && self.sim.approve_creature(&mount, events::CreatureSpawnReason::Default, || chunk.clone())
+                && self
+                    .sim
+                    .approve_creature(&mount, events::CreatureSpawnReason::Default, || {
+                        chunk.clone()
+                    })
             {
                 camel = Some(mount);
             } else {
@@ -728,7 +755,12 @@ impl Pass<'_> {
             if let Some(mount) = &mut camel {
                 mount.mount_jockey(&mut archer);
             }
-            if self.sim.approve_creature(&archer, events::CreatureSpawnReason::Default, || chunk.clone()) {
+            if self
+                .sim
+                .approve_creature(&archer, events::CreatureSpawnReason::Default, || {
+                    chunk.clone()
+                })
+            {
                 parched = Some(archer);
             } else if let Some(mount) = &mut camel {
                 mount.camel.rear_mob = None;

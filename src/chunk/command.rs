@@ -114,7 +114,12 @@ impl ChunkData {
                 BEACON => &["primary_effect", "secondary_effect", "CustomName"],
                 "minecraft:enchanting_table" => &["CustomName"],
                 id if super::WoodenShelf::named(id) => &["Items", "align_items_to_bottom"],
-                id if super::Campfire::named(id) => &["Items", "CookingTimes", "CookingTotalTimes", "Paper.StopCooking"],
+                id if super::Campfire::named(id) => &[
+                    "Items",
+                    "CookingTimes",
+                    "CookingTotalTimes",
+                    "Paper.StopCooking",
+                ],
                 "minecraft:decorated_pot" => &["item", "sherds"],
                 "minecraft:chiseled_bookshelf" => &["Items", "last_interacted_slot"],
                 "minecraft:furnace" | "minecraft:blast_furnace" | "minecraft:smoker" => &[
@@ -125,9 +130,14 @@ impl ChunkData {
                     "cooking_time_spent",
                     "cooking_total_time",
                 ],
-                "minecraft:brewing_stand" => {
-                    &["Items", "BrewTime", "Fuel", "total_brew_time", "total_fuel", "CustomName"]
-                }
+                "minecraft:brewing_stand" => &[
+                    "Items",
+                    "BrewTime",
+                    "Fuel",
+                    "total_brew_time",
+                    "total_fuel",
+                    "CustomName",
+                ],
                 "minecraft:spawner" => &[
                     "SpawnData",
                     "SpawnPotentials",
@@ -218,13 +228,13 @@ impl ChunkData {
                         chunk.crafter(pos, registry)?;
                     }
                     "minecraft:enchanting_table" => {
-                        chunk.enchanting_table(x,y,z)?;
+                        chunk.enchanting_table(x, y, z)?;
                     }
                     id if super::WoodenShelf::named(id) => {
-                        chunk.wooden_shelf(pos,registry)?;
+                        chunk.wooden_shelf(pos, registry)?;
                     }
                     id if super::Campfire::named(id) => {
-                        chunk.campfire(pos,registry)?;
+                        chunk.campfire(pos, registry)?;
                     }
                     LECTERN => {
                         let book = chunk.lectern(x, y, z, registry)?;

@@ -338,7 +338,9 @@ impl Orb {
             return false;
         }
         self.health = (f32::from(self.health) - damage) as i16;
-        if self.health <= 0 { self.discard(); }
+        if self.health <= 0 {
+            self.discard();
+        }
         true
     }
 

@@ -73,7 +73,8 @@ pub(super) fn parse<'a>(
         (None, 1)
     } else {
         let item = components::item(&name, &patch, registry)?;
-        let limit = item.stack_size(meta.max_stack_size)
+        let limit = item
+            .stack_size(meta.max_stack_size)
             .ok_or(CommandError("Invalid stack size"))?;
         (Some(item), limit)
     };

@@ -35,7 +35,9 @@ pub(super) fn random_tick(
     random: &mut impl RandomSource,
 ) -> io::Result<()> {
     if grows(state, random, || patch.brightness([x, y + 1, z]))? {
-        let next = state.clone().with_property("age", (age(state).unwrap()+1).to_string());
+        let next = state
+            .clone()
+            .with_property("age", (age(state).unwrap() + 1).to_string());
         if let Some(approved) = fire::grow_proposal(patch, pos, next) {
             patch.set(pos, approved)?;
         }

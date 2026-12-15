@@ -26,9 +26,14 @@ pub const VANILLA_LOOT: &str = "target/registry/loot.json";
 // VanillaBlockLoot.dropSelf for block entities not in older LootDump
 // snapshots. Contents are ejected independently by the world owner.
 fn simple_container(name: &str) -> bool {
-    matches!(name, crate::chunk::JUKEBOX | crate::chunk::CRAFTER | crate::chunk::DAYLIGHT
-        | crate::redstone::sulfur::ID | "minecraft:bell")
-        || crate::chunk::WoodenShelf::named(name)
+    matches!(
+        name,
+        crate::chunk::JUKEBOX
+            | crate::chunk::CRAFTER
+            | crate::chunk::DAYLIGHT
+            | crate::redstone::sulfur::ID
+            | "minecraft:bell"
+    ) || crate::chunk::WoodenShelf::named(name)
 }
 
 #[derive(Debug)]
@@ -147,7 +152,14 @@ impl LootTables {
         random: &mut R,
     ) -> Option<Vec<Item>> {
         let mut attempt = random.clone();
-        let result = self.harvest(registry, block, tool, Some(&mut attempt), Harvester::Player, None)?;
+        let result = self.harvest(
+            registry,
+            block,
+            tool,
+            Some(&mut attempt),
+            Harvester::Player,
+            None,
+        )?;
         *random = attempt;
         Some(result)
     }
@@ -269,7 +281,14 @@ impl LootTables {
     ) -> Option<(Vec<Item>, i32)> {
         let state = registry.block_state(registry.block_id(block)?)?;
         let mut attempt = random.clone();
-        let result = self.harvest(registry, block, None, Some(&mut attempt), Harvester::Other, None)?;
+        let result = self.harvest(
+            registry,
+            block,
+            None,
+            Some(&mut attempt),
+            Harvester::Other,
+            None,
+        )?;
         let points = Self::sample_experience(state, experience)?;
         *random = attempt;
         Some((result, points))
@@ -285,14 +304,29 @@ impl LootTables {
         yield_fraction: f32,
     ) -> Option<Vec<Item>> {
         let survival = (yield_fraction < 1.).then(|| 1. / (1. / yield_fraction));
-        self.harvest(registry, block, None, Some(random), Harvester::Other, survival)
+        self.harvest(
+            registry,
+            block,
+            None,
+            Some(random),
+            Harvester::Other,
+            survival,
+        )
     }
 
     pub(crate) fn command_drops(
-        &self, registry: &RegistrySnapshot, block: &BlockState, tool: Option<&Item>,
-        random: &mut impl RandomSource, player: bool,
+        &self,
+        registry: &RegistrySnapshot,
+        block: &BlockState,
+        tool: Option<&Item>,
+        random: &mut impl RandomSource,
+        player: bool,
     ) -> Option<Vec<Item>> {
-        let actor = if player { Harvester::Command } else { Harvester::Other };
+        let actor = if player {
+            Harvester::Command
+        } else {
+            Harvester::Other
+        };
         self.harvest(registry, block, tool, Some(random), actor, None)
     }
 
@@ -334,12 +368,18 @@ impl LootTables {
             // applies explosion decay to each clump separately.
             let rng = random?;
             let fortune = tool.map_or(0, |i| i.enchantment("minecraft:fortune"));
-            let count = (rng.next_int_inclusive(1,3) + rng.next_bounded(i32::from(fortune)+1)).min(9);
+            let count =
+                (rng.next_int_inclusive(1, 3) + rng.next_bounded(i32::from(fortune) + 1)).min(9);
             let count = if let Some(chance) = survival {
                 (0..count).filter(|_| rng.next_float() <= chance).count() as i32
-            } else { count };
-            return if count == 0 { Some(Vec::new()) }
-                else { Some(vec![Item::new("minecraft:resin_clump",count as u8).ok()?]) };
+            } else {
+                count
+            };
+            return if count == 0 {
+                Some(Vec::new())
+            } else {
+                Some(vec![Item::new("minecraft:resin_clump", count as u8).ok()?])
+            };
         }
         // VanillaBlockLoot.createSilkTouchDispatchTable protects the
         // intact item. Only the fallback ingredient rolls explosion loss.
@@ -351,7 +391,9 @@ impl LootTables {
             let (item, count) = if silk {
                 (state.name.as_str(), 1)
             } else {
-                if let Some(chance) = survival && random?.next_float() >= chance {
+                if let Some(chance) = survival
+                    && random?.next_float() >= chance
+                {
                     return Some(Vec::new());
                 }
                 if state.name == crate::chunk::Campfire::SOUL {
@@ -370,8 +412,7 @@ impl LootTables {
             || crate::chunk::ChestPair::named_variant(&state.name)
             || crate::chunk::StorageGrid::dispenser_item(&state.name))
             && !self.blocks.contains_key(&state.name);
-        let simple = simple_container(&state.name)
-            && !self.blocks.contains_key(&state.name);
+        let simple = simple_container(&state.name) && !self.blocks.contains_key(&state.name);
         let pools = self.blocks.get(if simple {
             "minecraft:crafting_table"
         } else if named_storage {
@@ -389,7 +430,11 @@ impl LootTables {
             tags: &self.item_tags,
             random,
             // The beacon's nameable table omits survivesExplosion.
-            survival: if state.name == crate::chunk::BEACON { None } else { survival },
+            survival: if state.name == crate::chunk::BEACON {
+                None
+            } else {
+                survival
+            },
         };
         let mut drops = Vec::new();
         for pool in pools {

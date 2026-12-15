@@ -10,11 +10,11 @@ pub(super) mod bed_spawn;
 mod combat_tracker;
 mod credit;
 mod death;
-mod protection;
 pub(super) mod end;
 mod farmland;
 mod fireball;
 pub(super) mod players;
+mod protection;
 #[cfg(test)]
 mod scoreboard;
 mod splash;
@@ -354,9 +354,11 @@ impl Player {
             }
         }
         if session.armor.is_some() || !self.attributes.empty() {
-            let mut stats = session.armor
+            let mut stats = session
+                .armor
                 .map(|armor| armor.stats(&self.inventory, session.registry))
-                .transpose()?.unwrap_or_default();
+                .transpose()?
+                .unwrap_or_default();
             self.attributes.apply_armor(&mut stats, 0.);
             self.attributes.apply_resistance(&mut stats);
             if self.life.armor != stats {
@@ -454,7 +456,9 @@ impl Player {
         }
         let pose = self.pose;
         let contact = hazards::Contact::at(session, self, false)?;
-        self.life.combat.contact(&session.view, self.pose, contact.water);
+        self.life
+            .combat
+            .contact(&session.view, self.pose, contact.water);
         self.fall_on(session, old, &contact)?;
         if self.pose.grounded {
             self.life.combat.landed();
@@ -580,8 +584,10 @@ impl Player {
                     (effective * 100.).round() as i32,
                 );
             }
-            let safe = self.command_value(crate::attributes::Key::SafeFall,
-                3. + f64::from(self.life.effects.level(Kind::JumpBoost)));
+            let safe = self.command_value(
+                crate::attributes::Key::SafeFall,
+                3. + f64::from(self.life.effects.level(Kind::JumpBoost)),
+            );
             self.life.state.fall_distance = effective - (safe - 3.);
             0.
         } else {
@@ -696,14 +702,26 @@ impl Player {
     }
 
     pub(in crate::play::game) fn command_damage(
-        &mut self, session: &mut Session<'_>, source: &command::mailbox::harm::Hit,
+        &mut self,
+        session: &mut Session<'_>,
+        source: &command::mailbox::harm::Hit,
     ) -> io::Result<bool> {
         let cause = source.kind.trim_start_matches("minecraft:");
-        let scale = matches!(cause, "explosion" | "player_explosion" | "sonic_boom" | "bad_respawn_point")
-            || source.cause.as_ref().is_some_and(|t|
-                crate::mobs::Kind::from_id(t.actor.kind).is_some()
-                || matches!(t.actor.kind, "minecraft:ender_dragon" | "minecraft:armor_stand"));
-        let amount = if scale { strikes::scaled_damage(session.difficulty.0, source.amount) } else { source.amount };
+        let scale = matches!(
+            cause,
+            "explosion" | "player_explosion" | "sonic_boom" | "bad_respawn_point"
+        ) || source.cause.as_ref().is_some_and(|t| {
+            crate::mobs::Kind::from_id(t.actor.kind).is_some()
+                || matches!(
+                    t.actor.kind,
+                    "minecraft:ender_dragon" | "minecraft:armor_stand"
+                )
+        });
+        let amount = if scale {
+            strikes::scaled_damage(session.difficulty.0, source.amount)
+        } else {
+            source.amount
+        };
         self.hurt_from(session, cause, amount, Some(Impact::Command(source)))
     }
 
@@ -744,7 +762,9 @@ impl Player {
             _ => None,
         };
         let spit = match strike {
-            Some(Impact::Mob(_, roster::MobContact::Spit(id, uuid, pose))) => Some((id, uuid, pose)),
+            Some(Impact::Mob(_, roster::MobContact::Spit(id, uuid, pose))) => {
+                Some((id, uuid, pose))
+            }
             _ => None,
         };
         let fangs = match strike {
@@ -756,11 +776,14 @@ impl Player {
                 if hit.source > 0
                     && (matches!(
                         hit.kind,
-                        crate::mobs::Kind::Bee | crate::mobs::Kind::Warden | crate::mobs::Kind::Pufferfish
+                        crate::mobs::Kind::Bee
+                            | crate::mobs::Kind::Warden
+                            | crate::mobs::Kind::Pufferfish
                             | crate::mobs::Kind::Goat
-                    )
-                        || hit.kind.guardian()
-                        || fangs.is_some() || spit.is_some() || hit.kind.nautilus()) =>
+                    ) || hit.kind.guardian()
+                        || fangs.is_some()
+                        || spit.is_some()
+                        || hit.kind.nautilus()) =>
             {
                 Some((
                     hit.source,
@@ -824,9 +847,12 @@ impl Player {
             _ => None,
         };
         let attacker = match strike {
-            Some(Impact::Command(hit)) => hit.cause_player()
+            Some(Impact::Command(hit)) => hit
+                .cause_player()
                 .and_then(|t| Some((t.actor.id, t.player.as_deref()?))),
-            Some(Impact::Crystal(_, Some((id, _, name))) | Impact::Tnt(_, Some((id, _, name)))) => Some((id, name)),
+            Some(Impact::Crystal(_, Some((id, _, name))) | Impact::Tnt(_, Some((id, _, name)))) => {
+                Some((id, name))
+            }
             Some(Impact::Firework(_, shooter)) => shooter.filter(|(id, _)| *id != session.slot.id),
             Some(Impact::Player(request)) => Some((request.hit.player, request.attacker.as_str())),
             Some(Impact::Arrow(hit, Some(name))) => Some((hit.owner, name)),
@@ -861,7 +887,8 @@ impl Player {
         }
         self.leave_bed(session, beds::Wake::Forced)?;
         let block = match strike {
-            Some(Impact::Command(hit)) => hit.origin()
+            Some(Impact::Command(hit)) => hit
+                .origin()
                 .filter(|_| !crate::armor::tags::bypasses_shield(cause))
                 .and_then(|pos| self.blocking_item(pos, None)),
             Some(Impact::BlockBlast(center, _) | Impact::Crystal((_, _, center, _), _)) => {
@@ -892,10 +919,16 @@ impl Player {
             // #bypasses_shield also names lightning directly.
             Some(Impact::Potion(_) | Impact::Pearl(..) | Impact::Lightning(_)) | None => None,
         };
-        let explosion = crate::armor::tags::is_explosion(cause) || matches!(
-            strike,
-            Some(Impact::BlockBlast(..) | Impact::Crystal(..) | Impact::Tnt(..) | Impact::Creeper(_))
-        );
+        let explosion = crate::armor::tags::is_explosion(cause)
+            || matches!(
+                strike,
+                Some(
+                    Impact::BlockBlast(..)
+                        | Impact::Crystal(..)
+                        | Impact::Tnt(..)
+                        | Impact::Creeper(_)
+                )
+            );
         let warden = bee
             .as_ref()
             .map(|(_, mob)| mob)
@@ -914,7 +947,8 @@ impl Player {
             }
             // RamTarget applies its impulse independently of hurtServer's result.
             if let Some(Impact::Mob(hit, roster::MobContact::AttackKnockback(level))) = strike
-                && hit.kind == crate::mobs::Kind::Goat && level > 0.
+                && hit.kind == crate::mobs::Kind::Goat
+                && level > 0.
             {
                 let shield = block.is_some_and(|b| b.reduction(amount) > 0.);
                 self.melee_impulse(session, hit, false, level * if shield { 0.25 } else { 0.5 })?;
@@ -1085,10 +1119,14 @@ impl Player {
         // when absorption left health unchanged. Cancelled hits exit above.
         let player = match strike {
             Some(Impact::Command(hit)) => hit.cause_player().map(|t| t.actor.uuid),
-            Some(Impact::Crystal(_, Some((_, uuid, _))) | Impact::Tnt(_, Some((_, uuid, _)))) => Some(uuid),
+            Some(Impact::Crystal(_, Some((_, uuid, _))) | Impact::Tnt(_, Some((_, uuid, _)))) => {
+                Some(uuid)
+            }
             Some(Impact::Player(request)) => Some(request.hit.uuid),
             Some(Impact::Wind(hit, Some(_))) => Some(hit.shooter),
-            Some(Impact::Fireball(hit)) if hit.player() && hit.owner != session.slot.id => Some(hit.shooter),
+            Some(Impact::Fireball(hit)) if hit.player() && hit.owner != session.slot.id => {
+                Some(hit.shooter)
+            }
             Some(Impact::Arrow(hit, Some(_))) if hit.owner != session.slot.id => Some(hit.shooter),
             Some(Impact::Firework(rocket, owner)) => {
                 (rocket.attached || owner.is_some()).then_some(rocket.shooter_uuid)
@@ -1098,13 +1136,21 @@ impl Player {
         };
         if amount > 0. {
             self.life.combat.record(
-                session, self.life.age, cause, combat_tracker::Source::of(strike, player),
-                amount, self.life.state.fall_distance,
+                session,
+                self.life.age,
+                cause,
+                combat_tracker::Source::of(strike, player),
+                amount,
+                self.life.state.fall_distance,
             )?;
         }
         self.life.state.health = (self.life.state.health - amount.max(0.)).max(0.);
         if amount > 0. {
-            session.world.player_game_event(session.slot.id, self.pose.pos, "minecraft:entity_damage")?;
+            session.world.player_game_event(
+                session.slot.id,
+                self.pose.pos,
+                "minecraft:entity_damage",
+            )?;
         }
         if let Some(uuid) = player {
             self.life.last_hurt_by_player = Some((uuid, 100));
@@ -1134,7 +1180,10 @@ impl Player {
                 .ok_or_else(|| invalid("missing damage type"))?;
             put_varint(&mut body, id as usize);
             let sources = match strike {
-                Some(Impact::Command(hit)) => [hit.cause.as_ref().map(|t| t.actor.id), hit.direct.as_ref().map(|t| t.actor.id)],
+                Some(Impact::Command(hit)) => [
+                    hit.cause.as_ref().map(|t| t.actor.id),
+                    hit.direct.as_ref().map(|t| t.actor.id),
+                ],
                 Some(Impact::Creeper(source)) => [Some(source.id); 2],
                 Some(Impact::Tnt(source, player)) => {
                     [player.map(|(cause, ..)| cause), Some(source.id)]
@@ -1150,7 +1199,9 @@ impl Player {
                     Some(rocket.id),
                 ],
                 Some(Impact::Fangs(h, (id, ..))) => [(h.source > 0).then_some(h.source), Some(id)],
-                Some(Impact::Mob(h, roster::MobContact::Spit(id, ..))) => [Some(h.source), Some(id)],
+                Some(Impact::Mob(h, roster::MobContact::Spit(id, ..))) => {
+                    [Some(h.source), Some(id)]
+                }
                 Some(Impact::Mob(h, _)) => [Some(h.source); 2],
                 Some(Impact::Bullet(h)) => [h.owner.map(|owner| owner.0), Some(h.id)],
                 Some(Impact::Fireball(h)) => [(h.owner > 0).then_some(h.owner), Some(h.id)],
@@ -1191,8 +1242,24 @@ impl Player {
         }
         let death = if self.dead() && !self.check_death_protection(session, cause)? {
             self.resolve_death(
-                session, cause, rules, attacker, anchor, falling, crystal, creeper, tnt, firework,
-                fireball, wind, fangs, spit, arrow, lightning, bee, command.map(|hit| hit.event()),
+                session,
+                cause,
+                rules,
+                attacker,
+                anchor,
+                falling,
+                crystal,
+                creeper,
+                tnt,
+                firework,
+                fireball,
+                wind,
+                fangs,
+                spit,
+                arrow,
+                lightning,
+                bee,
+                command.map(|hit| hit.event()),
             )?
         } else {
             None
@@ -1246,13 +1313,22 @@ impl Player {
             session.sync_scoreboard()?;
         }
         let threat = match strike {
-            Some(Impact::Command(hit)) => hit.cause.as_ref().filter(|t|
-                crate::mobs::Kind::from_id(t.actor.kind).is_some() && cause != "mob_attack_no_aggro")
+            Some(Impact::Command(hit)) => hit
+                .cause
+                .as_ref()
+                .filter(|t| {
+                    crate::mobs::Kind::from_id(t.actor.kind).is_some()
+                        && cause != "mob_attack_no_aggro"
+                })
                 .map(|t| (t.actor.id, t.actor.uuid)),
             Some(Impact::Fangs(hit, _)) => (hit.source > 0).then_some((hit.source, hit.uuid)),
-            Some(Impact::Mob(hit, _)) if cause != "mob_attack_no_aggro" => Some((hit.source, hit.uuid)),
+            Some(Impact::Mob(hit, _)) if cause != "mob_attack_no_aggro" => {
+                Some((hit.source, hit.uuid))
+            }
             Some(Impact::Arrow(hit, _)) if !hit.player => Some((hit.owner, hit.shooter)),
-            Some(Impact::Fireball(hit)) if hit.shooter_mob.is_some() => Some((hit.owner, hit.shooter)),
+            Some(Impact::Fireball(hit)) if hit.shooter_mob.is_some() => {
+                Some((hit.owner, hit.shooter))
+            }
             Some(Impact::Wind(hit, _)) if hit.shooter_mob.is_some() => {
                 Some((hit.owner, hit.shooter))
             }
@@ -1268,16 +1344,24 @@ impl Player {
         match strike {
             // These damage types are in #no_knockback. The explosion
             // computes its own impulse after the damage callback.
-            Some(Impact::BlockBlast(..) | Impact::Crystal(..) | Impact::Tnt(..) | Impact::Creeper(_)) => {
+            Some(
+                Impact::BlockBlast(..) | Impact::Crystal(..) | Impact::Tnt(..) | Impact::Creeper(_),
+            ) => {
                 if animate && !intact {
                     self.impact_sound(session);
                 }
             }
             Some(_) if block.is_some() => {
                 if let Some(Impact::Mob(hit, roster::MobContact::AttackKnockback(level))) = strike
-                    && hit.kind == crate::mobs::Kind::Goat && level > 0.
+                    && hit.kind == crate::mobs::Kind::Goat
+                    && level > 0.
                 {
-                    self.melee_impulse(session, hit, false, level * if blocking < 0. { 0.25 } else { 0.5 })?;
+                    self.melee_impulse(
+                        session,
+                        hit,
+                        false,
+                        level * if blocking < 0. { 0.25 } else { 0.5 },
+                    )?;
                 }
                 if animate {
                     self.impact_sound(session);
@@ -1335,15 +1419,27 @@ impl Player {
                     }
                 } else if let roster::MobContact::SonicBoom(push) = contact {
                     self.sonic_impact(session, hit.pose.pos, push, animate)?;
-                } else if animate && matches!(hit.kind, crate::mobs::Kind::Hoglin | crate::mobs::Kind::Zoglin) {
-                    let push = hit.boar_push(self.pose.pos, f64::from(self.life.armor.knockback_resistance), strength)?;
+                } else if animate
+                    && matches!(
+                        hit.kind,
+                        crate::mobs::Kind::Hoglin | crate::mobs::Kind::Zoglin
+                    )
+                {
+                    let push = hit.boar_push(
+                        self.pose.pos,
+                        f64::from(self.life.armor.knockback_resistance),
+                        strength,
+                    )?;
                     self.radial_push(session, hit.pose.pos, push)?;
                 } else if animate && hit.kind == crate::mobs::Kind::IronGolem {
                     let lift = f64::from(0.4f32)
                         * (1. - f64::from(self.life.armor.knockback_resistance)).max(0.);
                     self.radial_push(session, hit.pose.pos, [0., lift, 0.])?;
                 } else if (hit.trial_knockback || strength > 0.)
-                    && !matches!(hit.kind, crate::mobs::Kind::Hoglin | crate::mobs::Kind::Zoglin)
+                    && !matches!(
+                        hit.kind,
+                        crate::mobs::Kind::Hoglin | crate::mobs::Kind::Zoglin
+                    )
                 {
                     let level = strength as f32 + f32::from(u8::from(hit.trial_knockback));
                     self.melee_impulse(session, hit, animate, f64::from(level * 0.5))?;
@@ -1363,7 +1459,10 @@ impl Player {
                 self.player_impact(session, request, animate)?;
             }
             Some(Impact::Command(hit)) if animate => {
-                if let Some(origin) = hit.origin().filter(|_| !crate::armor::tags::no_knockback(cause)) {
+                if let Some(origin) = hit
+                    .origin()
+                    .filter(|_| !crate::armor::tags::no_knockback(cause))
+                {
                     self.radial_impact(session, origin)?;
                 } else {
                     self.impact_sound(session);
@@ -1546,7 +1645,9 @@ impl Player {
             pending.reset(self.experience)
         };
         let respawn_vitals = Vitals {
-            health: self.attributes.max_health(20., &crate::effects::ActiveEffects::default()),
+            health: self
+                .attributes
+                .max_health(20., &crate::effects::ActiveEffects::default()),
             ..Vitals::default()
         };
         if session.player_details && !alive {

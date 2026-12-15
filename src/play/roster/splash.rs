@@ -15,8 +15,15 @@ pub(in crate::play) struct Shooter {
 
 #[derive(Clone, Copy)]
 pub(in crate::play) enum PotionDose {
-    Splash { ticks: i32, intensity: f64, duration_scale: f32 },
-    Cloud { radius: f32, duration_scale: f32 },
+    Splash {
+        ticks: i32,
+        intensity: f64,
+        duration_scale: f32,
+    },
+    Cloud {
+        radius: f32,
+        duration_scale: f32,
+    },
 }
 
 pub(in crate::play) struct Splash {
@@ -166,7 +173,9 @@ impl PlayerEntities {
                     dose: candidate.intensity.map(|intensity| PotionDose::Splash {
                         ticks: shot.ticks,
                         intensity,
-                        duration_scale: crate::consumption::drink::Bottle::duration_scale(&shot.item),
+                        duration_scale: crate::consumption::drink::Bottle::duration_scale(
+                            &shot.item,
+                        ),
                     }),
                     extinguish: candidate.extinguish,
                 });

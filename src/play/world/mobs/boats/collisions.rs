@@ -271,7 +271,8 @@ impl Simulation {
                         continue;
                     };
                     for &j in indices {
-                        if i == j || (j < i && starts[j].is_none())
+                        if i == j
+                            || (j < i && starts[j].is_none())
                             || !nearby.intersects_entity(&vehicles[j].body())
                         {
                             continue;
@@ -290,7 +291,9 @@ impl Simulation {
                         let [source, target] = vehicles.get_disjoint_mut([i, j]).unwrap();
                         if !rail {
                             if (!target.is_cart() || target.pose.pos[1] <= source.pose.pos[1])
-                                && self.cart_event(terrain, source, || VehicleAction::Cart(target.snapshot()))
+                                && self.cart_event(terrain, source, || {
+                                    VehicleAction::Cart(target.snapshot())
+                                })
                             {
                                 source.push_vehicle(target);
                             }
@@ -299,9 +302,15 @@ impl Simulation {
                         if !target.is_cart() {
                             // A fast, occupied cart can push a boat. Nested
                             // vehicle seating is outside the rider model.
-                            if fast && source.occupied() && source.pose.pos[1] <= target.pose.pos[1]
-                                && self.cart_event(terrain, source, || VehicleAction::Cart(target.snapshot()))
-                                && self.cart_event(terrain, target, || VehicleAction::Cart(source.snapshot()))
+                            if fast
+                                && source.occupied()
+                                && source.pose.pos[1] <= target.pose.pos[1]
+                                && self.cart_event(terrain, source, || {
+                                    VehicleAction::Cart(target.snapshot())
+                                })
+                                && self.cart_event(terrain, target, || {
+                                    VehicleAction::Cart(source.snapshot())
+                                })
                             {
                                 target.push_vehicle(source);
                             }

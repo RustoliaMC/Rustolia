@@ -75,21 +75,35 @@ pub(super) fn fish(callback: crate::commands::Dispatch) -> rustolia::play::FishB
     Arc::new(move |event| capture(event, callback).unwrap_or(BucketReply::Cancel))
 }
 
-fn capture(event: rustolia::play::FishBucketEvent, callback: crate::commands::Dispatch) -> Option<BucketReply> {
+fn capture(
+    event: rustolia::play::FishBucketEvent,
+    callback: crate::commands::Dispatch,
+) -> Option<BucketReply> {
     let live = live_access()?;
     let mob = event.mob;
-    if event.chunk.pos() != mob.pose.chunk() || event.hand > 1 || event.result.count != 1
-        || event.item.id != "minecraft:water_bucket" || !live.players.owns_entity(event.player) {
+    if event.chunk.pos() != mob.pose.chunk()
+        || event.hand > 1
+        || event.result.count != 1
+        || event.item.id != "minecraft:water_bucket"
+        || !live.players.owns_entity(event.player)
+    {
         return None;
     }
     let frame = Frame::local(&live, &event.owner, event.chunk)?;
-    if i32::from(super::dimensions::code(live.players.dimension(event.player)?)) != frame.dimension() {
+    if i32::from(super::dimensions::code(
+        live.players.dimension(event.player)?,
+    )) != frame.dimension()
+    {
         return None;
     }
     let mut data = vec![event.hand as u8, event.salmon, event.puff];
     data.extend(event.tropical.to_be_bytes());
     data.push(u8::from(event.from_bucket));
-    data.push(if mob.kind == "minecraft:axolotl" { event.axolotl } else { u8::MAX });
+    data.push(if mob.kind == "minecraft:axolotl" {
+        event.axolotl
+    } else {
+        u8::MAX
+    });
     data.extend(event.age.to_be_bytes());
     data.push(u8::from(event.age_locked));
     let name = event.name.as_deref().unwrap_or_default().as_bytes();
@@ -112,17 +126,26 @@ fn capture(event: rustolia::play::FishBucketEvent, callback: crate::commands::Di
 
 pub(super) fn puffer(callback: crate::commands::Dispatch) -> rustolia::play::PufferStateEvents {
     Arc::new(move |event| {
-        let Some(live) = live_access() else { return false };
+        let Some(live) = live_access() else {
+            return false;
+        };
         let mob = event.mob;
         if event.chunk.pos() != mob.pose.chunk() || mob.kind != "minecraft:pufferfish" {
             return false;
         }
-        let Some(frame) = Frame::local(&live, &event.owner, event.chunk) else { return false };
+        let Some(frame) = Frame::local(&live, &event.owner, event.chunk) else {
+            return false;
+        };
         let mut data = vec![event.puff, event.next];
         data.extend(event.entity.to_be_bytes());
-        if super::animals::write_mob(&live, &mut data, mob.uuid, mob.kind, mob.pose, mob.health).is_none() {
+        if super::animals::write_mob(&live, &mut data, mob.uuid, mob.kind, mob.pose, mob.health)
+            .is_none()
+        {
             return false;
         }
-        frame.event_reply(&live.players, callback, -1, 180, data).as_deref() == Some("allow")
+        frame
+            .event_reply(&live.players, callback, -1, 180, data)
+            .as_deref()
+            == Some("allow")
     })
 }

@@ -155,7 +155,9 @@ impl<'a> Decisions<'a> {
     }
 
     pub(super) fn base_tick(&self, mob: &mut Mob) {
-        if !self.sim.reload.get(self.sim.vanilla_fixes.mc183990, |s| s.vanilla_fixes.mc183990) {
+        if !self.sim.reload.get(self.sim.vanilla_fixes.mc183990, |s| {
+            s.vanilla_fixes.mc183990
+        }) {
             return;
         }
         let Some(previous) = mob.brain.prey else {

@@ -27,7 +27,11 @@ impl Contact {
         moved: [f64; 3],
     ) -> io::Result<Self> {
         let mut contact = Self::default();
-        let axes = if moved[0].abs() < moved[2].abs() { [1, 2, 0] } else { [1, 0, 2] };
+        let axes = if moved[0].abs() < moved[2].abs() {
+            [1, 2, 0]
+        } else {
+            [1, 0, 2]
+        };
         for axis in axes {
             if moved[axis] == 0. {
                 continue;
@@ -192,7 +196,10 @@ impl ArmorStand {
             above[1] += 1;
             drops.extend(ground.prepare(chunks, ground::Source::Block(above), items)?);
         }
-        if sim.reload.get(sim.vanilla_fixes.mc132878, |s| s.vanilla_fixes.mc132878) {
+        if sim
+            .reload
+            .get(sim.vanilla_fixes.mc132878, |s| s.vanilla_fixes.mc132878)
+        {
             self.breaking(sim);
         }
         Ok(true)
@@ -332,7 +339,9 @@ impl Simulation {
                 base: showing_base,
                 attacker,
             },
-            BlastSource::Pillar | BlastSource::Tnt { .. } | BlastSource::Fireball { .. } => StandCause::Explosion,
+            BlastSource::Pillar | BlastSource::Tnt { .. } | BlastSource::Fireball { .. } => {
+                StandCause::Explosion
+            }
         };
         let candidates = {
             let all = self.stands.lock().unwrap();
@@ -400,16 +409,31 @@ impl Simulation {
 
 impl Simulation {
     pub(in crate::play::world::mobs) fn command_stand(
-        &self, chunks: &Chunks, ground: Option<&ground::Ground>, key: ChunkPos,
+        &self,
+        chunks: &Chunks,
+        ground: Option<&ground::Ground>,
+        key: ChunkPos,
         target: crate::commands::data::Candidate,
         hit: &crate::play::game::command::mailbox::harm::Hit,
     ) -> io::Result<Option<bool>> {
         use crate::armor::tags;
-        let Some(ground) = ground else { return Ok(None) };
-        let Some(mut stand) = self.stands.lock().unwrap().get(&key).and_then(|group|
-            group.iter().find(|s| s.id == target.id && s.uuid == target.uuid).cloned())
-            else { return Ok(None) };
-        if !self.clock.rules().mob_griefing && hit.cause.as_ref().is_some_and(|a| Kind::from_id(a.actor.kind).is_some()) {
+        let Some(ground) = ground else {
+            return Ok(None);
+        };
+        let Some(mut stand) = self.stands.lock().unwrap().get(&key).and_then(|group| {
+            group
+                .iter()
+                .find(|s| s.id == target.id && s.uuid == target.uuid)
+                .cloned()
+        }) else {
+            return Ok(None);
+        };
+        if !self.clock.rules().mob_griefing
+            && hit
+                .cause
+                .as_ref()
+                .is_some_and(|a| Kind::from_id(a.actor.kind).is_some())
+        {
             return Ok(Some(false));
         }
         let mut drops = Vec::new();
@@ -424,13 +448,22 @@ impl Simulation {
         };
         let (remove, result) = if let Some(cause) = cause {
             // These branches can remove the stand while hurtServer returns false.
-            (stand.hurt_by(self, chunks, ground, cause, hit.amount, &mut drops)?, false)
+            (
+                stand.hurt_by(self, chunks, ground, cause, hit.amount, &mut drops)?,
+                false,
+            )
         } else {
-            if stand.invulnerable || stand.appearance.marker() { return Ok(Some(false)); }
+            if stand.invulnerable || stand.appearance.marker() {
+                return Ok(Some(false));
+            }
             let actor = Actor::environment(StandCause::Player);
-            if !stand.event(chunks, self, &actor, Change::Damage(hit.amount)) { return Ok(Some(false)); }
+            if !stand.event(chunks, self, &actor, Change::Damage(hit.amount)) {
+                return Ok(Some(false));
+            }
             let always = tags::always_kills_armor_stands(hit.kind);
-            if !always && !tags::is_player_attack(hit.kind) { return Ok(Some(false)); }
+            if !always && !tags::is_player_attack(hit.kind) {
+                return Ok(Some(false));
+            }
             let now = self.clock.game_time();
             if !always && now.wrapping_sub(stand.last_hit) > 5 {
                 stand.last_hit = now;
@@ -439,12 +472,18 @@ impl Simulation {
             } else {
                 let mut items = vec![stand.stack()?];
                 items.extend(stand.equipment_drops());
-                let remove = stand.event(chunks, self, &actor, Change::Death(hit.amount,&items));
+                let remove = stand.event(chunks, self, &actor, Change::Death(hit.amount, &items));
                 if remove && self.clock.rules().block_drops {
-                    for (i,item) in items.into_iter().enumerate() {
+                    for (i, item) in items.into_iter().enumerate() {
                         let mut cell = pos;
-                        if i > 0 { cell[1] += 1; }
-                        drops.extend(ground.prepare(chunks, ground::Source::Block(cell), vec![item])?);
+                        if i > 0 {
+                            cell[1] += 1;
+                        }
+                        drops.extend(ground.prepare(
+                            chunks,
+                            ground::Source::Block(cell),
+                            vec![item],
+                        )?);
                     }
                 }
                 stand.breaking(self);
@@ -453,10 +492,20 @@ impl Simulation {
         };
         let _guard = self.rewards.read().unwrap();
         let mut actors = self.stands.lock().unwrap();
-        let Some(group) = actors.get_mut(&key) else { return Ok(None) };
-        let Some(index) = group.iter().position(|s| s.id == stand.id && s.uuid == stand.uuid)
-            else { return Ok(None) };
-        if remove { group.remove(index); } else { group[index] = stand; }
+        let Some(group) = actors.get_mut(&key) else {
+            return Ok(None);
+        };
+        let Some(index) = group
+            .iter()
+            .position(|s| s.id == stand.id && s.uuid == stand.uuid)
+        else {
+            return Ok(None);
+        };
+        if remove {
+            group.remove(index);
+        } else {
+            group[index] = stand;
+        }
         drop(actors);
         ground.publish(drops);
         Ok(Some(result))

@@ -76,7 +76,8 @@ fn check_stack(stack: &Compound, slotted: bool, registry: &RegistrySnapshot) -> 
         return Err(invalid("unrecognized field in imported item stack"));
     }
     let item = Item::parse(stack)?;
-    let metadata = item.metadata(registry)
+    let metadata = item
+        .metadata(registry)
         .ok_or_else(|| invalid("unknown item in copied profile"))?;
     if !metadata.enabled
         || item.count > metadata.max_stack_size

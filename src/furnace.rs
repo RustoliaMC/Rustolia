@@ -142,7 +142,8 @@ pub struct ResultAwards {
 }
 
 pub(crate) fn stack_limit(item: &Item, registry: &RegistrySnapshot) -> io::Result<u8> {
-    let metadata = item.metadata(registry)
+    let metadata = item
+        .metadata(registry)
         .ok_or_else(|| invalid("unknown furnace stack"))?;
     if item.id == "minecraft:air"
         || !metadata.enabled

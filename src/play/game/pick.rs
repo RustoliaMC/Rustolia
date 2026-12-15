@@ -11,7 +11,9 @@ impl Player {
         mut data: &[u8],
     ) -> io::Result<()> {
         let target = if packet == 36 {
-            Target::Block(crate::protocol::unpack_position(i64::from_be_bytes(read(&mut data)?)))
+            Target::Block(crate::protocol::unpack_position(i64::from_be_bytes(read(
+                &mut data,
+            )?)))
         } else {
             Target::Entity(varint(&mut data, 5)? as i32)
         };
@@ -22,7 +24,9 @@ impl Player {
         }
         match target {
             Target::Block(pos @ [x, _, z]) => {
-                if !self.in_reach(pos) || session.view.chunk(ChunkPos::new(x >> 4, z >> 4)).is_none() {
+                if !self.in_reach(pos)
+                    || session.view.chunk(ChunkPos::new(x >> 4, z >> 4)).is_none()
+                {
                     return Ok(());
                 }
             }
@@ -40,22 +44,32 @@ impl Player {
             slots: self.inventory[..36].to_vec(),
             permissions: session.permissions.cloned(),
         };
-        if let Some(selection) = session.world.pick_item(session.view.center, session.slot, request)? {
+        if let Some(selection) =
+            session
+                .world
+                .pick_item(session.view.center, session.slot, request)?
+        {
             self.select_pick(session, selection)?;
         }
         Ok(())
     }
 
     fn select_pick(&mut self, session: &mut Session<'_>, choice: Selection) -> io::Result<()> {
-        let Selection { item, source, target } = choice;
+        let Selection {
+            item,
+            source,
+            target,
+        } = choice;
         if source.is_none() && self.abilities.mode != GameMode::Creative {
             return session.conn.send(107, &[self.selected as u8]);
         }
         let hotbar = source.is_some_and(|slot| slot < 9);
         if (!hotbar || target != self.selected)
-            && self.life.active.as_ref().is_some_and(|(active, _)| {
-                active.hand() == crate::consumption::Hand::Main
-            })
+            && self
+                .life
+                .active
+                .as_ref()
+                .is_some_and(|(active, _)| active.hand() == crate::consumption::Hand::Main)
         {
             self.cancel_use(session)?;
         }

@@ -44,9 +44,17 @@ const LEVELLED: &[Node] = roots![
 ];
 
 impl Session<'_> {
-    pub(in crate::play::game) fn permitted(&self, level: Option<u8>, joined: bool) -> io::Result<CommandSet> {
+    pub(in crate::play::game) fn permitted(
+        &self,
+        level: Option<u8>,
+        joined: bool,
+    ) -> io::Result<CommandSet> {
         let mut commands = for_mounts(available(self.world, level, false), self.worlds);
-        let Some(provider) = self.permissions.cloned().filter(|_| joined && level.is_some()) else {
+        let Some(provider) = self
+            .permissions
+            .cloned()
+            .filter(|_| joined && level.is_some())
+        else {
             return Ok(commands);
         };
         let supported = for_mounts(available(self.world, None, false), self.worlds);

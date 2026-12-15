@@ -90,8 +90,13 @@ fn acceleration(direction: Point, power: f64) -> Point {
 
 impl Kind {
     pub(crate) fn fireball(self) -> bool {
-        matches!(self, Self::DragonFireball | Self::SmallFireball { .. }
-            | Self::LargeFireball { .. } | Self::WitherSkull { .. })
+        matches!(
+            self,
+            Self::DragonFireball
+                | Self::SmallFireball { .. }
+                | Self::LargeFireball { .. }
+                | Self::WitherSkull { .. }
+        )
     }
 
     pub(crate) fn redirectable(self) -> bool {
@@ -115,7 +120,9 @@ impl Kind {
             1.
         } else if matches!(self, Self::Arrow(_)) {
             0.5
-        } else if self.wind() || matches!(self, Self::SmallFireball { .. } | Self::WitherSkull { .. }) {
+        } else if self.wind()
+            || matches!(self, Self::SmallFireball { .. } | Self::WitherSkull { .. })
+        {
             0.3125
         } else {
             0.25
@@ -181,8 +188,10 @@ impl Kind {
                 && coating::item_id(item).is_some()
                 && arrow.spectral == (item.id == "minecraft:spectral_arrow")
                 && (arrow.pickup != 0
-                    || matches!(item.id.as_str(), "minecraft:arrow" | "minecraft:spectral_arrow")
-                        && !item.has_components())
+                    || matches!(
+                        item.id.as_str(),
+                        "minecraft:arrow" | "minecraft:spectral_arrow"
+                    ) && !item.has_components())
         } else if self == Self::BreezeWindCharge {
             item.id == Self::WindCharge.id() && item.count == 1 && !item.has_components()
         } else if self.fireball() || self == Self::Spit {
@@ -445,14 +454,25 @@ impl Thrown {
         pos[2] += f64::from(cos) * radius;
         let dx = target.pos[0] - mob.pose.pos[0];
         let dz = target.pos[2] - mob.pose.pos[2];
-        let dy = target.pos[1] + (target.body.max[1] - target.body.min[1]) / 3.
-            - pos[1] + dx.hypot(dz) * f64::from(0.2f32);
+        let dy = target.pos[1] + (target.body.max[1] - target.body.min[1]) / 3. - pos[1]
+            + dx.hypot(dz) * f64::from(0.2f32);
         let direction = [dx, dy, dz];
         let length = direction.into_iter().map(|v| v * v).sum::<f64>().sqrt();
         let scale = if length < 1.0e-4 { 0. } else { 1. / length };
         let motion = direction.map(|v| (v * scale + random.triangle(0., 0.0172275 * 10.)) * 1.5);
-        let pose = EntityPose { pos, motion, rotation: rotation(motion), grounded: false };
-        Self::fresh(id, mob.id, Kind::Spit, Item::new(FIREBALL_PLACEHOLDER, 1)?, pose)
+        let pose = EntityPose {
+            pos,
+            motion,
+            rotation: rotation(motion),
+            grounded: false,
+        };
+        Self::fresh(
+            id,
+            mob.id,
+            Kind::Spit,
+            Item::new(FIREBALL_PLACEHOLDER, 1)?,
+            pose,
+        )
     }
 
     pub(crate) fn golem_ball(
@@ -469,9 +489,21 @@ impl Thrown {
         let direction = [dx, dy, dz];
         let length = direction.into_iter().map(|v| v * v).sum::<f64>().sqrt();
         let scale = if length < 1.0e-4 { 0. } else { 1. / length };
-        let motion = direction.map(|v| (v * scale + random.triangle(0., 0.0172275 * 12.)) * f64::from(1.6f32));
-        let pose = EntityPose { pos, motion, rotation: rotation(motion), grounded: false };
-        let mut shot = Self::fresh(id, mob.id, Kind::Snowball, Item::new("minecraft:snowball", 1)?, pose)?;
+        let motion = direction
+            .map(|v| (v * scale + random.triangle(0., 0.0172275 * 12.)) * f64::from(1.6f32));
+        let pose = EntityPose {
+            pos,
+            motion,
+            rotation: rotation(motion),
+            grounded: false,
+        };
+        let mut shot = Self::fresh(
+            id,
+            mob.id,
+            Kind::Snowball,
+            Item::new("minecraft:snowball", 1)?,
+            pose,
+        )?;
         shot.snow_golem = true;
         Ok(shot)
     }
@@ -646,7 +678,9 @@ impl Thrown {
         let mut motion = self.pose.motion;
         let hurting = self.kind.hurting();
         let rocket = matches!(self.kind, Kind::Firework { .. });
-        if let Kind::Firework { horizontal, .. } = self.kind && !self.shot_at_angle {
+        if let Kind::Firework { horizontal, .. } = self.kind
+            && !self.shot_at_angle
+        {
             motion = rocket::accelerate(motion, horizontal);
         } else if hurting {
             // AbstractWindCharge has unit inertia. A redirected charge can
@@ -752,9 +786,14 @@ impl Thrown {
         }
         if self.kind == Kind::Pearl || portals.is_some() {
             let Some(crossed) = portal::crossed(
-                registry, from, pos, &mut read, self.kind, motion, portals.as_deref_mut(),
-            )
-            else {
+                registry,
+                from,
+                pos,
+                &mut read,
+                self.kind,
+                motion,
+                portals.as_deref_mut(),
+            ) else {
                 return false;
             };
             if crossed {
@@ -816,7 +855,8 @@ impl Thrown {
             for y in y0..=y1 {
                 for z in z0..=z1 {
                     for x in x0..=x1 {
-                        let Some(meta) = read([x, y, z]).and_then(|id| registry.block_metadata(id)) else {
+                        let Some(meta) = read([x, y, z]).and_then(|id| registry.block_metadata(id))
+                        else {
                             return false;
                         };
                         air |= meta.is_air;

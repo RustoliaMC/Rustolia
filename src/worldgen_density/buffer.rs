@@ -174,12 +174,12 @@ impl std::ops::DerefMut for ScopedDensityBuffer {
 
 impl Drop for ScopedDensityBuffer {
     fn drop(&mut self) {
-        if let Some(pool) = &self.pool {
-            if let Some(buffer) = self.buffer.take() {
-                pool.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push((buffer, 0));
-            }
+        if let Some(pool) = &self.pool
+            && let Some(buffer) = self.buffer.take()
+        {
+            pool.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((buffer, 0));
         }
     }
 }

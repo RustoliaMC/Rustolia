@@ -81,7 +81,11 @@ impl Simulation {
         shooter: [u8; 16],
         effects: &[Effect],
     ) -> io::Result<bool> {
-        let CloudPulse { source, duration_scale, .. } = pulse.into();
+        let CloudPulse {
+            source,
+            duration_scale,
+            ..
+        } = pulse.into();
         let center = EntityPose {
             pos: source.pos,
             ..Default::default()
@@ -105,7 +109,9 @@ impl Simulation {
             || !live.owns(pos)
             || !cloud::contact(source.pos, source.radius, mob.body(at), at)
             || !ActiveEffects::supports(effects)
-            || !effects.iter().any(|effect| can_affect(mob.kind, &effect.effect))
+            || !effects
+                .iter()
+                .any(|effect| can_affect(mob.kind, &effect.effect))
         {
             return Ok(false);
         }
@@ -206,7 +212,8 @@ impl Simulation {
                     if mob.health <= 0. {
                         break;
                     }
-                    if shot.witch && shot.owner == mob.id
+                    if shot.witch
+                        && shot.owner == mob.id
                         && effect.effect == "minecraft:instant_damage"
                     {
                         // Witch.getDamageAfterMagicAbsorb zeros its own hit.
@@ -261,7 +268,12 @@ impl Simulation {
                 .filter(|mob| mob.health <= 0.)
                 .peekable();
             if deaths.peek().is_some() {
-                self.loot(chunks, ground, deaths.inspect(|victim| on_death(victim)), credited)?;
+                self.loot(
+                    chunks,
+                    ground,
+                    deaths.inspect(|victim| on_death(victim)),
+                    credited,
+                )?;
             }
             self.publish_witnessed(chunks, impacts, silverfish);
         }
@@ -271,7 +283,9 @@ impl Simulation {
 
 // LivingEntity.canBeAffected and the default Paper spider poison immunity.
 pub(super) fn can_affect(kind: Kind, effect: &str) -> bool {
-    if kind == Kind::Wither { return false; }
+    if kind == Kind::Wither {
+        return false;
+    }
     match effect {
         "minecraft:poison" => !kind.undead() && !kind.spider() && !kind.nautilus(),
         "minecraft:regeneration" => !kind.undead(),
@@ -296,7 +310,10 @@ fn apply_dose(
     }
     if !effect.instant {
         // A hidden layer may change without an Added or Updated event.
-        return mob.effects.apply(std::slice::from_ref(effect), dose).is_ok();
+        return mob
+            .effects
+            .apply(std::slice::from_ref(effect), dose)
+            .is_ok();
     }
     // Instant effects bypass ActiveEffects. Undead invert the effect
     // before selecting the four or six point base and scaling it.

@@ -162,9 +162,10 @@ impl Player {
             new_exp: 0,
             show_death_messages: rules.show_death_messages,
             message: match attacker {
-                _ if cause == "fall" => self.life.combat.fall_message(
-                    session, self.life.kill_credit(session.slot, session.world),
-                ),
+                _ if cause == "fall" => self
+                    .life
+                    .combat
+                    .fall_message(session, self.life.kill_credit(session.slot, session.world)),
                 Some((_, name)) if cause == "fireball" => {
                     format!("{} was fireballed by {name}", session.slot.name)
                 }
@@ -226,12 +227,24 @@ impl Player {
                 None if creeper.is_some() => {
                     format!("{} was blown up by Creeper", session.slot.name)
                 }
-                None if let Some(hit) = fireball.filter(|h| (h.spawn || h.wither.is_some()) && h.shooter_mob.is_some()) => {
-                    let action = if hit.explosion { "blown up" } else { "shot by a skull" };
+                None if let Some(hit) = fireball
+                    .filter(|h| (h.spawn || h.wither.is_some()) && h.shooter_mob.is_some()) =>
+                {
+                    let action = if hit.explosion {
+                        "blown up"
+                    } else {
+                        "shot by a skull"
+                    };
                     format!("{} was {action} by Wither", session.slot.name)
                 }
-                None if let Some(hit) = fireball.filter(|h| h.power.is_some() && h.shooter_mob.is_some()) => {
-                    let action = if hit.explosion { "blown up" } else { "fireballed" };
+                None if let Some(hit) =
+                    fireball.filter(|h| h.power.is_some() && h.shooter_mob.is_some()) =>
+                {
+                    let action = if hit.explosion {
+                        "blown up"
+                    } else {
+                        "fireballed"
+                    };
                     format!("{} was {action} by Ghast", session.slot.name)
                 }
                 None => {
@@ -268,7 +281,9 @@ impl Player {
 
         // ServerPlayer.die emits this only after Paper's cancellation check
         // and before retiring the player as an active entity on the owner.
-        session.world.player_game_event(session.slot.id, self.pose.pos, "minecraft:entity_die")?;
+        session
+            .world
+            .player_game_event(session.slot.id, self.pose.pos, "minecraft:entity_die")?;
         if !death.keep_inventory {
             retain_slots(&mut inventory, &mut death.items_to_keep);
             for item in death.items_to_keep {
@@ -337,9 +352,13 @@ impl Player {
                 death.drops,
             )?;
         }
-        if fireball.is_some_and(|hit| (hit.spawn || hit.wither.is_some())
-            && hit.shooter_mob.as_ref().is_some_and(|source| source.kind == "minecraft:wither"))
-            && self.life.kill_credit(session.slot, session.world).is_none()
+        if fireball.is_some_and(|hit| {
+            (hit.spawn || hit.wither.is_some())
+                && hit
+                    .shooter_mob
+                    .as_ref()
+                    .is_some_and(|source| source.kind == "minecraft:wither")
+        }) && self.life.kill_credit(session.slot, session.world).is_none()
         {
             session.world.player_wither_rose(
                 &session.view,

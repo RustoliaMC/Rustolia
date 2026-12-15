@@ -203,7 +203,7 @@ fn read_sector_table(
     }
     let mut bytes = [0; HEADER];
     file.read_exact(&mut bytes)?;
-    for (out, data) in header.iter_mut().zip(bytes.chunks_exact(4)) {
+    for (out, data) in header.iter_mut().zip(bytes.as_chunks::<4>().0) {
         out.copy_from_slice(data);
     }
     let sector_length = length.div_ceil(SECTOR as u64);

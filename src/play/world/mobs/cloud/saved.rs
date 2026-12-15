@@ -74,9 +74,10 @@ impl Resident {
         let potion = match (state.breath, fields.get("potion_contents")) {
             (Some(breath), _) => Some(breath.potion().to_owned()),
             (None, Some(_)) if state.custom.is_some() => None,
-            (None, Some(_)) if state.lingering.is_some() => {
-                state.lingering.as_ref().and_then(|extra| extra.bottle.base.clone())
-            }
+            (None, Some(_)) if state.lingering.is_some() => state
+                .lingering
+                .as_ref()
+                .and_then(|extra| extra.bottle.base.clone()),
             (None, Some(Tag::Compound(contents))) => match contents.get("potion") {
                 Some(Tag::String(name)) => Some(name.to_string_lossy()),
                 _ => return Err(invalid("invalid cloud potion")),

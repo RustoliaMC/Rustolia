@@ -25,10 +25,17 @@ pub(super) fn tick(elapsed: &mut u16, current: Option<&Item>, horn: bool) -> Use
 
 impl Player {
     pub(super) fn spyglass_sound(&self, session: &Session<'_>, key: &str) -> io::Result<()> {
-        let sound = session.registry.id("minecraft:sound_event", key)
+        let sound = session
+            .registry
+            .id("minecraft:sound_event", key)
             .ok_or_else(|| invalid("missing spyglass sound"))?;
         session.world.effects.sound_at(
-            self.pose.pos, sound, crate::protocol::sound::PLAYERS, 1., 1., Some(session.slot.id),
+            self.pose.pos,
+            sound,
+            crate::protocol::sound::PLAYERS,
+            1.,
+            1.,
+            Some(session.slot.id),
         );
         Ok(())
     }
@@ -40,15 +47,26 @@ impl Player {
         slot: usize,
     ) -> io::Result<()> {
         let hand = active.hand();
-        let item = self.inventory[slot].clone().ok_or_else(|| invalid("missing use item"))?;
+        let item = self.inventory[slot]
+            .clone()
+            .ok_or_else(|| invalid("missing use item"))?;
         if let Some(index) = item.horn_variant() {
             let key = format!("minecraft:item.goat_horn.sound.{index}");
-            let sound = session.registry.id("minecraft:sound_event", &key)
+            let sound = session
+                .registry
+                .id("minecraft:sound_event", &key)
                 .ok_or_else(|| invalid("missing goat horn sound"))?;
             self.life.active = Some((active, Instant::now()));
             self.use_flags(session, hand, true)?;
-            session.world.effects.horn(self.pose.pos, sound, session.slot.id);
-            session.world.player_game_event(session.slot.id, self.pose.pos, "minecraft:instrument_play")?;
+            session
+                .world
+                .effects
+                .horn(self.pose.pos, sound, session.slot.id);
+            session.world.player_game_event(
+                session.slot.id,
+                self.pose.pos,
+                "minecraft:instrument_play",
+            )?;
             // Instrument.useDuration sets the start cooldown independently
             // of UseCooldown.seconds. Only the group comes from that patch.
             let group = crate::consumption::custom::cooldown(&item).and_then(|v| v.group);

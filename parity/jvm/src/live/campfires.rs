@@ -60,7 +60,10 @@ pub(super) fn provider(callback: Dispatch) -> CampfireEvents {
         };
         let reply = attempt();
         if event.start && reply.is_none() {
-            Some(CampfireReply { ticks: event.ticks, result: Some(event.result) })
+            Some(CampfireReply {
+                ticks: event.ticks,
+                result: Some(event.result),
+            })
         } else {
             reply
         }

@@ -47,10 +47,12 @@ fn read_appearance(payload: &str) -> Option<StandAppearance> {
         ..Default::default()
     };
     for (bytes, angle) in data[6..]
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .zip(appearance.rotations.iter_mut().flatten())
     {
-        *angle = f32::from_be_bytes(bytes.try_into().ok()?);
+        *angle = f32::from_be_bytes(*bytes);
     }
     appearance.valid().then_some(appearance)
 }

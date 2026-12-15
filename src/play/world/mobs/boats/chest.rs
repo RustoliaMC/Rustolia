@@ -91,13 +91,20 @@ impl World {
         let mobs = self.mobs.clone();
         self.call(center, move |chunks| {
             let Some(sim) = mobs.get() else { return };
-            let Some(current) = sim.find_boat(center, id) else { return };
-            if current.uuid != uuid || current.kind == Boat::HOPPER_CART
+            let Some(current) = sim.find_boat(center, id) else {
+                return;
+            };
+            if current.uuid != uuid
+                || current.kind == Boat::HOPPER_CART
                 || !chunks.contains_key(&current.pose.chunk())
             {
                 return;
             }
-            let event = if opening { "minecraft:container_open" } else { "minecraft:container_close" };
+            let event = if opening {
+                "minecraft:container_open"
+            } else {
+                "minecraft:container_close"
+            };
             sim.vehicle_event(chunks, current.pose.pos, event, player);
             if opening {
                 sim.anger_piglins(chunks, player, true);

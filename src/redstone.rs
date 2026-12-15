@@ -12,9 +12,9 @@ pub(crate) mod fence;
 #[cfg(test)]
 mod fence_comparison;
 pub(crate) mod gate;
-pub(crate) mod music;
 #[cfg(test)]
 mod gate_comparison;
+pub(crate) mod music;
 mod network;
 pub(crate) mod piston;
 pub(crate) mod placement;
@@ -96,13 +96,20 @@ pub(crate) fn kind(name: &str) -> Kind {
         "minecraft:bell" => Kind::Bell,
         music::NOTE => Kind::Note,
         crate::chunk::DAYLIGHT => Kind::Daylight,
-        "minecraft:skeleton_skull" | "minecraft:skeleton_wall_skull"
-        | "minecraft:wither_skeleton_skull" | "minecraft:wither_skeleton_wall_skull"
-        | "minecraft:zombie_head" | "minecraft:zombie_wall_head"
-        | "minecraft:player_head" | "minecraft:player_wall_head"
-        | "minecraft:creeper_head" | "minecraft:creeper_wall_head"
-        | "minecraft:dragon_head" | "minecraft:dragon_wall_head"
-        | "minecraft:piglin_head" | "minecraft:piglin_wall_head" => Kind::Skull,
+        "minecraft:skeleton_skull"
+        | "minecraft:skeleton_wall_skull"
+        | "minecraft:wither_skeleton_skull"
+        | "minecraft:wither_skeleton_wall_skull"
+        | "minecraft:zombie_head"
+        | "minecraft:zombie_wall_head"
+        | "minecraft:player_head"
+        | "minecraft:player_wall_head"
+        | "minecraft:creeper_head"
+        | "minecraft:creeper_wall_head"
+        | "minecraft:dragon_head"
+        | "minecraft:dragon_wall_head"
+        | "minecraft:piglin_head"
+        | "minecraft:piglin_wall_head" => Kind::Skull,
         "minecraft:redstone_torch" | "minecraft:redstone_wall_torch" => Kind::Torch,
         "minecraft:stone_button" | "minecraft:polished_blackstone_button" => Kind::Button(20),
         DUST => Kind::Wire,

@@ -119,7 +119,10 @@ impl World {
                 let viewers = Arc::new(AtomicBool::new(false));
                 loaded.barrels.insert(pos, Arc::downgrade(&viewers));
                 if !loaded.copied {
-                    loaded.circuit.lids.push(openers::LidChange::Open(pos, player));
+                    loaded
+                        .circuit
+                        .lids
+                        .push(openers::LidChange::Open(pos, player));
                     dirty.mark(key, loaded);
                 }
                 viewers

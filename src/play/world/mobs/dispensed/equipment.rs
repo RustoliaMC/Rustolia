@@ -33,8 +33,9 @@ fn slot(mob: &Mob, request: &Wear) -> Option<MountSlot> {
         return Some(MountSlot::Saddle);
     }
     ((tamed || mob.kind == Kind::HappyGhast)
-        && mob.horse.armor.is_none() && crate::mobs::Horse::equippable(mob.kind, 1, stack))
-        .then_some(MountSlot::Armor)
+        && mob.horse.armor.is_none()
+        && crate::mobs::Horse::equippable(mob.kind, 1, stack))
+    .then_some(MountSlot::Armor)
 }
 
 fn wear(mob: &mut Mob, slot: MountSlot, item: &Item) -> Option<&'static str> {

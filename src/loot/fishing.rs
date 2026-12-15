@@ -60,18 +60,22 @@ pub(crate) fn roll(random: &mut impl RandomSource, context: Context<'_>) -> io::
 }
 
 fn fish_item(random: &mut impl RandomSource) -> io::Result<Item> {
-        Item::new(
-            match random.next_bounded(100) {
-                0..60 => "cod",
-                60..85 => "salmon",
-                85..87 => "tropical_fish",
-                _ => "pufferfish",
-            },
-            1,
-        )
+    Item::new(
+        match random.next_bounded(100) {
+            0..60 => "cod",
+            60..85 => "salmon",
+            85..87 => "tropical_fish",
+            _ => "pufferfish",
+        },
+        1,
+    )
 }
 
-pub(crate) fn category(key: &str, random: &mut impl RandomSource, context: Context<'_>) -> io::Result<Vec<Item>> {
+pub(crate) fn category(
+    key: &str,
+    random: &mut impl RandomSource,
+    context: Context<'_>,
+) -> io::Result<Vec<Item>> {
     let item = match key {
         "minecraft:gameplay/fishing/fish" => fish_item(random)?,
         "minecraft:gameplay/fishing/junk" => junk_item(random, &context)?,

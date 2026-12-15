@@ -8,6 +8,8 @@ use super::methods::{
     IpBanlistService, OperatorService, PlayerService, ServerSettingsService, ServerStateService,
 };
 
+type NamedSchema = (&'static str, fn() -> Schema);
+
 #[derive(Clone, Copy, Debug)]
 enum SchemaSpec {
     Primitive(&'static str),
@@ -178,8 +180,8 @@ pub struct OutgoingRpcMethod {
     description: &'static str,
     param: Option<Field>,
     pub allow_pre_server_init: bool,
-    response: Option<(&'static str, fn() -> Schema)>,
-    custom_param: Option<(&'static str, fn() -> Schema)>,
+    response: Option<NamedSchema>,
+    custom_param: Option<NamedSchema>,
 }
 
 impl OutgoingRpcMethod {
@@ -202,7 +204,7 @@ impl OutgoingRpcMethod {
     pub const fn request(
         name: &'static str,
         description: &'static str,
-        parameter: Option<(&'static str, fn() -> Schema)>,
+        parameter: Option<NamedSchema>,
         response: (&'static str, fn() -> Schema),
         allow_pre_server_init: bool,
     ) -> Self {

@@ -16,7 +16,7 @@ fn write_beam(data: &mut Vec<u8>, beam: Option<[i32; 3]>) {
 }
 
 impl Tracker {
-    pub(in crate::play::game) fn shown(&self,id:i32)->bool {
+    pub(in crate::play::game) fn shown(&self, id: i32) -> bool {
         self.known.contains_key(&id)
     }
 

@@ -78,7 +78,8 @@ impl Mob {
                 && let Some(Tag::Compound(fields)) = gear.get("body")
             {
                 let item = Item::parse(fields)?;
-                if item.count != 1 || item.id != "minecraft:wolf_armor"
+                if item.count != 1
+                    || item.id != "minecraft:wolf_armor"
                     || item.damage() >= item.durability(64)
                 {
                     return Err(invalid("invalid wolf armor"));

@@ -69,6 +69,10 @@ impl EnchantmentProvider {
     }
 
     /// `difficulty` is the local difficulty's special multiplier.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep the enchantment context and caller-supplied callbacks explicit"
+    )]
     pub fn enchant(
         &self,
         item: &Item,
@@ -111,6 +115,10 @@ impl EnchantmentProvider {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep the enchantment context and caller-supplied callbacks explicit"
+    )]
     pub fn apply(
         &self,
         item: &mut Item,

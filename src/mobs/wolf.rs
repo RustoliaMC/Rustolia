@@ -60,38 +60,70 @@ impl Default for Wolf {
 
 impl super::Kind {
     pub(crate) fn turtle_sand(floor: &crate::nbt::NbtString) -> bool {
-        *floor == "minecraft:sand" || *floor == "minecraft:red_sand" || *floor == "minecraft:suspicious_sand"
+        *floor == "minecraft:sand"
+            || *floor == "minecraft:red_sand"
+            || *floor == "minecraft:suspicious_sand"
     }
 
     pub(crate) fn animal_floor(self, floor: &crate::nbt::NbtString) -> bool {
         if self == Self::Goat {
-            return matches!(floor.to_string_lossy().as_ref(), "minecraft:grass_block"
-                | "minecraft:stone" | "minecraft:snow" | "minecraft:snow_block"
-                | "minecraft:packed_ice" | "minecraft:gravel");
+            return matches!(
+                floor.to_string_lossy().as_ref(),
+                "minecraft:grass_block"
+                    | "minecraft:stone"
+                    | "minecraft:snow"
+                    | "minecraft:snow_block"
+                    | "minecraft:packed_ice"
+                    | "minecraft:gravel"
+            );
         }
         if self == Self::Armadillo {
-            return matches!(floor.to_string_lossy().as_ref(), "minecraft:grass_block"
-                | "minecraft:red_sand" | "minecraft:coarse_dirt" | "minecraft:terracotta"
-                | "minecraft:white_terracotta" | "minecraft:yellow_terracotta"
-                | "minecraft:orange_terracotta" | "minecraft:red_terracotta"
-                | "minecraft:brown_terracotta" | "minecraft:light_gray_terracotta");
+            return matches!(
+                floor.to_string_lossy().as_ref(),
+                "minecraft:grass_block"
+                    | "minecraft:red_sand"
+                    | "minecraft:coarse_dirt"
+                    | "minecraft:terracotta"
+                    | "minecraft:white_terracotta"
+                    | "minecraft:yellow_terracotta"
+                    | "minecraft:orange_terracotta"
+                    | "minecraft:red_terracotta"
+                    | "minecraft:brown_terracotta"
+                    | "minecraft:light_gray_terracotta"
+            );
         }
         if self == Self::Rabbit {
-            return ["minecraft:grass_block", "minecraft:snow", "minecraft:snow_block", "minecraft:sand"]
-                .iter().any(|name| *floor == *name);
+            return [
+                "minecraft:grass_block",
+                "minecraft:snow",
+                "minecraft:snow_block",
+                "minecraft:sand",
+            ]
+            .iter()
+            .any(|name| *floor == *name);
         }
         if self == Self::Parrot {
             let id = floor.to_string_lossy();
             return matches!(id.as_ref(), "minecraft:grass_block" | "minecraft:air")
-                || ["_leaves", "_log", "_wood", "_hyphae", "warped_stem", "crimson_stem"].iter()
-                    .any(|suffix| id.ends_with(suffix));
+                || [
+                    "_leaves",
+                    "_log",
+                    "_wood",
+                    "_hyphae",
+                    "warped_stem",
+                    "crimson_stem",
+                ]
+                .iter()
+                .any(|suffix| id.ends_with(suffix));
         }
         if self == Self::Turtle {
             return Self::turtle_sand(floor);
         }
         *floor == "minecraft:grass_block"
             || self == Self::Frog
-                && (*floor == "minecraft:mud" || *floor == "minecraft:mangrove_roots" || *floor == "minecraft:muddy_mangrove_roots")
+                && (*floor == "minecraft:mud"
+                    || *floor == "minecraft:mangrove_roots"
+                    || *floor == "minecraft:muddy_mangrove_roots")
             || matches!(self, Self::Wolf | Self::Fox)
                 && [
                     "minecraft:snow",

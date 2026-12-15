@@ -128,11 +128,21 @@ impl Mob {
         } else {
             0.42
         };
-        let base = self.custom_value(crate::attributes::Key::Jump).map_or(base, |n| n as f32);
+        let base = self
+            .custom_value(crate::attributes::Key::Jump)
+            .map_or(base, |n| n as f32);
         let base = if self.kind == Kind::Rabbit {
-            let height = if self.rabbit.high_jump { 0.5 } else if self.rabbit_pace() <= 0.6 { 0.2 } else { 0.3 };
+            let height = if self.rabbit.high_jump {
+                0.5
+            } else if self.rabbit_pace() <= 0.6 {
+                0.2
+            } else {
+                0.3
+            };
             base * (height / 0.42)
-        } else { base };
+        } else {
+            base
+        };
         base * factor + 0.1 * self.effects.level(Effect::JumpBoost) as f32
     }
 
@@ -140,7 +150,13 @@ impl Mob {
         if let Some(value) = self.custom_value(crate::attributes::Key::SafeFall) {
             return value;
         }
-        let safe = if self.kind.horse_family() { 6. } else if self.kind == Kind::Fox { 5. } else { 3. };
+        let safe = if self.kind.horse_family() {
+            6.
+        } else if self.kind == Kind::Fox {
+            5.
+        } else {
+            3.
+        };
         safe + f64::from(self.effects.level(Effect::JumpBoost))
     }
 
@@ -331,12 +347,19 @@ fn climbable(view: &mut View<'_>, pos: [f64; 3]) -> io::Result<bool> {
 fn block_speed_factor(view: &mut View<'_>, pos: [f64; 3]) -> io::Result<f32> {
     let here = view.at(cell(pos))?;
     let factor = here.map_or(1., |(_, meta)| meta.speed_factor);
-    if factor != 1. || here.is_some_and(|(state, _)| {
-        matches!(state.name.as_str(), "minecraft:water" | "minecraft:bubble_column")
-    }) {
+    if factor != 1.
+        || here.is_some_and(|(state, _)| {
+            matches!(
+                state.name.as_str(),
+                "minecraft:water" | "minecraft:bubble_column"
+            )
+        })
+    {
         return Ok(factor);
     }
-    Ok(view.at(below(pos))?.map_or(1., |(_, meta)| meta.speed_factor))
+    Ok(view
+        .at(below(pos))?
+        .map_or(1., |(_, meta)| meta.speed_factor))
 }
 
 fn move_body(
@@ -358,15 +381,22 @@ fn move_with_lids(
     lids: &[CollisionBox],
 ) -> io::Result<bool> {
     const SPAN: f64 = 16.;
-    let step_height = mob.custom_value(Key::Step).map_or_else(|| mob.default_step(), |n| n as f32);
+    let step_height = mob
+        .custom_value(Key::Step)
+        .map_or_else(|| mob.default_step(), |n| n as f32);
     // Jump Boost 255 yields 26.02 blocks, multiplied by 1.4285 on a dash.
     let max_rise = if mob.kind.camel() { 38. } else { 27. };
     let mut delta = pose.motion;
     // Modified jump strength, gravity and drag can exceed the ordinary
     // vertical scan budget. Keep each owner scan bounded for those mobs.
     let custom_vertical = [Key::Jump, Key::Gravity, Key::Drag, Key::Bounce]
-        .into_iter().any(|key| mob.attributes.has(key));
-    let (fall, max_rise) = if custom_vertical { (64., 64.) } else { (SPAN, max_rise) };
+        .into_iter()
+        .any(|key| mob.attributes.has(key));
+    let (fall, max_rise) = if custom_vertical {
+        (64., 64.)
+    } else {
+        (SPAN, max_rise)
+    };
     if custom_vertical && delta[1].is_finite() {
         delta[1] = delta[1].clamp(-fall, max_rise);
         pose.motion[1] = delta[1];
@@ -463,7 +493,11 @@ fn move_with_lids(
     for i in [0, 2] {
         if (movement[i] - delta[i]).abs() >= f64::from(1.0e-5f32) {
             horizontal = true;
-            pose.motion[i] = if bounce == 0. { 0. } else { -bounce * pose.motion[i] };
+            pose.motion[i] = if bounce == 0. {
+                0.
+            } else {
+                -bounce * pose.motion[i]
+            };
         }
         pose.motion[i] *= f64::from(factor);
     }
@@ -623,7 +657,10 @@ impl Mob {
         let bounds = self.body(pose.pos);
         let [water, lava] = if let Some(table) = fluids {
             let contact = view.contact(table, bounds, self.eyes()[1])?;
-            if !self.brain.drowned.swimming && !self.kind.aquatic() && !matches!(self.kind, Kind::Frog | Kind::Turtle) {
+            if !self.brain.drowned.swimming
+                && !self.kind.aquatic()
+                && !matches!(self.kind, Kind::Frog | Kind::Turtle)
+            {
                 pose.motion = contact.push(pose.motion, false, table.fast_lava());
             }
             [
@@ -656,11 +693,13 @@ impl Mob {
         let mut delay = self.brain.jump_delay.saturating_sub(1);
         if self.kind.nautilus() && self.brain.controlled && self.horse.jump_pending > 0. {
             let amount = std::mem::take(&mut self.horse.jump_pending);
-            if self.nautilus.dash == 0 && let Some(seat) = self.front_rider()
+            if self.nautilus.dash == 0
+                && let Some(seat) = self.front_rider()
                 && let Some([yaw, pitch]) = *seat.steering.lock().unwrap()
             {
                 let power = f64::from((if water > 0. { 1.2f32 } else { 0.5 }) * amount)
-                    * self.speed_attribute() * f64::from(block_speed_factor(&mut view, pose.pos)?);
+                    * self.speed_attribute()
+                    * f64::from(block_speed_factor(&mut view, pose.pos)?);
                 let (sy, cy) = sin_cos_degrees(yaw);
                 let (sp, cp) = sin_cos_degrees(pitch);
                 for (speed, component) in pose.motion.iter_mut().zip([-sy * cp, -sp, cy * cp]) {
@@ -686,18 +725,22 @@ impl Mob {
                 // Camel.executeRidersJump adds both impulses to the current
                 // motion and uses the speed attribute before the sprint bonus.
                 let speed = block_speed_factor(&mut view, pose.pos)?;
-                let power = f64::from(22.2222f32 * amount) * self.speed_attribute() * f64::from(speed);
+                let power =
+                    f64::from(22.2222f32 * amount) * self.speed_attribute() * f64::from(speed);
                 let (sin, cos) = sin_cos_degrees(pose.rotation[0]);
                 let norm = f64::from(sin).hypot(f64::from(cos));
                 pose.motion[0] -= power * f64::from(sin) / norm;
                 pose.motion[2] += power * f64::from(cos) / norm;
-                pose.motion[1] += f64::from(1.4285f32 * amount) * f64::from(self.jump_power(factor));
+                pose.motion[1] +=
+                    f64::from(1.4285f32 * amount) * f64::from(self.jump_power(factor));
                 self.camel.cooldown = 55;
                 self.camel.dashing = true;
             } else {
                 pose.motion[1] = f64::from(
                     self.custom_value(crate::attributes::Key::Jump)
-                        .unwrap_or(self.horse.jump) as f32 * amount * factor
+                        .unwrap_or(self.horse.jump) as f32
+                        * amount
+                        * factor
                         + 0.1 * self.effects.level(Effect::JumpBoost) as f32,
                 );
             }
@@ -751,7 +794,8 @@ impl Mob {
         let swimming = water > 0. && self.brain.drowned.swimming;
         let speed = if swimming {
             self.brain.drowned.speed
-        } else if self.kind.fish() || matches!(self.kind, Kind::Axolotl | Kind::Dolphin)
+        } else if self.kind.fish()
+            || matches!(self.kind, Kind::Axolotl | Kind::Dolphin)
             || (self.kind.nautilus() && !self.brain.controlled)
         {
             self.fish.speed
@@ -763,18 +807,26 @@ impl Mob {
             self.movement_speed()
         };
         let friction = if pose.grounded {
-            self.attributes.friction(Key::Friction, ground.map_or(0.6, |(_, meta)| meta.friction))
+            self.attributes
+                .friction(Key::Friction, ground.map_or(0.6, |(_, meta)| meta.friction))
         } else {
             1.
         };
         let water_efficiency = if water > 0. {
-            self.custom_value(Key::Water).unwrap_or(0.) as f32 * if pose.grounded { 1. } else { 0.5 }
-        } else { 0. };
+            self.custom_value(Key::Water).unwrap_or(0.) as f32
+                * if pose.grounded { 1. } else { 0.5 }
+        } else {
+            0.
+        };
         let acceleration = if self.kind == Kind::HappyGhast {
             self.custom_value(Key::FlyingSpeed).unwrap_or(0.05) as f32 * 5. / 3.
         } else if swimming || water > 0. && self.kind.fish() {
             0.01
-        } else if !wet && self.kind == Kind::Allay || water > 0. && (self.kind.nautilus() || matches!(self.kind, Kind::Axolotl | Kind::Frog | Kind::Dolphin)) {
+        } else if !wet && self.kind == Kind::Allay
+            || water > 0.
+                && (self.kind.nautilus()
+                    || matches!(self.kind, Kind::Axolotl | Kind::Frog | Kind::Dolphin))
+        {
             speed
         } else if water > 0. && (self.kind.guardian() || self.kind == Kind::Turtle) {
             0.1
@@ -793,7 +845,11 @@ impl Mob {
         // Mob.setSpeed scales MoveControl input, but travelRidden supplies
         // its own unscaled forward vector.
         // STRAFE also overwrites both relative inputs after setting speed.
-        let magnitude = if self.brain.controlled || self.brain.bow.strafing > 0 || self.kind.nautilus() || matches!(self.kind, Kind::Axolotl | Kind::Tadpole | Kind::Bat) {
+        let magnitude = if self.brain.controlled
+            || self.brain.bow.strafing > 0
+            || self.kind.nautilus()
+            || matches!(self.kind, Kind::Axolotl | Kind::Tadpole | Kind::Bat)
+        {
             1.
         } else {
             speed
@@ -813,8 +869,10 @@ impl Mob {
         let on_climbable = if spider {
             self.brain.climbing
         } else {
-            !wet && self.phantom.is_none() && !matches!(self.kind, Kind::Ghast | Kind::HappyGhast)
-                && !self.kind.horse_family() && climbable(&mut view, pose.pos)?
+            !wet && self.phantom.is_none()
+                && !matches!(self.kind, Kind::Ghast | Kind::HappyGhast)
+                && !self.kind.horse_family()
+                && climbable(&mut view, pose.pos)?
         };
         if !wet && on_climbable {
             let limit = f64::from(0.15f32);
@@ -850,14 +908,25 @@ impl Mob {
             // Phantom.travel uses LivingEntity.travelFlying with no
             // relative input. Only the move controller supplies velocity.
             phantom.collision = horizontal;
-            let drag = if water > 0. { 0.8f32 } else if lava > 0. { 0.5 } else { 0.91 };
+            let drag = if water > 0. {
+                0.8f32
+            } else if lava > 0. {
+                0.5
+            } else {
+                0.91
+            };
             pose.motion = pose.motion.map(|v| v * f64::from(drag));
             pose.validate()?;
             self.pose = pose;
             return Ok(());
         }
         if self.kind.squid() {
-            self.finish_squid(&mut pose, water > 0., lift, if self.no_gravity { 0. } else { base_gravity });
+            self.finish_squid(
+                &mut pose,
+                water > 0.,
+                lift,
+                if self.no_gravity { 0. } else { base_gravity },
+            );
             pose.validate()?;
             self.pose = pose;
             return Ok(());
@@ -881,7 +950,9 @@ impl Mob {
         let climbing = if spider {
             on_climbable
         } else {
-            !matches!(self.kind, Kind::Ghast | Kind::HappyGhast) && !self.kind.horse_family() && climbable(&mut view, pose.pos)?
+            !matches!(self.kind, Kind::Ghast | Kind::HappyGhast)
+                && !self.kind.horse_family()
+                && climbable(&mut view, pose.pos)?
         };
         let climb_snow = !wet && self.brain.in_powder_snow && self.walks_on_powder_snow();
         if can_climb && (climbing || climb_snow) {
@@ -900,12 +971,20 @@ impl Mob {
             pose.motion = pose.motion.map(|v| v * f64::from(drag));
         } else if water > 0. && self.kind == Kind::Turtle {
             pose.motion = pose.motion.map(|v| v * 0.9);
-            if !self.turtle.as_ref().is_some_and(|t| t.going_home && (0..3)
-                .map(|axis| (pose.pos[axis] - f64::from(t.home[axis]) - 0.5).powi(2))
-                .sum::<f64>() < 400.) {
+            if !self.turtle.as_ref().is_some_and(|t| {
+                t.going_home
+                    && (0..3)
+                        .map(|axis| (pose.pos[axis] - f64::from(t.home[axis]) - 0.5).powi(2))
+                        .sum::<f64>()
+                        < 400.
+            }) {
                 pose.motion[1] -= 0.005;
             }
-        } else if swimming || water > 0. && (self.kind.nautilus() || matches!(self.kind, Kind::Axolotl | Kind::Frog | Kind::Dolphin)) {
+        } else if swimming
+            || water > 0.
+                && (self.kind.nautilus()
+                    || matches!(self.kind, Kind::Axolotl | Kind::Frog | Kind::Dolphin))
+        {
             pose.motion = pose.motion.map(|n| n * 0.9);
             if self.kind == Kind::Dolphin && self.brain.prey.is_none() {
                 pose.motion[1] -= 0.005;
@@ -925,7 +1004,9 @@ impl Mob {
             // integrate their own velocities here.
             let drag = if water <= 0. {
                 0.5
-            } else if self.kind == Kind::SkeletonHorse || self.effects.get(Effect::DolphinsGrace).is_some() {
+            } else if self.kind == Kind::SkeletonHorse
+                || self.effects.get(Effect::DolphinsGrace).is_some()
+            {
                 f64::from(0.96f32)
             } else {
                 f64::from(0.8f32 + (0.54600006 - 0.8) * water_efficiency)
@@ -938,7 +1019,10 @@ impl Mob {
                 // near-neutral descent when gravity differs from 0.08.
                 let y = pose.motion[1] * f64::from(0.8f32);
                 let adjusted = y - before / 16.;
-                pose.motion[1] = if !self.no_gravity && falling && (y - 0.005).abs() >= 0.003 && adjusted.abs() < 0.003
+                pose.motion[1] = if !self.no_gravity
+                    && falling
+                    && (y - 0.005).abs() >= 0.003
+                    && adjusted.abs() < 0.003
                 {
                     -0.003
                 } else {
@@ -960,7 +1044,8 @@ impl Mob {
                 || self.frog.as_ref().is_some_and(|f| f.pose == 6);
             if !discard_friction {
                 for i in [0, 2] {
-                    pose.motion[i] *= f64::from(friction * self.attributes.friction(Key::Drag, 0.91));
+                    pose.motion[i] *=
+                        f64::from(friction * self.attributes.friction(Key::Drag, 0.91));
                 }
             }
             // LivingEntity.travelInAir adjusts the post-collision motion.
@@ -975,7 +1060,11 @@ impl Mob {
             pose.motion[1] = if discard_friction {
                 vertical
             } else {
-                vertical * f64::from(self.attributes.friction(Key::Drag, if flying { 0.91 } else { DRAG }))
+                vertical
+                    * f64::from(
+                        self.attributes
+                            .friction(Key::Drag, if flying { 0.91 } else { DRAG }),
+                    )
             };
         }
         // Strider.tick floats after ordinary travel. Use the base tick's

@@ -149,6 +149,10 @@ fn player_ignition_precedes_placement_and_both_can_veto_across_chunks() -> io::R
     const TARGET: [i32; 3] = [48, 64, 40];
     const EAST: ChunkPos = ChunkPos::new(3, 2);
     const UUID: [u8; 16] = [17; 16];
+    #[expect(
+        clippy::large_enum_variant,
+        reason = "Keep the test event in its original shape for trace assertions"
+    )]
     enum Hook {
         Ignite(FireEvent),
         Place(Box<BlockEvent>),

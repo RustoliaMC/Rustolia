@@ -117,11 +117,8 @@ impl<T> ColorCollection<T> {
         }
     }
 
-    pub fn register_items<R>(
-        self,
-        mut register: impl FnMut(T, DyeColor) -> R,
-    ) -> ColorCollection<R> {
-        self.zip_map(ColorCollection::VALUES, |id, color| register(id, color))
+    pub fn register_items<R>(self, register: impl FnMut(T, DyeColor) -> R) -> ColorCollection<R> {
+        self.zip_map(ColorCollection::VALUES, register)
     }
 
     pub fn register_block_items<B, R>(
@@ -427,9 +424,9 @@ impl CopperVariant {
     pub fn id(self) -> &'static str {
         let ids = self.family.ids();
         if self.waxed {
-            *ids.waxed.pick(self.weather)
+            ids.waxed.pick(self.weather)
         } else {
-            *ids.weathering.pick(self.weather)
+            ids.weathering.pick(self.weather)
         }
     }
 

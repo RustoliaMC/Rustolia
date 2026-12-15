@@ -172,7 +172,11 @@ impl Operators {
     /// Snapshot the ops file independently of online and visible players.
     pub fn profiles(&self) -> Vec<(Uuid, String)> {
         let table = self.table.read().unwrap().clone();
-        table.entries.iter().map(|(id, entry)| (*id, entry.name.clone())).collect()
+        table
+            .entries
+            .iter()
+            .map(|(id, entry)| (*id, entry.name.clone()))
+            .collect()
     }
 
     /// A plugin edit targets an exact login. Never resolve a replaced
@@ -185,9 +189,17 @@ impl Operators {
         grant: bool,
     ) -> io::Result<bool> {
         let name = if id > 0 {
-            players.operator_name(id, uuid).ok_or_else(|| invalid("operator login unavailable"))?
+            players
+                .operator_name(id, uuid)
+                .ok_or_else(|| invalid("operator login unavailable"))?
         } else if !grant {
-            let Some(name) = self.table.read().unwrap().entries.get(&uuid).map(|op| op.name.clone())
+            let Some(name) = self
+                .table
+                .read()
+                .unwrap()
+                .entries
+                .get(&uuid)
+                .map(|op| op.name.clone())
             else {
                 return Ok(false);
             };
@@ -195,12 +207,17 @@ impl Operators {
         } else {
             return Err(invalid("operator grant requires a current login"));
         };
-        self.update(&name, grant, true, Some(uuid)).map(|change| change.is_some())
+        self.update(&name, grant, true, Some(uuid))
+            .map(|change| change.is_some())
     }
 
     pub(super) fn names(&self) -> Vec<String> {
         let table = self.table.read().unwrap().clone();
-        table.entries.values().map(|entry| entry.name.clone()).collect()
+        table
+            .entries
+            .values()
+            .map(|entry| entry.name.clone())
+            .collect()
     }
 
     pub(super) fn update(

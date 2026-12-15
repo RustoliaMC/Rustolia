@@ -15,6 +15,10 @@ use super::{
 };
 
 #[derive(Clone, Debug, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Preserve the public variant payloads and match patterns"
+)]
 pub enum Dialog {
     Notice(NoticeDialog),
     ServerLinks(ServerLinksDialog),

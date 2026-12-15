@@ -21,8 +21,10 @@ fn id(data: &mut &[u8]) -> io::Result<Tag> {
         .ok_or_else(|| invalid("short profile id"))?;
     *data = rest;
     Ok(Tag::IntArray(
-        uuid.chunks_exact(4)
-            .map(|v| i32::from_be_bytes(v.try_into().unwrap()))
+        uuid.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&v| i32::from_be_bytes(v))
             .collect(),
     ))
 }

@@ -43,15 +43,26 @@ impl Player {
     pub(super) fn food_sound(&mut self, session: &Session<'_>, name: &str) {
         let pitch = self.random.triangle_float(1., 0.4);
         if let Some(sound) = session.registry.id("minecraft:sound_event", name) {
-            session.world.effects.sound_at(self.pose.pos, sound, 6, 1., pitch, None);
+            session
+                .world
+                .effects
+                .sound_at(self.pose.pos, sound, 6, 1., pitch, None);
         }
     }
 
     pub(super) fn burp(&mut self, session: &Session<'_>) {
         let pitch = 0.9 + self.random.next_float() * (1.0 - 0.9);
-        if let Some(sound) = session.registry.id("minecraft:sound_event", "minecraft:entity.player.burp") {
+        if let Some(sound) = session
+            .registry
+            .id("minecraft:sound_event", "minecraft:entity.player.burp")
+        {
             session.world.effects.sound_at(
-                self.pose.pos, sound, crate::protocol::sound::PLAYERS, 0.5, pitch, None,
+                self.pose.pos,
+                sound,
+                crate::protocol::sound::PLAYERS,
+                0.5,
+                pitch,
+                None,
             );
         }
     }

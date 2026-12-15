@@ -97,7 +97,8 @@ pub(crate) fn actor(shot: &ArrowSource) -> Option<Vec<u8>> {
         if shot.ammo.count != 1
             || shot.pillager
             || shot.stray
-            || shot.bogged || shot.parched
+            || shot.bogged
+            || shot.parched
             || shot.critical
             || shot.pickup > 2
             || shot.shooter_mob.is_some()
@@ -112,7 +113,8 @@ pub(crate) fn actor(shot: &ArrowSource) -> Option<Vec<u8>> {
             || shot.ammo.has_components()
             || shot.pillager
             || shot.stray
-            || shot.bogged || shot.parched
+            || shot.bogged
+            || shot.parched
             || shot.critical
             || shot.pickup != 0
         {
@@ -123,7 +125,8 @@ pub(crate) fn actor(shot: &ArrowSource) -> Option<Vec<u8>> {
     } else if shot.pillager {
         if shot.player
             || shot.stray
-            || shot.bogged || shot.parched
+            || shot.bogged
+            || shot.parched
             || shot.ammo.id != "minecraft:arrow"
             || potion.is_some()
             || shot.pickup != 0

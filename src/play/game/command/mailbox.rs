@@ -13,9 +13,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use team::{Reply, argument_error, failure};
 pub(in crate::play) mod harm;
-pub(in crate::play) mod view;
 pub(in crate::play) mod mode;
 mod teleport;
+pub(in crate::play) mod view;
 pub(in crate::play) use teleport::Teleport;
 
 pub(in crate::play) const CAPACITY: usize = 16;
@@ -227,7 +227,11 @@ pub(super) fn missing_entity() -> Reply {
 fn target(roster: &Roster, name: &str, action: Action) -> Result<Pending, Reply> {
     let queue = roster.command_target(name).ok_or_else(|| match action {
         Action::Attribute(_) | Action::Item(_) | Action::View(_) => missing_entity(),
-        Action::Harm(..) | Action::Teleport(..) | Action::Effect(..) | Action::Enchant(..) | Action::Data(..) => missing_entity(),
+        Action::Harm(..)
+        | Action::Teleport(..)
+        | Action::Effect(..)
+        | Action::Enchant(..)
+        | Action::Data(..) => missing_entity(),
         Action::Mode(_)
         | Action::Sound(..)
         | Action::TellRaw(..)
@@ -254,7 +258,9 @@ fn enqueue(
             Action::Clear(..) => || failure("No items were found on 0 players"),
             Action::Enchant(..) => || failure(enchant::RETIRED),
             Action::Attribute(_) | Action::Item(_) | Action::View(_) => missing_entity,
-            Action::Harm(..) | Action::Effect(..) | Action::Teleport(..) | Action::Data(..) => missing_entity,
+            Action::Harm(..) | Action::Effect(..) | Action::Teleport(..) | Action::Data(..) => {
+                missing_entity
+            }
             Action::Mode(_)
             | Action::Sound(..)
             | Action::TellRaw(..)
@@ -278,10 +284,13 @@ pub(super) fn console_items(
     mut track: impl FnMut(Reply),
 ) {
     let until = Instant::now() + TIMEOUT;
-    let queue: Vec<_> = jobs.into_iter().map(|(name, task)| {
-        let sender = roster.command_target(&name).ok_or_else(missing_entity)?;
-        enqueue(&sender, Action::Item(Box::new(task)), until)
-    }).collect();
+    let queue: Vec<_> = jobs
+        .into_iter()
+        .map(|(name, task)| {
+            let sender = roster.command_target(&name).ok_or_else(missing_entity)?;
+            enqueue(&sender, Action::Item(Box::new(task)), until)
+        })
+        .collect();
     for job in queue {
         track(job.map_or_else(|e| e, Pending::wait));
     }
@@ -523,7 +532,9 @@ impl Player {
         receipt: Option<Receipt>,
     ) -> io::Result<()> {
         match action {
-            Action::Attribute(task) => super::attribute::apply_player(self, session, *task, receipt),
+            Action::Attribute(task) => {
+                super::attribute::apply_player(self, session, *task, receipt)
+            }
             Action::Item(task) => {
                 if let Some(receipt) = receipt {
                     super::item::task(self, session, *task, receipt)?;
@@ -531,26 +542,40 @@ impl Player {
                 Ok(())
             }
             Action::Mode(change) => {
-                if receipt.as_ref().is_some_and(|r| !r.pending()) { return Ok(()); }
+                if receipt.as_ref().is_some_and(|r| !r.pending()) {
+                    return Ok(());
+                }
                 let reply = change.apply(self, session)?;
-                if let Some(receipt) = receipt { receipt.accept(reply, || {}); Ok(()) }
-                else {session.command_reply(reply)}
+                if let Some(receipt) = receipt {
+                    receipt.accept(reply, || {});
+                    Ok(())
+                } else {
+                    session.command_reply(reply)
+                }
             }
             Action::View(task) => {
-                if receipt.as_ref().is_some_and(|r| !r.pending()) { return Ok(()); }
+                if receipt.as_ref().is_some_and(|r| !r.pending()) {
+                    return Ok(());
+                }
                 let reply = task.apply(self, session)?;
                 if let Some(receipt) = receipt {
                     receipt.accept(reply, || {});
                     Ok(())
-                } else { session.command_reply(reply) }
+                } else {
+                    session.command_reply(reply)
+                }
             }
             Action::Harm(task) => {
-                if receipt.as_ref().is_some_and(|r| !r.pending()) { return Ok(()); }
+                if receipt.as_ref().is_some_and(|r| !r.pending()) {
+                    return Ok(());
+                }
                 let reply = task.apply(self, session)?;
                 if let Some(receipt) = receipt {
                     receipt.accept(reply, || {});
                     Ok(())
-                } else { session.command_reply(reply) }
+                } else {
+                    session.command_reply(reply)
+                }
             }
             Action::Data(task) => {
                 if receipt.as_ref().is_some_and(|r| !r.pending()) {
@@ -636,11 +661,15 @@ impl Player {
         {
             match request {
                 Request::Equip(request) => self.dispenser_equip(session, *request)?,
-                Request::TransferServer(payload) => {session.conn.send(132,&payload)?;}
-                Request::EnforceMode(mode) => { self.apply_game_mode(mode,session,false,true)?; }
+                Request::TransferServer(payload) => {
+                    session.conn.send(132, &payload)?;
+                }
+                Request::EnforceMode(mode) => {
+                    self.apply_game_mode(mode, session, false, true)?;
+                }
                 Request::Whisper(packet) => super::message::receive(session, &packet)?,
                 Request::Teleport(request) => request.apply(self, session)?,
-                Request::Camera(target) => self.camera_request(session,target)?,
+                Request::Camera(target) => self.camera_request(session, target)?,
                 Request::Target(action, receipt) if Instant::now() < receipt.until => {
                     self.apply_targeted(session, action, Some(receipt))?
                 }

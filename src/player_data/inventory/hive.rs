@@ -32,7 +32,8 @@ impl Item {
         }
         let mut state = Compound::new();
         state.insert(POSE, Tag::String(pose.into()));
-        self.components.insert(Self::BLOCK_STATE, Tag::Compound(state));
+        self.components
+            .insert(Self::BLOCK_STATE, Tag::Compound(state));
         Ok(())
     }
 

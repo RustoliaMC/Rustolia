@@ -63,11 +63,16 @@ impl LingeringContents {
         if bottle.effects.is_empty() && bottle.name.is_none() && bottle.color.is_none() {
             return None;
         }
-        Some(Arc::new(Self { bottle, resolved: OnceLock::new() }))
+        Some(Arc::new(Self {
+            bottle,
+            resolved: OnceLock::new(),
+        }))
     }
 
     pub(crate) fn effects(&self, brewing: Option<&crate::brewing::Brewing>) -> Option<&[Effect]> {
-        self.resolved.get_or_init(|| self.bottle.raw_effects(brewing)).as_deref()
+        self.resolved
+            .get_or_init(|| self.bottle.raw_effects(brewing))
+            .as_deref()
     }
 }
 
@@ -343,7 +348,9 @@ impl Cloud {
             ..Self::default()
         };
         if cloud.breath.is_none() && cloud.custom.is_none() {
-            cloud.duration_scale = fields.get("potion_duration_scale").and_then(drink::scale)
+            cloud.duration_scale = fields
+                .get("potion_duration_scale")
+                .and_then(drink::scale)
                 .ok_or_else(|| invalid("invalid cloud duration scale"))?;
             if let Some(contents) = fields.get("potion_contents") {
                 let Tag::Compound(contents) = contents else {
@@ -381,7 +388,10 @@ fn settings(cloud: &Cloud) -> [(&'static str, Tag); 7] {
         ("DurationOnUse", Tag::Int(0)),
         ("RadiusOnUse", Tag::Float(per_use.to_bits())),
         ("RadiusPerTick", Tag::Float(cloud.per_tick().to_bits())),
-        ("potion_duration_scale", Tag::Float(cloud.duration_scale.to_bits())),
+        (
+            "potion_duration_scale",
+            Tag::Float(cloud.duration_scale.to_bits()),
+        ),
     ]
 }
 

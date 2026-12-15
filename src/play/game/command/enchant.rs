@@ -64,8 +64,12 @@ impl Player {
         let at = session.view.center;
         let tables = world.anvils.clone();
         let registry = world.registry.clone();
-        let settings = world.reload.current().as_deref()
-            .map_or(&world.enchant_command, |s| &s.enchant_command).clone();
+        let settings = world
+            .reload
+            .current()
+            .as_deref()
+            .map_or(&world.enchant_command, |s| &s.enchant_command)
+            .clone();
         let mut next = self.inventory[self.selected].clone();
         // The connection cannot switch slots while this owner validates the
         // staged item. A rejected task leaves the authoritative stack intact.

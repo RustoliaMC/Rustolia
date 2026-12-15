@@ -161,15 +161,30 @@ fn death_events_reach_only_tracking_peers_and_follow_cancellation() {
             GameMode::Creative,
             Default::default(),
         );
-        (peer, pose.chunk(), socket(), tracking::Tracker::default())
+        (
+            peer,
+            pose.chunk(),
+            socket(),
+            tracking::Tracker::default(),
+            chat::Chat::new(&settings),
+        )
     });
     let until = Instant::now() + Duration::from_secs(5);
     while slot.others().len() != 2 || viewers.iter().any(|(peer, ..)| peer.others().len() != 2) {
         assert!(Instant::now() < until, "observers did not publish");
         std::thread::sleep(Duration::from_millis(5));
     }
-    for (peer, center, conn, tracker) in &mut viewers {
-        tracker.sync(conn, &registry, peer, *center, None).unwrap();
+    for (peer, center, conn, tracker, chat) in &mut viewers {
+        tracker
+            .sync(
+                conn,
+                &registry,
+                peer,
+                chat,
+                |pose| world::visible(*center, pose.chunk()),
+                None,
+            )
+            .unwrap();
         captured(conn);
     }
     let mut wire = Vec::new();
@@ -210,9 +225,18 @@ fn death_events_reach_only_tracking_peers_and_follow_cancellation() {
             animation.push(3);
             assert_eq!(actual[2].payload, animation);
         }
-        for (peer, center, conn, tracker) in &mut viewers {
+        for (peer, center, conn, tracker, chat) in &mut viewers {
             let start = captured(conn).len();
-            tracker.sync(conn, &registry, peer, *center, None).unwrap();
+            tracker
+                .sync(
+                    conn,
+                    &registry,
+                    peer,
+                    chat,
+                    |pose| world::visible(*center, pose.chunk()),
+                    None,
+                )
+                .unwrap();
             let events = decode(&captured(conn)[start..]);
             let seen = events
                 .iter()

@@ -243,7 +243,9 @@ impl Simulation {
             let tag = match key.as_str() {
                 "BatFlags" if kind == Kind::Bat => Tag::Byte(number(value)? as i8),
                 "ExplosionPower" if kind == Kind::Ghast => Tag::Byte(number(value)? as i8),
-                "CanPickUpLoot" | "GotFish" if kind == Kind::Dolphin => Tag::Byte((number(value)? != 0.).into()),
+                "CanPickUpLoot" | "GotFish" if kind == Kind::Dolphin => {
+                    Tag::Byte((number(value)? != 0.).into())
+                }
                 "Moistness" if kind == Kind::Dolphin => Tag::Int(number(value)? as i32),
                 "still_timeout" | "home_radius" if kind == Kind::HappyGhast => {
                     Tag::Int(number(value)? as i32)
@@ -465,10 +467,10 @@ impl Simulation {
             .ok_or_else(|| invalid("unsupported summon data for this entity"))?;
         gear(&mut fields, &self.registry)?;
         let mut mob = self.summon_mob(kind, pose, &fields, uuid)?;
-        if let Some((rider, _)) = &mut passenger {
-            if !(mob.mount_jockey(rider) || mob.mount_command(rider)) || rider.pose.chunk() != key {
-                return Err(invalid("unsupported mob mount and rider"));
-            }
+        if let Some((rider, _)) = &mut passenger
+            && (!(mob.mount_jockey(rider) || mob.mount_command(rider)) || rider.pose.chunk() != key)
+        {
+            return Err(invalid("unsupported mob mount and rider"));
         }
         let id = mob.id;
         if !self.approve_slime(&mob, SlimeSpawnReason::Command, || {

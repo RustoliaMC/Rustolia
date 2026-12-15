@@ -487,7 +487,7 @@ fn command_storage_lazy_keys_round_trip_and_empty_removal() {
     let storage = CommandStorage::new(&saved);
     assert!(storage.keys().unwrap().is_empty());
     assert_eq!(storage.get(&id).unwrap(), tag);
-    assert_eq!(storage.keys().unwrap(), [id.clone()]);
+    assert_eq!(storage.keys().unwrap(), std::slice::from_ref(&id));
     storage.set(&id, Compound::new()).unwrap();
     assert!(storage.keys().unwrap().is_empty());
     saved.save_and_join().unwrap();

@@ -44,15 +44,24 @@ pub extern "C" fn rustolia_live_player_teleport(
             2 => BuiltinDimension::End,
             _ => return None,
         };
-        let location = PlayerLocation { pos: [x, y, z], rotation: [yaw, pitch] };
+        let location = PlayerLocation {
+            pos: [x, y, z],
+            rotation: [yaw, pitch],
+        };
         let callback = complete?;
         let gate = live.teleports.closed.clone();
-        let accepted = live.players.teleport(id, world, location, cause, Box::new(move |placed| {
-            let closed = gate.read().unwrap_or_else(|e| e.into_inner());
-            if !*closed {
-                callback(token, i32::from(placed));
-            }
-        }));
+        let accepted = live.players.teleport(
+            id,
+            world,
+            location,
+            cause,
+            Box::new(move |placed| {
+                let closed = gate.read().unwrap_or_else(|e| e.into_inner());
+                if !*closed {
+                    callback(token, i32::from(placed));
+                }
+            }),
+        );
         Some(i32::from(accepted))
     })
 }

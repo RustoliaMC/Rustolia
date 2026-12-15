@@ -40,7 +40,8 @@ pub(super) fn damage(callback: Dispatch) -> rustolia::play::GroundDamageEvents {
         }
         encode(&mut data, &event.item, &live.registry)?;
         if let Some(drop) = &event.drop {
-            if event.action != 3 || !event.owner.owns(drop.chunk()) || event.item.id() == drop.id() {
+            if event.action != 3 || !event.owner.owns(drop.chunk()) || event.item.id() == drop.id()
+            {
                 return None;
             }
             encode(&mut data, drop, &live.registry)?;
@@ -125,7 +126,13 @@ pub(crate) fn item_event(
     item: &GroundItem,
     remaining: Option<u8>,
 ) -> ControlReply {
-    dispatch_item(callback, id, item, remaining, if remaining.is_some() { 25 } else { 26 })
+    dispatch_item(
+        callback,
+        id,
+        item,
+        remaining,
+        if remaining.is_some() { 25 } else { 26 },
+    )
 }
 
 pub(crate) fn entity_drop(callback: Dispatch, id: i32, item: &GroundItem) -> ControlReply {
@@ -146,7 +153,11 @@ fn dispatch_item(
     let Some(live) = live_access() else {
         return reply;
     };
-    let accept = if remaining.is_some() { "pickup" } else { "drop" };
+    let accept = if remaining.is_some() {
+        "pickup"
+    } else {
+        "drop"
+    };
     let mut input = Vec::from(remaining.as_slice());
     if encode(&mut input, item, &live.registry).is_none() {
         return reply;

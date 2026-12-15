@@ -14,8 +14,8 @@ pub(super) use aquatic::Rules as AquaticRules;
 pub(in crate::play) use aquatic::coral::sound as coral_sound;
 mod bamboo;
 mod berries;
-pub(in crate::play) mod cake;
 pub(in crate::play) mod blast;
+pub(in crate::play) mod cake;
 mod captured;
 mod catalyst;
 mod chorus;
@@ -26,10 +26,10 @@ mod copper;
 pub(in crate::play) use copper::CopperUse;
 mod crops;
 mod garden;
-pub(super) use garden::{pale_log, spread_resin};
 pub(super) use garden::Rules as GardenRules;
-pub(super) use garden::{partner as plant_partner, seed_drops};
 pub(in crate::play) use garden::sound as garden_sound;
+pub(super) use garden::{pale_log, spread_resin};
+pub(super) use garden::{partner as plant_partner, seed_drops};
 mod destination;
 pub(super) mod dispense;
 pub(in crate::play) use dispense::Wear;
@@ -39,8 +39,8 @@ pub(super) mod wither;
 pub(super) use wither::WitherBlocks;
 mod dried_ghast;
 pub(in crate::play) use dried_ghast::ID as DRIED_GHAST;
-mod dripstone;
 pub(super) mod dripleaf;
+mod dripstone;
 mod effects;
 mod eyeblossom;
 pub(super) use effects::particle;
@@ -60,11 +60,11 @@ mod leaf_ticks;
 mod leaves;
 mod nether;
 pub(super) use leaves::ravager_leaves;
-mod plant;
-pub(super) mod raid_door;
+pub(in crate::play) mod bubble;
 pub(super) mod frogspawn;
 pub(in crate::play) mod lily;
-pub(in crate::play) mod bubble;
+mod plant;
+pub(super) mod raid_door;
 pub(in crate::play) mod turtle;
 pub(super) use plant::enderman_placement;
 pub(in crate::play) mod pointed;
@@ -82,10 +82,10 @@ mod splash;
 pub(super) use splash::{douse_candle, douse_water};
 mod stems;
 mod thaw;
-mod vines;
 pub(in crate::play) mod trample;
 #[cfg(test)]
 mod vegetation_comparison;
+mod vines;
 pub(super) use index::FastRandom;
 pub(super) fn flush_scheduled(
     chunks: &mut Chunks,
@@ -106,7 +106,9 @@ pub(super) fn flush_scheduled(
         let mut delayed = Vec::new();
         thaw::recheck(&mut patch, checks)?;
         for pos in immediate {
-            let Some(state) = patch.block(pos) else { continue };
+            let Some(state) = patch.block(pos) else {
+                continue;
+            };
             if *state.name() == pointed::ID {
                 pointed::refresh(&mut patch, pos, &state)?;
             } else if crate::chunk::Campfire::block(&state) {
@@ -114,7 +116,11 @@ pub(super) fn flush_scheduled(
                 if let Some(below) = patch.block(offset(pos, 0))
                     && let Some(state) = state.expanded_state(patch.registry)
                 {
-                    let signal = if *below.name() == "minecraft:hay_block" { "true" } else { "false" };
+                    let signal = if *below.name() == "minecraft:hay_block" {
+                        "true"
+                    } else {
+                        "false"
+                    };
                     patch.set(pos, state.with_property("signal_fire", signal))?;
                 }
             } else if *state.name() == frogspawn::ID {
@@ -131,15 +137,16 @@ pub(super) fn flush_scheduled(
                 if let Some(name) = vine.update(&mut patch, pos, &state)? {
                     delayed.push((pos, name.to_owned(), 1));
                 }
-            } else if *state.name()==garden::hanging::ID {
+            } else if *state.name() == garden::hanging::ID {
                 garden::hanging::update(&mut patch, pos, &state)?;
-            } else if *state.name()==dripleaf::BIG || *state.name()==dripleaf::STEM {
-                dripleaf::refresh(&mut patch,chunks,power,pos,&state,false)?;
+            } else if *state.name() == dripleaf::BIG || *state.name() == dripleaf::STEM {
+                dripleaf::refresh(&mut patch, chunks, power, pos, &state, false)?;
             } else if chorus::is_chorus(&state) && chorus::update(&mut patch, pos, &state)? {
                 delayed.push((pos, state.name().to_string_lossy(), 1));
             } else if aquatic::coral::living(&state) && aquatic::coral::dry(&patch, pos, &state) {
                 use crate::random::RandomSource;
-                let delay = precipitation::with_level_random(|r| Ok(60 + r.next_bounded(40) as u8))?;
+                let delay =
+                    precipitation::with_level_random(|r| Ok(60 + r.next_bounded(40) as u8))?;
                 delayed.push((pos, state.name().to_string_lossy(), delay));
             }
         }
@@ -350,9 +357,11 @@ impl Batch {
             .edits
             .split_at(self.portal_interior.unwrap_or(self.edits.len()));
         let mut publication = watchers::Publication::new(regular.len());
-        let circuit = (!self.notify_neighbors.is_empty() || !self.plant_ticks.is_empty() || !self.tilt.is_empty())
-            .then(|| sim.circuit.upgrade())
-            .flatten();
+        let circuit = (!self.notify_neighbors.is_empty()
+            || !self.plant_ticks.is_empty()
+            || !self.tilt.is_empty())
+        .then(|| sim.circuit.upgrade())
+        .flatten();
         let receiver = scheduled.or_else(|| circuit.as_ref().and_then(|c| c.get()));
         for (i, edit) in regular.iter().enumerate() {
             let loaded = chunks.get_mut(&cell(edit.pos)).unwrap();
@@ -416,9 +425,16 @@ impl Batch {
             for effect in self.tilt {
                 effect.publish(chunks, sim, power)?;
             }
-            for (pos @ [x,y,z], name, delay) in self.plant_ticks {
-                let Some(loaded) = chunks.get_mut(&cell(pos)) else { continue };
-                let current = loaded.chunk.read().unwrap().block(x,y,z).is_some_and(|s| *s.name() == name);
+            for (pos @ [x, y, z], name, delay) in self.plant_ticks {
+                let Some(loaded) = chunks.get_mut(&cell(pos)) else {
+                    continue;
+                };
+                let current = loaded
+                    .chunk
+                    .read()
+                    .unwrap()
+                    .block(x, y, z)
+                    .is_some_and(|s| *s.name() == name);
                 if current {
                     loaded.schedule_block(pos, name, delay, 0, power)?;
                 }
@@ -505,9 +521,11 @@ impl<'a> Patch<'a> {
             sim,
             ground,
             settings: live.as_deref().map_or(&sim.farming, |s| &s.farming).clone(),
-            cactus_check_survival_before_growth: live.as_deref().map_or(
-                sim.cactus_check_survival_before_growth, |s| s.cactus_check_survival_before_growth,
-            ),
+            cactus_check_survival_before_growth: live
+                .as_deref()
+                .map_or(sim.cactus_check_survival_before_growth, |s| {
+                    s.cactus_check_survival_before_growth
+                }),
             registry: &sim.registry,
             terrain,
             writing,
@@ -574,10 +592,16 @@ impl<'a> Patch<'a> {
         }
         // Relighting, waterlogging and hay-bale updates change only a
         // campfire's palette state. Preserve its slots and cooking clocks.
-        let campfire = !entity && current.name() == new.name()
+        let campfire = !entity
+            && current.name() == new.name()
             && crate::chunk::Campfire::block(current)
             && data.campfire(pos, self.registry).is_ok();
-        if !campfire && self.registry.chunk_metadata(current).is_none_or(|m| m.has_block_entity) {
+        if !campfire
+            && self
+                .registry
+                .chunk_metadata(current)
+                .is_none_or(|m| m.has_block_entity)
+        {
             return Ok(false);
         }
         if self.registry.chunk_metadata(&new).is_none_or(|m| {
@@ -687,23 +711,28 @@ impl<'a> Patch<'a> {
             cake::remove_unsupported(self, pos, &state)?;
         } else if garden::orphan(self, pos, &state) {
             self.set(pos, garden::empty(&state))?;
-        } else if self.set(pos, if (aquatic::plant(&state.name().to_string_lossy()) || state.property("waterlogged").is_some_and(|v| *v == "true"))
-            && aquatic::full_water(self.registry, &state) {
-            BlockState::new("minecraft:water").with_property("level", "0")
-        } else {
-            BlockState::new("minecraft:air")
-        })? {
+        } else if self.set(
+            pos,
+            if (aquatic::plant(&state.name().to_string_lossy())
+                || state.property("waterlogged").is_some_and(|v| *v == "true"))
+                && aquatic::full_water(self.registry, &state)
+            {
+                BlockState::new("minecraft:water").with_property("level", "0")
+            } else {
+                BlockState::new("minecraft:air")
+            },
+        )? {
             if let Some(id) = self.registry.block_id(&state) {
                 self.batch.events.push((pos, 2001, id));
             }
-            if let Some(tables) = &self.sim.loot
-            {
-                let mut random=reward_random()?;
-                let items=seed_drops(&state,None,&mut random)?.or_else(||
-                    tables.drops_with_random(self.registry, &state, None, &mut random)
-                );
+            if let Some(tables) = &self.sim.loot {
+                let mut random = reward_random()?;
+                let items = seed_drops(&state, None, &mut random)?
+                    .or_else(|| tables.drops_with_random(self.registry, &state, None, &mut random));
                 self.drops.extend(
-                    items.into_iter().flatten()
+                    items
+                        .into_iter()
+                        .flatten()
                         .map(|item| (ground::Source::Block(pos), item)),
                 );
             }
@@ -746,19 +775,25 @@ impl Scheduled<'_> {
         let mut patch = Patch::new(self.sim, chunks, ground);
         for (pos, expected) in ticks {
             if expected == crate::chunk::heart::ID {
-                patch.finish(chunks)?.publish(self.sim, chunks, ground, self.flow, Some(power))?;
+                patch
+                    .finish(chunks)?
+                    .publish(self.sim, chunks, ground, self.flow, Some(power))?;
                 self.sim.awaken_heart(chunks, pos)?;
                 patch = Patch::new(self.sim, chunks, ground);
                 continue;
             }
             if expected == DRIED_GHAST {
-                patch.finish(chunks)?.publish(self.sim, chunks, ground, self.flow, Some(power))?;
+                patch
+                    .finish(chunks)?
+                    .publish(self.sim, chunks, ground, self.flow, Some(power))?;
                 dried_ghast::tick(self.sim, chunks, ground, power, self.flow, pos)?;
                 patch = Patch::new(self.sim, chunks, ground);
                 continue;
             }
             if expected == frogspawn::ID {
-                patch.finish(chunks)?.publish(self.sim, chunks, ground, self.flow, Some(power))?;
+                patch
+                    .finish(chunks)?
+                    .publish(self.sim, chunks, ground, self.flow, Some(power))?;
                 frogspawn::tick(self.sim, chunks, ground, power, self.flow, pos)?;
                 patch = Patch::new(self.sim, chunks, ground);
                 continue;
@@ -815,7 +850,9 @@ impl Scheduled<'_> {
                 } else if dripleaf::member(expected) {
                     dripleaf::refresh(&mut patch, chunks, power, pos, &state, true)?;
                 } else if eyeblossom::scheduled(expected) {
-                    precipitation::with_level_random(|r| eyeblossom::tick(&mut patch,pos,&state,r,true))?;
+                    precipitation::with_level_random(|r| {
+                        eyeblossom::tick(&mut patch, pos, &state, r, true)
+                    })?;
                 } else {
                     leaves::update_distance(&mut patch, pos, &state)?;
                 }
@@ -1007,7 +1044,9 @@ fn water_to_mud(clicked: &BlockState, held: &Item) -> bool {
     matches!(
         clicked.name().to_string_lossy().as_str(),
         "minecraft:dirt" | "minecraft:coarse_dirt" | "minecraft:rooted_dirt"
-    ) && held.stack_size(1).is_some_and(|max| (1..=max).contains(&held.count))
+    ) && held
+        .stack_size(1)
+        .is_some_and(|max| (1..=max).contains(&held.count))
         && matches!(
             held.id.as_str(),
             "minecraft:potion" | "minecraft:splash_potion" | "minecraft:lingering_potion"

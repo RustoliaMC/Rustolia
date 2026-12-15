@@ -54,7 +54,7 @@ impl Movements {
         let mut column: Option<Arc<ChunkData>> = None;
         let mut combined = std::mem::take(&mut self.combined);
         for (from, to) in self.steps.drain(..) {
-            let visit = |pos @ [x, y, z]: [i32;3], end| {
+            let visit = |pos @ [x, y, z]: [i32; 3], end| {
                 let key = ChunkPos::new(x >> 4, z >> 4);
                 if column.as_ref().is_none_or(|chunk| chunk.pos() != key) {
                     column = view.chunk(key);

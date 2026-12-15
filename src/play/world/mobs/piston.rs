@@ -141,7 +141,8 @@ impl Simulation {
         for cz in (source.z - 1)..=(source.z + 1) {
             for cx in (source.x - 1)..=(source.x + 1) {
                 let cell = ChunkPos::new(cx, cz);
-                if let Some(loaded) = chunks.get(&cell)
+                if let Some(loaded) = chunks
+                    .get(&cell)
                     .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
                     && live.owns(cell)
                 {
@@ -218,7 +219,10 @@ impl Simulation {
         drop(state);
         match decorations {
             Ok(losses) => losses.publish(self, chunks, ground),
-            Err(error) => eprintln!("Piston could not remove attached entities at {:?}: {error}", sweep.pos),
+            Err(error) => eprintln!(
+                "Piston could not remove attached entities at {:?}: {error}",
+                sweep.pos
+            ),
         }
     }
 
@@ -233,35 +237,43 @@ impl Simulation {
         budget: &mut HashMap<i32, [f64; 3]>,
     ) {
         let mut blocks = boats::blocks(&self.registry, terrain);
-        let mut push = |id, mut pose: EntityPose, body: CollisionBox, noclip: bool| -> Option<EntityPose> {
-            if !sweep.bounce(body, &mut pose.motion) && !sweep.touches(body) {
-                return None;
-            }
-            sweep.displace(body, pose.grounded, budget.entry(id).or_default(), |body, delta| {
-                let area = body.swept(delta);
-                if !boats::loaded(terrain, area) {
-                    return Ok(body);
+        let mut push =
+            |id, mut pose: EntityPose, body: CollisionBox, noclip: bool| -> Option<EntityPose> {
+                if !sweep.bounce(body, &mut pose.motion) && !sweep.touches(body) {
+                    return None;
                 }
-                let shift = if noclip {
-                    delta
-                } else {
-                    let mut shapes = blocks.obstacles(area)?;
-                    shapes.extend(lids.iter().copied().filter(|b| area.intersects(b)));
-                    crate::physics::collide(body, delta, &shapes)
-                };
-                for i in 0..3 {
-                    pose.pos[i] += shift[i];
-                    if (shift[i] - delta[i]).abs() > crate::physics::EPSILON {
-                        pose.motion[i] = 0.;
-                    }
-                }
-                if !noclip && delta[1] != 0. {
-                    pose.grounded = shift[1] != delta[1] && delta[1] < 0.;
-                }
-                Ok(body.translated(shift))
-            }).ok()?;
-            (pose.validate().is_ok() && terrain.contains_key(&pose.chunk())).then_some(pose)
-        };
+                sweep
+                    .displace(
+                        body,
+                        pose.grounded,
+                        budget.entry(id).or_default(),
+                        |body, delta| {
+                            let area = body.swept(delta);
+                            if !boats::loaded(terrain, area) {
+                                return Ok(body);
+                            }
+                            let shift = if noclip {
+                                delta
+                            } else {
+                                let mut shapes = blocks.obstacles(area)?;
+                                shapes.extend(lids.iter().copied().filter(|b| area.intersects(b)));
+                                crate::physics::collide(body, delta, &shapes)
+                            };
+                            for i in 0..3 {
+                                pose.pos[i] += shift[i];
+                                if (shift[i] - delta[i]).abs() > crate::physics::EPSILON {
+                                    pose.motion[i] = 0.;
+                                }
+                            }
+                            if !noclip && delta[1] != 0. {
+                                pose.grounded = shift[1] != delta[1] && delta[1] < 0.;
+                            }
+                            Ok(body.translated(shift))
+                        },
+                    )
+                    .ok()?;
+                (pose.validate().is_ok() && terrain.contains_key(&pose.chunk())).then_some(pose)
+            };
         // Reindex only after visiting every original group. A chunk-edge
         // sweep must not apply a second impulse in the destination chunk.
         fn displace<T>(
@@ -274,9 +286,13 @@ impl Simulation {
             }
             let mut moved = Vec::new();
             for key in terrain.keys() {
-                let Some(group) = groups.get_mut(key) else { continue };
+                let Some(group) = groups.get_mut(key) else {
+                    continue;
+                };
                 for i in (0..group.len()).rev() {
-                    if let Some(dest) = move_one(&mut group[i]) && dest != *key {
+                    if let Some(dest) = move_one(&mut group[i])
+                        && dest != *key
+                    {
                         moved.push((dest, group.remove(i)));
                     }
                 }
@@ -306,7 +322,9 @@ impl Simulation {
         }
         let mut moved = Vec::new();
         for key in terrain.keys() {
-            let Some(group) = groups.get_mut(key) else { continue };
+            let Some(group) = groups.get_mut(key) else {
+                continue;
+            };
             for i in (0..group.len()).rev() {
                 let f = &group[i];
                 if let Some(pose) = push(f.id, f.pose, f.body(), false) {

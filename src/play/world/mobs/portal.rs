@@ -6,7 +6,9 @@ use crate::drops::GroundItem;
 use crate::level::BuiltinDimension as Dimension;
 use crate::play::checkpoint::Checkpoints;
 use crate::play::dimensions::transfer::Queue;
-use crate::play::{MobPortalAction, MobPortalDecision, MobPortalEvent, MobPortalEvents, PlayerLocation};
+use crate::play::{
+    MobPortalAction, MobPortalDecision, MobPortalEvent, MobPortalEvents, PlayerLocation,
+};
 use crate::portal::{self as geometry, Frame};
 use crate::ticket::MAX_TICKET_LEVEL;
 use std::sync::OnceLock;
@@ -151,16 +153,22 @@ impl Routes {
             }
             *ticks != 0
         });
-        let failed: Vec<_> = self.pending.lock().unwrap().extract_if(|_, reservation| {
-            let pos = reservation.source[0].pose.chunk();
-            reservation.token.strong_count() == 0
+        let failed: Vec<_> = self
+            .pending
+            .lock()
+            .unwrap()
+            .extract_if(|_, reservation| {
+                let pos = reservation.source[0].pose.chunk();
+                reservation.token.strong_count() == 0
                 && !reservation.driver.as_ref().is_some_and(objects::driver::Offer::waiting)
                 // The last rider may have left while this offer was open.
                 // Restore the saved mount even if the view has gone. Only
                 // loaded groups are selected for the movement pass below.
                 && (reservation.driver.is_some() || chunks.contains_key(&pos))
                 && live.owns(pos)
-        }).map(|(_, failed)| failed).collect();
+            })
+            .map(|(_, failed)| failed)
+            .collect();
         for reservation in failed {
             for mob in Arc::unwrap_or_clone(reservation.source) {
                 state.insert(mob);
@@ -216,14 +224,23 @@ impl Routes {
             let vehicle = request.id;
             let rider = request.rider;
             if source[0].passenger().is_some() {
-                let driver = objects::driver::Offer::new(request, [
-                    source[0].brain.rider.upgrade(), source[0].camel.rear.upgrade()
-                ].into_iter().flatten());
-                reservations.insert(uuid, Pending {
-                    source,
-                    token: Weak::new(),
-                    driver: Some(driver),
-                });
+                let driver = objects::driver::Offer::new(
+                    request,
+                    [
+                        source[0].brain.rider.upgrade(),
+                        source[0].camel.rear.upgrade(),
+                    ]
+                    .into_iter()
+                    .flatten(),
+                );
+                reservations.insert(
+                    uuid,
+                    Pending {
+                        source,
+                        token: Weak::new(),
+                        driver: Some(driver),
+                    },
+                );
             } else {
                 reservations.insert(
                     uuid,
@@ -270,11 +287,14 @@ fn transferable(mob: &Mob) -> bool {
 
 fn transferable_with_cart(mob: &Mob, cart: Option<i32>) -> bool {
     let resident = &mob.villager;
-    mob.kind != Kind::Wither && mob.health > 0.
+    mob.kind != Kind::Wither
+        && mob.health > 0.
         && mob.brain.cart == cart
         && mob.camel.rear_mob.is_none()
         && (mob.passenger().is_none() && !mob.brain.controlled
-            || cart.is_none() && mob.brain.mob_mount.is_none() && mob.mob_passenger().is_none()
+            || cart.is_none()
+                && mob.brain.mob_mount.is_none()
+                && mob.mob_passenger().is_none()
                 && mounts::mountable(mob)
                 && (mob.kind.camel() || mob.sole_rider().is_some()))
         && (mob.leash.is_none() || cart.is_some() && mob.leash_holder().is_some())
@@ -317,7 +337,8 @@ fn rotate_passenger(
         }
     } else {
         let delta = if new_yaw == old_yaw { 0. } else { 90. };
-        rider.pose.rotation = geometry::exit_motion(rider.pose.motion, rider.pose.rotation, delta).1;
+        rider.pose.rotation =
+            geometry::exit_motion(rider.pose.motion, rider.pose.rotation, delta).1;
     }
     rider.brain.head_yaw = rider.pose.rotation[0];
     rider.brain.last_head_yaw = rider.brain.head_yaw;
@@ -325,7 +346,10 @@ fn rotate_passenger(
 
 impl Simulation {
     pub(in crate::play::world) fn above_ceiling(&self, y: f64) -> bool {
-        self.portals.settings.ceiling(self.dimension).is_some_and(|max| y >= f64::from(max))
+        self.portals
+            .settings
+            .ceiling(self.dimension)
+            .is_some_and(|max| y >= f64::from(max))
     }
 
     pub(in crate::play::world) fn outside_world(&self, y: f64) -> bool {
@@ -336,8 +360,8 @@ impl Simulation {
 mod contact;
 mod flight;
 mod objects;
-pub(in crate::play) use objects::DriverLanding;
 use contact::Actor;
+pub(in crate::play) use objects::DriverLanding;
 
 pub(in crate::play::world) enum Arrival {
     Living(Party),
@@ -384,7 +408,10 @@ impl Party {
             .by_chunk
             .values()
             .any(|group| group.iter().any(|mob| incoming(mob.uuid)))
-            || state.parked.values().any(|mount| self.tree.iter().any(|m| mount.contains(m.uuid)))
+            || state
+                .parked
+                .values()
+                .any(|mount| self.tree.iter().any(|m| mount.contains(m.uuid)))
         {
             return None;
         }
@@ -449,10 +476,19 @@ impl World {
                 }
             }
             let block = next.pos.map(|v| v.floor() as i32);
-            return Ok(self.gateway_landing(block, true)?.map(|(ready, _)| (next, ready)));
+            return Ok(self
+                .gateway_landing(block, true)?
+                .map(|(ready, _)| (next, ready)));
         }
         if !departure.entry.end {
-            return self.nether_exit(registry, departure.entry.from, departure.frame, pose, size, departure.scale_search);
+            return self.nether_exit(
+                registry,
+                departure.entry.from,
+                departure.frame,
+                pose,
+                size,
+                departure.scale_search,
+            );
         }
         if self.dimension() != Dimension::End {
             return Ok(self
@@ -508,7 +544,13 @@ impl World {
         // The destination then uses positionRider to restore seat offsets.
         tree[0].pose = pose;
         if let [mount, rider] = tree.as_mut_slice() {
-            rotate_passenger(sim, &departure, rider, source[0].pose.rotation[0], pose.rotation[0]);
+            rotate_passenger(
+                sim,
+                &departure,
+                rider,
+                source[0].pose.rotation[0],
+                pose.rotation[0],
+            );
             if !mount.mount_jockey(rider) {
                 return Ok(());
             }

@@ -213,9 +213,7 @@ pub fn cauldron(
             BOTTLE_FILL,
         ),
         "minecraft:potion"
-            if matches!(name, EMPTY | WATER)
-                && level < 3
-                && item.is_water_potion() =>
+            if matches!(name, EMPTY | WATER) && level < 3 && item.is_water_potion() =>
         {
             (
                 Reason::BottleEmpty,

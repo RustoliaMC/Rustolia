@@ -5,18 +5,18 @@ pub(super) mod bullets;
 pub(super) mod cloud;
 pub(super) mod crystals;
 pub(super) mod cushions;
-pub(super) mod paintings;
 pub(super) mod dragon;
 pub(super) mod falling;
-pub(super) mod tnt;
 pub(super) mod fishing;
 pub(super) mod frames;
 mod ground;
 pub(super) mod lightning;
 mod locator;
+pub(super) mod paintings;
 mod particles;
 pub(super) mod stands;
 pub(super) mod thrown;
+pub(super) mod tnt;
 pub(super) use ground::GroundMovement;
 pub(super) mod movement;
 use super::*;
@@ -26,10 +26,10 @@ use crate::play::roster::{EffectAttributes, EffectParticles, Metadata, Pose, Slo
 use std::collections::BTreeMap;
 
 pub(super) fn tab(conn: &mut Socket, profile: &Profile, mode: GameMode) -> io::Result<()> {
-    tab_entry(conn,profile,mode,true)
+    tab_entry(conn, profile, mode, true)
 }
 
-fn tab_entry(conn:&mut Socket,profile:&Profile,mode:GameMode,listed:bool)->io::Result<()>{
+fn tab_entry(conn: &mut Socket, profile: &Profile, mode: GameMode, listed: bool) -> io::Result<()> {
     let mut info = vec![0b1101, 1]; // add, update game mode, list
     info.extend(profile.id);
     put_string(&mut info, &profile.name);
@@ -235,41 +235,66 @@ pub(super) fn sync_passives(
     Ok(())
 }
 
-struct TabState{
-    listed:bool,
-    display:crate::play::roster::visibility::Display,
+struct TabState {
+    listed: bool,
+    display: crate::play::roster::visibility::Display,
 }
 
-impl Default for TabState{
-    fn default()->Self{Self{listed:true,display:Default::default()}}
-}
-
-impl TabState{
-    fn sync(&mut self,conn:&mut Socket,slot:&Slot,uuid:[u8;16],visibility:&crate::play::roster::visibility::Visibility)->io::Result<()>{
-        let listed=slot.visibility.listed(uuid);
-        let display=visibility.display();
-        let mut flags=0u8;
-        if self.listed!=listed{flags|=8}
-        if self.display.name!=display.name{flags|=32}
-        if self.display.order!=display.order{flags|=64}
-        if flags==0{return Ok(())}
-        let mut data=vec![flags,1];
-        data.extend(uuid);
-        if flags&8!=0{data.push(listed as u8)}
-        if flags&32!=0{
-            data.push(display.name.is_some() as u8);
-            if let Some(component)=&display.name{data.extend_from_slice(component)}
+impl Default for TabState {
+    fn default() -> Self {
+        Self {
+            listed: true,
+            display: Default::default(),
         }
-        if flags&64!=0{put_varint(&mut data,display.order as usize)}
-        conn.send(71,&data)?;
-        self.display=display;
-        self.listed=listed;
+    }
+}
+
+impl TabState {
+    fn sync(
+        &mut self,
+        conn: &mut Socket,
+        slot: &Slot,
+        uuid: [u8; 16],
+        visibility: &crate::play::roster::visibility::Visibility,
+    ) -> io::Result<()> {
+        let listed = slot.visibility.listed(uuid);
+        let display = visibility.display();
+        let mut flags = 0u8;
+        if self.listed != listed {
+            flags |= 8
+        }
+        if self.display.name != display.name {
+            flags |= 32
+        }
+        if self.display.order != display.order {
+            flags |= 64
+        }
+        if flags == 0 {
+            return Ok(());
+        }
+        let mut data = vec![flags, 1];
+        data.extend(uuid);
+        if flags & 8 != 0 {
+            data.push(listed as u8)
+        }
+        if flags & 32 != 0 {
+            data.push(display.name.is_some() as u8);
+            if let Some(component) = &display.name {
+                data.extend_from_slice(component)
+            }
+        }
+        if flags & 64 != 0 {
+            put_varint(&mut data, display.order as usize)
+        }
+        conn.send(71, &data)?;
+        self.display = display;
+        self.listed = listed;
         Ok(())
     }
 }
 
 struct Tracked {
-    tab:TabState,
+    tab: TabState,
     waypoint: Option<locator::Waypoint>,
     passives: crate::enchantments::Passives,
     armor: crate::armor::ArmorStats,
@@ -364,7 +389,9 @@ impl Tracker {
     }
 
     pub(super) fn changed_world(&mut self, world: &World) {
-        self.hide_players = world.visual_settings().dont_track_players_in_entity_tracking;
+        self.hide_players = world
+            .visual_settings()
+            .dont_track_players_in_entity_tracking;
         self.legacy_attack = world.combat_settings().restore_old_attack_delay_mechanics;
         self.receiver = None;
         self.mob_waypoints.clear();
@@ -396,8 +423,11 @@ impl Tracker {
         visible: impl Fn(Pose) -> bool,
         armor: Option<&crate::armor::Armor>,
     ) -> io::Result<()> {
-        self.own_tab.sync(conn,slot,slot.profile_id,&slot.visibility)?;
-        if let Some(header)=slot.visibility.take_header(){conn.send(125,&header)?;}
+        self.own_tab
+            .sync(conn, slot, slot.profile_id, &slot.visibility)?;
+        if let Some(header) = slot.visibility.take_header() {
+            conn.send(125, &header)?;
+        }
         let peers = slot.listed_peers();
         for (&id, old) in &self.peers {
             if !peers.contains_key(&id) {
@@ -418,10 +448,13 @@ impl Tracker {
         for (id, peer) in peers {
             let (pose, _) = peer.pose.unwrap();
             if let std::collections::btree_map::Entry::Vacant(entry) = self.peers.entry(id) {
-                let listed=slot.visibility.listed(peer.profile.id);
-                tab_entry(conn, &peer.profile, peer.mode,listed)?;
+                let listed = slot.visibility.listed(peer.profile.id);
+                tab_entry(conn, &peer.profile, peer.mode, listed)?;
                 entry.insert(Tracked {
-                    tab:TabState{listed,..Default::default()},
+                    tab: TabState {
+                        listed,
+                        ..Default::default()
+                    },
                     waypoint: None,
                     profile: peer.profile.id,
                     mode: peer.mode,
@@ -437,7 +470,9 @@ impl Tracker {
                 chat.show_key(conn, peer.profile.id, key)?;
             }
             let tracked = self.peers.get_mut(&id).unwrap();
-            tracked.tab.sync(conn,slot,peer.profile.id,&peer.visibility)?;
+            tracked
+                .tab
+                .sync(conn, slot, peer.profile.id, &peer.visibility)?;
             if tracked.mode != peer.mode {
                 mode(conn, peer.profile.id, peer.mode)?;
                 tracked.mode = peer.mode;
@@ -457,8 +492,11 @@ impl Tracker {
             // the separate player-list and mode updates above.
             // ServerPlayer.broadcastToPlayer keeps the tab entry while
             // suppressing spectators, including those behind another camera.
-            let watching = if slot.spectator_view() { peer.camera.is_some() }
-                else { peer.mode == GameMode::Spectator };
+            let watching = if slot.spectator_view() {
+                peer.camera.is_some()
+            } else {
+                peer.mode == GameMode::Spectator
+            };
             if !local || self.hide_players || watching || !visible(pose) {
                 if previous.take().is_some() {
                     tracked.equipment = Default::default();
@@ -548,7 +586,10 @@ impl Tracker {
                     tracked.equipment = peer.equipment;
                 }
                 if let Some(packet) = peer.command_attributes
-                    && !tracked.command_attributes.as_ref().is_some_and(|old| std::sync::Arc::ptr_eq(old, &packet))
+                    && !tracked
+                        .command_attributes
+                        .as_ref()
+                        .is_some_and(|old| std::sync::Arc::ptr_eq(old, &packet))
                 {
                     conn.send(crate::armor::UPDATE_ATTRIBUTES, &packet)?;
                     tracked.command_attributes = Some(packet);

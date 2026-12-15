@@ -12,14 +12,22 @@ impl Simulation {
     /// ServerPlayer.onItemPickup resolves the thrower's current entity.
     /// Never trust a UUID alone or hold the ground lock while looking it up.
     pub(in crate::play::world) fn allay_pickups(
-        &self, chunks: &Chunks, player: [u8; 16], throwers: &[[u8; 16]],
+        &self,
+        chunks: &Chunks,
+        player: [u8; 16],
+        throwers: &[[u8; 16]],
     ) {
         let count = {
             let state = self.state.lock().unwrap();
-            throwers.iter().filter(|&&id| {
-                chunks.keys().filter_map(|key| state.by_chunk.get(key))
-                    .any(|group| group.iter().any(|m| m.kind == Kind::Allay && m.uuid == id))
-            }).count()
+            throwers
+                .iter()
+                .filter(|&&id| {
+                    chunks
+                        .keys()
+                        .filter_map(|key| state.by_chunk.get(key))
+                        .any(|group| group.iter().any(|m| m.kind == Kind::Allay && m.uuid == id))
+                })
+                .count()
         };
         for _ in 0..count {
             self.players.allay_delivery(player);
@@ -122,7 +130,9 @@ impl World {
             }
             let duplicate = mob.allay.dancing
                 && mob.allay.cooldown == 0
-                && sample.as_ref().is_some_and(|s| s.id == "minecraft:amethyst_shard");
+                && sample
+                    .as_ref()
+                    .is_some_and(|s| s.id == "minecraft:amethyst_shard");
             if !duplicate && mob.allay.held.is_some() == sample.is_some() {
                 return claim.respond(None);
             }

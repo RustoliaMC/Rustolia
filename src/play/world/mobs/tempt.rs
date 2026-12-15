@@ -159,7 +159,12 @@ impl<'a> Foods<'a> {
         }
         let player = *found?;
         if let Some(filter) = self.filter {
-            filter(mob, mob.brain.prey, Some(player), crate::mobs::TargetReason::Tempt)?
+            filter(
+                mob,
+                mob.brain.prey,
+                Some(player),
+                crate::mobs::TargetReason::Tempt,
+            )?
         } else {
             Some(player)
         }

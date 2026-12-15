@@ -167,10 +167,10 @@ impl<'a> CollisionContext<'a> {
         pos: BlockPos,
         shape: impl FnOnce(BlockPos, &Self) -> VoxelShape,
     ) -> VoxelShape {
-        if let Self::Minecart(context) = self {
-            if context.ignores(pos) {
-                return Shapes::empty();
-            }
+        if let Self::Minecart(context) = self
+            && context.ignores(pos)
+        {
+            return Shapes::empty();
         }
         shape(pos, self)
     }

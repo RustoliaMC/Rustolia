@@ -85,7 +85,10 @@ impl ChunkData {
                 return Err(invalid("invalid block entity position"));
             };
             if [x, y, z] == [bx, by, bz] {
-                let entity = BrewingStand::from_nbt(super::filled::inventory_fields(root)?.as_ref(), registry)?;
+                let entity = BrewingStand::from_nbt(
+                    super::filled::inventory_fields(root)?.as_ref(),
+                    registry,
+                )?;
                 if previous.replace((index, entity)).is_some() {
                     return Err(invalid("duplicate brewing stand entity"));
                 }

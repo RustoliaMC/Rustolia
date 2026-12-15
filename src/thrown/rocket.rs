@@ -85,9 +85,10 @@ impl Thrown {
         let Kind::Firework { horizontal, .. } = self.kind else {
             return false;
         };
-        !self.shot_at_angle && accelerate(self.pose.motion, horizontal)
-            .into_iter()
-            .any(|d| d.abs() > MAX_COMPONENT)
+        !self.shot_at_angle
+            && accelerate(self.pose.motion, horizontal)
+                .into_iter()
+                .any(|d| d.abs() > MAX_COMPONENT)
     }
 }
 

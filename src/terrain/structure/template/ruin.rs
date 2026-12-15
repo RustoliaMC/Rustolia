@@ -192,8 +192,10 @@ mod tests {
         let source = ChunkPos::new(-1_875_002, 1_875_002);
         let origin = [source.x << 4, 90, source.z << 4];
         let kind = TemplateKind::WarmRuin;
-        let mut min = 0;
-        let mut max = 0;
+        let mut bounds_min = 0;
+        let mut bounds_max = 0;
+        let mut input_min = 0;
+        let mut input_max = 0;
         for seed in -512..512 {
             let mut rng = WorldgenRandom::new(LegacyRandomSource::new(0));
             rng.set_large_feature_seed(seed, source.x, source.z);
@@ -208,12 +210,16 @@ mod tests {
             };
             let [nw, se] = start.chunk_bounds();
             assert!(nw.x <= source.x && nw.z <= source.z && se.x >= source.x && se.z >= source.z);
+            bounds_min = bounds_min.min(nw.x - source.x).min(nw.z - source.z);
+            bounds_max = bounds_max.max(se.x - source.x).max(se.z - source.z);
             for p in start.placement_inputs() {
-                min = min.min(p.x - source.x).min(p.z - source.z);
-                max = max.max(p.x - source.x).max(p.z - source.z);
+                input_min = input_min.min(p.x - source.x).min(p.z - source.z);
+                input_max = input_max.max(p.x - source.x).max(p.z - source.z);
             }
         }
-        assert_eq!((min, max), (-3, 1));
+        assert_eq!((bounds_min, bounds_max), (-3, 1));
+        // The two-block edge-update halo can cross into one more chunk.
+        assert_eq!((input_min, input_max), (-3, 2));
     }
 
     #[test]

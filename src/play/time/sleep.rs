@@ -128,8 +128,12 @@ impl State {
         if wake {
             self.sleep.wake_all();
         }
-        if self.rules.values.advance_weather && self.weather.clock.levels.is_raining()
-            && self.events.as_ref().is_some_and(|events| events.weather.is_some())
+        if self.rules.values.advance_weather
+            && self.weather.clock.levels.is_raining()
+            && self
+                .events
+                .as_ref()
+                .is_some_and(|events| events.weather.is_some())
         {
             return Some(NightSkip::ResetWeather);
         }

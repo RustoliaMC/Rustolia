@@ -1,8 +1,8 @@
 //! A disconnect request can be made from any thread. The connection
 //! dispatches the actual kick on the player owner before sending packet 32.
 use super::{ControlReply, Dispatch, exchange_bytes, ffi};
-use crate::plugins::live_access;
 use crate::components::Transfer;
+use crate::plugins::live_access;
 use rustolia::nbt::{Tag, read_network};
 use std::cell::RefCell;
 
@@ -27,13 +27,18 @@ pub(super) fn kick(
     let edited = REPLY.take();
     let mut messages = lines?;
     let result = messages.pop()?;
-    let mut reply = ControlReply { messages, ..Default::default() };
+    let mut reply = ControlReply {
+        messages,
+        ..Default::default()
+    };
     match result.as_str() {
         "cancel" => reply.cancelled = true,
         "allow" => {}
         "reason" => {
             let (actor, bytes) = edited?;
-            if actor != id { return None; }
+            if actor != id {
+                return None;
+            }
             reply.kick_reason = Some(bytes);
         }
         _ => return None,
@@ -72,7 +77,11 @@ pub extern "C" fn rustolia_live_disconnect(
             _ => return None,
         }
         match mode {
-            0 => return Some(i32::from(live_access()?.players.request_kick(id, bytes, cause))),
+            0 => {
+                return Some(i32::from(
+                    live_access()?.players.request_kick(id, bytes, cause),
+                ));
+            }
             1 => REPLY.set(Some((id, bytes))),
             2 => live_access()?.players.announce_leave(id, bytes),
             _ => return None,

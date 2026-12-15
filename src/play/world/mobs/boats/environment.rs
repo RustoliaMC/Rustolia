@@ -170,7 +170,12 @@ impl<'a> Exposure<'a> {
         };
         let mut blocks = blocks(&self.sim.registry, self.terrain);
         if !cart {
-            boat.boat_bubbles(self.sim, self.terrain, &mut blocks, &mut self.contacts.splashes)?;
+            boat.boat_bubbles(
+                self.sim,
+                self.terrain,
+                &mut blocks,
+                &mut self.contacts.splashes,
+            )?;
         }
         let mut touched = Vec::new();
         let exposure = contact::scan_with_lilies(
@@ -188,9 +193,14 @@ impl<'a> Exposure<'a> {
         for pos @ [x, _, z] in touched {
             let at = ChunkPos::new(x >> 4, z >> 4);
             if self.terrain.contains_key(&at)
-                && self.chunks.get(&at).is_some_and(|c| c.writing.strong_count() == 0)
+                && self
+                    .chunks
+                    .get(&at)
+                    .is_some_and(|c| c.writing.strong_count() == 0)
                 && !self.contacts.lilies.iter().any(|(p, _)| *p == pos)
-                && self.sim.cart_event(self.terrain, boat, || VehicleAction::LilyPad(pos))
+                && self
+                    .sim
+                    .cart_event(self.terrain, boat, || VehicleAction::LilyPad(pos))
             {
                 self.contacts.lilies.push((pos, boat.snapshot()));
             }

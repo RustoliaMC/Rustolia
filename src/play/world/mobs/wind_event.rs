@@ -35,7 +35,9 @@ impl Simulation {
         let shooter = match shooter {
             Some(mob)
                 if ((shot.kind == Shot::BreezeWindCharge && mob.kind == Kind::Breeze)
-                    || (shot.kind == Shot::Snowball && shot.snow_golem && mob.kind == Kind::SnowGolem)
+                    || (shot.kind == Shot::Snowball
+                        && shot.snow_golem
+                        && mob.kind == Kind::SnowGolem)
                     || (shot.kind == Shot::Spit && mob.kind.llama())
                     || (shot.kind == Shot::Splash && shot.witch && mob.kind == Kind::Witch))
                     && mob.id == shot.owner

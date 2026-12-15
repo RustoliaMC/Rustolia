@@ -59,7 +59,7 @@ impl Spikes {
                 return Err(invalid("spike crystals do not match this End"));
             }
             let mut unique = HashSet::new();
-            for (uuid, input) in uuids.iter_mut().zip(bytes.chunks_exact(16)) {
+            for (uuid, input) in uuids.iter_mut().zip(bytes.as_chunks::<16>().0) {
                 uuid.copy_from_slice(input);
                 if *uuid == [0; 16] || !unique.insert(*uuid) {
                     return Err(invalid("duplicate spike crystal identity"));
@@ -191,7 +191,13 @@ impl Simulation {
         use farming::blast::BlastSource;
         let attacker = match source {
             BlastSource::Crystal { attacker, .. } => attacker,
-            BlastSource::Fireball { shot, .. } => if shot.player() { shot.owner } else { -1 },
+            BlastSource::Fireball { shot, .. } => {
+                if shot.player() {
+                    shot.owner
+                } else {
+                    -1
+                }
+            }
             BlastSource::Tnt { source, .. } => source.player,
             BlastSource::Pillar | BlastSource::Block { .. } | BlastSource::Creeper { .. } => -1,
         };

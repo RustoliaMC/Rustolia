@@ -118,7 +118,7 @@ impl Argument for HexColorArgument {
                     )],
                 )
             })?;
-            color = (color << 8) | (value * scale & 255);
+            color = (color << 8) | ((value * scale) & 255);
         }
         Ok(color)
     }

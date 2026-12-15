@@ -18,20 +18,20 @@ use std::io;
 
 #[derive(Clone, Debug)]
 pub(super) enum CopyFunction {
-    CopyBlockState {
+    BlockState {
         block: String,
         properties: Vec<String>,
     },
-    CopyComponentsFunction {
+    Components {
         source: LootContextArg,
         include: Option<Vec<String>>,
         exclude: Vec<String>,
     },
-    CopyCustomDataFunction {
+    CustomData {
         source: NbtProvider,
         ops: Vec<CopyOperation>,
     },
-    CopyNameFunction(LootContextArg),
+    Name(LootContextArg),
 }
 
 impl CopyFunction {
@@ -53,13 +53,13 @@ impl CopyFunction {
             })
         };
         Ok(match name {
-            "copy_state" => Self::CopyBlockState {
+            "copy_state" => Self::BlockState {
                 block: holder(fields.required("block")?, "minecraft:block", codecs)?,
                 properties: list(fields.required("properties")?, |v| {
                     string(v).map(str::to_owned)
                 })?,
             },
-            "copy_components" => Self::CopyComponentsFunction {
+            "copy_components" => Self::Components {
                 source: source()?,
                 include: component_types("include")?,
                 exclude: component_types("exclude")?.unwrap_or_default(),
@@ -69,9 +69,9 @@ impl CopyFunction {
                 if matches!(source, LootContextArg::Tool) {
                     return Err(invalid("copy_name requires an entity or block entity"));
                 }
-                Self::CopyNameFunction(source)
+                Self::Name(source)
             }
-            "copy_custom_data" => Self::CopyCustomDataFunction {
+            "copy_custom_data" => Self::CustomData {
                 source: NbtProviders::from_json(fields.required("source")?)?,
                 ops: list(fields.required("ops")?, |v| {
                     let fields = Fields::new(v)?;
@@ -101,7 +101,7 @@ impl CopyFunction {
     ) -> io::Result<()> {
         let params = state.params();
         match self {
-            Self::CopyBlockState { block, properties } => {
+            Self::BlockState { block, properties } => {
                 if let Some(state) = params.block() {
                     let key = "minecraft:block_state";
                     let prototype = params.world.item_components(&stack.id);
@@ -119,7 +119,7 @@ impl CopyFunction {
                     stack.components.set(key, Tag::Compound(values));
                 }
             }
-            Self::CopyComponentsFunction {
+            Self::Components {
                 source,
                 include,
                 exclude,
@@ -131,10 +131,10 @@ impl CopyFunction {
                     _ => source.components(params),
                 } {
                     let mut copy = |key: &str| {
-                        if !exclude.iter().any(|id| id == key) {
-                            if let Some(value) = components.get(key) {
-                                stack.components.set(key, value.clone());
-                            }
+                        if !exclude.iter().any(|id| id == key)
+                            && let Some(value) = components.get(key)
+                        {
+                            stack.components.set(key, value.clone());
                         }
                     };
                     if let Some(include) = include {
@@ -148,7 +148,7 @@ impl CopyFunction {
                     }
                 }
             }
-            Self::CopyNameFunction(source) => match params.world.copy_name(*source, params) {
+            Self::Name(source) => match params.world.copy_name(*source, params) {
                 Some(Some(name)) => {
                     stack.components.set(
                         "minecraft:custom_name",
@@ -160,7 +160,7 @@ impl CopyFunction {
                 }
                 None => {}
             },
-            Self::CopyCustomDataFunction { source, ops } => {
+            Self::CustomData { source, ops } => {
                 if let Some(source) = source.get::<R>(params) {
                     let key = "minecraft:custom_data";
                     let prototype = params.world.item_components(&stack.id);
@@ -192,11 +192,9 @@ impl CopyFunction {
 impl Validatable for CopyFunction {
     fn validate(&self, ctx: &mut ValidationContext<'_>) {
         match self {
-            Self::CopyBlockState { .. } => ctx.require(LootContextParams::BlockState),
-            Self::CopyComponentsFunction { source, .. } | Self::CopyNameFunction(source) => {
-                ctx.require(source.parameter())
-            }
-            Self::CopyCustomDataFunction { source, .. } => {
+            Self::BlockState { .. } => ctx.require(LootContextParams::BlockState),
+            Self::Components { source, .. } | Self::Name(source) => ctx.require(source.parameter()),
+            Self::CustomData { source, .. } => {
                 if let Some(key) = source.referenced_context_param() {
                     ctx.field("source", |ctx| ctx.require_id(key));
                 }

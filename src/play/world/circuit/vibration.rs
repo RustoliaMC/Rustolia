@@ -195,24 +195,41 @@ fn writable(loaded: &Loaded) -> bool {
 }
 
 impl Simulation {
-    pub(super) fn lid_event(&self, chunks: &mut Chunks, pos: Pos, event: &'static str, actor: Option<i32>) {
+    pub(super) fn lid_event(
+        &self,
+        chunks: &mut Chunks,
+        pos: Pos,
+        event: &'static str,
+        actor: Option<i32>,
+    ) {
         let (Some(mobs), Some(live)) = (self.mobs.upgrade(), self.owner.upgrade()) else {
             return;
         };
         let Some(sim) = mobs.get() else { return };
         // A disconnected user releases a lid even if their entity has
         // already left the world before this region processes the close.
-        let source = actor.and_then(|id| Source::player(sim, &live, id)).unwrap_or_default();
+        let source = actor
+            .and_then(|id| Source::player(sim, &live, id))
+            .unwrap_or_default();
         self.emit(chunks, sim, center(pos), event, source);
     }
 
     pub(in crate::play::world) fn lightning_event(
-        &self, chunks: &mut Chunks, sim: &mobs::Simulation, bolt: crate::play::LightningSource,
+        &self,
+        chunks: &mut Chunks,
+        sim: &mobs::Simulation,
+        bolt: crate::play::LightningSource,
     ) {
-        self.emit(chunks, sim, bolt.2.pos, "minecraft:lightning_strike", Source {
-            id: Some(bolt.1),
-            ..Source::default()
-        });
+        self.emit(
+            chunks,
+            sim,
+            bolt.2.pos,
+            "minecraft:lightning_strike",
+            Source {
+                id: Some(bolt.1),
+                ..Source::default()
+            },
+        );
     }
 
     pub(in crate::play::world) fn contact_event(
@@ -250,16 +267,23 @@ impl Simulation {
                 let owner = (arrow.shooter != [0; 16]).then_some(arrow.shooter);
                 let player = owner.and_then(|uuid| {
                     let live = self.owner.upgrade()?;
-                    sim.players.current_id(uuid)
+                    sim.players
+                        .current_id(uuid)
                         .filter(|id| sim.players.shot_player(*id, &live) == Some(uuid))
                 });
-                self.emit(chunks, sim, origin, event, Source {
-                    entity: actor.cloned(),
-                    id: Some(arrow.uuid),
-                    owner,
-                    player,
-                    ..Source::default()
-                });
+                self.emit(
+                    chunks,
+                    sim,
+                    origin,
+                    event,
+                    Source {
+                        entity: actor.cloned(),
+                        id: Some(arrow.uuid),
+                        owner,
+                        player,
+                        ..Source::default()
+                    },
+                );
                 return;
             }
             Some(PlateEntity::Mob(_, mob)) => Some(mob.uuid),
@@ -267,32 +291,59 @@ impl Simulation {
             Some(PlateEntity::Orb(orb)) => Some(orb.uuid()),
             None => None,
         };
-        self.emit(chunks, sim, origin, event, Source {
-            id,
-            entity: actor.cloned(),
-            ..Source::default()
-        });
+        self.emit(
+            chunks,
+            sim,
+            origin,
+            event,
+            Source {
+                id,
+                entity: actor.cloned(),
+                ..Source::default()
+            },
+        );
     }
 
     pub(in crate::play::world) fn mob_destroy_event(
-        &self, chunks: &mut Chunks, sim: &mobs::Simulation, pos: Pos, state: &BlockState,
-        entity: i32, actor: crate::play::HitMob,
+        &self,
+        chunks: &mut Chunks,
+        sim: &mobs::Simulation,
+        pos: Pos,
+        state: &BlockState,
+        entity: i32,
+        actor: crate::play::HitMob,
     ) {
-        self.emit(chunks, sim, center(pos), "minecraft:block_destroy", Source {
-            id: Some(actor.uuid),
-            entity: Some(PlateEntity::Mob(entity, actor)),
-            dampened: dampens(state),
-            ..Source::default()
-        });
+        self.emit(
+            chunks,
+            sim,
+            center(pos),
+            "minecraft:block_destroy",
+            Source {
+                id: Some(actor.uuid),
+                entity: Some(PlateEntity::Mob(entity, actor)),
+                dampened: dampens(state),
+                ..Source::default()
+            },
+        );
     }
 
     pub(super) fn piston_break_event(
-        &self, chunks: &mut Chunks, sim: &mobs::Simulation, pos: Pos, state: &BlockState,
+        &self,
+        chunks: &mut Chunks,
+        sim: &mobs::Simulation,
+        pos: Pos,
+        state: &BlockState,
     ) {
-        self.emit(chunks, sim, center(pos), "minecraft:block_destroy", Source {
-            dampened: dampens(state),
-            ..Source::default()
-        });
+        self.emit(
+            chunks,
+            sim,
+            center(pos),
+            "minecraft:block_destroy",
+            Source {
+                dampened: dampens(state),
+                ..Source::default()
+            },
+        );
     }
 
     pub(in crate::play::world) fn game_event(
@@ -362,6 +413,10 @@ impl Simulation {
         self.emit(chunks, sim, center(pos), event, source);
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep owner-local state and inputs explicit at the simulation call site"
+    )]
     pub(in crate::play::world) fn projectile_event(
         &self,
         chunks: &mut Chunks,
@@ -543,14 +598,17 @@ impl Simulation {
         if event == crate::redstone::music::PLAY
             && let Some(loaded) = chunks.get_mut(&chunk(from))
         {
-            self.queue_tone(loaded, Tone {
-                order: self.next_tick_order.fetch_add(1, Ordering::Relaxed),
-                pos: from,
-                tick: sim.clock.game_time(),
-                player: source.player,
-                source: source.id,
-                radius,
-            });
+            self.queue_tone(
+                loaded,
+                Tone {
+                    order: self.next_tick_order.fetch_add(1, Ordering::Relaxed),
+                    pos: from,
+                    tick: sim.clock.game_time(),
+                    player: source.player,
+                    source: source.id,
+                    radius,
+                },
+            );
         }
         let sneak = source.sneak
             && matches!(

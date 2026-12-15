@@ -13,10 +13,10 @@ use std::sync::Arc;
 
 mod death;
 mod disconnect;
-mod players;
-mod tags;
 pub(crate) mod experience;
 mod life;
+mod players;
+mod tags;
 pub(crate) use life::rocket_source;
 pub(crate) mod movement;
 
@@ -122,15 +122,20 @@ pub(super) fn configure(dispatch: Dispatch) -> rustolia::play::ConfigureEvents {
                 for property in profile.properties {
                     text(&mut bytes, &property.name);
                     text(&mut bytes, &property.value);
-                    text(&mut bytes, property.signature.as_deref().unwrap_or_default());
+                    text(
+                        &mut bytes,
+                        property.signature.as_deref().unwrap_or_default(),
+                    );
                 }
                 (234, bytes)
             }
             ConfigureEvent::Links(link) => (235, link.unwrap_or_default().into_bytes()),
-            ConfigureEvent::Payload(channel, data) =>
-                return !connection_message(dispatch, id, 236, channel, Some(data)).cancelled,
-            ConfigureEvent::Cookie(key, data) =>
-                return !connection_message(dispatch, id, 237, key, data).cancelled,
+            ConfigureEvent::Payload(channel, data) => {
+                return !connection_message(dispatch, id, 236, channel, Some(data)).cancelled;
+            }
+            ConfigureEvent::Cookie(key, data) => {
+                return !connection_message(dispatch, id, 237, key, data).cancelled;
+            }
             ConfigureEvent::Close => (238, Vec::new()),
         };
         exchange_bytes(dispatch, id, action, data)
@@ -142,12 +147,19 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
     Arc::new(move |id, action| {
         let (kind, input) = match action {
             PlayerControl::Command(command) => (5, command),
-            PlayerControl::ResourcePackStatus { uuid, status, previous } => {
+            PlayerControl::ResourcePackStatus {
+                uuid,
+                status,
+                previous,
+            } => {
                 let mut payload = uuid.to_vec();
                 payload.extend([status, previous.unwrap_or(u8::MAX)]);
                 let mut messages = exchange_bytes(dispatch, id, 228, payload).unwrap_or_default();
                 messages.pop();
-                return ControlReply { messages, ..Default::default() };
+                return ControlReply {
+                    messages,
+                    ..Default::default()
+                };
             }
             PlayerControl::PluginPayload { channel, data } => {
                 return connection_message(dispatch, id, 224, channel, Some(data));
@@ -308,7 +320,12 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
             PlayerControl::Move { from, to } => {
                 return movement::send(dispatch, id, 13, [from, to], None);
             }
-            PlayerControl::PostTeleport { from, to, cause, origin } => {
+            PlayerControl::PostTeleport {
+                from,
+                to,
+                cause,
+                origin,
+            } => {
                 return movement::post(dispatch, id, teleport_action(cause), [from, to], origin);
             }
             PlayerControl::WorldTeleport {
@@ -338,9 +355,12 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
                 });
             }
             PlayerControl::HeldSlot { from, to } => (6, format!("{from} {to}")),
-            PlayerControl::GameMode { from, to, switcher, forced } => {
-                (7, format!("{} {} {switcher} {forced}", from.id(), to.id()))
-            }
+            PlayerControl::GameMode {
+                from,
+                to,
+                switcher,
+                forced,
+            } => (7, format!("{} {} {switcher} {forced}", from.id(), to.id())),
         };
         // Direct player messages precede the decision record. A missing,
         // malformed, or incomplete response never authorizes an action.

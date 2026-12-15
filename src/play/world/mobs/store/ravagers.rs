@@ -30,8 +30,11 @@ pub(super) fn read(
             return Err(invalid("too many mob passengers"));
         };
         let mut rear = Mob::load(allocate()?, second)?;
-        if mount.kind != crate::mobs::Kind::CamelHusk || !uuids.insert(rear.uuid)
-            || mount.pose.chunk() != rear.pose.chunk() || !mount.mount_jockey(&mut rear) {
+        if mount.kind != crate::mobs::Kind::CamelHusk
+            || !uuids.insert(rear.uuid)
+            || mount.pose.chunk() != rear.pose.chunk()
+            || !mount.mount_jockey(&mut rear)
+        {
             return Err(invalid("invalid camel husk rear passenger"));
         }
         mobs.extend([mount, rider, rear]);
@@ -73,7 +76,8 @@ pub(super) fn write(root: &mut Compound, mobs: &[Mob]) -> io::Result<HashSet<i32
         let mut seats = vec![Tag::Compound(rider.save())];
         if let Some(rear) = mount.camel.rear_mob.and_then(|id| riders.get(&id))
             && rear.brain.mob_mount == Some(mount.id)
-            && rear.pose.chunk() == mount.pose.chunk() && rear.id != rider.id
+            && rear.pose.chunk() == mount.pose.chunk()
+            && rear.id != rider.id
         {
             seats.push(Tag::Compound(rear.save()));
             nested.insert(rear.id);

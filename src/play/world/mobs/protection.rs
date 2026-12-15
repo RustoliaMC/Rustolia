@@ -18,7 +18,9 @@ impl Simulation {
         if let Some(callback) = &self.mob_resurrect_events
             && let Some(owner) = self.owner.upgrade()
             && owner.owns(mob.pose.chunk())
-            && let Some(loaded) = chunks.get(&mob.pose.chunk()).filter(|c| c.editable && !c.copied)
+            && let Some(loaded) = chunks
+                .get(&mob.pose.chunk())
+                .filter(|c| c.editable && !c.copied)
         {
             let chunk = loaded.chunk.read().unwrap().clone();
             approved = callback(events::MobResurrectEvent {
@@ -73,7 +75,13 @@ impl Simulation {
                 }
                 Step::Sound(key) => {
                     let category = if mob.kind.hostile() { 5 } else { 6 };
-                    self.play_sound(&key, category, mob.pose.pos.map(|n| n.floor() + 0.5), 1., 1.);
+                    self.play_sound(
+                        &key,
+                        category,
+                        mob.pose.pos.map(|n| n.floor() + 0.5),
+                        1.,
+                        1.,
+                    );
                 }
                 Step::Teleport(diameter, directional) => {
                     self.protection_teleport(chunks, mob, &mut rng, diameter, directional);
@@ -96,15 +104,23 @@ impl Simulation {
         directional: bool,
     ) {
         use crate::consumption::chorus::Search;
-        let Some(rules) = self.animal_foods.as_ref().and_then(|table| table.chorus()) else { return };
-        let Some(live) = self.owner.upgrade() else { return };
+        let Some(rules) = self.animal_foods.as_ref().and_then(|table| table.chorus()) else {
+            return;
+        };
+        let Some(live) = self.owner.upgrade() else {
+            return;
+        };
         let key = mob.pose.chunk();
-        if mob.brain.cart.is_some() || mob.brain.mob_mount.is_some()
-            || mob.brain.rider.upgrade().is_some() || !live.owns(key)
+        if mob.brain.cart.is_some()
+            || mob.brain.mob_mount.is_some()
+            || mob.brain.rider.upgrade().is_some()
+            || !live.owns(key)
         {
             return;
         }
-        let Some(loaded) = chunks.get(&key) else { return };
+        let Some(loaded) = chunks.get(&key) else {
+            return;
+        };
         let mut snapshots = HashMap::new();
         let origin = mob.pose.pos;
         // A pending impact owns a particular group index. Only same-group
@@ -122,14 +138,21 @@ impl Simulation {
             |x, z| key == ChunkPos::new(x, z) && live.owns_teleport_area(key),
             |[x, y, z]| {
                 let pos = ChunkPos::new(x >> 4, z >> 4);
-                let snapshot = snapshots.entry(pos).or_insert_with(|| {
-                    if !live.owns(pos) { return None; }
-                    let c = chunks.get(&pos).filter(|c| c.editable && !c.copied)?;
-                    Some(c.chunk.read().unwrap().clone())
-                }).as_ref()?;
+                let snapshot = snapshots
+                    .entry(pos)
+                    .or_insert_with(|| {
+                        if !live.owns(pos) {
+                            return None;
+                        }
+                        let c = chunks.get(&pos).filter(|c| c.editable && !c.copied)?;
+                        Some(c.chunk.read().unwrap().clone())
+                    })
+                    .as_ref()?;
                 self.registry.block_id(snapshot.block(x, y, z)?)
             },
-        ) else { return };
+        ) else {
+            return;
+        };
         self.mob_event(mob, "minecraft:teleport");
         mob.pose.pos = to;
         mob.fall_distance = 0.;

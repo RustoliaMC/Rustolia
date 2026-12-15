@@ -7,7 +7,10 @@ use crate::loot::{archaeology, fishing, gift::Gift, trial};
 use crate::player_data::Item;
 
 fn no_table(id: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("Unknown loot table {id}"))
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("Unknown loot table {id}"),
+    )
 }
 
 impl World {

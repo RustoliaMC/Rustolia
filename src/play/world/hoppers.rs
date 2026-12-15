@@ -260,7 +260,8 @@ impl<'a> Context<'a> {
             }
             if !contact && source.is_none() && pending.is_none() {
                 let center = above.map(|v| f64::from(v) + 0.5);
-                boats.input = vehicles::find_near(sim, live, chunks, self.registry, center, None, false)?;
+                boats.input =
+                    vehicles::find_near(sim, live, chunks, self.registry, center, None, false)?;
             }
         }
         if boats.present() && ground.hoppers_paused() {
@@ -346,7 +347,12 @@ impl<'a> Context<'a> {
             && hopper::can_pull(&next, self.registry)?;
         // Spigot applies hopper-check only when tryMoveItems returned
         // false. A subsequent full loose-item pickup replaces this delay.
-        if !contact && !deferred && before.cooldown.wrapping_sub(1) <= 0 && !notify && settings.check > 1 {
+        if !contact
+            && !deferred
+            && before.cooldown.wrapping_sub(1) <= 0
+            && !notify
+            && settings.check > 1
+        {
             next.cooldown = settings.check;
         }
         let mut staged = BTreeMap::new();
@@ -468,7 +474,11 @@ fn publish(
             ChangeEffect::Compost => {
                 let fill = hopper::compost::level(&change.old) != Some(8);
                 if fill {
-                    loaded.effects.level_event_data(change.pos, 1500, u32::from(change.old != change.state));
+                    loaded.effects.level_event_data(
+                        change.pos,
+                        1500,
+                        u32::from(change.old != change.state),
+                    );
                 }
                 if change.old == change.state {
                     continue;

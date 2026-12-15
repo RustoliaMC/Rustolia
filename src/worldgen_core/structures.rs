@@ -26,6 +26,10 @@ pub mod placement {
 #[path = "stronghold_layout.rs"]
 mod stronghold_layout;
 
+#[expect(
+    clippy::module_inception,
+    reason = "Matches the nested Java structure package and existing Rust paths"
+)]
 pub mod structures {
     //! Structure generators.
     pub use super::StrongholdStructure;

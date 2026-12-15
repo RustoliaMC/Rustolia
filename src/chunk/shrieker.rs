@@ -76,8 +76,10 @@ impl ChunkData {
             .map(|n| Tag::Double((f64::from(n) + 0.5).to_bits()))
             .collect();
         let uuid = uuid
-            .chunks_exact(4)
-            .map(|part| i32::from_be_bytes(part.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&part| i32::from_be_bytes(part))
             .collect();
         let event = [
             ("game_event", Tag::String(CLICK.into())),
@@ -121,7 +123,7 @@ impl ChunkData {
             return Ok(None);
         }
         let mut uuid = [0; 16];
-        for (to, v) in uuid.chunks_exact_mut(4).zip(parts) {
+        for (to, v) in uuid.as_chunks_mut::<4>().0.iter_mut().zip(parts) {
             to.copy_from_slice(&v.to_be_bytes())
         }
         Ok(Some(Some(uuid)))

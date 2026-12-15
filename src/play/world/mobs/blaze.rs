@@ -29,14 +29,20 @@ impl FireballHit {
         self.owner > 0 && self.shooter_mob.is_none()
     }
 
-    pub(in crate::play) fn wither_effect(difficulty: Difficulty) -> Option<crate::effects::Details> {
+    pub(in crate::play) fn wither_effect(
+        difficulty: Difficulty,
+    ) -> Option<crate::effects::Details> {
         let duration = match difficulty {
             Difficulty::Normal => 200,
             Difficulty::Hard => 800,
             _ => return None,
         };
         Some(crate::effects::Details {
-            duration, amplifier: 1, ambient: false, visible: true, icon: true,
+            duration,
+            amplifier: 1,
+            ambient: false,
+            visible: true,
+            icon: true,
         })
     }
 
@@ -84,8 +90,12 @@ impl Simulation {
     }
 
     pub(super) fn launch_hurting_projectile(
-        &self, chunks: &Chunks, live: &TickWorld, mob: &Mob,
-        volley: crate::mobs::Volley, skull: Option<bool>,
+        &self,
+        chunks: &Chunks,
+        live: &TickWorld,
+        mob: &Mob,
+        volley: crate::mobs::Volley,
+        skull: Option<bool>,
     ) -> io::Result<()> {
         let [x, _, z] = volley.pos.map(|v| v.floor() as i32);
         let key = ChunkPos::new(x >> 4, z >> 4);
@@ -96,7 +106,8 @@ impl Simulation {
             return Ok(());
         };
         if mob.kind == Kind::Blaze && !mob.silent {
-            cell.effects.level_event_data(mob.pose.pos.map(|v| v.floor() as i32), 1018, 0);
+            cell.effects
+                .level_event_data(mob.pose.pos.map(|v| v.floor() as i32), 1018, 0);
         }
         let incendiary = skull.is_none() && self.clock.rules().mob_griefing;
         let mut shot = Thrown::small_fireball(self.allocate()?, mob.id, volley, incendiary)?;
@@ -134,7 +145,11 @@ impl Simulation {
         let (incendiary, kind, reflected) = match shot.kind {
             ProjectileKind::SmallFireball { incendiary } => (incendiary, Kind::Blaze, false),
             ProjectileKind::WitherSkull { .. } => (false, Kind::Wither, false),
-            ProjectileKind::LargeFireball { incendiary, reflected, .. } => (incendiary, Kind::Ghast, reflected),
+            ProjectileKind::LargeFireball {
+                incendiary,
+                reflected,
+                ..
+            } => (incendiary, Kind::Ghast, reflected),
             _ => return None,
         };
         let owner = self.owner.upgrade()?;
@@ -155,9 +170,10 @@ impl Simulation {
             // The shoot goal can select a player up to 64 blocks away.
             // Include the adjacent columns a moving shooter can reach.
             let state = self.state.lock().unwrap();
-            (-5..=5).flat_map(|dx| {
-                (-5..=5).map(move |dz| ChunkPos::new(center.x + dx, center.z + dz))
-            }).filter_map(|key| state.by_chunk.get(&key).cloned()).collect()
+            (-5..=5)
+                .flat_map(|dx| (-5..=5).map(move |dz| ChunkPos::new(center.x + dx, center.z + dz)))
+                .filter_map(|key| state.by_chunk.get(&key).cloned())
+                .collect()
         } else {
             self.mob_snapshot(center)
         };
@@ -186,7 +202,16 @@ impl Simulation {
                 self.ignite_fireball(chunks, ground, flow, source, pos, hit)?;
             }
             Hit::Entity(id) if (FIRST_ID..END_ID).contains(&id) => {
-                if self.hit_stand(chunks, live, ground, id, crate::play::StandCause::Fireball(&hit))?.is_some() {
+                if self
+                    .hit_stand(
+                        chunks,
+                        live,
+                        ground,
+                        id,
+                        crate::play::StandCause::Fireball(&hit),
+                    )?
+                    .is_some()
+                {
                     return Ok(());
                 }
                 let mut victim = None;
@@ -207,7 +232,9 @@ impl Simulation {
                     let hurt = if hit.wither.is_some() {
                         impact.mob.hurt_wither_skull(owner, hit.id, push)
                     } else if hit.power.is_some() {
-                        impact.mob.hurt_large_fireball(owner, hit.id, hit.player(), push)
+                        impact
+                            .mob
+                            .hurt_large_fireball(owner, hit.id, hit.player(), push)
                     } else {
                         impact.mob.hurt_small_fireball(owner, hit.id, push)
                     };
@@ -216,17 +243,31 @@ impl Simulation {
                             impact.mob.kill_credit = Some((hit.shooter, 100));
                         }
                         let skull = hit.wither.is_some();
-                        if skull && impact.mob.health > 0.
+                        if skull
+                            && impact.mob.health > 0.
                             && splash::can_affect(impact.mob.kind, "minecraft:wither")
-                            && let Some(effect) = FireballHit::wither_effect(self.difficulty()) {
-                            impact.mob.effects.give(crate::effects::Kind::Wither, effect)?;
+                            && let Some(effect) = FireballHit::wither_effect(self.difficulty())
+                        {
+                            impact
+                                .mob
+                                .effects
+                                .give(crate::effects::Kind::Wither, effect)?;
                         }
                         let killed = (skull && owner.is_some() && impact.mob.health <= 0.)
                             .then(|| impact.mob.clone());
                         self.publish_area_impacts(chunks, ground, vec![impact], hit.player())?;
                         if let Some(victim) = killed {
-                            let dead = self.state.lock().unwrap().by_chunk.get(&victim.pose.chunk())
-                                .is_some_and(|group|group.iter().any(|m|m.uuid == victim.uuid && m.health <= 0.));
+                            let dead = self
+                                .state
+                                .lock()
+                                .unwrap()
+                                .by_chunk
+                                .get(&victim.pose.chunk())
+                                .is_some_and(|group| {
+                                    group
+                                        .iter()
+                                        .any(|m| m.uuid == victim.uuid && m.health <= 0.)
+                                });
                             if dead {
                                 self.heal_skull_owner(chunks, &hit);
                                 self.wither_rose(chunks, live, ground, flow, &victim)?;
@@ -248,16 +289,28 @@ impl Simulation {
         flow: Option<&liquid::Simulation>,
         mut shot: FireballHit,
     ) -> io::Result<()> {
-        let Some(power) = shot.power else { return Ok(()) };
-        let Some(owner) = self.owner.upgrade() else { return Ok(()) };
+        let Some(power) = shot.power else {
+            return Ok(());
+        };
+        let Some(owner) = self.owner.upgrade() else {
+            return Ok(());
+        };
         let key = shot.pose.chunk();
-        let Some(cell) = chunks.get(&key).filter(|c| c.editable && !c.copied && owner.owns(key))
-            else { return Ok(()) };
+        let Some(cell) = chunks
+            .get(&key)
+            .filter(|c| c.editable && !c.copied && owner.owns(key))
+        else {
+            return Ok(());
+        };
         let (radius, fire) = if let Some(prime) = &self.fireball_prime_events {
             let chunk = cell.chunk.read().unwrap().clone();
             let Some(approved) = prime(SmallFireballEvent {
-                projectile: shot.clone(), chunk, owner,
-            }) else { return Ok(()) };
+                projectile: shot.clone(),
+                chunk,
+                owner,
+            }) else {
+                return Ok(());
+            };
             approved
         } else {
             (f32::from(power), shot.incendiary)
@@ -268,7 +321,11 @@ impl Simulation {
         }
         shot.explosion = true;
         let source = farming::blast::BlastSource::Fireball {
-            shot: &shot, radius, fire, terrain: self.clock.rules().mob_griefing, visual: true,
+            shot: &shot,
+            radius,
+            fire,
+            terrain: self.clock.rules().mob_griefing,
+            visual: true,
         };
         farming::blast::explode(self, chunks, ground, flow, shot.pose.pos, source)
     }

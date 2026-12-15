@@ -66,7 +66,10 @@ impl Player {
                 return Err(invalid("invalid respawn explosion snapshot"));
             }
             let amount = strikes::scaled_damage(session.difficulty.0, blast.damage);
-            let owner = blast.attacker.as_deref().filter(|p| p.id != session.slot.id || blast.fireball.is_none());
+            let owner = blast
+                .attacker
+                .as_deref()
+                .filter(|p| p.id != session.slot.id || blast.fireball.is_none());
             let allowed = owner.is_none_or(|player| {
                 let teams = session.time.teams();
                 let team = teams.by_member(&player.name);
@@ -105,12 +108,20 @@ impl Player {
                         )
                     }
                     (None, None) if let Some(hit) = blast.fireball.as_deref() => {
-                        let cause = if hit.owner > 0 { "player_explosion" } else { "explosion" };
+                        let cause = if hit.owner > 0 {
+                            "player_explosion"
+                        } else {
+                            "explosion"
+                        };
                         (cause, Impact::Fireball(hit))
                     }
                     (None, None) if blast.tnt.is_some() => {
                         let player = owner.map(|p| (p.id, p.uuid, p.name.as_str()));
-                        let cause = if player.is_some() { "player_explosion" } else { "explosion" };
+                        let cause = if player.is_some() {
+                            "player_explosion"
+                        } else {
+                            "explosion"
+                        };
                         (cause, Impact::Tnt(blast.tnt.unwrap(), player))
                     }
                     (None, None) => (

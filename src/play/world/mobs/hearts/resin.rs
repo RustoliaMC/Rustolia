@@ -50,6 +50,10 @@ impl Simulation {
         })
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep owner-local state and inputs explicit at the simulation call site"
+    )]
     pub(super) fn resin_response(
         &self,
         chunks: &mut Chunks,
@@ -85,7 +89,7 @@ impl Simulation {
             self.heart_trails(pos, m, true, 1)?;
             self.heart_trails(pos, m, false, 1)?;
         }
-        if c.emitter % 10 == 0 {
+        if c.emitter.is_multiple_of(10) {
             if let Some(m) = mob {
                 c.target = middle(m.body(m.pose.pos));
             }

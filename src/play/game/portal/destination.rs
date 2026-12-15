@@ -7,8 +7,6 @@ use crate::portal::{self as geometry, Axis, Frame, Search};
 use crate::registry::CollisionBox;
 use std::collections::HashMap;
 
-
-
 pub(in crate::play::game) struct Exit {
     pub(in crate::play::game) pose: Pose,
     pub(in crate::play::game) velocity: [f64; 3],
@@ -68,8 +66,13 @@ fn source_frame(
 // Level.findFreePosition filters whole voxel shapes by WorldBorder before
 // flattening them to boxes. A dynamic shape needs a live collision context.
 #[cfg(test)]
-fn shapes<'a>(registry:&'a RegistrySnapshot, border:BorderState, pos:[i32;3],state:&BlockState)->Option<&'a [CollisionBox]> {
-    bounded_shapes(registry,border,pos,state,29_999_984)
+fn shapes<'a>(
+    registry: &'a RegistrySnapshot,
+    border: BorderState,
+    pos: [i32; 3],
+    state: &BlockState,
+) -> Option<&'a [CollisionBox]> {
+    bounded_shapes(registry, border, pos, state, 29_999_984)
 }
 
 fn bounded_shapes<'a>(
@@ -119,8 +122,11 @@ impl Player {
         };
         Ok(destination
             .nether_exit(
-                session.registry, session.world.dimension(),
-                source.map(|frame| (frame, frame.centered_source(pose.pos))), pose, size,
+                session.registry,
+                session.world.dimension(),
+                source.map(|frame| (frame, frame.centered_source(pose.pos))),
+                pose,
+                size,
                 session.world.portal_settings.scale_search,
             )?
             .map(|(pose, snapshot)| Exit {
@@ -190,17 +196,24 @@ impl World {
                             return Ok(None);
                         };
                         let axis = source.map_or(Axis::X, |(f, _)| f.axis);
-                        match search.create(axis, settings.create_radius, registry, fluids, |c| ready.chunk(c)) {
+                        match search.create(axis, settings.create_radius, registry, fluids, |c| {
+                            ready.chunk(c)
+                        }) {
                             Err(_) => return Ok(None),
                             Ok(Some(plan)) => (ready, plan.frame, Some(plan)),
                             // A complete, unsuccessful creation search has
                             // its own absolute fallback transition in Entity.
                             Ok(None) => {
                                 let pos = search.target.map(|n| f64::from(n) + 0.5);
-                                return Ok(allowed(pos).then_some((crate::auxiliary::EntityPose {
-                                    pos, motion: [0.; 3], rotation: [90., 0.],
-                                    grounded: pose.grounded,
-                                }, ready)));
+                                return Ok(allowed(pos).then_some((
+                                    crate::auxiliary::EntityPose {
+                                        pos,
+                                        motion: [0.; 3],
+                                        rotation: [90., 0.],
+                                        grounded: pose.grounded,
+                                    },
+                                    ready,
+                                )));
                             }
                         }
                     }
@@ -211,29 +224,33 @@ impl World {
         // Use the proposed frame for clearance, so missing or unsupported
         // collision data can defer a transfer before any blocks are changed.
         let entry_pos = source.map_or(pose.pos, |(_, pos)| pos);
-        let result = frame.landing(source.map(|(frame, _)| frame), entry_pos, size, |pos @ [x, y, z]| {
-            if !bounds.contains(&y) {
-                return Some(&[][..]);
-            }
-            let state = creation
-                .as_ref()
-                .and_then(|plan| plan.edits.iter().rev().find(|edit| edit.pos == pos))
-                .map(|edit| &edit.state)
-                .or_else(|| {
-                    snapshot
-                        .chunk(ChunkPos::new(x >> 4, z >> 4))?
-                        .block(x, y, z)
-                })?;
-            bounded_shapes(registry, border, pos, state, destination.border.limit)
-        });
+        let result = frame.landing(
+            source.map(|(frame, _)| frame),
+            entry_pos,
+            size,
+            |pos @ [x, y, z]| {
+                if !bounds.contains(&y) {
+                    return Some(&[][..]);
+                }
+                let state = creation
+                    .as_ref()
+                    .and_then(|plan| plan.edits.iter().rev().find(|edit| edit.pos == pos))
+                    .map(|edit| &edit.state)
+                    .or_else(|| {
+                        snapshot
+                            .chunk(ChunkPos::new(x >> 4, z >> 4))?
+                            .block(x, y, z)
+                    })?;
+                bounded_shapes(registry, border, pos, state, destination.border.limit)
+            },
+        );
         let Ok((pos, yaw)) = result else {
             return Ok(None);
         };
         if !allowed(pos) {
             return Ok(None);
         }
-        let (velocity, rotation) =
-            geometry::exit_motion(pose.motion, pose.rotation, yaw);
+        let (velocity, rotation) = geometry::exit_motion(pose.motion, pose.rotation, yaw);
         if let Some(plan) = creation
             && !destination.publish_portal(&snapshot, &plan)?
         {

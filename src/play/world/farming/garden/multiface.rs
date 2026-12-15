@@ -68,12 +68,12 @@ pub(super) fn repair(
     let vine = *current.name() == VINE;
     let mut next = current.clone();
     let mut keep = false;
-    for d in usize::from(vine)..6 {
+    for (d, face) in FACES.iter().enumerate().skip(usize::from(vine)) {
         if has(current, d) {
             if support(patch, pos, d, vine, true).unwrap_or(unknown) {
                 keep = true;
             } else {
-                next = next.with_property(FACES[d], "false");
+                next = next.with_property(*face, "false");
             }
         }
     }

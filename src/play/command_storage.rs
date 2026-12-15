@@ -203,10 +203,15 @@ impl super::dimensions::Worlds {
     /// Snapshot a storage source before dispatching a command to an entity.
     /// No file lookup or namespace lock runs on the destination tick owner.
     pub(super) fn data_source(&self, id: &str) -> io::Result<Compound> {
-        let (namespace, key) = id.split_once(':').ok_or_else(|| invalid("invalid storage ID"))?;
+        let (namespace, key) = id
+            .split_once(':')
+            .ok_or_else(|| invalid("invalid storage ID"))?;
         let Some(root) = self.command_storage.load(
-            &self.levels[0].directory, self.primary().copied(), namespace,
-        )? else {
+            &self.levels[0].directory,
+            self.primary().copied(),
+            namespace,
+        )?
+        else {
             return Ok(Compound::new());
         };
         Ok(match contents(&root)?.get(key) {

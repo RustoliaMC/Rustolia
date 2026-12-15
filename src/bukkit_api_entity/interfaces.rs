@@ -28,6 +28,8 @@ macro_rules! entity_interface {
             )*
         }
     ) => {
+        #[allow(clippy::wrong_self_convention, reason = "Generated receiver methods retain their Bukkit names")]
+        #[allow(clippy::too_many_arguments, reason = "Generated methods mirror Bukkit signatures and overloads")]
         pub trait $name: Receiver $(+ $parent)* {
             $(
                 fn $rust $(<$generic>)? (&mut self $(, $arg: $ty)*) -> Result<$result>

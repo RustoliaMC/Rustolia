@@ -265,33 +265,63 @@ impl Loss {
 
 impl Simulation {
     pub(super) fn command_decoration(
-        &self, chunks: &mut Chunks, ground: Option<&ground::Ground>, key: ChunkPos,
+        &self,
+        chunks: &mut Chunks,
+        ground: Option<&ground::Ground>,
+        key: ChunkPos,
         target: crate::commands::data::Candidate,
         hit: &crate::play::game::command::mailbox::harm::Hit,
     ) -> io::Result<Option<bool>> {
-        let (Some(d), Some(ground), Some(owner)) =
-            (self.decoration(target.id, key), ground, self.owner.upgrade()) else { return Ok(None) };
-        if !d.live(chunks, &owner) || d.pose().chunk() != key { return Ok(None); }
+        let (Some(d), Some(ground), Some(owner)) = (
+            self.decoration(target.id, key),
+            ground,
+            self.owner.upgrade(),
+        ) else {
+            return Ok(None);
+        };
+        if !d.live(chunks, &owner) || d.pose().chunk() != key {
+            return Ok(None);
+        }
         let info = d.target()?;
-        if info.uuid != target.uuid { return Ok(None); }
+        if info.uuid != target.uuid {
+            return Ok(None);
+        }
         let player = hit.cause_player().map_or(-1, |t| t.actor.id);
         let blast = crate::armor::tags::is_explosion(hit.kind);
         let keep = info.displayed.is_some() && !blast && !hit.kill;
-        if !keep && !self.clock.rules().mob_griefing
-            && hit.cause.as_ref().is_some_and(|a| Kind::from_id(a.actor.kind).is_some())
-        { return Ok(Some(false)); }
+        if !keep
+            && !self.clock.rules().mob_griefing
+            && hit
+                .cause
+                .as_ref()
+                .is_some_and(|a| Kind::from_id(a.actor.kind).is_some())
+        {
+            return Ok(Some(false));
+        }
         let displayed = if !hit.kill && player > 0 {
             let Some(items) = self.decoration_event(chunks, info, 1, player, 0, hit.amount, None)
-                else { return Ok(Some(false)) };
+            else {
+                return Ok(Some(false));
+            };
             items
-        } else { info.displayed };
-        let cause = if blast { Cause::Blast } else if keep { Cause::Projectile } else { Cause::Player };
+        } else {
+            info.displayed
+        };
+        let cause = if blast {
+            Cause::Blast
+        } else if keep {
+            Cause::Projectile
+        } else {
+            Cause::Player
+        };
         let mut loss = d.prepare(self, chunks, ground, cause, player, hit.kill, displayed)?;
         {
             let _guard = self.rewards.read().unwrap();
-            if !loss.publish(self,ground) { return Ok(None); }
+            if !loss.publish(self, ground) {
+                return Ok(None);
+            }
         }
-        loss.feedback(self,chunks);
+        loss.feedback(self, chunks);
         Ok(Some(true))
     }
 

@@ -8,9 +8,8 @@ pub(super) fn register(r: &mut VersionRegistry) {
     });
     register!(r, 3565 {
         0 Converter SavedDataRandomSequences => on_map!(d, {
-            if d.map("data").is_some() {
-                if let Some(old) = d.remove("data") { d.set("data", compound!("sequences": old)); }
-            }
+            if d.map("data").is_some()
+                && let Some(old) = d.remove("data") { d.set("data", compound!("sequences": old)); }
         });
     });
     register!(r, 3566 {
@@ -350,10 +349,10 @@ pub(super) fn spawn_walk(d: &mut MapTag, c: Context<'_>) {
 }
 
 pub(super) fn flatten_pos(d: &mut MapTag, key: &str) {
-    if let Some(pos) = d.map(key) {
-        if ["X", "Y", "Z"].iter().all(|k| pos.number(k).is_some()) {
-            d.set(key, ["X", "Y", "Z"].map(|k| pos.int(k, 0)).to_vec());
-        }
+    if let Some(pos) = d.map(key)
+        && ["X", "Y", "Z"].iter().all(|k| pos.number(k).is_some())
+    {
+        d.set(key, ["X", "Y", "Z"].map(|k| pos.int(k, 0)).to_vec());
     }
 }
 
@@ -371,10 +370,10 @@ fn body_armor(d: &mut MapTag, field: &str, clear: bool) {
     d.rename(field, "body_armor_item");
     d.set("body_armor_drop_chance", 2.0f32);
     if clear {
-        if let Some(slot) = d.list_mut("ArmorItems").and_then(|l| l.get_mut(2)) {
-            if slot.as_map().is_some() {
-                *slot = MapTag::new().into();
-            }
+        if let Some(slot) = d.list_mut("ArmorItems").and_then(|l| l.get_mut(2))
+            && slot.as_map().is_some()
+        {
+            *slot = MapTag::new().into();
         }
         if let Some(slot @ NbtValue::Float(_)) =
             d.list_mut("ArmorDropChances").and_then(|l| l.get_mut(2))

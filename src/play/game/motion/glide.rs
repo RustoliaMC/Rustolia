@@ -120,10 +120,11 @@ impl Player {
             && !self.pose.grounded
             && self.ride.is_none()
             && self.life.effects.level(Kind::Levitation) == 0
-            && self.inventory[CHEST]
-                .as_ref()
-                .is_some_and(|item| item.id == "minecraft:elytra"
-                    && (item.unbreakable() || item.damage() < item.durability(DURABILITY).saturating_sub(1)))
+            && self.inventory[CHEST].as_ref().is_some_and(|item| {
+                item.id == "minecraft:elytra"
+                    && (item.unbreakable()
+                        || item.damage() < item.durability(DURABILITY).saturating_sub(1))
+            })
     }
 
     fn glide_rules(&mut self, session: &Session<'_>) {

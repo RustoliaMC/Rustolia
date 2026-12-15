@@ -100,10 +100,13 @@ impl Player {
         // The listener sees the untouched inventory and may switch the
         // signing flag. Commit one complete stack only after its decision.
         if session.controls.is_some() {
-            let response = self.life_event(session, PlayerControl::EditBook {
-                slot: edit.slot as u8,
-                books: Box::new([item.clone(), proposal.clone()]),
-            })?;
+            let response = self.life_event(
+                session,
+                PlayerControl::EditBook {
+                    slot: edit.slot as u8,
+                    books: Box::new([item.clone(), proposal.clone()]),
+                },
+            )?;
             match (response.cancelled, response.life) {
                 (false, None) => {}
                 (false, Some(LifeChange::Replace(Some(book))))
@@ -130,8 +133,10 @@ impl Player {
         let Some(item) = &self.inventory[slot] else {
             return Ok(false);
         };
-        if matches!(item.id.as_str(), Item::KNOWLEDGE_BOOK | "minecraft:written_book" | "minecraft:writable_book")
-            && crate::menu::metadata(session.registry, item).is_err()
+        if matches!(
+            item.id.as_str(),
+            Item::KNOWLEDGE_BOOK | "minecraft:written_book" | "minecraft:writable_book"
+        ) && crate::menu::metadata(session.registry, item).is_err()
         {
             self.force_held_slot(session, slot)?;
             return Ok(true);
@@ -141,7 +146,8 @@ impl Player {
                 self.force_held_slot(session, slot)?;
                 return Ok(true);
             };
-            if self.recipe_book.is_none() || session.registry.entries("minecraft:recipe").is_none() {
+            if self.recipe_book.is_none() || session.registry.entries("minecraft:recipe").is_none()
+            {
                 self.force_held_slot(session, slot)?;
                 return Ok(true);
             }
@@ -152,10 +158,13 @@ impl Player {
                 self.inventory[slot] = None;
             }
             if !keys.is_empty()
-                && keys.iter().all(|key| session.registry.id("minecraft:recipe", key).is_some())
+                && keys
+                    .iter()
+                    .all(|key| session.registry.id("minecraft:recipe", key).is_some())
             {
                 self.award_recipes(session, keys.iter().map(String::as_str))?;
-                self.stats.increment(session, statistics::USED, &original.id, 1);
+                self.stats
+                    .increment(session, statistics::USED, &original.id, 1);
                 self.complete_item_action(session, slot, &original, None)?;
                 self.swing_interaction(session, slot == 40, true)?;
             }
@@ -171,7 +180,8 @@ impl Player {
         }
         // The writable-book editor is opened locally.
         let original = item.clone();
-        self.stats.increment(session, statistics::USED, &original.id, 1);
+        self.stats
+            .increment(session, statistics::USED, &original.id, 1);
         self.complete_item_action(session, slot, &original, None)?;
         Ok(true)
     }

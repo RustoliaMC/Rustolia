@@ -9,8 +9,14 @@ pub(crate) const SCALE: &str = "minecraft:potion_duration_scale";
 pub(crate) const POTION: &str = "minecraft:potion";
 
 pub(crate) fn carries_contents(id: &str) -> bool {
-    matches!(id, POTION | "minecraft:splash_potion" | "minecraft:lingering_potion"
-        | "minecraft:tipped_arrow" | "minecraft:arrow")
+    matches!(
+        id,
+        POTION
+            | "minecraft:splash_potion"
+            | "minecraft:lingering_potion"
+            | "minecraft:tipped_arrow"
+            | "minecraft:arrow"
+    )
 }
 
 pub(crate) fn default_scale(id: &str) -> Option<f32> {
@@ -37,8 +43,15 @@ pub(crate) struct Bottle {
 
 impl Bottle {
     pub(crate) fn parse(data: &Compound, registry: Option<&RegistrySnapshot>) -> Option<Self> {
-        if data.is_empty() || data.len() > 4 { return None; }
-        let mut value = Self { base: None, color: None, effects: Vec::new(), name: None };
+        if data.is_empty() || data.len() > 4 {
+            return None;
+        }
+        let mut value = Self {
+            base: None,
+            color: None,
+            effects: Vec::new(),
+            name: None,
+        };
         for (key, tag) in data.iter() {
             match (key.to_string_lossy().as_str(), tag) {
                 ("potion", Tag::String(id)) => {
@@ -54,14 +67,20 @@ impl Bottle {
                 ("custom_name", Tag::String(name)) if name.as_utf16().len() <= 32767 => {
                     value.name = Some(String::from_utf16(name.as_utf16()).ok()?);
                 }
-                ("custom_effects", Tag::List(values)) if (1..=custom::EFFECTS).contains(&values.len()) => {
+                ("custom_effects", Tag::List(values))
+                    if (1..=custom::EFFECTS).contains(&values.len()) =>
+                {
                     for field in values {
-                        let Tag::Compound(fields) = field else { return None };
+                        let Tag::Compound(fields) = field else {
+                            return None;
+                        };
                         let effect = Instance::from_nbt(fields).ok()?;
                         let d = effect.current();
-                        if effect.layers().len() != 1 || effect.to_nbt() != *fields
+                        if effect.layers().len() != 1
+                            || effect.to_nbt() != *fields
                             || (!effect.kind.instantaneous() && d.duration == 0)
-                            || (matches!(effect.kind, Kind::InstantHealth | Kind::InstantDamage) && d.amplifier > 10)
+                            || (matches!(effect.kind, Kind::InstantHealth | Kind::InstantDamage)
+                                && d.amplifier > 10)
                         {
                             return None;
                         }
@@ -86,9 +105,15 @@ impl Bottle {
             fields.insert("custom_color", Tag::Int(color));
         }
         if !self.effects.is_empty() {
-            fields.insert("custom_effects", Tag::List(
-                self.effects.iter().map(|e| Tag::Compound(e.to_nbt())).collect()
-            ));
+            fields.insert(
+                "custom_effects",
+                Tag::List(
+                    self.effects
+                        .iter()
+                        .map(|e| Tag::Compound(e.to_nbt()))
+                        .collect(),
+                ),
+            );
         }
         if let Some(name) = &self.name {
             fields.insert("custom_name", Tag::String(name.as_str().into()));
@@ -105,8 +130,12 @@ impl Bottle {
     }
 
     pub(crate) fn duration_scale(stack: &Item) -> f32 {
-        stack.components().get(SCALE).and_then(scale)
-            .or_else(|| default_scale(&stack.id)).unwrap_or(1.)
+        stack
+            .components()
+            .get(SCALE)
+            .and_then(scale)
+            .or_else(|| default_scale(&stack.id))
+            .unwrap_or(1.)
     }
 
     pub(crate) fn water(&self) -> bool {

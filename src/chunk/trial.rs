@@ -182,8 +182,10 @@ impl Trial {
                         ids.iter()
                             .map(|id| {
                                 Tag::IntArray(
-                                    id.chunks_exact(4)
-                                        .map(|bytes| i32::from_be_bytes(bytes.try_into().unwrap()))
+                                    id.as_chunks::<4>()
+                                        .0
+                                        .iter()
+                                        .map(|&bytes| i32::from_be_bytes(bytes))
                                         .collect(),
                                 )
                             })

@@ -1,6 +1,7 @@
 //! The held item and the clicked block have separate Bukkit use decisions.
 use super::{Frame, hoppers, live_access};
 use crate::commands::Dispatch;
+use rustolia::chunk_wire::ChunkIds;
 use rustolia::menu;
 use rustolia::play::{BlockInteractEvent, BlockInteractEvents, BlockUse};
 use std::sync::Arc;
@@ -16,8 +17,11 @@ pub(super) fn placement(event: rustolia::play::BlockEvent, callback: Dispatch) -
     let place = event.place?;
     let [ax, _, az] = place.against;
     let (sender, mut frame) = Frame::player(&live, event.uuid, &event.owner, event.chunk)?;
-    if place.hand > 1 || !frame.captures(event.pos)
-        || !event.owner.owns(rustolia::region::ChunkPos::new(ax >> 4, az >> 4))
+    if place.hand > 1
+        || !frame.captures(event.pos)
+        || !event
+            .owner
+            .owns(rustolia::region::ChunkPos::new(ax >> 4, az >> 4))
     {
         return None;
     }
@@ -84,12 +88,18 @@ fn dispatch(event: BlockInteractEvent, callback: Dispatch) -> Option<BlockUse> {
     } else if !air && *block.name() == "minecraft:crafter" {
         let crafter = event.chunk.crafter(click.pos, &live.registry).ok()?;
         hoppers::encode_crafter(&mut input, &live.registry, &crafter, &crafter.slots)?;
-    } else if !air && matches!(&*block.name().to_string_lossy(), "minecraft:campfire" | "minecraft:soul_campfire") {
+    } else if !air
+        && matches!(
+            &*block.name().to_string_lossy(),
+            "minecraft:campfire" | "minecraft:soul_campfire"
+        )
+    {
         super::campfires::snapshot(&live, &mut input, &event.chunk, click.pos)?;
     } else if !air && *block.name() == "minecraft:beacon" {
         let beacon = event.chunk.beacon(click.pos).ok()?;
         super::beacons::encode_snapshot(&live, &mut input, &beacon)?;
-    } else if !bottle && !click.usable
+    } else if !bottle
+        && !click.usable
         && !(matches!(
             block.name().to_string_lossy().as_ref(),
             "minecraft:rail"
@@ -119,17 +129,29 @@ fn dispatch(event: BlockInteractEvent, callback: Dispatch) -> Option<BlockUse> {
         && !block.name().to_string_lossy().ends_with("_candle")
         && !block.name().to_string_lossy().ends_with("candle_cake")
         && *block.name() != "minecraft:flower_pot"
-        && !block.name().to_string_lossy().starts_with("minecraft:potted_")
+        && !block
+            .name()
+            .to_string_lossy()
+            .starts_with("minecraft:potted_")
         && !((*block.name() == "minecraft:suspicious_sand"
             || *block.name() == "minecraft:suspicious_gravel")
-            && click.item.as_ref().is_some_and(|item| item.id == "minecraft:brush"))
+            && click
+                .item
+                .as_ref()
+                .is_some_and(|item| item.id == "minecraft:brush"))
         && !click.item.as_ref().is_some_and(|item| {
             item.id.ends_with("_cushion")
-                || matches!(item.id.as_str(), "minecraft:painting" | "minecraft:item_frame" | "minecraft:glow_item_frame")
+                || matches!(
+                    item.id.as_str(),
+                    "minecraft:painting" | "minecraft:item_frame" | "minecraft:glow_item_frame"
+                )
         })
         && *block.name() != "minecraft:vault"
         && *block.name() != "minecraft:beehive"
-        && !block.name().to_string_lossy().ends_with("copper_golem_statue")
+        && !block
+            .name()
+            .to_string_lossy()
+            .ends_with("copper_golem_statue")
         && *block.name() != "minecraft:bee_nest"
         && !(block.name().to_string_lossy().ends_with("_banner")
             && click

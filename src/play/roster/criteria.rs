@@ -22,18 +22,24 @@ impl PlayerEntities {
     }
 
     pub(in crate::play) fn crafter_crafted(
-        &self, [x, y, z]: [i32; 3], recipe: &str, _inputs: &[Option<crate::player_data::Item>],
+        &self,
+        [x, y, z]: [i32; 3],
+        recipe: &str,
+        _inputs: &[Option<crate::player_data::Item>],
     ) {
         // Vanilla's crafter recipe predicates have no ingredient conditions.
         // Use the actual input recipe even when a plugin edits the output.
-        let Some(peers) = self.peers.upgrade() else { return };
+        let Some(peers) = self.peers.upgrade() else {
+            return;
+        };
         let area = crate::registry::CollisionBox {
             min: [x - 8, y - 8, z - 8].map(f64::from),
             max: [x + 9, y + 9, z + 9].map(f64::from),
         };
         for (_, peer) in self.iter(&peers.lock().unwrap()) {
             let Some((pose, _)) = peer.pose else { continue };
-            if !peer.quitting && peer.kick.get().is_none()
+            if !peer.quitting
+                && peer.kick.get().is_none()
                 && area.intersects_entity(&peer.metadata.geometry().body(pose.pos))
             {
                 peer.stat_awards.crafted(recipe, peer.dimension);
@@ -45,18 +51,22 @@ impl PlayerEntities {
         if levels < 1 {
             return;
         }
-        let Some(peers) = self.peers.upgrade() else { return };
+        let Some(peers) = self.peers.upgrade() else {
+            return;
+        };
         let area = crate::registry::CollisionBox {
             min: [x - 10, y - 9, z - 10].map(f64::from),
             max: [x + 10, y + 5, z + 10].map(f64::from),
         };
         for (_, peer) in self.iter(&peers.lock().unwrap()) {
             let Some((pose, _)) = peer.pose else { continue };
-            if !peer.quitting && peer.kick.get().is_none()
+            if !peer.quitting
+                && peer.kick.get().is_none()
                 && area.intersects_entity(&peer.metadata.geometry().body(pose.pos))
             {
                 let key = if levels == 4 { "4" } else { "" };
-                peer.stat_awards.trigger((Event::Beacon, key, peer.dimension));
+                peer.stat_awards
+                    .trigger((Event::Beacon, key, peer.dimension));
             }
         }
     }
@@ -69,22 +79,34 @@ impl PlayerEntities {
         kind: &'static str,
         area: Option<crate::registry::CollisionBox>,
     ) {
-        let Some(peers) = self.peers.upgrade() else { return };
-        let recipients: Vec<_> = self.iter(&peers.lock().unwrap()).filter_map(|(_, peer)| {
-            if peer.quitting || peer.kick.get().is_some() {
-                return None;
-            }
-            let pos = peer.pose?.0.pos;
-            let eligible = if let Some(bounds) = &area {
-                peer.mode != GameMode::Spectator
-                    && bounds.intersects_entity(&peer.metadata.geometry().body(pos))
-            } else {
-                let [x, y, z] = pos;
-                kind == "minecraft:ender_dragon" && !peer.metadata.dead
-                    && x * x + (y - 128.).powi(2) + z * z <= 192. * 192.
-            };
-            eligible.then(|| (peer.entity.clone(), peer.stat_awards.clone(), peer.dimension))
-        }).collect();
+        let Some(peers) = self.peers.upgrade() else {
+            return;
+        };
+        let recipients: Vec<_> = self
+            .iter(&peers.lock().unwrap())
+            .filter_map(|(_, peer)| {
+                if peer.quitting || peer.kick.get().is_some() {
+                    return None;
+                }
+                let pos = peer.pose?.0.pos;
+                let eligible = if let Some(bounds) = &area {
+                    peer.mode != GameMode::Spectator
+                        && bounds.intersects_entity(&peer.metadata.geometry().body(pos))
+                } else {
+                    let [x, y, z] = pos;
+                    kind == "minecraft:ender_dragon"
+                        && !peer.metadata.dead
+                        && x * x + (y - 128.).powi(2) + z * z <= 192. * 192.
+                };
+                eligible.then(|| {
+                    (
+                        peer.entity.clone(),
+                        peer.stat_awards.clone(),
+                        peer.dimension,
+                    )
+                })
+            })
+            .collect();
         for (entity, awards, dimension) in recipients {
             if entity.attached_chunk().is_some_and(|key| live.owns(key)) {
                 awards.trigger((Event::Summon, kind, dimension));
@@ -108,10 +130,15 @@ impl PlayerEntities {
     /// Called only for a raider whose head item matched the captain banner.
     /// The voluntary_exile advancement is a kill predicate in this version.
     pub(in crate::play) fn ghast_kill(&self, uuid: [u8; 16], reflected: bool, overworld: bool) {
-        self.credit_criteria(uuid, [
-            reflected.then_some((Event::GhastKill, "fireball")),
-            overworld.then_some((Event::GhastKill, "overworld")),
-        ].into_iter().flatten());
+        self.credit_criteria(
+            uuid,
+            [
+                reflected.then_some((Event::GhastKill, "fireball")),
+                overworld.then_some((Event::GhastKill, "overworld")),
+            ]
+            .into_iter()
+            .flatten(),
+        );
     }
 
     pub(in crate::play) fn raid_captain(&self, uuid: [u8; 16]) {
@@ -137,16 +164,28 @@ impl PlayerEntities {
     /// AllayAi.getLikedPlayer additionally checks the game mode and distance,
     /// even when the deposit target was a note block instead of the player.
     pub(in crate::play) fn allay_cake(&self, liked: [u8; 16], origin: [f64; 3]) {
-        let Some(players) = self.peers.upgrade() else { return };
+        let Some(players) = self.peers.upgrade() else {
+            return;
+        };
         let peers = players.lock().unwrap();
-        let Some(peer) = self.iter(&peers).map(|(_, p)| p).find(|p| p.profile.id == liked)
-            else { return };
-        if !peer.quitting && peer.kick.get().is_none()
+        let Some(peer) = self
+            .iter(&peers)
+            .map(|(_, p)| p)
+            .find(|p| p.profile.id == liked)
+        else {
+            return;
+        };
+        if !peer.quitting
+            && peer.kick.get().is_none()
             && matches!(peer.mode, GameMode::Creative | GameMode::Survival)
             && let Some((pose, _)) = peer.pose
-            && (0..3).map(|i| (pose.pos[i] - origin[i]).powi(2)).sum::<f64>() < 64. * 64.
+            && (0..3)
+                .map(|i| (pose.pos[i] - origin[i]).powi(2))
+                .sum::<f64>()
+                < 64. * 64.
         {
-            peer.stat_awards.trigger((Event::AllayCake, "", peer.dimension));
+            peer.stat_awards
+                .trigger((Event::AllayCake, "", peer.dimension));
         }
     }
 

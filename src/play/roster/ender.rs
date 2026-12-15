@@ -142,8 +142,10 @@ impl EnderChest {
         accept: impl FnOnce() -> bool,
     ) -> bool {
         let mut state = self.0.lock().unwrap();
-        if state.sealed || state.revision != proposal.revision
-            || state.visible != proposal.slots.len() || !accept()
+        if state.sealed
+            || state.revision != proposal.revision
+            || state.visible != proposal.slots.len()
+            || !accept()
         {
             return false;
         }

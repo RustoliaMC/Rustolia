@@ -140,7 +140,10 @@ impl Simulation {
             pos[1] += 1.;
             pos[1] += crate::physics::collide(kind.body(pos), [0., -1., 0.], &boxes)[1];
         }
-        self.dimension.build_range().contains(&(pos[1].floor() as i32)).then_some(pos)
+        self.dimension
+            .build_range()
+            .contains(&(pos[1].floor() as i32))
+            .then_some(pos)
     }
 
     pub(in crate::play::world) fn dispensed_egg(
@@ -183,7 +186,19 @@ impl Simulation {
             let mut wool = 0;
             if matches!(
                 kind,
-                Kind::Wolf | Kind::Frog | Kind::Rabbit | Kind::Fox | Kind::Panda | Kind::Ocelot | Kind::PolarBear | Kind::Armadillo | Kind::Goat | Kind::Villager | Kind::ZombieVillager | Kind::ZombieNautilus | Kind::Sheep
+                Kind::Wolf
+                    | Kind::Frog
+                    | Kind::Rabbit
+                    | Kind::Fox
+                    | Kind::Panda
+                    | Kind::Ocelot
+                    | Kind::PolarBear
+                    | Kind::Armadillo
+                    | Kind::Goat
+                    | Kind::Villager
+                    | Kind::ZombieVillager
+                    | Kind::ZombieNautilus
+                    | Kind::Sheep
             ) {
                 let cell @ [bx, by, bz] = self.biomes.zoomed_cell(pos.map(|d| d.floor() as i32));
                 let key = ChunkPos::new(bx >> 4, bz >> 4);

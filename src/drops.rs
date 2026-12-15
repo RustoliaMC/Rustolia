@@ -109,7 +109,8 @@ pub struct GroundItem {
 }
 
 pub(crate) fn stack_limit(item: &Item, registry: &RegistrySnapshot) -> io::Result<u8> {
-    let metadata = item.metadata(registry)
+    let metadata = item
+        .metadata(registry)
         .ok_or_else(|| invalid("unknown dropped item"))?;
     if !metadata.enabled
         || item.id == "minecraft:air"
@@ -381,9 +382,11 @@ impl GroundItem {
         if let Some(item) = &stack {
             stack_limit(item, registry)?;
         }
-        self.resistance = stack.as_ref()
+        self.resistance = stack
+            .as_ref()
             .map(|item| item.resolved_resistance(registry))
-            .transpose()?.flatten();
+            .transpose()?
+            .flatten();
         self.item = stack;
         Ok(())
     }
@@ -419,12 +422,19 @@ impl GroundItem {
 
     fn damageable(&self, cause: &str) -> bool {
         use crate::armor::tags;
-        if !tags::bypasses_invulnerability(cause) && (self.invulnerable || self.invulnerable_time > 0) {
+        if !tags::bypasses_invulnerability(cause)
+            && (self.invulnerable || self.invulnerable_time > 0)
+        {
             return false;
         }
-        let Some(stack) = self.item() else { return false };
+        let Some(stack) = self.item() else {
+            return false;
+        };
         if let Some(keys) = &self.resistance {
-            if keys.iter().any(|key| key == cause || key.strip_prefix("minecraft:") == Some(cause)) {
+            if keys
+                .iter()
+                .any(|key| key == cause || key.strip_prefix("minecraft:") == Some(cause))
+            {
                 return false;
             }
         } else if tags::is_explosion(cause) && stack.id == "minecraft:nether_star" {
@@ -439,14 +449,17 @@ impl GroundItem {
         }
         self.hits = self.hits.wrapping_add(1);
         self.health = (f32::from(self.health) - damage) as i16;
-        if self.health <= 0 { self.item = None; }
+        if self.health <= 0 {
+            self.item = None;
+        }
         true
     }
 
     pub(crate) fn can_be_struck(&self, settings: &DropSettings) -> bool {
         // MC-206922 checks Entity.tickCount, not age or Spigot.ticksLived.
         self.damageable("minecraft:lightning_bolt")
-            && !settings.lightning_immune && (!settings.mc206922 || self.ticks > 8)
+            && !settings.lightning_immune
+            && (!settings.mc206922 || self.ticks > 8)
     }
 
     pub(crate) fn lightning(&mut self) {
@@ -549,7 +562,8 @@ impl GroundItem {
             -0.3 * sin * horizontal + dx * scatter,
             0.3 * up * 1.5,
             0.3 * cos * horizontal + dz * scatter,
-        ].map(f64::from);
+        ]
+        .map(f64::from);
         self.thrower = Some(from);
         self.pickup_delay = 40;
     }
@@ -561,7 +575,11 @@ impl GroundItem {
         block: impl FnMut(i32, i32, i32) -> Option<u32>,
     ) -> bool {
         motion::Blocks { registry, block }
-            .contact(fluids, self.bounds(), self.pose.pos[1] + f64::from(0.2125_f32))
+            .contact(
+                fluids,
+                self.bounds(),
+                self.pose.pos[1] + f64::from(0.2125_f32),
+            )
             .is_ok_and(|contact| contact.depth(crate::fluids::FluidKind::Water) > 0.)
     }
 

@@ -7,7 +7,12 @@ use crate::play::world::{World, WorldAccess};
 #[derive(Clone, Copy, Debug)]
 pub enum BorderEdit {
     Center([f64; 2]),
-    Bounds { from: f64, target: f64, ticks: i64, timed: bool },
+    Bounds {
+        from: f64,
+        target: f64,
+        ticks: i64,
+        timed: bool,
+    },
     Damage(f64),
     Buffer(f64),
     WarningTime(i32),
@@ -51,29 +56,43 @@ impl Live {
         local: &World,
         events: Option<BorderEvents>,
     ) -> io::Result<()> {
-        let clock = local.time.as_ref().ok_or_else(|| io::Error::other("Missing level clock"))?;
+        let clock = local
+            .time
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Missing level clock"))?;
         let listen = events.is_some();
-        self.binding.set(Binding {
-            owner: Arc::downgrade(&primary.live),
-            clock: clock.access(primary),
-            dimension: local.dimension(),
-            events,
-        }).map_err(|_| io::Error::other("World border already bound"))?;
+        self.binding
+            .set(Binding {
+                owner: Arc::downgrade(&primary.live),
+                clock: clock.access(primary),
+                dimension: local.dimension(),
+                events,
+            })
+            .map_err(|_| io::Error::other("World border already bound"))?;
         if listen {
             let border = Arc::downgrade(self);
-            primary.live.schedule_global(1, Some(1), move |_, _| {
-                if let Some(border) = border.upgrade() {
-                    border.finish_move();
-                }
-            }).map_err(io::Error::other)?;
+            primary
+                .live
+                .schedule_global(1, Some(1), move |_, _| {
+                    if let Some(border) = border.upgrade() {
+                        border.finish_move();
+                    }
+                })
+                .map_err(io::Error::other)?;
         }
         Ok(())
     }
 
     fn finish_move(&self) {
-        let Some(pending) = self.journal.read().unwrap().transition else { return };
-        let Some(binding) = self.binding.get() else { return };
-        let Some(now) = binding.clock.game_time() else { return };
+        let Some(pending) = self.journal.read().unwrap().transition else {
+            return;
+        };
+        let Some(binding) = self.binding.get() else {
+            return;
+        };
+        let Some(now) = binding.clock.game_time() else {
+            return;
+        };
         if now.wrapping_sub(pending.start) < pending.ticks.max(1) {
             return;
         }
@@ -81,11 +100,14 @@ impl Live {
         // move first so a listener can immediately start another one.
         self.journal.write().unwrap().transition = None;
         if let Some(notify) = &binding.events {
-            notify(binding.dimension, BorderEvent::Finished {
-                from: pending.from,
-                target: pending.target,
-                ticks: pending.ticks,
-            });
+            notify(
+                binding.dimension,
+                BorderEvent::Finished {
+                    from: pending.from,
+                    target: pending.target,
+                    ticks: pending.ticks,
+                },
+            );
         }
     }
 
@@ -114,14 +136,41 @@ impl Live {
         {
             match change {
                 BorderEdit::Center(new) => {
-                    let ask = BorderEvent::Center { old: [before.center_x, before.center_z], new };
-                    let Some(edit @ BorderEdit::Center(_)) = notify(binding.dimension, ask) else { return };
+                    let ask = BorderEvent::Center {
+                        old: [before.center_x, before.center_z],
+                        new,
+                    };
+                    let Some(edit @ BorderEdit::Center(_)) = notify(binding.dimension, ask) else {
+                        return;
+                    };
                     approved = edit;
                 }
-                BorderEdit::Bounds { from, target, ticks, .. } => {
-                    let ask = BorderEvent::Bounds { from, target, ticks };
-                    let Some(BorderEdit::Bounds { target, ticks, timed, .. }) = notify(binding.dimension, ask) else { return };
-                    approved = BorderEdit::Bounds { from, target, ticks, timed };
+                BorderEdit::Bounds {
+                    from,
+                    target,
+                    ticks,
+                    ..
+                } => {
+                    let ask = BorderEvent::Bounds {
+                        from,
+                        target,
+                        ticks,
+                    };
+                    let Some(BorderEdit::Bounds {
+                        target,
+                        ticks,
+                        timed,
+                        ..
+                    }) = notify(binding.dimension, ask)
+                    else {
+                        return;
+                    };
+                    approved = BorderEdit::Bounds {
+                        from,
+                        target,
+                        ticks,
+                        timed,
+                    };
                 }
                 _ => {}
             }
@@ -131,14 +180,22 @@ impl Live {
 
     fn commit(&self, tick: i64, change: BorderEdit) -> bool {
         match change {
-            BorderEdit::Center([x, z]) if x.abs() <= WorldBorder::MAX_CENTER_COORDINATE
-                && z.abs() <= WorldBorder::MAX_CENTER_COORDINATE =>
+            BorderEdit::Center([x, z])
+                if x.abs() <= WorldBorder::MAX_CENTER_COORDINATE
+                    && z.abs() <= WorldBorder::MAX_CENTER_COORDINATE =>
             {
                 self.edit(tick, |state| (state.center_x, state.center_z) = (x, z));
             }
-            BorderEdit::Bounds { from, target, ticks, timed }
-                if from.is_finite() && from >= 0. && (1.0..=WorldBorder::MAX_SIZE).contains(&target)
-                    && ticks >= 0 && (timed || ticks == 0) =>
+            BorderEdit::Bounds {
+                from,
+                target,
+                ticks,
+                timed,
+            } if from.is_finite()
+                && from >= 0.
+                && (1.0..=WorldBorder::MAX_SIZE).contains(&target)
+                && ticks >= 0
+                && (timed || ticks == 0) =>
             {
                 let moving = timed && from != target;
                 self.edit(tick, |state| {
@@ -150,13 +207,18 @@ impl Live {
                     // A timed move reduced to zero by a listener finishes
                     // on the next extent update, unlike setSize.
                     self.journal.write().unwrap().transition = Some(Transition {
-                        start: tick, from, target, ticks,
+                        start: tick,
+                        from,
+                        target,
+                        ticks,
                     });
                 } else if !moving {
                     self.journal.write().unwrap().transition = None;
                 }
             }
-            BorderEdit::Damage(n) if n.is_finite() => self.edit(tick, |state| state.damage_per_block = n),
+            BorderEdit::Damage(n) if n.is_finite() => {
+                self.edit(tick, |state| state.damage_per_block = n)
+            }
             BorderEdit::Buffer(n) if n.is_finite() => self.edit(tick, |state| state.safe_zone = n),
             BorderEdit::WarningTime(n) if n >= 0 => self.edit(tick, |state| state.warning_time = n),
             BorderEdit::WarningDistance(n) => self.edit(tick, |state| state.warning_blocks = n),
@@ -175,10 +237,20 @@ impl WorldAccess {
 
     /// The host has already delivered the same editable event as commands.
     pub fn apply_border(&self, edit: BorderEdit) -> bool {
-        let Some(border) = self.border.upgrade() else { return false };
-        let Some(binding) = border.binding.get() else { return false };
-        let Some(owner) = binding.owner.upgrade() else { return false };
-        owner.owns_global() && !owner.is_stopped()
-            && binding.clock.game_time().is_some_and(|tick| border.commit(tick, edit))
+        let Some(border) = self.border.upgrade() else {
+            return false;
+        };
+        let Some(binding) = border.binding.get() else {
+            return false;
+        };
+        let Some(owner) = binding.owner.upgrade() else {
+            return false;
+        };
+        owner.owns_global()
+            && !owner.is_stopped()
+            && binding
+                .clock
+                .game_time()
+                .is_some_and(|tick| border.commit(tick, edit))
     }
 }

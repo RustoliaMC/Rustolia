@@ -382,7 +382,7 @@ fn link_file_system_resolves_virtual_paths_and_packs() {
     assert_eq!(root.relativize(&absolute).unwrap(), relative);
     assert_eq!(
         fs.provider().read_dir(&absolute.parent().unwrap()).unwrap(),
-        [absolute.clone()]
+        std::slice::from_ref(&absolute)
     );
     assert_eq!(
         text(fs.provider().open(&absolute).unwrap()),

@@ -1,7 +1,7 @@
 //! ShelfBlockEntity stores three ordinary stacks from left to right.
 //! Only the public item list and alignment flag belong on the client.
 use super::{BlockState, ChunkData, chest};
-use crate::nbt::{Compound, Tag};
+use crate::nbt::Tag;
 use crate::player_data::Item;
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
@@ -156,9 +156,21 @@ impl ChunkData {
         let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
             unreachable!()
         };
-        let Tag::Compound(fields) = &entries[index] else { unreachable!() };
-        if fields.iter().any(|(key, _)| !matches!(key.to_string_lossy().as_str(),
-            "id" | "x" | "y" | "z" | "components" | "keepPacked" | "Items" | "align_items_to_bottom")) {
+        let Tag::Compound(fields) = &entries[index] else {
+            unreachable!()
+        };
+        if fields.iter().any(|(key, _)| {
+            !matches!(
+                key.to_string_lossy().as_str(),
+                "id" | "x"
+                    | "y"
+                    | "z"
+                    | "components"
+                    | "keepPacked"
+                    | "Items"
+                    | "align_items_to_bottom"
+            )
+        }) {
             return Err(invalid("removing shelf would lose custom data"));
         }
         entries.remove(index);

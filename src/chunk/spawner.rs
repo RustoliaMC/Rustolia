@@ -429,11 +429,13 @@ mod tests {
             "block_entities",
             Tag::List(vec![Tag::Compound(original.clone())]),
         );
-        assert!(
-            chunk
-                .set_spawner_entity(POS, "minecraft:cave_spider")
-                .is_err()
-        );
+        let before = chunk.to_nbt();
+        assert!(chunk.set_spawner_entity(POS, "minecraft:player").is_err());
+        assert_eq!(chunk.to_nbt(), before);
+        chunk
+            .set_spawner_entity(POS, "minecraft:cave_spider")
+            .unwrap();
+        assert_eq!(chunk.spawner(POS).unwrap().entity, "minecraft:cave_spider");
         chunk.set_spawner_entity(POS, "minecraft:skeleton").unwrap();
         original.insert("SpawnData", spawn_data(Some("minecraft:skeleton")));
         assert_eq!(chunk.block_entities().unwrap(), [Tag::Compound(original)]);

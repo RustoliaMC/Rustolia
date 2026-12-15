@@ -78,7 +78,10 @@ impl TickWorld {
             targets.extend(world.in_flight.values().map(|claim| claim.control.clone()));
         }
         drop(batch);
-        let (_, global) = self.global.as_ref().ok_or_else(|| io::Error::other("no global tick handle"))?;
+        let (_, global) = self
+            .global
+            .as_ref()
+            .ok_or_else(|| io::Error::other("no global tick handle"))?;
         global.post_console(action).map_err(io::Error::other)?;
         for target in targets {
             // A merge or split may have retired the original handle.
@@ -167,15 +170,23 @@ impl Executor {
         self.live.global.as_ref().unwrap().0.close();
         let mut batch = self.live.batch.lock().unwrap_or_else(|e| e.into_inner());
         let mut world = std::mem::take(&mut batch.world);
-        if self.live.extended_reports.load(std::sync::atomic::Ordering::Acquire)
-            && batch.result.is_ok() && world.in_flight.is_empty()
+        if self
+            .live
+            .extended_reports
+            .load(std::sync::atomic::Ordering::Acquire)
+            && batch.result.is_ok()
+            && world.in_flight.is_empty()
         {
             // Canvas runs plugin disable with a synchronous shutdown context.
             // Preserve the last topology and migration records, never handles
             // holding a queue or references back into the live server.
-            batch.shutdown_ticks = Some(world.handles.iter()
-                .map(|(&id, handle)| (id, handle.schedule.current))
-                .collect());
+            batch.shutdown_ticks = Some(
+                world
+                    .handles
+                    .iter()
+                    .map(|(&id, handle)| (id, handle.schedule.current))
+                    .collect(),
+            );
             std::mem::swap(&mut world.regions, &mut batch.world.regions);
             std::mem::swap(&mut world.migration, &mut batch.world.migration);
             batch.world.rate = world.rate;

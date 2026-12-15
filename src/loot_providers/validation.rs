@@ -23,15 +23,14 @@ impl<'a> Validation<'a> {
     }
 
     pub fn require(&self, parameter: Option<&str>) -> io::Result<()> {
-        if let Some(parameter) = parameter {
-            if self
+        if let Some(parameter) = parameter
+            && self
                 .allowed_parameters
                 .is_some_and(|allowed| !allowed.contains(&parameter))
-            {
-                return Err(invalid(format!(
-                    "missing loot context parameter {parameter}"
-                )));
-            }
+        {
+            return Err(invalid(format!(
+                "missing loot context parameter {parameter}"
+            )));
         }
         Ok(())
     }

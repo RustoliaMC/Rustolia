@@ -14,9 +14,9 @@ impl Simulation {
     fn writable(chunks: &Chunks, key: ChunkPos) -> bool {
         (-1..=1).all(|dz| {
             (-1..=1).all(|dx| {
-                chunks.get(&ChunkPos::new(key.x + dx, key.z + dz)).is_some_and(|c| {
-                    c.editable && !c.copied && c.writing.strong_count() == 0
-                })
+                chunks
+                    .get(&ChunkPos::new(key.x + dx, key.z + dz))
+                    .is_some_and(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
             })
         })
     }
@@ -36,7 +36,12 @@ impl Simulation {
         for key in grid(center) {
             let loaded = chunks.get_mut(&key).unwrap();
             if loaded.liquid.is_none() {
-                let pending = loaded.chunk.read().unwrap().fluid_post_positions().is_some();
+                let pending = loaded
+                    .chunk
+                    .read()
+                    .unwrap()
+                    .fluid_post_positions()
+                    .is_some();
                 loaded.queue()?.awaiting_posts = pending;
             }
             if !matches!(activation, Activation::Tile { .. })
@@ -44,7 +49,9 @@ impl Simulation {
                 && key.z.abs_diff(center.z) <= 1
                 && Self::has_posts(loaded)
             {
-                let order = live.chunk_state(key).map_or(u64::MAX, |s| s.tick_activation);
+                let order = live
+                    .chunk_state(key)
+                    .map_or(u64::MAX, |s| s.tick_activation);
                 ready.push((order, key));
             }
         }
@@ -68,7 +75,10 @@ impl Simulation {
         for (&key, loaded) in chunks.iter() {
             if Self::has_posts(loaded)
                 && let Some(state) = live.tick_readiness(key)
-                && matches!(state.status, FullChunkStatus::BlockTicking | FullChunkStatus::EntityTicking)
+                && matches!(
+                    state.status,
+                    FullChunkStatus::BlockTicking | FullChunkStatus::EntityTicking
+                )
                 && Self::writable(chunks, key)
             {
                 ready.push((state.tick_activation, key));
@@ -87,7 +97,9 @@ impl Simulation {
         if columns.len() == 0 {
             return Ok(());
         }
-        let Some(configured) = self.post_mode else { return Ok(()) };
+        let Some(configured) = self.post_mode else {
+            return Ok(());
+        };
         let mut ready = Vec::new();
         for key in columns {
             if !chunks.get(&key).is_some_and(Self::has_posts) {
@@ -102,7 +114,9 @@ impl Simulation {
             let positions = chunks[&key].chunk.read().unwrap().fluid_post_positions();
             ready.push((key, positions.unwrap_or_default()));
         }
-        let mode = self.reload.get(configured, |settings| settings.fluid_post_processing_algorithm);
+        let mode = self.reload.get(configured, |settings| {
+            settings.fluid_post_processing_algorithm
+        });
         let (rules, settings) = self.rules();
         let registry = &ground.registry;
         let mut touched = Vec::new();

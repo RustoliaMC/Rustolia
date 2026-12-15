@@ -201,8 +201,14 @@ impl PlayerEntities {
         }
         // ServerExplosion.hurtEntities precedes EntityExplodeEvent. Cancelling
         // that event suppresses the visual packet, not the damage or push.
-        let send_packet = !matches!(source, Some(BlastSource::Creeper { visual: false, .. }
-            | BlastSource::Tnt { visual: false, .. } | BlastSource::Fireball { visual: false, .. }));
+        let send_packet = !matches!(
+            source,
+            Some(
+                BlastSource::Creeper { visual: false, .. }
+                    | BlastSource::Tnt { visual: false, .. }
+                    | BlastSource::Fireball { visual: false, .. }
+            )
+        );
         let small = gust.radius < 2. || source.is_some_and(BlastSource::keeps_blocks);
         let particle_id = |name| gust.registry.id("minecraft:particle_type", name);
         let (particle, sound, particles) = if source.is_some() {
@@ -260,20 +266,27 @@ impl PlayerEntities {
             let peers = peers.lock().unwrap();
             attacker = match source {
                 Some(BlastSource::Fireball { shot, .. }) if shot.player() => {
-                    shot.player_name.as_deref().map(|name| Arc::new(Shooter {
-                        id: shot.owner, uuid: shot.shooter, name: name.to_owned(),
-                    }))
-                }
-                Some(BlastSource::Crystal { attacker: id, .. }
-                    | BlastSource::Tnt { source: crate::play::TntSource { player: id, .. }, .. }) if id > 0 => {
-                    self.peer(&peers, id).map(|peer| {
+                    shot.player_name.as_deref().map(|name| {
                         Arc::new(Shooter {
-                            id,
-                            uuid: peer.profile.id,
-                            name: peer.profile.name.clone(),
+                            id: shot.owner,
+                            uuid: shot.shooter,
+                            name: name.to_owned(),
                         })
                     })
                 }
+                Some(
+                    BlastSource::Crystal { attacker: id, .. }
+                    | BlastSource::Tnt {
+                        source: crate::play::TntSource { player: id, .. },
+                        ..
+                    },
+                ) if id > 0 => self.peer(&peers, id).map(|peer| {
+                    Arc::new(Shooter {
+                        id,
+                        uuid: peer.profile.id,
+                        name: peer.profile.name.clone(),
+                    })
+                }),
                 _ => None,
             };
             for (_, peer) in self.iter(&peers) {
@@ -353,14 +366,17 @@ impl PlayerEntities {
         for (inbox, life, epoch, pos, stance, flying, flight, mode, levels, attributes) in victims {
             let [x, y, z] = pos;
             let eye = [x, y + stance.eye(), z];
-            let factor = if !gust.legacy_blast && attributes.has(crate::attributes::Key::Explosion) {
+            let factor = if !gust.legacy_blast && attributes.has(crate::attributes::Key::Explosion)
+            {
                 attributes.explosion_multiplier(levels)
             } else {
                 protection(levels, gust.legacy_blast)
             };
             if let Some(source) = source {
                 let (prior, crystal) = match source {
-                    BlastSource::Pillar | BlastSource::Creeper { .. } | BlastSource::Tnt { .. }
+                    BlastSource::Pillar
+                    | BlastSource::Creeper { .. }
+                    | BlastSource::Tnt { .. }
                     | BlastSource::Fireball { .. } => (None, None),
                     BlastSource::Block { prior, .. } => (Some(prior), None),
                     BlastSource::Crystal {

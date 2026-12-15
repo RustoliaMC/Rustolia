@@ -82,7 +82,7 @@ fn uuids(fields: &Compound, key: &str) -> io::Result<Vec<[u8; 16]>> {
         if words.len() != 4 {
             return Err(invalid("invalid vault UUID length"));
         }
-        for (part, word) in uuid.chunks_exact_mut(4).zip(words) {
+        for (part, word) in uuid.as_chunks_mut::<4>().0.iter_mut().zip(words) {
             part.copy_from_slice(&word.to_be_bytes());
         }
         if !seen.insert(uuid) {
@@ -101,8 +101,10 @@ fn write_uuids(fields: &mut Compound, key: &str, players: &[[u8; 16]]) {
         .iter()
         .map(|uuid| {
             Tag::IntArray(
-                uuid.chunks_exact(4)
-                    .map(|word| i32::from_be_bytes(word.try_into().unwrap()))
+                uuid.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&word| i32::from_be_bytes(word))
                     .collect(),
             )
         })

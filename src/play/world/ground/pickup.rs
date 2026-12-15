@@ -145,7 +145,9 @@ impl World {
                 }
                 Ok(inventory)
             })?;
-            if !throwers.is_empty() && let Some(sim) = mobs.get() {
+            if !throwers.is_empty()
+                && let Some(sim) = mobs.get()
+            {
                 sim.allay_pickups(chunks, uuid, &throwers);
             }
             Ok(())

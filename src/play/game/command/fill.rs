@@ -46,7 +46,9 @@ pub(in crate::play) fn biome(world: &World, request: FillBiome) -> Reply {
             "No biome entries were changed".into(),
         ),
         Ok(n) => {
-            let positions = min.into_iter().chain(max)
+            let positions = min
+                .into_iter()
+                .chain(max)
                 .map(|v| team::Arg(Tag::Int(v), v.to_string()));
             translated(
                 "commands.fillbiome.success.count",
@@ -57,7 +59,9 @@ pub(in crate::play) fn biome(world: &World, request: FillBiome) -> Reply {
         Err(FillError::Limit(limit, volume)) => argument_error(
             "commands.fillbiome.toobig",
             vec![Tag::Int(limit), Tag::Long(volume as i64)],
-            format!("Too many blocks in the specified volume (maximum {limit}, but specified {volume})"),
+            format!(
+                "Too many blocks in the specified volume (maximum {limit}, but specified {volume})"
+            ),
         ),
         Err(FillError::Protected) => failure("This operation requires writable terrain"),
         Err(error) => feedback(Err(error), false),
@@ -188,10 +192,26 @@ pub(super) fn player_place(
 pub(in crate::play) fn place(world: &World, request: crate::commands::Place) -> Reply {
     let branch = request.kind.branch();
     let (subject, action, pattern) = match branch {
-        "feature" => ("feature with type", "place feature", "Placed \"%s\" at %s, %s, %s"),
-        "structure" => ("structure with type", "place structure", "Generated structure \"%s\" at %s, %s, %s"),
-        "jigsaw" => ("template pool with type", "generate jigsaw", "Generated jigsaw at %s, %s, %s"),
-        _ => ("template with ID", "place template", "Loaded template \"%s\" at %s, %s, %s"),
+        "feature" => (
+            "feature with type",
+            "place feature",
+            "Placed \"%s\" at %s, %s, %s",
+        ),
+        "structure" => (
+            "structure with type",
+            "place structure",
+            "Generated structure \"%s\" at %s, %s, %s",
+        ),
+        "jigsaw" => (
+            "template pool with type",
+            "generate jigsaw",
+            "Generated jigsaw at %s, %s, %s",
+        ),
+        _ => (
+            "template with ID",
+            "place template",
+            "Loaded template \"%s\" at %s, %s, %s",
+        ),
     };
     let Ok(names) = crate::terrain::place::names(branch) else {
         return failure("Placement data is unavailable");
@@ -207,7 +227,11 @@ pub(in crate::play) fn place(world: &World, request: crate::commands::Place) -> 
         Ok(true) => {
             let id = (branch != "jigsaw").then(|| team::Arg(team::string(&request.id), request.id));
             let pos = request.pos.map(|v| team::Arg(Tag::Int(v), v.to_string()));
-            translated(&format!("commands.place.{branch}.success"), pattern, id.into_iter().chain(pos))
+            translated(
+                &format!("commands.place.{branch}.success"),
+                pattern,
+                id.into_iter().chain(pos),
+            )
         }
         Ok(false) => argument_error(
             &format!("commands.place.{branch}.failed"),

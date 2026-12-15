@@ -81,7 +81,7 @@ fn heroes(fields: &Compound) -> io::Result<Vec<Uuid>> {
             if words.len() != 4 {
                 return Err(invalid("invalid raid hero UUID"));
             }
-            for (word, bytes) in words.iter().zip(uuid.chunks_exact_mut(4)) {
+            for (word, bytes) in words.iter().zip(uuid.as_chunks_mut::<4>().0) {
                 bytes.copy_from_slice(&word.to_be_bytes());
             }
             if !seen.insert(uuid) {
@@ -176,8 +176,10 @@ impl Raid {
                     .iter()
                     .map(|id| {
                         Tag::IntArray(
-                            id.chunks_exact(4)
-                                .map(|part| i32::from_be_bytes(part.try_into().unwrap()))
+                            id.as_chunks::<4>()
+                                .0
+                                .iter()
+                                .map(|&part| i32::from_be_bytes(part))
                                 .collect(),
                         )
                     })

@@ -135,7 +135,7 @@ impl ChunkData {
                 vec![pot.item]
             }
             super::SHELF => self.shelf(x, y, z, registry)?.slots.into(),
-            name if super::Campfire::named(name) => self.campfire(pos,registry)?.slots.into(),
+            name if super::Campfire::named(name) => self.campfire(pos, registry)?.slots.into(),
             super::HOPPER => self.hopper(x, y, z, registry)?.slots.into(),
             super::CRAFTER => self.crafter(pos, registry)?.slots.into(),
             crate::brewing::STAND => self.brewing_stand(x, y, z, registry)?.slots().to_vec(),

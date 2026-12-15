@@ -51,7 +51,16 @@ impl Simulation {
             Some(Hit::Entity(id)) => {
                 let hit = self.wind_contact(shot, shooter, live);
                 if (FIRST_ID..END_ID).contains(&id) {
-                    if self.hit_stand(chunks, live, ground, id, crate::play::StandCause::Wind(&hit))?.is_none() {
+                    if self
+                        .hit_stand(
+                            chunks,
+                            live,
+                            ground,
+                            id,
+                            crate::play::StandCause::Wind(&hit),
+                        )?
+                        .is_none()
+                    {
                         self.wind_mob(chunks, live, ground, id, hit)?;
                     }
                 } else {

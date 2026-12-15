@@ -27,7 +27,10 @@ pub(in crate::play) struct Falling {
 }
 
 impl Falling {
-    pub(super) fn contact_actor(&self, registry: &RegistrySnapshot) -> Option<crate::play::PlateEntity> {
+    pub(super) fn contact_actor(
+        &self,
+        registry: &RegistrySnapshot,
+    ) -> Option<crate::play::PlateEntity> {
         Some(crate::play::PlateEntity::Falling {
             id: self.id,
             uuid: self.uuid,
@@ -161,7 +164,8 @@ impl Falling {
             flow.notify(chunks, ground, pos)?;
         }
         if let Some(id) = chunks.get(&key).and_then(|loaded| {
-            sim.registry.block_id(loaded.chunk.read().unwrap().block(x, y, z)?)
+            sim.registry
+                .block_id(loaded.chunk.read().unwrap().block(x, y, z)?)
         }) {
             let _ = self.landing.set((pos, id));
         }
@@ -289,7 +293,10 @@ impl Simulation {
                             && let Some(power) = circuit.get()
                         {
                             power.contact_event_at(
-                                chunks, self, center, "minecraft:block_destroy",
+                                chunks,
+                                self,
+                                center,
+                                "minecraft:block_destroy",
                                 fall.contact_actor(&self.registry).as_ref(),
                             );
                         }

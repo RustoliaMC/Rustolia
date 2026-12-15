@@ -139,7 +139,8 @@ impl Grindstones {
         let mut result = item.clone();
         if let Some(second) = other {
             let other = menu::metadata(registry, second)?;
-            if second.count != 1 || second.id != item.id || !accepts(second, other.max_damage != 0) {
+            if second.count != 1 || second.id != item.id || !accepts(second, other.max_damage != 0)
+            {
                 return Ok(None);
             }
             if meta.max_damage == 0 || item.unbreakable() {

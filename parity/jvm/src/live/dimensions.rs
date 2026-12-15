@@ -239,7 +239,9 @@ pub extern "C" fn rustolia_live_world_clock(
             3 => return Some(i64::from(manager.clock(name)?.rate.to_bits())),
             4 => manager.skip_clock(name, before, value).ok()?,
             5 => manager.set_clock_paused(name, value != 0).ok()?,
-            6 => manager.set_clock_rate(name, f32::from_bits(value as u32)).ok()?,
+            6 => manager
+                .set_clock_rate(name, f32::from_bits(value as u32))
+                .ok()?,
             _ => return None,
         }
         Some(0)

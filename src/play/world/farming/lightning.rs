@@ -8,6 +8,10 @@ use crate::random::RandomSource;
 
 type Bolt = (i32, [u8; 16], EntityPose);
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep owner-local state and inputs explicit at the simulation call site"
+)]
 pub(in crate::play::world) fn lightning(
     sim: &mobs::Simulation,
     chunks: &mut Chunks,
@@ -22,7 +26,8 @@ pub(in crate::play::world) fn lightning(
     let origin = [x.floor() as i32, y.floor() as i32, z.floor() as i32];
     let circuit = sim.circuit.upgrade();
     let power = circuit.as_ref().and_then(|c| c.get());
-    if !visual_only && (!first || matches!(sim.difficulty(), Difficulty::Normal | Difficulty::Hard)) {
+    if !visual_only && (!first || matches!(sim.difficulty(), Difficulty::Normal | Difficulty::Hard))
+    {
         let mut patch = Patch::new(sim, chunks, ground);
         fire::strike(&mut patch, origin, bolt, first, random)?;
         if !patch.batch.edits.is_empty() {

@@ -17,7 +17,8 @@ pub(super) fn provider(callback: Dispatch) -> CopperSortEvents {
             if let Some(chunk) = event.partner_chunk {
                 chunks.entry(chunk.pos()).or_insert(chunk);
             }
-            let frame = Frame::in_world(&live, live.world_index(&event.owner)?, &event.owner, chunks)?;
+            let frame =
+                Frame::in_world(&live, live.world_index(&event.owner)?, &event.owner, chunks)?;
             if !frame.captures(event.pos) {
                 return None;
             }

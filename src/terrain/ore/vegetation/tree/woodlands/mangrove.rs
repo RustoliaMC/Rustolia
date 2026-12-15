@@ -77,6 +77,10 @@ impl Mangrove {
         })
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep independent operation inputs explicit in the existing interface"
+    )]
     pub(super) fn grow(
         &self,
         tree: &Tree,

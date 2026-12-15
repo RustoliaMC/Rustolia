@@ -91,7 +91,12 @@ impl Schools<'_> {
         None
     }
 
-    pub(super) fn waypoint(&self, mob: &mut Mob, mut goal: Option<Point>, select: bool) -> Option<Point> {
+    pub(super) fn waypoint(
+        &self,
+        mob: &mut Mob,
+        mut goal: Option<Point>,
+        select: bool,
+    ) -> Option<Point> {
         let pos = mob.pose.pos;
         let brain = &mut mob.brain;
         brain.repath_delay = (brain.repath_delay - 1).max(0);

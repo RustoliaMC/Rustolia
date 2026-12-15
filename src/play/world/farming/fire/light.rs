@@ -24,8 +24,9 @@ pub(super) fn candidate(
         let dry = state.pairs().any(|p| p == ("waterlogged", "false"));
         if name == "candle_cake"
             || name.ends_with("_candle_cake")
-            || (dry && (matches!(name, "campfire" | "soul_campfire" | "candle")
-                || name.ends_with("_candle")))
+            || (dry
+                && (matches!(name, "campfire" | "soul_campfire" | "candle")
+                    || name.ends_with("_candle")))
         {
             let lit = state
                 .pairs()
@@ -80,7 +81,10 @@ pub(in crate::play::world::farming) struct Light {
 
 impl Light {
     pub(in crate::play::world::farming) fn from_dispenser(
-        patch: &Patch<'_>, source: Pos, face: usize, live: &TickWorld,
+        patch: &Patch<'_>,
+        source: Pos,
+        face: usize,
+        live: &TickWorld,
     ) -> Option<Self> {
         let pos = offset(source, face);
         if !writable(patch, pos, 0) || !live.owns(cell(pos)) {
@@ -94,32 +98,52 @@ impl Light {
             {
                 return None;
             }
-            return Some(Self { state, frame, flame: true });
+            return Some(Self {
+                state,
+                frame,
+                flame: true,
+            });
         }
         let block = patch.registry.block_state(patch.registry.block_id(&old)?)?;
         let name = block.name.strip_prefix("minecraft:")?;
         let cake = name == "candle_cake" || name.ends_with("_candle_cake");
         let dry = block.pairs().any(|p| p == ("waterlogged", "false"));
         if !block.pairs().any(|p| p == ("lit", "false"))
-            || !(cake || dry && (matches!(name, "campfire" | "soul_campfire" | "candle")
-                || name.ends_with("_candle")))
+            || !(cake
+                || dry
+                    && (matches!(name, "campfire" | "soul_campfire" | "candle")
+                        || name.ends_with("_candle")))
         {
             return None;
         }
-        let state = block.pairs().fold(BlockState::new(block.name.as_str()), |s, (key, value)| {
-            s.with_property(key, if key == "lit" { "true" } else { value })
-        });
+        let state = block
+            .pairs()
+            .fold(BlockState::new(block.name.as_str()), |s, (key, value)| {
+                s.with_property(key, if key == "lit" { "true" } else { value })
+            });
         patch.registry.block_id(&state)?;
-        Some(Self { state, frame: None, flame: false })
+        Some(Self {
+            state,
+            frame: None,
+            flame: false,
+        })
     }
 
     pub(in crate::play::world::farming) fn apply(
-        self, patch: &mut Patch<'_>, chunks: &Chunks, source: Pos, pos: Pos, live: &Arc<TickWorld>,
+        self,
+        patch: &mut Patch<'_>,
+        chunks: &Chunks,
+        source: Pos,
+        pos: Pos,
+        live: &Arc<TickWorld>,
     ) -> io::Result<Option<&'static str>> {
         if self.flame {
             // A veto suppresses the placement. FlintAndSteelDispenseItemBehavior
             // still applies tool wear after a cancelled BlockIgniteEvent.
-            if !matches!(events::dispatch(patch, source, pos, FireAction::Dispenser), FireReply::Allow) {
+            if !matches!(
+                events::dispatch(patch, source, pos, FireAction::Dispenser),
+                FireReply::Allow
+            ) {
                 return Ok(None);
             }
             if !patch.set(pos, self.state)? {
@@ -137,9 +161,16 @@ impl Light {
         // Only LIT changes. Preserve all campfire block entity data.
         let [x, y, z] = pos;
         let data = Arc::make_mut(patch.terrain.get_mut(&cell(pos)).unwrap());
-        let old = data.set_block(x, y, z, self.state.clone()).map_err(io::Error::other)?;
+        let old = data
+            .set_block(x, y, z, self.state.clone())
+            .map_err(io::Error::other)?;
         patch.batch.edits.push(Edit {
-            pos, old, new: self.state, revision: data.block_revision(), fire_delay: None, thawed: false,
+            pos,
+            old,
+            new: self.state,
+            revision: data.block_revision(),
+            fire_delay: None,
+            thawed: false,
         });
         patch.batch.notify_neighbors.push(0);
         Ok(Some("minecraft:block_change"))

@@ -109,10 +109,11 @@ impl<T: Eq + Hash + Clone> StackedContents<T> {
                 hi = mid - 1;
             }
         }
-        if lo > 0 && output.is_some() {
-            if let Some(assignment) = picker.pick(lo as i32) {
-                picker.emit(&assignment, output);
-            }
+        if lo > 0
+            && output.is_some()
+            && let Some(assignment) = picker.pick(lo as i32)
+        {
+            picker.emit(&assignment, output);
         }
         lo as i32
     }
@@ -279,6 +280,7 @@ pub trait CraftingStack {
 }
 
 pub type StackKey<S> = ItemOrExact<<S as CraftingStack>::Item, <S as CraftingStack>::Components>;
+type StackSelection<'a, S> = &'a mut dyn FnMut(&StackKey<S>);
 pub type StackPredicate<S> = Box<dyn Fn(&S) -> bool>;
 
 impl<I, C> ItemOrExact<I, C> {
@@ -328,30 +330,28 @@ impl<S: CraftingStack> StackedItemContents<S> {
         extras.exact = exact.iter().map(CraftingStack::exact_key).collect();
         extras.predicates = predicates;
         for stack in input.iter().filter(|stack| !stack.is_empty()) {
-            if self.account_extra(stack, 1) {
-                if let Some(old) = self
+            if self.account_extra(stack, 1)
+                && let Some(old) = self
                     .raw
                     .remove_amount(&ItemOrExact::Item(stack.item().clone()))
-                {
-                    if let Some(extras) = &mut self.extras {
-                        extras.regular_removed.insert(stack.item().clone(), old);
-                    }
-                }
+                && let Some(extras) = &mut self.extras
+            {
+                extras.regular_removed.insert(stack.item().clone(), old);
             }
         }
     }
 
     pub fn reset_extras(&mut self) {
-        if let Some(extras) = &mut self.extras {
-            if !self.raw.entries.is_empty() {
-                for key in extras.exact.drain() {
-                    self.raw.remove_amount(&key);
-                }
-                for (key, count) in extras.regular_removed.drain() {
-                    self.raw.account(ItemOrExact::Item(key), count);
-                }
-                extras.predicates.clear();
+        if let Some(extras) = &mut self.extras
+            && !self.raw.entries.is_empty()
+        {
+            for key in extras.exact.drain() {
+                self.raw.remove_amount(&key);
             }
+            for (key, count) in extras.regular_removed.drain() {
+                self.raw.account(ItemOrExact::Item(key), count);
+            }
+            extras.predicates.clear();
         }
     }
 
@@ -392,7 +392,7 @@ impl<S: CraftingStack> StackedItemContents<S> {
         &self,
         ingredients: Option<&[impl IngredientInfo<StackKey<S>>]>,
         amount: i32,
-        output: Option<&mut dyn FnMut(&StackKey<S>)>,
+        output: Option<StackSelection<'_, S>>,
     ) -> bool {
         ingredients.is_some_and(|ingredients| self.raw.try_pick(ingredients, amount, output))
     }
@@ -401,7 +401,7 @@ impl<S: CraftingStack> StackedItemContents<S> {
         &self,
         ingredients: &[impl IngredientInfo<StackKey<S>>],
         max_size: i32,
-        output: Option<&mut dyn FnMut(&StackKey<S>)>,
+        output: Option<StackSelection<'_, S>>,
     ) -> i32 {
         self.raw.try_pick_all(ingredients, max_size, output)
     }

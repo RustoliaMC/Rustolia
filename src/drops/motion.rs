@@ -455,7 +455,8 @@ impl GroundItem {
         self.count_tick();
         if environment.active(next.chunk()) {
             let shift = std::array::from_fn(|i| next.pos[i] - old.pos[i]);
-            let contacts = super::contact::scan(&mut blocks, body, shift, dx.abs() < dz.abs(), immersed)?;
+            let contacts =
+                super::contact::scan(&mut blocks, body, shift, dx.abs() < dz.abs(), immersed)?;
             self.apply_contacts(next, contacts, environment)?;
             if self.is_removed() {
                 return Ok(DropTick {

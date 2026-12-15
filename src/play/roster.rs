@@ -1,11 +1,11 @@
 //! Connection-side input is staged for the entity owner. Other clients only
 //! observe poses published by the scheduler on the entity's current region.
-mod cloud;
 mod camera;
-pub(in crate::play) mod combat;
-mod console;
-mod connection;
 mod channels;
+mod cloud;
+pub(in crate::play) mod combat;
+mod connection;
+mod console;
 pub use connection::ConnectionInfo;
 pub(in crate::play) use connection::transfer_payload;
 mod criteria;
@@ -18,8 +18,8 @@ mod xp;
 pub use xp::ExperienceEdit;
 mod effects;
 mod statistics;
-pub(super) mod visibility;
 mod tags;
+pub(super) mod visibility;
 pub(super) use effects::{RangedHit, TrialPlayer};
 mod ender;
 mod equip;
@@ -391,6 +391,13 @@ impl Peer {
     }
 }
 
+type SelectorState = (
+    GameMode,
+    i32,
+    [f32; 2],
+    Arc<Mutex<crate::auxiliary::EntityTags>>,
+);
+
 #[derive(Clone)]
 pub(super) struct Roster {
     pub(super) limits: Arc<super::limits::Limits>,
@@ -406,7 +413,15 @@ pub(super) struct Roster {
 impl Default for Roster {
     fn default() -> Self {
         Self {
-            limits: Arc::new(super::limits::Limits::new(MAX_PLAYERS, 0, None, (crate::config::DEFAULT_SPAWN_CAPS, crate::config::DEFAULT_SPAWN_TICKS))),
+            limits: Arc::new(super::limits::Limits::new(
+                MAX_PLAYERS,
+                0,
+                None,
+                (
+                    crate::config::DEFAULT_SPAWN_CAPS,
+                    crate::config::DEFAULT_SPAWN_TICKS,
+                ),
+            )),
             checkpoints: Default::default(),
             operators: None,
             admission: None,
@@ -572,16 +587,22 @@ impl PlayerEntities {
     }
 
     pub fn set_max_players(&self, count: i32) -> bool {
-        usize::try_from(count).ok().is_some_and(|n| self.limits.set_maximum(n, false).is_ok())
+        usize::try_from(count)
+            .ok()
+            .is_some_and(|n| self.limits.set_maximum(n, false).is_ok())
     }
 
     pub fn spawn_interval(&self, category: &str) -> Option<i32> {
-        let id = crate::commands::canvas::CATEGORIES.iter().position(|name| name.eq_ignore_ascii_case(category))?;
+        let id = crate::commands::canvas::CATEGORIES
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(category))?;
         Some(self.limits.intervals[id])
     }
 
     pub fn spawn_limit(&self, category: &str) -> Option<i32> {
-        let id = crate::commands::canvas::CATEGORIES.iter().position(|name| name.eq_ignore_ascii_case(category))?;
+        let id = crate::commands::canvas::CATEGORIES
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(category))?;
         Some(self.limits.limit(id))
     }
 
@@ -852,14 +873,18 @@ impl PlayerEntities {
         (!peer.quitting && peer.mob_target(id)?.vulnerable).then(|| peer.profile.name.clone())
     }
 
-    pub(super) fn piglin_player(&self, id: i32) -> Option<([u8;16], bool)> {
+    pub(super) fn piglin_player(&self, id: i32) -> Option<([u8; 16], bool)> {
         let players = self.peers.upgrade()?;
         let peers = players.lock().unwrap();
         let player = self.peer(&peers, id)?;
         let safe = player.equipment[2..].iter().flatten().any(|piece| {
-            matches!(piece.id.as_str(),
-                "minecraft:golden_boots" | "minecraft:golden_leggings" |
-                "minecraft:golden_chestplate" | "minecraft:golden_helmet")
+            matches!(
+                piece.id.as_str(),
+                "minecraft:golden_boots"
+                    | "minecraft:golden_leggings"
+                    | "minecraft:golden_chestplate"
+                    | "minecraft:golden_helmet"
+            )
         });
         (!player.quitting).then_some((player.profile.id, safe))
     }
@@ -990,10 +1015,14 @@ impl PlayerEntities {
     }
 
     pub(super) fn dead_mob_targets(&self, live: &TickWorld) -> std::collections::HashSet<i32> {
-        let Some(players) = self.peers.upgrade() else { return Default::default() };
+        let Some(players) = self.peers.upgrade() else {
+            return Default::default();
+        };
         let peers = players.lock().unwrap();
         self.iter(&peers)
-            .filter(|(_, p)| p.metadata.dead && p.entity.attached_chunk().is_some_and(|pos| live.owns(pos)))
+            .filter(|(_, p)| {
+                p.metadata.dead && p.entity.attached_chunk().is_some_and(|pos| live.owns(pos))
+            })
             .map(|(&id, _)| id)
             .collect()
     }
@@ -1008,11 +1037,17 @@ impl PlayerEntities {
     }
 
     pub(super) fn swimmers(&self, live: &TickWorld) -> std::collections::HashSet<i32> {
-        let Some(players) = self.peers.upgrade() else { return Default::default() };
+        let Some(players) = self.peers.upgrade() else {
+            return Default::default();
+        };
         let peers = players.lock().unwrap();
         self.iter(&peers)
-            .filter(|(_, p)| p.metadata.flags & 16 != 0 && p.mob_active
-                && p.mode != GameMode::Spectator && p.entity.attached_chunk().is_some_and(|pos| live.owns(pos)))
+            .filter(|(_, p)| {
+                p.metadata.flags & 16 != 0
+                    && p.mob_active
+                    && p.mode != GameMode::Spectator
+                    && p.entity.attached_chunk().is_some_and(|pos| live.owns(pos))
+            })
             .map(|(&id, _)| id)
             .collect()
     }
@@ -1074,7 +1109,11 @@ impl PlayerEntities {
         let peers = players.lock().unwrap();
         if let Some(peer) = self.peer(&peers, strike.target)
             && peer.mob_target(strike.target).is_some_and(|t| {
-                t.vulnerable || matches!(contact, MobContact::Axolotl(_) | MobContact::Dolphin | MobContact::Nautilus(_))
+                t.vulnerable
+                    || matches!(
+                        contact,
+                        MobContact::Axolotl(_) | MobContact::Dolphin | MobContact::Nautilus(_)
+                    )
             })
         {
             // A slow or retiring connection must never stall a region.
@@ -1171,7 +1210,14 @@ impl PlayerEntities {
     pub(super) fn dimensions(&self, id: i32) -> Option<[f64; 2]> {
         let staged = self.staged(id)?;
         let staged = staged.lock().ok()?;
-        Some(staged.as_ref()?.in_view(self)?.metadata.geometry().dimensions())
+        Some(
+            staged
+                .as_ref()?
+                .in_view(self)?
+                .metadata
+                .geometry()
+                .dimensions(),
+        )
     }
 
     pub fn state(&self, id: i32) -> Option<PlayerControlState> {
@@ -1196,7 +1242,7 @@ impl PlayerEntities {
 }
 
 impl Roster {
-    pub(in crate::play) fn announce_component(&self,message:Vec<u8>){
+    pub(in crate::play) fn announce_component(&self, message: Vec<u8>) {
         let message: Arc<[u8]> = message.into();
         for peer in self.peers.lock().unwrap().values() {
             if peer.pose.is_some() && peer.chat_visibility != ChatVisibility::Hidden {
@@ -1208,7 +1254,12 @@ impl Roster {
     /// Bound concurrent sessions by the number of distinct bypass UUIDs at
     /// startup. Console grants always start without a bypass. The advertised
     /// player limit stays unchanged and lab sessions retain their hard cap.
-    pub(super) fn configure_limit(&mut self, max_players: usize, root: Option<&std::path::Path>, caps: ([i32; 7], [i32; 7])) -> usize {
+    pub(super) fn configure_limit(
+        &mut self,
+        max_players: usize,
+        root: Option<&std::path::Path>,
+        caps: ([i32; 7], [i32; 7]),
+    ) -> usize {
         let extra = if root.is_some() {
             self.operators.as_ref().map_or(0, |ops| ops.bypass_count())
         } else {
@@ -1235,21 +1286,27 @@ impl Roster {
 
     /// Resolve command targets by login identity. A connecting caller
     /// can see itself before the first pose has been published.
-    pub(super) fn waypoints(&self, dimension: BuiltinDimension, sender: Option<i32>)
-        -> Vec<(String, [f64; 3], Option<i32>)>
-    {
+    pub(super) fn waypoints(
+        &self,
+        dimension: BuiltinDimension,
+        sender: Option<i32>,
+    ) -> Vec<(String, [f64; 3], Option<i32>)> {
         let peers = self.peers.lock().unwrap();
         let viewer = sender.and_then(|id| peers.get(&id));
-        peers.iter().filter_map(|(&id, peer)| {
-            let (pose, _) = peer.pose?;
-            if peer.dimension != dimension || peer.kick.get().is_some()
-                || viewer.is_some_and(|v| !v.visibility.sees(id, &peer.visibility))
-                || (!peer.transmits() && peer.waypoint.revision == 0)
-            {
-                return None;
-            }
-            Some((peer.profile.name.clone(), pose.pos, peer.waypoint.color))
-        }).collect()
+        peers
+            .iter()
+            .filter_map(|(&id, peer)| {
+                let (pose, _) = peer.pose?;
+                if peer.dimension != dimension
+                    || peer.kick.get().is_some()
+                    || viewer.is_some_and(|v| !v.visibility.sees(id, &peer.visibility))
+                    || (!peer.transmits() && peer.waypoint.revision == 0)
+                {
+                    return None;
+                }
+                Some((peer.profile.name.clone(), pose.pos, peer.waypoint.color))
+            })
+            .collect()
     }
 
     pub(super) fn boss_targets(&self, sender: Option<[u8; 16]>) -> Vec<([u8; 16], String)> {
@@ -1318,14 +1375,22 @@ impl Roster {
     }
 
     pub(super) fn chat_targets(&self, sender: i32, target: &str) -> Vec<(i32, String)> {
-        self.peers.lock().unwrap().iter().filter(|(id, peer)| {
-            peer.pose.is_some() && peer.kick.get().is_none() && !peer.quitting
-                && match target {
-                    "@a" => true,
-                    "@s" => sender == **id,
-                    name => name.eq_ignore_ascii_case(&peer.profile.name),
-                }
-        }).map(|(&id, p)| (id, p.profile.name.clone())).collect()
+        self.peers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, peer)| {
+                peer.pose.is_some()
+                    && peer.kick.get().is_none()
+                    && !peer.quitting
+                    && match target {
+                        "@a" => true,
+                        "@s" => sender == **id,
+                        name => name.eq_ignore_ascii_case(&peer.profile.name),
+                    }
+            })
+            .map(|(&id, p)| (id, p.profile.name.clone()))
+            .collect()
     }
 
     pub(super) fn command_recipients(
@@ -1442,35 +1507,60 @@ impl Roster {
         for n in (2..=size).rev() {
             sample.swap(n - 1, random.next_bounded(n as i32) as usize);
         }
-        StatusPlayers { maximum: self.limits.maximum(), online, sample }
+        StatusPlayers {
+            maximum: self.limits.maximum(),
+            online,
+            sample,
+        }
     }
 
-    pub(super) fn attribute_values(&self, id: i32, uuid: [u8; 16]) -> Option<crate::attributes::Attributes> {
+    pub(super) fn attribute_values(
+        &self,
+        id: i32,
+        uuid: [u8; 16],
+    ) -> Option<crate::attributes::Attributes> {
         let peers = self.peers.lock().unwrap();
-        let peer = peers.get(&id).filter(|p| p.profile.id == uuid && !p.quitting)?;
+        let peer = peers
+            .get(&id)
+            .filter(|p| p.profile.id == uuid && !p.quitting)?;
         Some(peer.attribute_values.clone())
     }
 
-    pub(super) fn selector_state(&self, id: i32, uuid: [u8;16])
-        -> Option<(GameMode, i32, [f32;2], Arc<Mutex<crate::auxiliary::EntityTags>>)> {
+    pub(super) fn selector_state(&self, id: i32, uuid: [u8; 16]) -> Option<SelectorState> {
         let peers = self.peers.lock().unwrap();
-        let p = peers.get(&id).filter(|p| p.profile.id == uuid && !p.quitting)?;
-        Some((p.mode,p.selector_level,p.pose?.0.rotation,p.scoreboard_tags.clone()))
+        let p = peers
+            .get(&id)
+            .filter(|p| p.profile.id == uuid && !p.quitting)?;
+        Some((
+            p.mode,
+            p.selector_level,
+            p.pose?.0.rotation,
+            p.scoreboard_tags.clone(),
+        ))
     }
 
     pub(super) fn command_tags<R: Send + 'static>(
-        &self, id:i32, uuid:[u8;16],
+        &self,
+        id: i32,
+        uuid: [u8; 16],
         op: impl FnOnce(&mut crate::auxiliary::EntityTags) -> R + Send + 'static,
     ) -> Option<R> {
-        let (entity,live,tags) = {
+        let (entity, live, tags) = {
             let peers = self.peers.lock().unwrap();
-            let peer = peers.get(&id).filter(|p| p.profile.id == uuid && !p.quitting)?;
-            (peer.entity.clone(), peer.live.upgrade()?, peer.scoreboard_tags.clone())
+            let peer = peers
+                .get(&id)
+                .filter(|p| p.profile.id == uuid && !p.quitting)?;
+            (
+                peer.entity.clone(),
+                peer.live.upgrade()?,
+                peer.scoreboard_tags.clone(),
+            )
         };
         let key = entity.attached_chunk()?;
         Slot::on_region(&live, key, move || {
             entity.while_attached(key, || op(&mut tags.lock().unwrap()))
-        }).ok()?
+        })
+        .ok()?
     }
 
     pub fn snapshots(&self) -> Vec<PlayerSnapshot> {
@@ -1492,21 +1582,36 @@ impl Roster {
             .collect()
     }
 
-    pub(in crate::play) fn address_names(&self, address:std::net::IpAddr)->Vec<String>{
-        self.peers.lock().unwrap().values().filter(|p|p.pose.is_some() && p.address==Some(address))
-            .map(|p|p.profile.name.clone()).collect()
+    pub(in crate::play) fn address_names(&self, address: std::net::IpAddr) -> Vec<String> {
+        self.peers
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|p| p.pose.is_some() && p.address == Some(address))
+            .map(|p| p.profile.name.clone())
+            .collect()
     }
 
-    pub(in crate::play) fn player_address(&self,name:&str)->Option<std::net::IpAddr>{
-        self.peers.lock().unwrap().values()
-            .find(|p|p.pose.is_some() && p.profile.name.eq_ignore_ascii_case(name))?.address
+    pub(in crate::play) fn player_address(&self, name: &str) -> Option<std::net::IpAddr> {
+        self.peers
+            .lock()
+            .unwrap()
+            .values()
+            .find(|p| p.pose.is_some() && p.profile.name.eq_ignore_ascii_case(name))?
+            .address
     }
 
+    #[cfg(test)]
     pub fn reserve(&self, world: &World, profile: &Profile) -> io::Result<Option<Slot>> {
-        self.reserve_from(world,profile,None)
+        self.reserve_from(world, profile, None)
     }
 
-    pub(in crate::play) fn reserve_from(&self, world:&World,profile:&Profile,handshake:Option<crate::status::Handshake>)->io::Result<Option<Slot>>{
+    pub(in crate::play) fn reserve_from(
+        &self,
+        world: &World,
+        profile: &Profile,
+        handshake: Option<crate::status::Handshake>,
+    ) -> io::Result<Option<Slot>> {
         let mut peers = self.peers.lock().unwrap();
         if peers.len() >= self.limits.capacity() {
             return Ok(None);
@@ -1563,7 +1668,7 @@ impl Roster {
                 visibility: visibility.clone(),
                 channels: channels.clone(),
                 address: handshake.as_ref().map(|h| h.remote.ip().to_canonical()),
-                connection: handshake.map(|h|Arc::new(ConnectionInfo::from(h))),
+                connection: handshake.map(|h| Arc::new(ConnectionInfo::from(h))),
                 profile: profile.clone(),
                 dimension: world.dimension(),
                 live: Arc::downgrade(&world.live),
@@ -1636,7 +1741,11 @@ impl Roster {
             notifications,
             last_knockback: Cell::default(),
             mob_active: Cell::new(false),
-            combat: Cell::new(!world.visual_settings().dont_track_players_in_entity_tracking),
+            combat: Cell::new(
+                !world
+                    .visual_settings()
+                    .dont_track_players_in_entity_tracking,
+            ),
             incoming_hits,
             mob_strikes,
             thrown_impacts,
@@ -1972,8 +2081,14 @@ impl Slot {
                 || prior.metadata.scale_bits != metadata.scale_bits;
             prior.body_revision.wrapping_add(u64::from(changed))
         });
-        let mends = staged.as_mut().map(|s| std::mem::take(&mut s.mends)).unwrap_or_default();
-        let xp_edits = staged.as_mut().map(|s| std::mem::take(&mut s.xp_edits)).unwrap_or_default();
+        let mends = staged
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.mends))
+            .unwrap_or_default();
+        let xp_edits = staged
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.xp_edits))
+            .unwrap_or_default();
         let details = source.map(|input| {
             let mut current = input.snapshot(staged.as_mut().and_then(|s| s.details.take()));
             xp::project(&xp_edits, &mends, &mut current);
@@ -2065,11 +2180,15 @@ impl Slot {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(id, peer)| **id == self.id || (peer.pose.is_some() && self.visibility.sees(**id,&peer.visibility)))
+            .filter(|(id, peer)| {
+                **id == self.id
+                    || (peer.pose.is_some() && self.visibility.sees(**id, &peer.visibility))
+            })
             .map(|(_, peer)| peer.profile.name.clone())
             .collect()
     }
 
+    #[cfg(test)]
     pub fn set_client_info(&self, chat_visibility: u32, allow_listing: bool) {
         let mut peers = self.roster.peers.lock().unwrap();
         if let Some(peer) = peers.get_mut(&self.id) {
@@ -2092,20 +2211,26 @@ impl Slot {
         let peers = self.roster.peers.lock().unwrap();
         let enqueue = |id, peer: &Peer| {
             if peer.chat_visibility == ChatVisibility::Full
-                && (id == self.id || peer.pose.is_some()) && !peer.quitting
+                && (id == self.id || peer.pose.is_some())
+                && !peer.quitting
             {
                 let _ = peer.player_chat.try_send(delivery.clone());
             }
         };
         if let Some(id) = target {
-            if let Some(peer) = peers.get(&id) { enqueue(id, peer); }
+            if let Some(peer) = peers.get(&id) {
+                enqueue(id, peer);
+            }
         } else {
-            for (&id, peer) in peers.iter() { enqueue(id, peer); }
+            for (&id, peer) in peers.iter() {
+                enqueue(id, peer);
+            }
         }
     }
 
     /// Local unsigned player chat travels as system text on the wire.
     /// Apply player visibility before queuing it, including for the sender.
+    #[cfg(test)]
     pub fn chat(&self, text: &str, events: Option<&ChatEvents>) {
         // Plugin code may query the roster. Never call it under the lock.
         let rendered = events.map(|callback| callback(self.id, text));
@@ -2217,6 +2342,7 @@ impl Slot {
         }
     }
 
+    #[cfg(test)]
     pub fn say(&self, text: &str) {
         let message = format!("[{}] {text}", self.name);
         let _ = self.roster.announce(Some(self.id), &message);
@@ -2265,7 +2391,7 @@ impl Slot {
             .filter(|(id, peer)| {
                 **id != self.id
                     && peer.pose.is_some()
-                    && self.visibility.sees(**id,&peer.visibility)
+                    && self.visibility.sees(**id, &peer.visibility)
                     && (!local || peer.dimension == self.dimension())
             })
             .map(|(&id, peer)| (id, peer.clone()))
@@ -2300,9 +2426,11 @@ impl Drop for Slot {
     fn drop(&mut self) {
         self.notify_quit();
         {
-            let mut peers=self.roster.peers.lock().unwrap();
+            let mut peers = self.roster.peers.lock().unwrap();
             peers.remove(&self.id);
-            for peer in peers.values(){peer.visibility.forget(self.id)}
+            for peer in peers.values() {
+                peer.visibility.forget(self.id)
+            }
         }
         self.roster.list.lock().unwrap().remove(self.id);
         self.entity.request_retire();

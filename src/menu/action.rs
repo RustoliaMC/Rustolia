@@ -376,14 +376,19 @@ impl Action<'_> {
 
     fn destination(&self, slot: usize, meta: ItemMetadata) -> (Range<usize>, bool) {
         if self.menu.is_crafter() {
-            return if slot < 9 { (9..45, true) } else { (0..9, false) };
+            return if slot < 9 {
+                (9..45, true)
+            } else {
+                (0..9, false)
+            };
         }
         if self.menu.is_beacon() {
             if slot == 0 {
                 return (1..37, true);
             }
             let item = self.get(slot).as_ref().unwrap();
-            return if self.menu.top[0].is_none() && item.count == 1 && super::beacon::payment(item) {
+            return if self.menu.top[0].is_none() && item.count == 1 && super::beacon::payment(item)
+            {
                 (0..1, false)
             } else if slot < 28 {
                 (28..37, false)

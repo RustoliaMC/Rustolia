@@ -200,7 +200,8 @@ impl Player {
     ) -> io::Result<()> {
         // BlocksAttacks supplies the duration. ItemCooldowns still resolves
         // the cooldown group from the actual hand stack after wear.
-        let group = self.inventory[slot].as_ref()
+        let group = self.inventory[slot]
+            .as_ref()
             .and_then(crate::consumption::custom::cooldown)
             .and_then(|value| value.group);
         let mut ticks = DISABLE_TICKS;

@@ -98,8 +98,11 @@ impl Simulation {
         drop(state);
         animal.or_else(|| {
             let boats = self.boats.lock().unwrap();
-            grid(center).filter_map(|p|boats.get(&p)).flatten()
-                .filter_map(|b|b.leash.and_then(Leash::knot)).find(matches)
+            grid(center)
+                .filter_map(|p| boats.get(&p))
+                .flatten()
+                .filter_map(|b| b.leash.and_then(Leash::knot))
+                .find(matches)
         })
     }
 
@@ -308,9 +311,7 @@ impl World {
                         break;
                     }
                     for c in source {
-                        if distance(&c.mob, &destination) > 12.
-                            || !c.mob.can_tie
-                        {
+                        if distance(&c.mob, &destination) > 12. || !c.mob.can_tie {
                             continue;
                         }
                         if sim

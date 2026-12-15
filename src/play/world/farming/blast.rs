@@ -71,37 +71,75 @@ impl BlastSource<'_> {
     }
 
     pub(in crate::play) fn keeps_blocks(self) -> bool {
-        matches!(self, Self::Creeper { terrain: false, .. } | Self::Fireball { terrain: false, .. })
+        matches!(
+            self,
+            Self::Creeper { terrain: false, .. } | Self::Fireball { terrain: false, .. }
+        )
     }
 
     pub(in crate::play::world) fn power(self) -> f32 {
         match self {
             Self::Block { .. } | Self::Pillar => 5.,
-            Self::Tnt { radius, .. } | Self::Crystal { radius, .. }
-            | Self::Creeper { radius, .. } | Self::Fireball { radius, .. } => radius,
+            Self::Tnt { radius, .. }
+            | Self::Crystal { radius, .. }
+            | Self::Creeper { radius, .. }
+            | Self::Fireball { radius, .. } => radius,
         }
     }
 
     fn fire(self) -> bool {
-        matches!(self, Self::Block { .. } | Self::Tnt { fire: true, .. } | Self::Creeper { fire: true, .. }
-            | Self::Fireball { fire: true, .. } | Self::Crystal { fire: true, .. })
+        matches!(
+            self,
+            Self::Block { .. }
+                | Self::Tnt { fire: true, .. }
+                | Self::Creeper { fire: true, .. }
+                | Self::Fireball { fire: true, .. }
+                | Self::Crystal { fire: true, .. }
+        )
     }
 
-    pub(in crate::play::world) fn prime_source(self, center: [f64; 3]) -> (crate::play::TntCause, Option<[u8; 16]>) {
+    pub(in crate::play::world) fn prime_source(
+        self,
+        center: [f64; 3],
+    ) -> (crate::play::TntCause, Option<[u8; 16]>) {
         use crate::play::TntCause;
         match self {
-            Self::Pillar | Self::Block { .. } => (TntCause::Block(center.map(|n| n.floor() as i32)), None),
-            Self::Crystal { entity, uuid, showing_base, .. } =>
-                (TntCause::Crystal((entity, uuid, center, showing_base)), None),
-            Self::Creeper { entity, uuid, pose, health, powered, radius, .. } => (
+            Self::Pillar | Self::Block { .. } => {
+                (TntCause::Block(center.map(|n| n.floor() as i32)), None)
+            }
+            Self::Crystal {
+                entity,
+                uuid,
+                showing_base,
+                ..
+            } => (
+                TntCause::Crystal((entity, uuid, center, showing_base)),
+                None,
+            ),
+            Self::Creeper {
+                entity,
+                uuid,
+                pose,
+                health,
+                powered,
+                radius,
+                ..
+            } => (
                 TntCause::Creeper(crate::play::CreeperSource {
-                    id: entity, uuid, pose, health, powered, radius,
+                    id: entity,
+                    uuid,
+                    pose,
+                    health,
+                    powered,
+                    radius,
                 }),
                 Some(uuid),
             ),
             Self::Tnt { source, owner, .. } => (TntCause::Tnt(source), owner),
-            Self::Fireball { shot, .. } =>
-                (TntCause::Fireball(Box::new(shot.clone())), (shot.owner > 0).then_some(shot.shooter)),
+            Self::Fireball { shot, .. } => (
+                TntCause::Fireball(Box::new(shot.clone())),
+                (shot.owner > 0).then_some(shot.shooter),
+            ),
         }
     }
 }
@@ -132,25 +170,52 @@ fn affected(
             let cached = cells.entry(pos).or_insert_with(|| {
                 let state = patch.terrain.get(&cell(pos))?.block(x, y, z)?;
                 if let BlastSource::Tnt { source: cart, .. } = source
-                    && cart.minecart && cart.fuse >= 0
-                    && [Some(state), patch.terrain.get(&cell(pos))?.block(x, y + 1, z)]
-                        .into_iter().flatten().any(|s| patch.registry.block_id(s)
+                    && cart.minecart
+                    && cart.fuse >= 0
+                    && [
+                        Some(state),
+                        patch.terrain.get(&cell(pos))?.block(x, y + 1, z),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(|s| {
+                        patch
+                            .registry
+                            .block_id(s)
                             .and_then(|id| patch.registry.block_state(id))
-                            .is_some_and(|s| crate::redstone::rail::rail(&s.name)))
+                            .is_some_and(|s| crate::redstone::rail::rail(&s.name))
+                    })
                 {
                     // MinecartTNT returns zero resistance for both a rail
                     // and the block beneath it, and preserves both.
-                    return Some(Cell { loss: 0.3 * 0.3, destroyable: false, added: false });
+                    return Some(Cell {
+                        loss: 0.3 * 0.3,
+                        destroyable: false,
+                        added: false,
+                    });
                 }
-                if matches!(source, BlastSource::Tnt { used_portal: true, .. })
-                    && *state.name() == "minecraft:nether_portal"
+                if matches!(
+                    source,
+                    BlastSource::Tnt {
+                        used_portal: true,
+                        ..
+                    }
+                ) && *state.name() == "minecraft:nether_portal"
                 {
-                    return Some(Cell { loss: 0., destroyable: false, added: false });
+                    return Some(Cell {
+                        loss: 0.,
+                        destroyable: false,
+                        added: false,
+                    });
                 }
                 let (mut loss, destroyable) = patch.registry.chunk_metadata(state)?.blast?;
                 if matches!(source, BlastSource::Fireball { shot, .. } if shot.wither == Some(true))
                     && !patch.registry.is_air(state)
-                    && !patch.sim.wither_blocks.immune(&state.name().to_string_lossy()) {
+                    && !patch
+                        .sim
+                        .wither_blocks
+                        .immune(&state.name().to_string_lossy())
+                {
                     // Stored blast loss is (resistance + 0.3) * 0.3.
                     loss = loss.min((0.8 + 0.3) * 0.3);
                 }
@@ -217,7 +282,9 @@ fn targets(
     let rules = patch.sim.clock.rules();
     let decay = match source {
         _ if source.keeps_blocks() => return Some((blocks, 1.)),
-        BlastSource::Creeper { .. } | BlastSource::Fireball { .. } => rules.mob_explosion_drop_decay,
+        BlastSource::Creeper { .. } | BlastSource::Fireball { .. } => {
+            rules.mob_explosion_drop_decay
+        }
         BlastSource::Tnt { .. } => rules.tnt_explosion_drop_decay,
         _ => rules.block_explosion_drop_decay,
     };
@@ -229,10 +296,10 @@ fn targets(
     let hooked = match source {
         BlastSource::Pillar => false,
         BlastSource::Block { .. } => patch.sim.block_explode_events.is_some(),
-        BlastSource::Crystal { .. } | BlastSource::Creeper { .. }
-        | BlastSource::Fireball { .. } | BlastSource::Tnt { .. } => {
-            patch.sim.entity_explode_events.is_some()
-        }
+        BlastSource::Crystal { .. }
+        | BlastSource::Creeper { .. }
+        | BlastSource::Fireball { .. }
+        | BlastSource::Tnt { .. } => patch.sim.entity_explode_events.is_some(),
     };
     if !hooked {
         return Some((blocks, default));
@@ -262,28 +329,46 @@ fn targets(
                 owner,
             })
         }
-        BlastSource::Crystal { .. } | BlastSource::Creeper { .. }
-        | BlastSource::Fireball { .. } | BlastSource::Tnt { .. } => {
+        BlastSource::Crystal { .. }
+        | BlastSource::Creeper { .. }
+        | BlastSource::Fireball { .. }
+        | BlastSource::Tnt { .. } => {
             let hook = patch.sim.entity_explode_events.as_ref()?;
             let (entity, uuid, showing_base, attacker, creeper, tnt) = match source {
                 BlastSource::Crystal {
-                    entity, uuid,
+                    entity,
+                    uuid,
                     showing_base,
                     attacker,
                     ..
                 } => (entity, uuid, showing_base, attacker, None, None),
                 BlastSource::Creeper {
-                    entity, uuid,
+                    entity,
+                    uuid,
                     pose,
                     health,
                     powered,
                     radius,
                     ..
-                } => (entity, uuid, false, -1, Some((pose, health, powered, radius)), None),
-                BlastSource::Tnt { source, .. } =>
-                    (source.id, source.uuid, false, source.player, None, Some(source)),
-                BlastSource::Fireball { shot, .. } =>
-                    (shot.id, shot.uuid, false, shot.owner, None, None),
+                } => (
+                    entity,
+                    uuid,
+                    false,
+                    -1,
+                    Some((pose, health, powered, radius)),
+                    None,
+                ),
+                BlastSource::Tnt { source, .. } => (
+                    source.id,
+                    source.uuid,
+                    false,
+                    source.player,
+                    None,
+                    Some(source),
+                ),
+                BlastSource::Fireball { shot, .. } => {
+                    (shot.id, shot.uuid, false, shot.owner, None, None)
+                }
                 _ => unreachable!(),
             };
             hook(crate::play::events::EntityExplodeEvent {
@@ -391,7 +476,15 @@ pub(in crate::play::world) fn explode(
     };
     // ServerExplosion.hurtEntities precedes EntityExplodeEvent. A veto
     // suppresses block destruction and the visual, but preserves the hit.
-    let mut gust = sim.resolve_blast(chunks, &owner, ground, flow, center, source, positions.len())?;
+    let mut gust = sim.resolve_blast(
+        chunks,
+        &owner,
+        ground,
+        flow,
+        center,
+        source,
+        positions.len(),
+    )?;
     // LivingEntity.createWitherRose runs during hurtEntities. Keep the ray
     // walk above, but never publish a pre-rose terrain snapshot over it.
     if source.wither() {
@@ -399,8 +492,9 @@ pub(in crate::play::world) fn explode(
     }
     let result = targets(&patch, center, source, positions, &owner);
     let mut delivery = source;
-    if let BlastSource::Creeper { visual, .. } | BlastSource::Tnt { visual, .. }
-        | BlastSource::Fireball { visual, .. } = &mut delivery
+    if let BlastSource::Creeper { visual, .. }
+    | BlastSource::Tnt { visual, .. }
+    | BlastSource::Fireball { visual, .. } = &mut delivery
     {
         *visual = result.is_some();
         if let Some((blocks, _)) = &result {
@@ -427,12 +521,18 @@ pub(in crate::play::world) fn explode(
         if patch.writing.contains(&cell(pos)) || *state.name() == "minecraft:moving_piston" {
             continue;
         }
-        let Some(meta) = patch.registry.chunk_metadata(&state) else { continue };
+        let Some(meta) = patch.registry.chunk_metadata(&state) else {
+            continue;
+        };
         if meta.has_block_entity {
             // A missing or unsupported inventory must remain intact. Only
             // approved targets may resolve an unopened structure loot roll.
             match containers::destroy(
-                &mut patch, chunks, pos, &state, BlockState::new("minecraft:air"),
+                &mut patch,
+                chunks,
+                pos,
+                &state,
+                BlockState::new("minecraft:air"),
                 Some((&mut loot_random, fraction)),
             ) {
                 Ok(Some(removal)) => {
@@ -459,7 +559,11 @@ pub(in crate::play::world) fn explode(
                     }
                 }
                 Ok(None) => (),
-                Err(error) if matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::NotFound) => (),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::InvalidData | io::ErrorKind::NotFound
+                    ) => {}
                 Err(error) => return Err(error),
             }
             continue;
@@ -472,7 +576,14 @@ pub(in crate::play::world) fn explode(
             // ignition sound. A cancelled prime leaves the block intact.
             let primed = if rules.tnt_explodes {
                 let (cause, owner) = source.prime_source(center);
-                if sim.tnt_event(&patch.terrain[&cell(pos)], pos, crate::play::TntAction::Explosion(cause)).is_none() {
+                if sim
+                    .tnt_event(
+                        &patch.terrain[&cell(pos)],
+                        pos,
+                        crate::play::TntAction::Explosion(cause),
+                    )
+                    .is_none()
+                {
                     continue;
                 }
                 Some(sim.new_tnt(pos, owner, true)?)
@@ -480,7 +591,10 @@ pub(in crate::play::world) fn explode(
                 None
             };
             if patch.set(pos, BlockState::new("minecraft:air"))? {
-                patch.batch.notify_neighbors.push(patch.batch.edits.len() - 1);
+                patch
+                    .batch
+                    .notify_neighbors
+                    .push(patch.batch.edits.len() - 1);
                 patch.batch.tnt.extend(primed);
             }
             continue;

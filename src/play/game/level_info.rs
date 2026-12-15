@@ -21,7 +21,11 @@ impl From<(BuiltinDimension, Pose)> for Spawn {
 
 fn default_spawn(spawn: impl Into<Spawn>) -> Vec<u8> {
     let Spawn(dimension, spawn) = spawn.into();
-    crate::play::roster::feedback::compass_packet(dimension, spawn.pos.map(|v| v.floor() as i32), spawn.rotation)
+    crate::play::roster::feedback::compass_packet(
+        dimension,
+        spawn.pos.map(|v| v.floor() as i32),
+        spawn.rotation,
+    )
 }
 
 fn packet(id: u32, payload: Vec<u8>) -> Packet {
@@ -123,11 +127,7 @@ impl Session<'_> {
     pub(super) fn send_pre_add(&mut self, xp: Experience) -> io::Result<()> {
         let spawn = self.world.initial_spawn(&mut self.spawn_revision);
         self.slot.reset_compass(spawn.1.pos);
-        for packet in pre_add(
-            spawn,
-            self.difficulty,
-            xp,
-        ) {
+        for packet in pre_add(spawn, self.difficulty, xp) {
             self.conn.send(packet.id, &packet.payload)?;
         }
         Ok(())
@@ -142,7 +142,9 @@ impl Session<'_> {
 
     pub(super) fn send_level_info_with(&mut self, ticking: (TickRate, bool)) -> io::Result<()> {
         let view = self.slot.presentation.atmosphere(
-            self.world.dimension(), self.level_time.game_time(), true,
+            self.world.dimension(),
+            self.level_time.game_time(),
+            true,
         );
         self.cursor.select_clock(view.clock, view.resync);
         let (game_time, clock, weather) =
@@ -157,14 +159,20 @@ impl Session<'_> {
         self.slot.reset_compass(spawn.1.pos);
         for mut packet in level_packets(
             spawn,
-            self.world.border.initial(&mut self.border_revision, game_time),
+            self.world
+                .border
+                .initial(&mut self.border_revision, game_time),
             clock,
             weather,
             ticking,
         ) {
-            if packet.id == 39 && let Some(downfall) = view.downfall {
+            if packet.id == 39
+                && let Some(downfall) = view.downfall
+            {
                 match packet.payload[0] {
-                    1 | 2 if view.weather_changed => packet.payload[0] = if downfall { 2 } else { 1 },
+                    1 | 2 if view.weather_changed => {
+                        packet.payload[0] = if downfall { 2 } else { 1 }
+                    }
                     1 | 2 | 7 => continue,
                     8 if !downfall => packet.payload[1..].fill(0),
                     _ => {}

@@ -199,7 +199,11 @@ impl PlayerEntities {
 
     /// ChunkHolder broadcasts a block update and its block entity data
     /// together to players watching that chunk, independent of height.
-    pub(in crate::play) fn broadcast_chunk<const N: usize>(&self, cell: ChunkPos, packets: [Packet; N]) {
+    pub(in crate::play) fn broadcast_chunk<const N: usize>(
+        &self,
+        cell: ChunkPos,
+        packets: [Packet; N],
+    ) {
         let Some(peers) = self.peers.upgrade() else {
             return;
         };
@@ -221,23 +225,45 @@ impl PlayerEntities {
     /// ParticleCommand is dispatched at the particle origin. Canvas skips
     /// players outside that region, even for forced, long-distance packets.
     pub(in crate::play) fn command_particles(
-        &self, world:&TickWorld, origin:[f64;3], range:f64, packet:Packet,
-        viewers:Option<&std::collections::HashMap<i32,[u8;16]>>
-    )->i32{
-        let Some(peers)=self.peers.upgrade() else{return 0};
-        let recipients=peers.lock().unwrap().iter().filter_map(|(&id,peer)|{
-            if self.dimension!=Some(peer.dimension)
-                || viewers.is_some_and(|ids|ids.get(&id)!=Some(&peer.profile.id)){return None}
-            let (pose,_)=peer.pose?;
-            let distance:f64=origin.into_iter().zip(pose.pos)
-                .map(|(a,b)|(a-(b.floor()+0.5)).powi(2)).sum();
-            (distance<range*range).then(||(pose.chunk(),peer.entity.clone(),peer.effects.clone()))
-        }).collect::<Vec<_>>();
-        let packet=Arc::new(packet);
-        let mut count=0;
-        for (chunk,entity,inbox) in recipients {
-            if world.owns(chunk) && entity.while_attached(chunk,||inbox.send(&packet)).is_some(){
-                count+=1;
+        &self,
+        world: &TickWorld,
+        origin: [f64; 3],
+        range: f64,
+        packet: Packet,
+        viewers: Option<&std::collections::HashMap<i32, [u8; 16]>>,
+    ) -> i32 {
+        let Some(peers) = self.peers.upgrade() else {
+            return 0;
+        };
+        let recipients = peers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(&id, peer)| {
+                if self.dimension != Some(peer.dimension)
+                    || viewers.is_some_and(|ids| ids.get(&id) != Some(&peer.profile.id))
+                {
+                    return None;
+                }
+                let (pose, _) = peer.pose?;
+                let distance: f64 = origin
+                    .into_iter()
+                    .zip(pose.pos)
+                    .map(|(a, b)| (a - (b.floor() + 0.5)).powi(2))
+                    .sum();
+                (distance < range * range)
+                    .then(|| (pose.chunk(), peer.entity.clone(), peer.effects.clone()))
+            })
+            .collect::<Vec<_>>();
+        let packet = Arc::new(packet);
+        let mut count = 0;
+        for (chunk, entity, inbox) in recipients {
+            if world.owns(chunk)
+                && entity
+                    .while_attached(chunk, || inbox.send(&packet))
+                    .is_some()
+            {
+                count += 1;
             }
         }
         count
@@ -309,11 +335,12 @@ impl PlayerEntities {
             return;
         };
         let mut joining = Vec::new();
-        let roster=peers.lock().unwrap();
-        let source=except.and_then(|id|roster.get(&id).map(|p|(id,&p.visibility)));
+        let roster = peers.lock().unwrap();
+        let source = except.and_then(|id| roster.get(&id).map(|p| (id, &p.visibility)));
         for (&id, peer) in roster.iter() {
             if Some(id) == except
-                || source.is_some_and(|(sender,visibility)| !peer.visibility.sees(sender,visibility))
+                || source
+                    .is_some_and(|(sender, visibility)| !peer.visibility.sees(sender, visibility))
                 || (!global && self.dimension.is_some_and(|dim| dim != peer.dimension))
             {
                 continue;
@@ -365,6 +392,7 @@ mod tests {
         // Keep the login's real entity handle, staged pose and effect inbox.
         let peers = Arc::new(Mutex::new(roster.peers.lock().unwrap().clone()));
         let recipients = PlayerEntities {
+            limits: roster.limits.clone(),
             peers: Arc::downgrade(&peers),
             dimension: Some(world.dimension()),
         };

@@ -229,11 +229,9 @@ impl Simulation {
     fn living_fall_or_spike(&self, key: ChunkPos, area: CollisionBox, except: Option<i32>) -> bool {
         {
             let stands = self.stands.lock().unwrap();
-            if grid(key)
-                .filter_map(|p| stands.get(&p))
-                .flatten()
-                .any(|s| !s.appearance.marker() && Some(s.id) != except && area.intersects_entity(&s.body()))
-            {
+            if grid(key).filter_map(|p| stands.get(&p)).flatten().any(|s| {
+                !s.appearance.marker() && Some(s.id) != except && area.intersects_entity(&s.body())
+            }) {
                 return true;
             }
         }

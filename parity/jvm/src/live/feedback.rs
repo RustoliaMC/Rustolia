@@ -23,7 +23,8 @@ fn float(bytes: &mut &[u8]) -> Option<f32> {
 }
 
 fn string(bytes: &[u8]) -> Option<String> {
-    (bytes.len() <= 32767 && bytes.is_ascii()).then(|| std::str::from_utf8(bytes).ok().map(str::to_owned))?
+    (bytes.len() <= 32767 && bytes.is_ascii())
+        .then(|| std::str::from_utf8(bytes).ok().map(str::to_owned))?
 }
 
 // SAFETY: The return value is a packed block position or an out-of-world sentinel.
@@ -55,12 +56,18 @@ pub extern "C" fn rustolia_live_feedback(
             1 => ClientFeedback::Title(bytes),
             2 => ClientFeedback::Subtitle(bytes),
             3 if data.len() == 12 => ClientFeedback::TitleTimes([
-                integer(&mut data)?, integer(&mut data)?, integer(&mut data)?,
+                integer(&mut data)?,
+                integer(&mut data)?,
+                integer(&mut data)?,
             ]),
             4 | 5 if data.is_empty() => ClientFeedback::ClearTitle { reset: mode == 5 },
             6 if data.len() == 24 => ClientFeedback::Compass {
                 dimension: live.dimension(integer(&mut data)?)?.dimension(),
-                pos: [integer(&mut data)?, integer(&mut data)?, integer(&mut data)?],
+                pos: [
+                    integer(&mut data)?,
+                    integer(&mut data)?,
+                    integer(&mut data)?,
+                ],
                 rotation: [float(&mut data)?, float(&mut data)?],
             },
             7 if data.len() == 12 => ClientFeedback::Experience {
@@ -88,12 +95,25 @@ pub extern "C" fn rustolia_live_feedback(
                     1 => None,
                     _ => return None,
                 };
-                ClientFeedback::Sound { key, registered, category, pos, entity, volume, pitch, seed }
+                ClientFeedback::Sound {
+                    key,
+                    registered,
+                    category,
+                    pos,
+                    entity,
+                    volume,
+                    pitch,
+                    seed,
+                }
             }
             10 => {
                 let [category] = take(&mut data)?;
                 ClientFeedback::StopSound {
-                    key: if data.is_empty() { None } else { Some(string(data)?) },
+                    key: if data.is_empty() {
+                        None
+                    } else {
+                        Some(string(data)?)
+                    },
                     category: (category != u8::MAX).then_some(category),
                 }
             }

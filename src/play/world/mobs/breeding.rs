@@ -42,7 +42,8 @@ impl Simulation {
         value: i32,
     ) -> Option<i32> {
         if (child.is_some() && self.breed_events.is_none())
-            || (child.is_none() && self.fertilize_events.is_none()) {
+            || (child.is_none() && self.fertilize_events.is_none())
+        {
             return Some(value);
         }
         let owner = self.owner.upgrade()?;
@@ -107,7 +108,10 @@ fn eligible(mob: &Mob) -> bool {
     mob.in_love > 0
         && mob.health > 0.
         && mob.age == 0
-        && mob.panda.as_ref().is_none_or(|p| !p.blocked() && p.nearby_bamboo)
+        && mob
+            .panda
+            .as_ref()
+            .is_none_or(|p| !p.blocked() && p.nearby_bamboo)
         && !mob.turtle.as_ref().is_some_and(|t| t.has_egg)
         && mob.brain.panic == 0
         && (mob.kind != Kind::Cat || mob.wolf.owner.is_some())
@@ -242,7 +246,9 @@ impl<'a> Mates<'a> {
                 Some(sim.offspring(parent, partner, chunk, &mut rng)?)
             };
             let default_xp = rng.next_bounded(7) + 1;
-            let Some(value) = sim.offspring_event(terrain, parent, partner, child.as_ref(), default_xp) else {
+            let Some(value) =
+                sim.offspring_event(terrain, parent, partner, child.as_ref(), default_xp)
+            else {
                 // A cancelled breed advances the parent's stream and resets
                 // both love timers, without the successful 6000-tick cooldown.
                 groups.get_mut(&a).unwrap()[i].brain.random = rng.state().seed;
@@ -261,7 +267,8 @@ impl<'a> Mates<'a> {
                 && player.attached_chunk().is_some_and(|pos| live.owns(pos))
                 && let Ok(id) = i32::try_from(player.id())
             {
-                sim.players.credit_breeding(id, *uuid, child.as_ref().unwrap_or(parent).kind.id());
+                sim.players
+                    .credit_breeding(id, *uuid, child.as_ref().unwrap_or(parent).kind.id());
             }
             if value > 0 && sim.clock.rules().mob_drops {
                 rewards.push(ground::BreedingReward {
@@ -286,8 +293,9 @@ impl<'a> Mates<'a> {
             // A later CreatureSpawnEvent veto affects only the child.
             if let Some(child) = child
                 && sim.approve_creature(&child, events::CreatureSpawnReason::Breeding, || {
-                chunk.clone()
-            }) {
+                    chunk.clone()
+                })
+            {
                 groups.get_mut(&a).unwrap().push(child);
             }
         }

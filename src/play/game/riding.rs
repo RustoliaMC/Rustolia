@@ -5,8 +5,8 @@ use crate::auxiliary::EntityPose;
 use crate::mobs::{Kind, Mount, Seat};
 use std::sync::Arc;
 
-mod dismount;
 mod command;
+mod dismount;
 mod portal;
 
 pub(super) struct Ride {
@@ -40,7 +40,8 @@ impl Ride {
     }
 
     pub(super) fn equine_id(&self) -> Option<i32> {
-        matches!(&self.vehicle, Vehicle::Animal(kind) if kind.horse_family() || kind.nautilus()).then_some(self.seat.entity)
+        matches!(&self.vehicle, Vehicle::Animal(kind) if kind.horse_family() || kind.nautilus())
+            .then_some(self.seat.entity)
     }
 
     pub(super) fn jump(&self, session: &Session<'_>, amount: i32) -> io::Result<()> {
@@ -65,8 +66,7 @@ impl Ride {
                 .cushion(center, self.seat.entity)
                 .is_some_and(|c| c.carries(&self.seat)),
             Vehicle::Boat(previous) => {
-                let Some(boat) = world.ridden_vehicle(center, previous.uuid, &self.seat)
-                else {
+                let Some(boat) = world.ridden_vehicle(center, previous.uuid, &self.seat) else {
                     return false;
                 };
                 self.pose = boat.pose;
@@ -115,7 +115,7 @@ impl Ride {
             }
             Vehicle::Boat(boat) => boat.body(),
             Vehicle::Animal(_) => {
-                let [x,y,z] = self.pose.pos;
+                let [x, y, z] = self.pose.pos;
                 let [width, height] = self.animal_size;
                 crate::registry::CollisionBox {
                     min: [x - width * 0.5, y, z - width * 0.5],
@@ -219,8 +219,14 @@ impl Player {
         }
         self.ride = Some(Ride {
             seat,
-            animal_anchor: match &vehicle { Vehicle::Animal(kind) => [kind.seat_height(), 0.], _ => [0.; 2] },
-            animal_size: match &vehicle { Vehicle::Animal(kind) => kind.dimensions(), _ => [0.;2] },
+            animal_anchor: match &vehicle {
+                Vehicle::Animal(kind) => [kind.seat_height(), 0.],
+                _ => [0.; 2],
+            },
+            animal_size: match &vehicle {
+                Vehicle::Animal(kind) => kind.dimensions(),
+                _ => [0.; 2],
+            },
             vehicle,
             pose,
             tick: session.slot.tick(),
@@ -260,7 +266,9 @@ impl Player {
         {
             let (vehicle, pose) = match restored {
                 world::Parked::Animal(mob) => (Vehicle::Animal(mob.kind), mob.pose),
-                world::Parked::Boat(boat, _) => (Vehicle::Boat(Box::new((*boat).clone())), boat.pose),
+                world::Parked::Boat(boat, _) => {
+                    (Vehicle::Boat(Box::new((*boat).clone())), boat.pose)
+                }
             };
             self.attach(session, seat, vehicle, pose);
             session.refresh(self)?;
@@ -279,41 +287,42 @@ impl Player {
         if self.confirmed.is_none() || world.copied() || world.parked_mount(data.uuid).is_some() {
             return Ok(());
         }
-        let current =
-            match self
-                .ride
-                .as_ref()
-                .filter(|_| !self.dead() && self.confirmed_dimension == world.dimension())
-            {
-                Some(ride) if ride.animal() => world
-                    .ridden_animal(ride.pose.chunk(), &ride.seat)
-                    .and_then(|(group, index)| {
-                        let mob = &group[index];
-                        mob.sole_rider()
-                            .filter(|r| Arc::ptr_eq(r, &ride.seat))
-                            .map(|_| (mob.uuid, mob.save()))
-                    }),
-                Some(ride) if matches!(ride.vehicle, Vehicle::Cushion) => {
-                    // The cushion stays in its region checkpoint. Store the
-                    // dismounted feet instead of the rider attachment offset.
-                    let mut exit = self.pose;
-                    exit.pos = ride.pose.pos;
-                    exit.pos[1] += 0.25;
-                    data.set_pose(exit.into())?;
-                    None
+        let current = match self
+            .ride
+            .as_ref()
+            .filter(|_| !self.dead() && self.confirmed_dimension == world.dimension())
+        {
+            Some(ride) if ride.animal() => world
+                .ridden_animal(ride.pose.chunk(), &ride.seat)
+                .and_then(|(group, index)| {
+                    let mob = &group[index];
+                    mob.sole_rider()
+                        .filter(|r| Arc::ptr_eq(r, &ride.seat))
+                        .map(|_| (mob.uuid, mob.save()))
+                }),
+            Some(ride) if matches!(ride.vehicle, Vehicle::Cushion) => {
+                // The cushion stays in its region checkpoint. Store the
+                // dismounted feet instead of the rider attachment offset.
+                let mut exit = self.pose;
+                exit.pos = ride.pose.pos;
+                exit.pos[1] += 0.25;
+                data.set_pose(exit.into())?;
+                None
+            }
+            Some(ride) => match &ride.vehicle {
+                Vehicle::Boat(boat) => {
+                    world.ridden_vehicle(ride.pose.chunk(), boat.uuid, &ride.seat)
                 }
-                Some(ride) => match &ride.vehicle {
-                    Vehicle::Boat(boat) => world.ridden_vehicle(ride.pose.chunk(), boat.uuid, &ride.seat),
-                    _ => None,
-                }
-                    .filter(|boat| {
-                        boat.sole_rider()
-                            .is_some_and(|seat| Arc::ptr_eq(&seat, &ride.seat))
-                    })
-                    .map(|boat| world.saved_ridden_boat(&boat).map(|tag| (boat.uuid, tag)))
-                    .transpose()?,
-                None => None,
-            };
+                _ => None,
+            }
+            .filter(|boat| {
+                boat.sole_rider()
+                    .is_some_and(|seat| Arc::ptr_eq(&seat, &ride.seat))
+            })
+            .map(|boat| world.saved_ridden_boat(&boat).map(|tag| (boat.uuid, tag)))
+            .transpose()?,
+            None => None,
+        };
         data.set_native_mount(current)
     }
 
@@ -405,7 +414,9 @@ impl Player {
                 self.pose.pos[1] += 0.25 - offset;
             }
             Vehicle::Animal(Kind::Camel | Kind::CamelHusk | Kind::HappyGhast) => {
-                self.pose.pos = std::array::from_fn(|i| ride.pose.pos[i] + ride.camel_attachment[i] * ride.animal_scale);
+                self.pose.pos = std::array::from_fn(|i| {
+                    ride.pose.pos[i] + ride.camel_attachment[i] * ride.animal_scale
+                });
                 self.pose.pos[1] -= offset;
             }
             Vehicle::Animal(_) => {
@@ -437,7 +448,8 @@ impl Player {
         }
         self.pose.grounded = false;
         self.life.state.fall_distance = 0.;
-        if !matches!(ride.vehicle, Vehicle::Animal(Kind::Camel | Kind::CamelHusk)) || !ride.saddled {
+        if !matches!(ride.vehicle, Vehicle::Animal(Kind::Camel | Kind::CamelHusk)) || !ride.saddled
+        {
             self.motion.sprint = false;
         }
         self.motion.swimming = false;
@@ -449,17 +461,22 @@ impl Player {
             if matches!(ride.vehicle, Vehicle::Animal(Kind::HappyGhast)) {
                 input |= self.motion.input & 16;
             }
-            if matches!(ride.vehicle, Vehicle::Animal(Kind::Camel | Kind::CamelHusk)) && self.motion.sprint {
+            if matches!(ride.vehicle, Vehicle::Animal(Kind::Camel | Kind::CamelHusk))
+                && self.motion.sprint
+            {
                 input |= 64;
             }
-            ride.seat.input.store(input, std::sync::atomic::Ordering::Relaxed);
+            ride.seat
+                .input
+                .store(input, std::sync::atomic::Ordering::Relaxed);
             let Vehicle::Animal(kind) = &ride.vehicle else {
                 if matches!(&ride.vehicle,Vehicle::Boat(b) if b.is_cart()) {
                     *ride.seat.steering.lock().unwrap() = Some(self.pose.rotation);
                 }
                 return;
             };
-            let steering = kind.equine() || ((kind.nautilus() || *kind == Kind::HappyGhast) && ride.saddled)
+            let steering = kind.equine()
+                || ((kind.nautilus() || *kind == Kind::HappyGhast) && ride.saddled)
                 || [self.selected, 40].into_iter().any(|slot| {
                     self.inventory[slot]
                         .as_ref()
@@ -494,14 +511,27 @@ impl Player {
                 let [x, y, z] = ride.pose.pos;
                 ([x, y + 0.25, z], crate::play::roster::Stance::Standing)
             }
-            Vehicle::Boat(boat) => dismount::boat(session, boat, self.pose.rotation[0], self.attributes.scale())?,
+            Vehicle::Boat(boat) => dismount::boat(
+                session,
+                boat,
+                self.pose.rotation[0],
+                self.attributes.scale(),
+            )?,
             Vehicle::Animal(Kind::HappyGhast) => {
                 let [x, y, z] = ride.pose.pos;
-                ([x, y + ride.animal_size[1], z], crate::play::roster::Stance::Standing)
+                (
+                    [x, y + ride.animal_size[1], z],
+                    crate::play::roster::Stance::Standing,
+                )
             }
-            Vehicle::Animal(kind) => {
-                dismount::landing(session, *kind, ride.pose, self.pose.rotation[0], ride.animal_size, self.attributes.scale())?
-            }
+            Vehicle::Animal(kind) => dismount::landing(
+                session,
+                *kind,
+                ride.pose,
+                self.pose.rotation[0],
+                ride.animal_size,
+                self.attributes.scale(),
+            )?,
         };
         self.motion.shift = false;
         self.motion.stance = stance;
@@ -552,7 +582,10 @@ impl Player {
                 }
             }
         }
-        if !self.dead() && (self.waiting || !self.client_load.ready()) && self.arriving_ride(session.world) {
+        if !self.dead()
+            && (self.waiting || !self.client_load.ready())
+            && self.arriving_ride(session.world)
+        {
             return Ok(false);
         }
         if self.dead() || self.waiting || self.sleeping_pos().is_some() || !self.client_load.ready()
@@ -574,7 +607,11 @@ impl Player {
             Vehicle::Boat(boat) => Some((boat.bubble_event.0, boat.activations)),
             _ => None,
         };
-        let live = ride.refresh(session.world, session.view.center, session.level_time.game_time());
+        let live = ride.refresh(
+            session.world,
+            session.view.center,
+            session.level_time.game_time(),
+        );
         let eject = matches!(&ride.vehicle,Vehicle::Boat(boat) if boat.must_eject()
             || previous.is_some_and(|(bubble,activations)| activations != boat.activations || (bubble!=boat.bubble_event.0 && boat.bubble_event.1==71)));
         if (dismount || eject || !live)

@@ -19,15 +19,23 @@ fn integer(bytes: &mut &[u8]) -> Option<i32> {
 
 fn decode(mode: i32, mut bytes: &[u8]) -> Option<ViewerChange> {
     match mode {
-        5 if bytes.len() == 8 => return Some(ViewerChange::Hurt {
-            entity: integer(&mut bytes)?,
-            yaw: f32::from_be_bytes(take(&mut bytes)?),
-        }),
-        6 if bytes.len() == 5 => return Some(ViewerChange::EntityEffect {
-            entity: integer(&mut bytes)?,
-            effect: take::<1>(&mut bytes)?[0],
-        }),
-        7 if bytes.len() == 1 => return Some(ViewerChange::ElderGuardian { silent: bytes[0] != 0 }),
+        5 if bytes.len() == 8 => {
+            return Some(ViewerChange::Hurt {
+                entity: integer(&mut bytes)?,
+                yaw: f32::from_be_bytes(take(&mut bytes)?),
+            });
+        }
+        6 if bytes.len() == 5 => {
+            return Some(ViewerChange::EntityEffect {
+                entity: integer(&mut bytes)?,
+                effect: take::<1>(&mut bytes)?[0],
+            });
+        }
+        7 if bytes.len() == 1 => {
+            return Some(ViewerChange::ElderGuardian {
+                silent: bytes[0] != 0,
+            });
+        }
         9 if bytes.len() == 8 || bytes.len() == 14 => {
             let entity = integer(&mut bytes)?;
             let effect = u32::from_be_bytes(take(&mut bytes)?);
@@ -37,10 +45,18 @@ fn decode(mode: i32, mut bytes: &[u8]) -> Option<ViewerChange> {
                 let duration = integer(&mut bytes)?;
                 let [amplifier, flags] = take(&mut bytes)?;
                 Some(rustolia::effects::Details {
-                    duration, amplifier, ambient: flags & 1 != 0, visible: flags & 2 != 0, icon: flags & 4 != 0,
+                    duration,
+                    amplifier,
+                    ambient: flags & 1 != 0,
+                    visible: flags & 2 != 0,
+                    icon: flags & 4 != 0,
                 })
             };
-            return Some(ViewerChange::Potion { entity, effect, details });
+            return Some(ViewerChange::Potion {
+                entity,
+                effect,
+                details,
+            });
         }
         10 => {
             let mut center = [0.; 3];
@@ -54,15 +70,29 @@ fn decode(mode: i32, mut bytes: &[u8]) -> Option<ViewerChange> {
             let count = integer(&mut bytes)?;
             let [force, randomization] = take(&mut bytes)?;
             return Some(ViewerChange::Particle {
-                options: bytes.to_vec(), center, motion, force: force != 0, count, randomization,
+                options: bytes.to_vec(),
+                center,
+                motion,
+                force: force != 0,
+                count,
+                randomization,
             });
         }
-        20 | 21 => return Some(ViewerChange::Message { component: bytes.to_vec(), overlay: mode == 21 }),
+        20 | 21 => {
+            return Some(ViewerChange::Message {
+                component: bytes.to_vec(),
+                overlay: mode == 21,
+            });
+        }
         22 if bytes.first() == Some(&5) => {
             bytes = &bytes[1..];
             let kind = u32::try_from(integer(&mut bytes)?).ok()?;
             let [target] = take(&mut bytes)?;
-            return Some(ViewerChange::BoundMessage { kind, target: target != 0, components: bytes.to_vec() });
+            return Some(ViewerChange::BoundMessage {
+                kind,
+                target: target != 0,
+                components: bytes.to_vec(),
+            });
         }
         _ => {}
     }
@@ -81,7 +111,11 @@ fn decode(mode: i32, mut bytes: &[u8]) -> Option<ViewerChange> {
         }
         return Some(ViewerChange::Equipment { entity, slots });
     }
-    let pos = [integer(&mut bytes)?, integer(&mut bytes)?, integer(&mut bytes)?];
+    let pos = [
+        integer(&mut bytes)?,
+        integer(&mut bytes)?,
+        integer(&mut bytes)?,
+    ];
     match mode {
         0 if bytes.len() == 4 => Some(ViewerChange::Block {
             pos,
@@ -94,7 +128,10 @@ fn decode(mode: i32, mut bytes: &[u8]) -> Option<ViewerChange> {
                 let state = u32::from_be_bytes(take(&mut bytes)?);
                 changes.push((local, state));
             }
-            Some(ViewerChange::Section { section: pos, changes })
+            Some(ViewerChange::Section {
+                section: pos,
+                changes,
+            })
         }
         2 => Some(ViewerChange::Tile {
             pos,
@@ -102,7 +139,9 @@ fn decode(mode: i32, mut bytes: &[u8]) -> Option<ViewerChange> {
             tag: bytes.to_vec(),
         }),
         8 if bytes.len() == 8 => Some(ViewerChange::LevelEvent {
-            pos, event: integer(&mut bytes)?, value: integer(&mut bytes)?,
+            pos,
+            event: integer(&mut bytes)?,
+            value: integer(&mut bytes)?,
         }),
         3 if bytes.len() == 8 => Some(ViewerChange::Damage {
             pos,
@@ -124,10 +163,15 @@ pub extern "C" fn rustolia_live_view_change(
     count: i32,
 ) -> i32 {
     ffi(|| {
-        let bytes = REQUEST.with(|input| input.accept(id, mode, offset, word, count, 1024 * 1024))?;
+        let bytes =
+            REQUEST.with(|input| input.accept(id, mode, offset, word, count, 1024 * 1024))?;
         let Some(bytes) = bytes else { return Some(1) };
         let change = decode(mode, &bytes)?;
         let live = live_access()?;
-        Some(i32::from(live.players.send_view_change(id, &live.registry, change)))
+        Some(i32::from(live.players.send_view_change(
+            id,
+            &live.registry,
+            change,
+        )))
     })
 }

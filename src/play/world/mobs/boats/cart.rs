@@ -27,7 +27,9 @@ impl World {
         if self.copied()
             || !visible(view.center, key)
             || !self.dimension().build_range().contains(&y)
-            || !item.stack_size(1).is_some_and(|max| (1..=max).contains(&item.count))
+            || !item
+                .stack_size(1)
+                .is_some_and(|max| (1..=max).contains(&item.count))
             || self.ground.get().is_none()
         {
             return Ok(false);
@@ -109,15 +111,15 @@ impl World {
             claim.commit(|| {
                 let mut cart = Boat::new(id, uuid, kind, pose);
                 cart.name = name;
-                sim.boats
-                    .lock()
-                    .unwrap()
-                    .entry(key)
-                    .or_default()
-                    .push(cart);
+                sim.boats.lock().unwrap().entry(key).or_default().push(cart);
                 Ok(true)
             })?;
-            sim.vehicle_event(chunks, pos.map(|n| f64::from(n) + 0.5), "minecraft:entity_place", rider);
+            sim.vehicle_event(
+                chunks,
+                pos.map(|n| f64::from(n) + 0.5),
+                "minecraft:entity_place",
+                rider,
+            );
             Ok(())
         })
     }
@@ -447,7 +449,9 @@ impl Boat {
                 self.damage = 50.;
             }
         }
-        if track.activator == Some(true) && let Some(charge) = &mut self.charge {
+        if track.activator == Some(true)
+            && let Some(charge) = &mut self.charge
+        {
             charge.activate = true;
         }
         Ok(())

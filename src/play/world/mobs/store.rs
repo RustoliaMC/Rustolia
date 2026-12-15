@@ -218,7 +218,10 @@ fn decode(
                 .get(&*shooter)
                 .filter(|(_, kind)| match shot.kind {
                     ShotKind::Arrow(arrow) if arrow.pillager() => {
-                        matches!(*kind, crate::mobs::Kind::Pillager | crate::mobs::Kind::Piglin)
+                        matches!(
+                            *kind,
+                            crate::mobs::Kind::Pillager | crate::mobs::Kind::Piglin
+                        )
                     }
                     ShotKind::Arrow(_) => {
                         matches!(

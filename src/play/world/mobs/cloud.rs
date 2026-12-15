@@ -2,13 +2,13 @@
 //! Capture targets before shrinking, as in AreaEffectCloud.serverTick.
 use super::*;
 use crate::brewing::Effect;
+use crate::consumption::drink::Bottle;
 use crate::effects::{
     ActiveEffects,
     cloud::{Breath, Cloud, Step},
     potion_color,
 };
 use crate::thrown::Thrown;
-use crate::consumption::drink::Bottle;
 mod dragon;
 mod saved;
 
@@ -35,7 +35,12 @@ pub(in crate::play) struct CloudPulse<'a> {
 
 impl<'a> From<&'a CloudSnapshot> for CloudPulse<'a> {
     fn from(source: &'a CloudSnapshot) -> Self {
-        Self { source, duration_scale: 0.25, custom_color: None, custom_effects: false }
+        Self {
+            source,
+            duration_scale: 0.25,
+            custom_color: None,
+            custom_effects: false,
+        }
     }
 }
 
@@ -71,10 +76,13 @@ impl Resident {
             color: if self.state.breath.is_some() {
                 CloudSnapshot::DRAGON_BREATH
             } else {
-                self.state.lingering.as_ref()
+                self.state
+                    .lingering
+                    .as_ref()
                     .and_then(|extra| extra.bottle.color)
                     .map(|color| color as u32 | 0xff000000)
-                    .or_else(|| potion_color(effects)).unwrap_or(0xff385dc6)
+                    .or_else(|| potion_color(effects))
+                    .unwrap_or(0xff385dc6)
             },
             age: self.state.age,
         }
@@ -89,7 +97,8 @@ impl Resident {
 
     fn effects<'a>(&'a self, sim: &'a Simulation) -> io::Result<&'a [Effect]> {
         if let Some(extra) = &self.state.lingering {
-            return extra.effects(sim.potions.as_deref())
+            return extra
+                .effects(sim.potions.as_deref())
                 .ok_or_else(|| invalid("unsupported lingering effects"));
         }
         if let Some(custom) = &self.state.custom {
@@ -153,7 +162,9 @@ impl Resident {
                 self.shooter,
                 self.potion.as_deref(),
                 self.state.custom.as_deref().or_else(|| {
-                    pulse.custom_effects.then(|| &effects[effects.len() - custom_count..])
+                    pulse
+                        .custom_effects
+                        .then(|| &effects[effects.len() - custom_count..])
                 }),
                 &mut targets,
             );
@@ -192,8 +203,8 @@ impl Simulation {
         shot: &Thrown,
         proposal: CloudProposal,
     ) -> io::Result<()> {
-        let bottle = Bottle::from_item(&shot.item)
-            .ok_or_else(|| invalid("invalid lingering potion"))?;
+        let bottle =
+            Bottle::from_item(&shot.item).ok_or_else(|| invalid("invalid lingering potion"))?;
         let cloud = Resident {
             id: proposal.id,
             uuid: proposal.uuid,

@@ -69,7 +69,7 @@ impl OldUsersConverter<'_> {
         }
         let now = super::unix_millis(SystemTime::now()).div_euclid(1000) as i64;
         let zone = self.cache.config.utc_offset_at;
-        for (name, _) in &lines {
+        for name in lines.keys() {
             let mut row = Map::new();
             let key;
             let key_name;

@@ -177,7 +177,9 @@ pub(crate) fn write_saved_in(
     new: &Compound,
 ) -> io::Result<()> {
     replace_saved_in(root, namespace, file, new, |previous| {
-        if let Some(saved) = previous { data(saved)?; }
+        if let Some(saved) = previous {
+            data(saved)?;
+        }
         Ok(())
     })
 }

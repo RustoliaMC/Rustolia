@@ -18,9 +18,9 @@ fn target(state: &BlockState) -> bool {
     leaves::is_leaf(state)
         || bamboo::is_bamboo(state)
         || chorus::is_chorus(state)
-        || *state.name()==dripleaf::BIG
-        || *state.name()==dripleaf::STEM
-        || *state.name()==garden::hanging::ID
+        || *state.name() == dripleaf::BIG
+        || *state.name() == dripleaf::STEM
+        || *state.name() == garden::hanging::ID
         || vines::kind(state).is_some()
         || aquatic::coral::living(state)
         || *state.name() == garden::CARPET
@@ -154,12 +154,14 @@ fn schedule(
             }
             return Ok(());
         }
-        if *state.name()==garden::hanging::ID {
+        if *state.name() == garden::hanging::ID {
             immediate.push(pos);
             return Ok(());
         }
         if *state.name() == dripleaf::BIG || *state.name() == dripleaf::STEM {
-            if vertical & 3 != 0 || *state.name() == dripleaf::BIG && (neighbor.is_some() || vertical & 4 != 0) {
+            if vertical & 3 != 0
+                || *state.name() == dripleaf::BIG && (neighbor.is_some() || vertical & 4 != 0)
+            {
                 immediate.push(pos);
             }
             return Ok(());
@@ -233,7 +235,10 @@ pub(super) fn flush_leaves(
         let Some(state) = source else { continue };
         // FallingBlock.onPlace queues the new block before its neighbors.
         // A simultaneous shape change shares its earliest scheduled tick.
-        if *state.name() == frogspawn::ID || aquatic::coral::living(&state) || bubble::source(&state) {
+        if *state.name() == frogspawn::ID
+            || aquatic::coral::living(&state)
+            || bubble::source(&state)
+        {
             schedule(chunks, power, p, None, 8, &mut immediate)?;
         } else if gravity::grain(&state) {
             schedule(chunks, power, p, None, 0, &mut immediate)?;

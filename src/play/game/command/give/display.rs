@@ -4,7 +4,10 @@
 use super::{Item, RegistrySnapshot, team};
 use crate::nbt::{Compound, Tag};
 
-pub(in crate::play::game::command) fn description(registry: &RegistrySnapshot, item: Option<&Item>) -> Option<team::Arg> {
+pub(in crate::play::game::command) fn description(
+    registry: &RegistrySnapshot,
+    item: Option<&Item>,
+) -> Option<team::Arg> {
     let id = item.map_or("minecraft:air", |i| i.id.as_str());
     let (mut display, text) = registry.item_display(registry.id("minecraft:item", id)?)?;
     let mut label = text.to_owned();
@@ -51,14 +54,22 @@ fn potion(stack: &Item) -> Option<(String, String)> {
         "tipped_arrow" => "Arrow",
         _ => return None,
     };
-    let Tag::Compound(data) = stack.components().get(crate::brewing::CONTENTS)? else { return None };
+    let Tag::Compound(data) = stack.components().get(crate::brewing::CONTENTS)? else {
+        return None;
+    };
     let contents = crate::consumption::drink::Bottle::parse(data, None)?;
-    let base = contents.base.as_deref().and_then(|s| s.strip_prefix("minecraft:")).unwrap_or("empty");
+    let base = contents
+        .base
+        .as_deref()
+        .and_then(|s| s.strip_prefix("minecraft:"))
+        .unwrap_or("empty");
     if base == "empty" && contents.name.is_none() {
         return None;
     }
     let suffix = contents.name.as_deref().unwrap_or_else(|| {
-        base.strip_prefix("long_").or_else(|| base.strip_prefix("strong_")).unwrap_or(base)
+        base.strip_prefix("long_")
+            .or_else(|| base.strip_prefix("strong_"))
+            .unwrap_or(base)
     });
     let key = format!("item.minecraft.{id}.effect.{suffix}");
     let arrow = id == "tipped_arrow";
@@ -70,16 +81,26 @@ fn potion(stack: &Item) -> Option<(String, String)> {
         "thick" => format!("Thick {prefix}Potion"),
         "mundane" => format!("Mundane {prefix}Potion"),
         suffix => {
-            let noun = if arrow { "Arrow".to_owned() } else { format!("{prefix}Potion") };
+            let noun = if arrow {
+                "Arrow".to_owned()
+            } else {
+                format!("{prefix}Potion")
+            };
             let effect = match suffix {
                 "turtle_master" => "the Turtle Master".to_owned(),
                 "infested" => "Infestation".to_owned(),
                 "wind_charged" => "Wind Charging".to_owned(),
-                standard if contents.name.is_none() => standard.split('_').map(|part| {
-                    let mut chars = part.chars();
-                    let Some(first) = chars.next() else { return String::new() };
-                    format!("{}{}", first.to_ascii_uppercase(), chars.as_str())
-                }).collect::<Vec<_>>().join(" "),
+                standard if contents.name.is_none() => standard
+                    .split('_')
+                    .map(|part| {
+                        let mut chars = part.chars();
+                        let Some(first) = chars.next() else {
+                            return String::new();
+                        };
+                        format!("{}{}", first.to_ascii_uppercase(), chars.as_str())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" "),
                 _ => return Some((key.clone(), key)),
             };
             format!("{noun} of {effect}")

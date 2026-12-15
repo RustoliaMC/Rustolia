@@ -68,9 +68,11 @@ impl Goat {
             [true, true] => usize::from(!random.next_boolean()),
         };
         // createHorn uses UUID.hashCode(), giving the same instrument on both sides.
-        let seed = uuid.chunks_exact(4).fold(0i32, |h, bytes| {
-            h ^ i32::from_be_bytes(bytes.try_into().unwrap())
-        });
+        let seed = uuid
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .fold(0i32, |h, bytes| h ^ i32::from_be_bytes(*bytes));
         let offset = if self.screaming { 4 } else { 0 };
         let roll = LegacyRandomSource::new(i64::from(seed)).next_bounded(4) as usize;
         let mut item = Item::new(Item::HORN, 1)?;

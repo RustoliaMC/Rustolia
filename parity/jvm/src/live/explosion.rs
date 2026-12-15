@@ -54,7 +54,7 @@ pub(super) fn decision(
         return None;
     }
     let mut blocks = Vec::with_capacity(indices.len() / 3);
-    for raw in indices.as_bytes().chunks_exact(3) {
+    for raw in indices.as_bytes().as_chunks::<3>().0 {
         let index = usize::from_str_radix(std::str::from_utf8(raw).ok()?, 16).ok()?;
         let pos = *original.get(index)?;
         if !unique.insert(pos) {

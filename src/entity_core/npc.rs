@@ -116,6 +116,10 @@ pub trait CarrierStack: Clone {
 pub trait CarrierInventory<S>: Clone {
     fn can_add_item(&self, item: &S) -> bool;
     fn add_item(&mut self, item: &S) -> S;
+    #[expect(
+        clippy::wrong_self_convention,
+        reason = "Mirrors the container method that replaces the receiver inventory"
+    )]
     fn from_item_list(&mut self, items: Vec<S>);
     fn store_as_item_list(&self) -> Vec<S>;
 }

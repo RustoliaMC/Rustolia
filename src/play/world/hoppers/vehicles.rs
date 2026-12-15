@@ -283,7 +283,15 @@ impl Context<'_> {
         };
         let before = chunks[&key].chunk.read().unwrap().clone();
         let mut input = if source.is_none() {
-            find_near(sim, live, chunks, self.registry, center, Some(cart.id), false)?
+            find_near(
+                sim,
+                live,
+                chunks,
+                self.registry,
+                center,
+                Some(cart.id),
+                false,
+            )?
         } else {
             None
         };

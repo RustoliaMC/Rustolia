@@ -133,7 +133,9 @@ impl World {
             claim.respond(reply)?;
             loaded.effects.block_sound(pos, sound, 0.5, pitch, Some(id));
             players.broadcast(pos.map(f64::from), 32., smoke(particle, pos));
-            if bucket.item.fish_kind().is_some() && let Some(sim) = mobs.get() {
+            if bucket.item.fish_kind().is_some()
+                && let Some(sim) = mobs.get()
+            {
                 sim.release_fish(chunks, &live, pos, &bucket.item, Some(id), true)?;
             }
             Ok(())

@@ -1,8 +1,8 @@
 //! Adjacent block inventories, staged separately from the owner's chunk.
 //! The owner supplies only loaded, editable native chunks.
 use super::{
-    BTreeMap, BlockState, ChangeEffect, ChunkPos, Chunks, ContainerChange, Context, Dirty, DoubleChest, Pos,
-    available, chunk, ground, staged_chunk,
+    BTreeMap, BlockState, ChangeEffect, ChunkPos, Chunks, ContainerChange, Context, Dirty,
+    DoubleChest, Pos, available, chunk, ground, staged_chunk,
 };
 use crate::brewing::{Brewing, BrewingStand, STAND};
 use crate::chunk::{CHEST_SLOTS, ChestPair, ChunkData, HOPPER, Hopper, SHELF, Shelf, StorageGrid};
@@ -55,7 +55,10 @@ pub(super) struct State<'a> {
 
 impl State<'_> {
     pub(super) fn changes_block(&self) -> bool {
-        matches!(self.before, Inventory::Shelf(..) | Inventory::Jukebox(..) | Inventory::Composter(..))
+        matches!(
+            self.before,
+            Inventory::Shelf(..) | Inventory::Jukebox(..) | Inventory::Composter(..)
+        )
     }
 
     pub(super) fn resolve_compost(
@@ -142,7 +145,9 @@ fn read<'a>(
         return Some(Inventory::Hopper(chunk.hopper(x, y, z, ctx.registry).ok()?));
     }
     if *block.name() == crate::chunk::CRAFTER {
-        return Some(Inventory::Crafter(Box::new(chunk.crafter(pos, ctx.registry).ok()?)));
+        return Some(Inventory::Crafter(Box::new(
+            chunk.crafter(pos, ctx.registry).ok()?,
+        )));
     }
     if let Some(grid) = StorageGrid::for_block(block, ctx.barrel_rows) {
         // Never expose a lone chest half through the single-block path.
@@ -298,7 +303,9 @@ pub(super) fn load<'a>(
         }
         return Err(Deferred::Busy);
     } else if data.block(x, y, z).is_some_and(|s| {
-        *s.name() == SHELF || *s.name() == JUKEBOX || *s.name() == compost::ID
+        *s.name() == SHELF
+            || *s.name() == JUKEBOX
+            || *s.name() == compost::ID
             || crate::chunk::WoodenShelf::block(s)
             || *s.name() == crate::chunk::CRAFTER
     }) {
@@ -382,7 +389,9 @@ pub(super) fn write(
             let old = compost::state(*level);
             let state = compost::state(next);
             if *level != next {
-                chunk.set_block(x, y, z, state.clone()).map_err(io::Error::other)?;
+                chunk
+                    .set_block(x, y, z, state.clone())
+                    .map_err(io::Error::other)?;
             }
             changes.push(ContainerChange {
                 pos,
@@ -395,7 +404,11 @@ pub(super) fn write(
         }
         Inventory::Jukebox(previous, player) => {
             let insert = player.record.is_some();
-            if insert == previous.property("has_record").is_some_and(|s| *s == "true") {
+            if insert
+                == previous
+                    .property("has_record")
+                    .is_some_and(|s| *s == "true")
+            {
                 return Err(invalid("jukebox transfer did not change occupancy"));
             }
             let mut next = (**player).clone();
@@ -406,7 +419,9 @@ pub(super) fn write(
             if ctx.registry.chunk_metadata(&state).is_none() {
                 return Err(invalid("unregistered jukebox state"));
             }
-            let old = chunk.set_block(x, y, z, state.clone()).map_err(io::Error::other)?;
+            let old = chunk
+                .set_block(x, y, z, state.clone())
+                .map_err(io::Error::other)?;
             let playback = match next.song(ctx.registry) {
                 Some(song) => super::jukebox::Playback::Start(song.id),
                 None if player.ticks.is_some() => super::jukebox::Playback::Stop,

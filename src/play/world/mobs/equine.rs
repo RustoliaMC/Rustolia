@@ -4,8 +4,8 @@ use crate::mobs::{Seat, Strike, Target};
 use crate::protocol::Packet;
 use crate::random::RandomSource;
 
-mod gait;
 mod camel;
+mod gait;
 
 impl Simulation {
     pub(super) fn make_mad(&self, mob: &mut Mob) {
@@ -183,22 +183,34 @@ impl World {
                 0.4 + 0.4 * amount as f32 / 90.
             };
             if mob.kind.nautilus() {
-                if mob.nautilus.dash != 0 || mob.horse.jump_pending > 0. { return }
+                if mob.nautilus.dash != 0 || mob.horse.jump_pending > 0. {
+                    return;
+                }
                 mob.horse.jump_pending = power;
                 if !mob.silent {
                     let cue = match (mob.kind, mob.brain.eyes_in_water) {
                         (Kind::ZombieNautilus, true) => "minecraft:entity.zombie_nautilus.dash",
-                        (Kind::ZombieNautilus, false) => "minecraft:entity.zombie_nautilus.dash_land",
+                        (Kind::ZombieNautilus, false) => {
+                            "minecraft:entity.zombie_nautilus.dash_land"
+                        }
                         (_, true) => "minecraft:entity.nautilus.dash",
                         (_, false) => "minecraft:entity.nautilus.dash_land",
                     };
-                    sim.play_sound(cue, if mob.kind.hostile() { 5 } else { 6 }, mob.pose.pos, 1., 1.);
+                    sim.play_sound(
+                        cue,
+                        if mob.kind.hostile() { 5 } else { 6 },
+                        mob.pose.pos,
+                        1.,
+                        1.,
+                    );
                 }
                 sim.mob_event(&mob, "minecraft:entity_action");
             } else if mob.kind.camel() {
                 // Camel.handleStartJump overrides AbstractHorse's event.
-                if mob.camel.cooldown != 0 || mob.camel.still(sim.clock.game_time())
-                    || !mob.pose.grounded || mob.horse.jump_pending > 0.
+                if mob.camel.cooldown != 0
+                    || mob.camel.still(sim.clock.game_time())
+                    || !mob.pose.grounded
+                    || mob.horse.jump_pending > 0.
                 {
                     return;
                 }
@@ -215,10 +227,16 @@ impl World {
                     mob.horse.jump_pending = power;
                 }
                 let block = |x: i32, y: i32, z: i32| {
-                    let data = chunks.get(&ChunkPos::new(x >> 4, z >> 4))?.chunk.read().unwrap();
+                    let data = chunks
+                        .get(&ChunkPos::new(x >> 4, z >> 4))?
+                        .chunk
+                        .read()
+                        .unwrap();
                     sim.registry.block_id(data.block(x, y, z)?)
                 };
-                let cue = if mob.kind == Kind::SkeletonHorse && mob.immersion(&sim.registry, &block)[0] > 0. {
+                let cue = if mob.kind == Kind::SkeletonHorse
+                    && mob.immersion(&sim.registry, &block)[0] > 0.
+                {
                     "minecraft:entity.skeleton_horse.jump_water"
                 } else {
                     "minecraft:entity.horse.jump"

@@ -5,7 +5,6 @@ use crate::consumption::{Hand, UseTick, flags_packet};
 use crate::play::EffectCause;
 
 mod boat;
-mod surface;
 mod bow;
 mod brush;
 mod bundle;
@@ -13,6 +12,7 @@ mod cooldowns;
 mod instruments;
 mod interact;
 mod sounds;
+mod surface;
 mod trident;
 
 pub(super) use interact::ClickedItem;
@@ -82,12 +82,20 @@ impl Active {
     fn elapsed_for(&self, item: &Item) -> Option<i32> {
         match self {
             Self::Consume(active) => active.elapsed_for(item),
-            Self::Block { guard, elapsed, .. } if guard.equipped(Some(item)) => Some(*elapsed as i32),
-            Self::Trident { elapsed, .. } if item.id == "minecraft:trident" => Some(*elapsed as i32),
+            Self::Block { guard, elapsed, .. } if guard.equipped(Some(item)) => {
+                Some(*elapsed as i32)
+            }
+            Self::Trident { elapsed, .. } if item.id == "minecraft:trident" => {
+                Some(*elapsed as i32)
+            }
             Self::Bow { elapsed, .. } if item.id == "minecraft:bow" => Some(*elapsed as i32),
-            Self::Brush { elapsed, .. } if item.id == "minecraft:brush" => Some(i32::from(*elapsed)),
+            Self::Brush { elapsed, .. } if item.id == "minecraft:brush" => {
+                Some(i32::from(*elapsed))
+            }
             Self::Bundle { id, elapsed, .. } if item.id == *id => Some(i32::from(*elapsed)),
-            Self::Spyglass { elapsed, .. } if item.id == instruments::SPYGLASS => Some(i32::from(*elapsed)),
+            Self::Spyglass { elapsed, .. } if item.id == instruments::SPYGLASS => {
+                Some(i32::from(*elapsed))
+            }
             Self::Horn { elapsed, .. } if item.id == Item::HORN => Some(i32::from(*elapsed)),
             _ => None,
         }
@@ -139,10 +147,13 @@ impl Player {
             .send(101, &flags_packet(session.slot.id, self.life.flags))?;
         if active {
             self.life.quiet_use = self.inventory[self.hand_slot(hand)]
-                .as_ref().is_some_and(|item| !crate::consumption::custom::use_vibrations(item));
+                .as_ref()
+                .is_some_and(|item| !crate::consumption::custom::use_vibrations(item));
         }
         if self.life.quiet_use {
-            if !active { self.life.quiet_use = false; }
+            if !active {
+                self.life.quiet_use = false;
+            }
             return Ok(());
         }
         let event = if active {
@@ -150,7 +161,9 @@ impl Player {
         } else {
             "minecraft:item_interact_finish"
         };
-        session.world.player_game_event(session.slot.id, self.pose.pos, event)
+        session
+            .world
+            .player_game_event(session.slot.id, self.pose.pos, event)
     }
 
     pub(super) fn use_item(&mut self, session: &mut Session<'_>, data: &[u8]) -> io::Result<()> {
@@ -162,12 +175,16 @@ impl Player {
         if self.inventory[slot].is_some() {
             self.pose.rotation = rotation;
             let custom_use = self.inventory[slot].as_ref().is_some_and(|item| {
-                item.components().get(crate::consumption::custom::USE).is_some()
+                item.components()
+                    .get(crate::consumption::custom::USE)
+                    .is_some()
             });
             if !self.dead()
                 && self.allow_item_request(session, hand, slot)?
                 && self.abilities.mode != GameMode::Spectator
-                && !self.inventory[slot].as_ref().is_some_and(|item| self.on_item_cooldown(item))
+                && !self.inventory[slot]
+                    .as_ref()
+                    .is_some_and(|item| self.on_item_cooldown(item))
                 && !self.open_book(session, hand, slot)?
                 && !self.use_empty_map(session, slot)?
                 && !self.use_bucket(session, hand, slot)?
@@ -205,8 +222,11 @@ impl Player {
                             id: stack.id.clone(),
                             elapsed: 0,
                         })
-                } else if !custom_use && let Some(guard) =
-                    shield::Guard::for_item(&stack.id, session.world.combat_settings().imitate_sword_blocking)
+                } else if !custom_use
+                    && let Some(guard) = shield::Guard::for_item(
+                        &stack.id,
+                        session.world.combat_settings().imitate_sword_blocking,
+                    )
                 {
                     Some(Active::Block {
                         hand,
@@ -234,8 +254,7 @@ impl Player {
                         if active.sword() {
                             self.sync_inventory_hand(session, slot, true)?;
                         }
-                        let instant =
-                            matches!(&active, Active::Consume(use_item) if use_item.remaining() == 0);
+                        let instant = matches!(&active, Active::Consume(use_item) if use_item.remaining() == 0);
                         self.life.active = Some((active, Instant::now()));
                         if instant {
                             self.tick_use(session)?;
@@ -263,14 +282,21 @@ impl Player {
         {
             used.refresh_stack(table, item, session.world.brewing().map(Arc::as_ref));
         }
-        let Some((item, elapsed)) = self.inventory[slot].as_ref()
+        let Some((item, elapsed)) = self.inventory[slot]
+            .as_ref()
             .and_then(|item| active.elapsed_for(item).map(|elapsed| (item, elapsed)))
         else {
             return self.finish_use(session, &active);
         };
         self.life.quiet_use = !crate::consumption::custom::use_vibrations(item);
         if session.controls.is_some() {
-            self.life_event(session, PlayerControl::StopUsingItem { item: item.clone(), elapsed })?;
+            self.life_event(
+                session,
+                PlayerControl::StopUsingItem {
+                    item: item.clone(),
+                    elapsed,
+                },
+            )?;
         }
         if let Active::Bow { hand, elapsed } = active {
             self.release_bow(session, hand, elapsed)?
@@ -373,7 +399,9 @@ impl Player {
         if matches!(active, Active::Spyglass { .. })
             && self.abilities.mode != GameMode::Spectator
             && !self.has_transient_items()
-            && self.inventory[slot].as_ref().is_some_and(|item| item.id == instruments::SPYGLASS)
+            && self.inventory[slot]
+                .as_ref()
+                .is_some_and(|item| item.id == instruments::SPYGLASS)
         {
             self.advance_spyglass(session)?;
         }
@@ -383,7 +411,9 @@ impl Player {
         let drawing_trident = matches!(active, Active::Trident { .. });
         let instant = matches!(&active, Active::Consume(used) if used.remaining() == 0);
         if let Some(item) = current {
-            if let Active::Consume(used) = &mut active && let Some(table) = session.consumables {
+            if let Active::Consume(used) = &mut active
+                && let Some(table) = session.consumables
+            {
                 used.refresh_stack(table, item, session.world.brewing().map(Arc::as_ref));
             }
             if !instant && active.elapsed_for(item).is_some() {
@@ -431,7 +461,13 @@ impl Player {
                     self.drop_bundle_stack(session, slot)?;
                 } else if emit && let Active::Consume(used) = &active {
                     let entry = used.consumable();
-                    self.use_sound(session, entry.animation, &entry.sound, entry.has_particles, 5);
+                    self.use_sound(
+                        session,
+                        entry.animation,
+                        &entry.sound,
+                        entry.has_particles,
+                        5,
+                    );
                 }
                 self.life.active = Some((active, start));
                 return Ok(());
@@ -445,7 +481,13 @@ impl Player {
                     && used.consumable().should_emit(prior_remaining)
                 {
                     let entry = used.consumable();
-                    self.use_sound(session, entry.animation, &entry.sound, entry.has_particles, 5);
+                    self.use_sound(
+                        session,
+                        entry.animation,
+                        &entry.sound,
+                        entry.has_particles,
+                        5,
+                    );
                 }
                 // ServerPlayer sends USE_ITEM_COMPLETE to this client before
                 // LivingEntity enters the cancellable consume event.
@@ -458,7 +500,9 @@ impl Player {
                     // flags are already set, but the vibration fires again.
                     if !self.life.quiet_use {
                         session.world.player_game_event(
-                            session.slot.id, self.pose.pos, "minecraft:item_interact_start",
+                            session.slot.id,
+                            self.pose.pos,
+                            "minecraft:item_interact_start",
                         )?;
                     }
                 }
@@ -502,16 +546,21 @@ impl Player {
                     inventory[slot] = item.clone();
                 }
                 let sword = active.sword();
-                let mut consumed = if inventory[slot].as_ref().is_some_and(|stack| {
-                    stack.id == instruments::SPYGLASS
-                }) {
+                let mut consumed = if inventory[slot]
+                    .as_ref()
+                    .is_some_and(|stack| stack.id == instruments::SPYGLASS)
+                {
                     // SpyglassItem overrides finishUsingItem.
                     self.spyglass_sound(session, "minecraft:item.spyglass.stop_using")?;
                     None
-                } else if substitute.is_some() || (!matches!(active, Active::Consume(_))
-                    && inventory[slot].as_ref().is_some_and(|stack| {
-                        stack.components().get(crate::consumption::custom::USE).is_some()
-                    }))
+                } else if substitute.is_some()
+                    || (!matches!(active, Active::Consume(_))
+                        && inventory[slot].as_ref().is_some_and(|stack| {
+                            stack
+                                .components()
+                                .get(crate::consumption::custom::USE)
+                                .is_some()
+                        }))
                 {
                     let table = session
                         .consumables
@@ -537,20 +586,20 @@ impl Player {
                     None
                 };
                 let original = substitute.unwrap_or_else(|| self.inventory[slot].clone());
-                if consumed.is_none() && let Some(stack) = &original {
+                if consumed.is_none()
+                    && let Some(stack) = &original
+                {
                     self.after_item_use(session, stack, None)?;
                 }
                 if let (Some(used), Some(stack)) = (&consumed, &original) {
                     self.use_sound(session, used.animation, &used.sound, used.has_particles, 16);
-                    self.stats.increment(session, statistics::USED, &stack.id, 1);
+                    self.stats
+                        .increment(session, statistics::USED, &stack.id, 1);
                     self.advance_event(session, crate::advancements::Event::Consume, &stack.id)?;
                 }
                 // Consumable selects the cause for on_consume_effects from
                 // the actual substitute, independently of component listeners.
-                let cause = match original
-                    .as_ref()
-                    .map(|item| item.id.as_str())
-                {
+                let cause = match original.as_ref().map(|item| item.id.as_str()) {
                     Some("minecraft:potion") => EffectCause::PotionDrink,
                     Some("minecraft:milk_bucket") => EffectCause::Milk,
                     _ => EffectCause::Food,
@@ -578,7 +627,8 @@ impl Player {
                     }
                 }
                 if let Some(consumed) = consumed.as_mut().filter(|entry| entry.food) {
-                    let item = original.clone()
+                    let item = original
+                        .clone()
                         .ok_or_else(|| invalid("missing consumed food"))?;
                     self.food_sound(session, &consumed.sound);
                     // Vetoing nutrition leaves the completed item use intact.
@@ -624,14 +674,17 @@ impl Player {
                         crate::consumption::Animation::Drink => "minecraft:drink",
                         crate::consumption::Animation::Eat => "minecraft:eat",
                     };
-                    session.world.player_game_event(session.slot.id, self.pose.pos, event)?;
+                    session
+                        .world
+                        .player_game_event(session.slot.id, self.pose.pos, event)?;
                     let default = (stack.id == crate::consumption::chorus::CHORUS_FRUIT)
                         .then_some(i32::from(crate::consumption::chorus::COOLDOWN_TICKS));
                     self.after_item_use(session, stack, default)?;
                 }
                 let force_slot = replacement.is_some() || sword;
                 let mut overflow = None;
-                if let Some(mut extra) = consumed.as_mut().and_then(|entry| entry.remainder.take()) {
+                if let Some(mut extra) = consumed.as_mut().and_then(|entry| entry.remainder.take())
+                {
                     let remaining = crate::drops::give(
                         &extra,
                         &mut inventory,

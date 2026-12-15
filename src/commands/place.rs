@@ -15,8 +15,17 @@ pub struct Place<P = [i32; 3]> {
 pub enum PlaceKind {
     Feature,
     Structure,
-    Jigsaw { target: String, depth: i32 },
-    Template { rotation: usize, mirror: usize, integrity: f32, seed: i32, strict: bool },
+    Jigsaw {
+        target: String,
+        depth: i32,
+    },
+    Template {
+        rotation: usize,
+        mirror: usize,
+        integrity: f32,
+        seed: i32,
+        strict: bool,
+    },
 }
 
 impl PlaceKind {
@@ -32,7 +41,11 @@ impl PlaceKind {
 
 impl Place<BlockPosition> {
     pub(crate) fn resolve(self, origin: [f64; 3]) -> Result<Place, CommandError> {
-        Ok(Place { pos: self.pos.resolve(origin)?, id: self.id, kind: self.kind })
+        Ok(Place {
+            pos: self.pos.resolve(origin)?,
+            id: self.id,
+            kind: self.kind,
+        })
     }
 }
 
@@ -43,7 +56,9 @@ fn word<'a>(rest: &mut &'a str) -> &'a str {
 }
 
 fn integer(raw: &str) -> Result<i32, CommandError> {
-    if raw.starts_with('+') { return Err(UNKNOWN); }
+    if raw.starts_with('+') {
+        return Err(UNKNOWN);
+    }
     raw.parse().map_err(|_| UNKNOWN)
 }
 
@@ -53,34 +68,64 @@ pub(super) fn parse(mut args: &str) -> Result<Place<BlockPosition>, CommandError
     let jigsaw = if branch == "jigsaw" {
         let target = stopwatch_id(word(&mut args)).ok_or(UNKNOWN)?;
         let depth = integer(word(&mut args))?;
-        if !(1..=20).contains(&depth) { return Err(UNKNOWN); }
+        if !(1..=20).contains(&depth) {
+            return Err(UNKNOWN);
+        }
         Some(PlaceKind::Jigsaw { target, depth })
-    } else { None };
+    } else {
+        None
+    };
     let (pos, mut tail) = BlockPosition::parse(if args.is_empty() { "~ ~ ~" } else { args })?;
     let kind = match branch {
         "feature" => PlaceKind::Feature,
         "structure" => PlaceKind::Structure,
         "jigsaw" => jigsaw.ok_or(UNKNOWN)?,
         "template" => {
-            let mut choice = |names:&[&str]| {
-                if tail.is_empty() {return Ok(0);}
+            let mut choice = |names: &[&str]| {
+                if tail.is_empty() {
+                    return Ok(0);
+                }
                 let name = word(&mut tail);
                 names.iter().position(|&n| n == name).ok_or(UNKNOWN)
             };
             let rotation = choice(&ROTATIONS)?;
             let mirror = choice(&MIRRORS)?;
-            let integrity = if tail.is_empty() {1.} else {
+            let integrity = if tail.is_empty() {
+                1.
+            } else {
                 let word = word(&mut tail);
-                if !word.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b'-') { return Err(UNKNOWN); }
-                word.parse::<f32>().ok().filter(|v|(0.0..=1.0).contains(v)).ok_or(UNKNOWN)?
+                if !word
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b == b'.' || b == b'-')
+                {
+                    return Err(UNKNOWN);
+                }
+                word.parse::<f32>()
+                    .ok()
+                    .filter(|v| (0.0..=1.0).contains(v))
+                    .ok_or(UNKNOWN)?
             };
-            let seed = if tail.is_empty() {0} else {integer(word(&mut tail))?};
+            let seed = if tail.is_empty() {
+                0
+            } else {
+                integer(word(&mut tail))?
+            };
             let strict = tail == "strict";
-            if strict {tail = "";}
-            PlaceKind::Template {rotation, mirror, integrity, seed, strict}
+            if strict {
+                tail = "";
+            }
+            PlaceKind::Template {
+                rotation,
+                mirror,
+                integrity,
+                seed,
+                strict,
+            }
         }
         _ => return Err(UNKNOWN),
     };
-    if !tail.is_empty() {return Err(UNKNOWN);}
-    Ok(Place {id, pos, kind})
+    if !tail.is_empty() {
+        return Err(UNKNOWN);
+    }
+    Ok(Place { id, pos, kind })
 }

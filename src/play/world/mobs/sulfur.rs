@@ -87,15 +87,32 @@ impl Simulation {
         let Some(max) = vent.limit else { return Ok(()) };
         for cell in vent.cells(live, chunks, 0.7) {
             self.launch_blocks(cell, vent, max);
-            let stands = self.stands.lock().unwrap().get(&cell).into_iter().flatten()
-                .filter(|s| !s.appearance.marker() && s.pose.motion[1] < max
-                    && s.body().intersects_entity(&vent.bounds))
+            let stands = self
+                .stands
+                .lock()
+                .unwrap()
+                .get(&cell)
+                .into_iter()
+                .flatten()
+                .filter(|s| {
+                    !s.appearance.marker()
+                        && s.pose.motion[1] < max
+                        && s.body().intersects_entity(&vent.bounds)
+                })
                 .cloned()
                 .collect::<Vec<_>>();
             for stand in stands {
                 vent.launch(|| stand.contact_actor());
-                if let Some(active) = self.stands.lock().unwrap().get_mut(&cell)
-                    .and_then(|group| group.iter_mut().find(|s| s.id == stand.id && s.uuid == stand.uuid))
+                if let Some(active) = self
+                    .stands
+                    .lock()
+                    .unwrap()
+                    .get_mut(&cell)
+                    .and_then(|group| {
+                        group
+                            .iter_mut()
+                            .find(|s| s.id == stand.id && s.uuid == stand.uuid)
+                    })
                 {
                     active.pose.motion[1] += f64::from(0.2f32);
                 }
@@ -132,13 +149,23 @@ impl Simulation {
         let force = f64::from(0.2_f32);
         // A launch is observable before velocity changes. Do not keep
         // entity table locks over a plugin callback.
-        let hits = self.tnt.lock().unwrap().get(&cell).into_iter().flatten()
+        let hits = self
+            .tnt
+            .lock()
+            .unwrap()
+            .get(&cell)
+            .into_iter()
+            .flatten()
             .filter(|t| t.pose.motion[1] < max && t.body().intersects_entity(&vent.bounds))
             .copied()
             .collect::<Vec<_>>();
         for t in hits {
             vent.launch(|| t.contact_actor());
-            if let Some(active) = self.tnt.lock().unwrap().get_mut(&cell)
+            if let Some(active) = self
+                .tnt
+                .lock()
+                .unwrap()
+                .get_mut(&cell)
                 .and_then(|group| group.iter_mut().find(|a| a.id == t.id && a.uuid == t.uuid))
             {
                 active.pose.motion[1] += force;

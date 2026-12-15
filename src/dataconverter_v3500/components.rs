@@ -26,9 +26,8 @@ pub(super) fn register(r: &mut VersionRegistry) {
         });
         2 Converter Entity["minecraft:arrow"] => on_map!(d, {
             let potion = take(d, &[("Potion", "Potion"), ("custom_potion_effects", "custom_potion_effects"), ("Color", "CustomPotionColor")]);
-            if !potion.is_empty() {
-                if let Some(item) = d.map_mut("item") { edit_map(item, "tag", |tag| tag.extend(potion)); }
-            }
+            if !potion.is_empty()
+                && let Some(item) = d.map_mut("item") { edit_map(item, "tag", |tag| tag.extend(potion)); }
         });
         3 Walker DataComponents => on_map!(d, c, { walk_components(d, c, 3818); });
         4 Converter Particle => |v, _| { if let Some(s) = v.as_str() { *v = legacy_item::particle(s).into(); } };
@@ -46,17 +45,15 @@ pub(super) fn register(r: &mut VersionRegistry) {
             if let Some(v) = owner.or(extra) { d.set("profile", legacy_item::profile(v)); }
         });
         0 Converter ItemStack => on_map!(d, {
-            if let Some(c) = d.map_mut("components") {
-                if c.map("minecraft:lodestone_target").is_some() {
+            if let Some(c) = d.map_mut("components")
+                && c.map("minecraft:lodestone_target").is_some() {
                     c.rename("minecraft:lodestone_target", "minecraft:lodestone_tracker");
-                    if let Some(target) = c.map_mut("minecraft:lodestone_tracker") {
-                        if target.contains_key("pos") && target.contains_key("dimension") {
+                    if let Some(target) = c.map_mut("minecraft:lodestone_tracker")
+                        && target.contains_key("pos") && target.contains_key("dimension") {
                             let inner = take(target, &[("pos", "pos"), ("dimension", "dimension")]);
                             target.set("target", inner);
                         }
-                    }
                 }
-            }
         });
         0 Walker TileEntity["minecraft:skull"] => on_map!(d, c, { c.field(TextComponent, d, "custom_name"); });
     });
@@ -67,21 +64,19 @@ pub(super) fn register(r: &mut VersionRegistry) {
                 "minecraft:filled_map" => MAP_NAMES,
                 _ => &[],
             };
-            if let Some(c) = d.map_mut("components") {
-                if text::translation(c.str("minecraft:custom_name")).is_some_and(|s| expected.contains(&s.as_str())) {
+            if let Some(c) = d.map_mut("components")
+                && text::translation(c.str("minecraft:custom_name")).is_some_and(|s| expected.contains(&s.as_str())) {
                     c.rename("minecraft:custom_name", "minecraft:item_name");
                 }
-            }
         });
         0 Converter TileEntity["minecraft:banner"] => on_map!(d, {
-            if text::translation(d.str("CustomName")).as_deref() == Some("block.minecraft.ominous_banner") {
-                if let Some(name) = d.remove("CustomName") {
+            if text::translation(d.str("CustomName")).as_deref() == Some("block.minecraft.ominous_banner")
+                && let Some(name) = d.remove("CustomName") {
                     edit_map(d, "components", |c| {
                         c.set("minecraft:item_name", name);
                         c.set("minecraft:hide_additional_tooltip", MapTag::new());
                     });
                 }
-            }
         });
         0 Walker TileEntity["minecraft:trial_spawner"] => on_map!(d, c, {
             for key in ["normal_config", "ominous_config"] {

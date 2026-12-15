@@ -201,12 +201,13 @@ impl<'a> Couriers<'a> {
         }
         if mob.allay.dancing
             && (mob.brain.panic > 0
-                || mob.ticks % 20 == 0 && mob.allay.jukebox.is_none_or(|pos @ [x, y, z]| {
-                    distance(mob.pose.pos, pos.map(|v| f64::from(v) + 0.5)) >= 100.
-                        || (self.block)(x, y, z)
-                            .and_then(|id| self.sim.registry.block_state(id))
-                            .is_none_or(|state| state.name != crate::chunk::JUKEBOX)
-                }))
+                || mob.ticks % 20 == 0
+                    && mob.allay.jukebox.is_none_or(|pos @ [x, y, z]| {
+                        distance(mob.pose.pos, pos.map(|v| f64::from(v) + 0.5)) >= 100.
+                            || (self.block)(x, y, z)
+                                .and_then(|id| self.sim.registry.block_state(id))
+                                .is_none_or(|state| state.name != crate::chunk::JUKEBOX)
+                    }))
         {
             mob.allay.dancing = false;
             mob.allay.jukebox = None;
@@ -429,12 +430,19 @@ impl<'a> Couriers<'a> {
         // The location predicate uses the block below the throw target,
         // including a player target standing over a note block.
         let [x, y, z] = dest.map(|v| v.floor() as i32);
-        if cake && let Some(player) = mob.allay.liked
+        if cake
+            && let Some(player) = mob.allay.liked
             && self.live.owns(ChunkPos::new(x >> 4, z >> 4))
-            && chunks.get(&ChunkPos::new(x >> 4, z >> 4)).is_some_and(|loaded| {
-                loaded.chunk.read().unwrap().block(x, y - 1, z)
-                    .is_some_and(|state| *state.name() == crate::redstone::music::NOTE)
-            })
+            && chunks
+                .get(&ChunkPos::new(x >> 4, z >> 4))
+                .is_some_and(|loaded| {
+                    loaded
+                        .chunk
+                        .read()
+                        .unwrap()
+                        .block(x, y - 1, z)
+                        .is_some_and(|state| *state.name() == crate::redstone::music::NOTE)
+                })
         {
             self.sim.players.allay_cake(player, mob.pose.pos);
         }

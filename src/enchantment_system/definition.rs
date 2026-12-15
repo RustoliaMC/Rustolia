@@ -329,16 +329,14 @@ impl Enchantment {
         world: &mut impl EffectRuntime,
     ) {
         self.apply_entity_effects_with_level(
-            component,
-            context,
-            item,
-            entity,
-            position,
-            world,
-            |level| Some(level),
+            component, context, item, entity, position, world, Some,
         );
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep the enchantment context and caller-supplied callbacks explicit"
+    )]
     pub fn apply_entity_effects_with_level(
         &self,
         component: &str,
@@ -351,10 +349,10 @@ impl Enchantment {
     ) {
         if let Some(EffectComponent::Entity(effects)) = self.effects.get(component) {
             for effect in effects {
-                if effect.matches(context) {
-                    if let Some(level) = level(context.level) {
-                        effect.effect.apply(level, item, entity, position, world);
-                    }
+                if effect.matches(context)
+                    && let Some(level) = level(context.level)
+                {
+                    effect.effect.apply(level, item, entity, position, world);
                 }
             }
         }

@@ -87,7 +87,11 @@ impl ConstantInt {
     pub const ZERO: Self = Self { value: 0 };
 
     pub const fn of(value: i32) -> Self {
-        if value == 0 { Self::ZERO } else { Self { value } }
+        if value == 0 {
+            Self::ZERO
+        } else {
+            Self { value }
+        }
     }
 
     pub const fn value(self) -> i32 {
@@ -202,7 +206,10 @@ impl BiasedToBottomInt {
     }
 
     pub fn sample(self, random: &mut impl RandomSource) -> i32 {
-        let span = self.max_inclusive.wrapping_sub(self.min_inclusive).wrapping_add(1);
+        let span = self
+            .max_inclusive
+            .wrapping_sub(self.min_inclusive)
+            .wrapping_add(1);
         let first = random.next_bounded(span);
         self.min_inclusive
             .wrapping_add(random.next_bounded(first.wrapping_add(1)))
@@ -258,7 +265,10 @@ impl VeryBiasedToBottomInt {
     }
 
     pub fn sample(self, random: &mut impl RandomSource) -> i32 {
-        let span = self.max_inclusive.wrapping_sub(self.min_inclusive).wrapping_add(1);
+        let span = self
+            .max_inclusive
+            .wrapping_sub(self.min_inclusive)
+            .wrapping_add(1);
         let first = random.next_bounded(span);
         let second = random.next_bounded(first.wrapping_add(1));
         self.min_inclusive
@@ -409,7 +419,11 @@ impl ClampedNormalInt {
         min_inclusive: f32,
         max_inclusive: f32,
     ) -> i32 {
-        clamp_f32(normal(random, mean, deviation), min_inclusive, max_inclusive) as i32
+        clamp_f32(
+            normal(random, mean, deviation),
+            min_inclusive,
+            max_inclusive,
+        ) as i32
     }
 
     pub fn from_json(object: &Map<String, Value>) -> io::Result<Self> {
@@ -487,7 +501,9 @@ impl TrapezoidInt {
     pub fn sample(self, random: &mut impl RandomSource) -> i32 {
         if self.plateau == 0 && self.max_inclusive == -self.min_inclusive {
             let bound = self.max_inclusive.wrapping_add(1);
-            return random.next_bounded(bound).wrapping_sub(random.next_bounded(bound));
+            return random
+                .next_bounded(bound)
+                .wrapping_sub(random.next_bounded(bound));
         }
         let range = self.max_inclusive.wrapping_sub(self.min_inclusive);
         if self.plateau == range {

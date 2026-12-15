@@ -42,11 +42,14 @@ impl Player {
                 stack.count -= 1;
             }
             changed = Some(slot);
-            self.stats.increment(session, statistics::USED, &original.id, 1);
+            self.stats
+                .increment(session, statistics::USED, &original.id, 1);
             self.advance_event(session, crate::advancements::Event::Totem, &original.id)?;
             if custom::use_vibrations(&original) {
                 session.world.player_game_event(
-                    session.slot.id, self.pose.pos, "minecraft:item_interact_finish",
+                    session.slot.id,
+                    self.pose.pos,
+                    "minecraft:item_interact_finish",
                 )?;
             }
             effects

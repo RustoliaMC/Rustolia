@@ -120,6 +120,10 @@ pub enum WorldAction {
 }
 
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Preserve the public variant payloads and match patterns"
+)]
 pub enum TestStatus {
     Cleared,
     Running,

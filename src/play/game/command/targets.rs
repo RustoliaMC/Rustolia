@@ -158,8 +158,10 @@ pub(in crate::play) fn select(
                         Tag::IntArray(
                             actor
                                 .uuid
-                                .chunks_exact(4)
-                                .map(|b| i32::from_be_bytes(b.try_into().unwrap()))
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .map(|&b| i32::from_be_bytes(b))
                                 .collect(),
                         ),
                     );

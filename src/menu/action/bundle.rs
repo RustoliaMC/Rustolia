@@ -105,10 +105,10 @@ impl Menu {
         let slot = click.slot as usize;
         if action.menu.cursor.as_ref().is_some_and(Item::is_bundle) {
             if click.button == 0 && action.get(slot).is_some() {
-                return action.to_carried_bundle(slot, creative, changes);
+                return action.insert_into_carried_bundle(slot, creative, changes);
             }
             if click.button == 1 && action.get(slot).is_none() {
-                return action.from_carried_bundle(slot, changes);
+                return action.remove_from_carried_bundle(slot, changes);
             }
         }
         if action.get(slot).as_ref().is_some_and(Item::is_bundle) {
@@ -119,7 +119,7 @@ impl Menu {
 }
 
 impl Action<'_> {
-    fn to_carried_bundle(
+    fn insert_into_carried_bundle(
         &mut self,
         slot: usize,
         creative: bool,
@@ -145,7 +145,7 @@ impl Action<'_> {
         Ok(BundleClick::Carried)
     }
 
-    fn from_carried_bundle(
+    fn remove_from_carried_bundle(
         &mut self,
         slot: usize,
         changes: &mut Changes,

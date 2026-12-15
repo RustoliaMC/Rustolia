@@ -30,7 +30,9 @@ pub(super) fn prime(callback: Dispatch) -> rustolia::play::FireballPrimeEvents {
         let reply = frame.event_reply(&live.players, callback, -1, 231, data)?;
         let (radius, fire) = reply.strip_prefix("prime ")?.split_once(' ')?;
         let radius = radius.parse::<f32>().ok()?;
-        (0.0..=16.).contains(&radius).then_some((radius, fire.parse().ok()?))
+        (0.0..=16.)
+            .contains(&radius)
+            .then_some((radius, fire.parse().ok()?))
     })
 }
 
@@ -82,8 +84,13 @@ pub(crate) fn actor(shot: &FireballHit) -> Option<Vec<u8>> {
         data.push(power as u8);
     }
     if let Some(mob) = &shot.shooter_mob {
-        let kind = if shot.spawn || shot.wither.is_some() { "minecraft:wither" }
-            else if shot.power.is_some() { "minecraft:ghast" } else { "minecraft:blaze" };
+        let kind = if shot.spawn || shot.wither.is_some() {
+            "minecraft:wither"
+        } else if shot.power.is_some() {
+            "minecraft:ghast"
+        } else {
+            "minecraft:blaze"
+        };
         if mob.uuid != shot.shooter || mob.kind != kind {
             return None;
         }

@@ -33,10 +33,17 @@ impl Player {
             id,
             registry,
             session.armor,
-            session.world.combat_settings().restore_old_attack_delay_mechanics,
+            session
+                .world
+                .combat_settings()
+                .restore_old_attack_delay_mechanics,
         )?;
-        let metadata =
-            self.transfer_metadata(id, registry, session.appearance, &session.world.visual_settings())?;
+        let metadata = self.transfer_metadata(
+            id,
+            registry,
+            session.appearance,
+            &session.world.visual_settings(),
+        )?;
         session
             .conn
             .send(crate::armor::UPDATE_ATTRIBUTES, &attributes)?;

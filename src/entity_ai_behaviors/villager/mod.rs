@@ -458,13 +458,12 @@ impl BehaviorHooks for Bonemeal {
             .inventory(c.actor)
             .iter()
             .position(|item| item.item == "bone_meal" && item.count > 0)
+            && c.world.grow_crop(c.actor, slot, pos)
         {
-            if c.world.grow_crop(c.actor, slot, pos) {
-                c.emit(Command::PlantGrowth(pos, 15));
-                self.crop = Self::pick(c);
-                self.set_target(c);
-                self.next = c.timestamp.wrapping_add(40);
-            }
+            c.emit(Command::PlantGrowth(pos, 15));
+            self.crop = Self::pick(c);
+            self.set_target(c);
+            self.next = c.timestamp.wrapping_add(40);
         }
         self.worked += 1;
     }

@@ -37,7 +37,13 @@ pub fn update(id: [u8; 16], color: Option<i32>, location: Location) -> Vec<u8> {
     styled(false, id, Icon::DEFAULT, color, location)
 }
 
-pub(crate) fn styled(track: bool, id: [u8; 16], style: &str, color: Option<i32>, location: Location) -> Vec<u8> {
+pub(crate) fn styled(
+    track: bool,
+    id: [u8; 16],
+    style: &str,
+    color: Option<i32>,
+    location: Location,
+) -> Vec<u8> {
     body(if track { 0 } else { 2 }, id, style, color, Some(location))
 }
 
@@ -46,7 +52,13 @@ pub fn remove(id: [u8; 16]) -> Vec<u8> {
     body(1, id, Icon::DEFAULT, None, None)
 }
 
-fn body(operation: u8, id: [u8; 16], style: &str, color: Option<i32>, location: Option<Location>) -> Vec<u8> {
+fn body(
+    operation: u8,
+    id: [u8; 16],
+    style: &str,
+    color: Option<i32>,
+    location: Option<Location>,
+) -> Vec<u8> {
     let mut data = Vec::with_capacity(56);
     data.extend([operation, 1]); // Either.left(UUID)
     data.extend(id);

@@ -6,6 +6,7 @@ use super::{FormattedText, KeybindResolver, Style, TextColor};
 use std::{error::Error, fmt, ops::ControlFlow};
 
 pub type MutableComponent = Component;
+type LanguageLookup<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Component {
@@ -16,7 +17,7 @@ pub struct Component {
 
 #[derive(Clone, Copy, Default)]
 pub struct TextEnvironment<'a> {
-    pub language: Option<&'a dyn Fn(&str) -> Option<String>>,
+    pub language: Option<&'a LanguageLookup<'a>>,
     pub keybinds: Option<&'a dyn KeybindResolver>,
 }
 

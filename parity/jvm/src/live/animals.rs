@@ -41,8 +41,11 @@ pub(super) fn phantom(callback: Dispatch) -> rustolia::play::PhantomEvents {
     Arc::new(move |event| {
         let live = live_access()?;
         let frame = Frame::local(&live, &event.owner, event.chunk)?;
-        if !frame.captures(event.pos) || !live.players.owns_entity(event.player)
-            || i32::from(super::dimensions::code(live.players.dimension(event.player)?)) != frame.dimension()
+        if !frame.captures(event.pos)
+            || !live.players.owns_entity(event.player)
+            || i32::from(super::dimensions::code(
+                live.players.dimension(event.player)?,
+            )) != frame.dimension()
         {
             return None;
         }
@@ -50,7 +53,10 @@ pub(super) fn phantom(callback: Dispatch) -> rustolia::play::PhantomEvents {
         for axis in event.pos {
             data.extend(axis.to_be_bytes());
         }
-        match frame.event_reply(&live.players, callback, event.player, 208, data)?.as_str() {
+        match frame
+            .event_reply(&live.players, callback, event.player, 208, data)?
+            .as_str()
+        {
             "allow" => Some(true),
             "cancel" => Some(false),
             _ => None,
@@ -172,14 +178,16 @@ fn family(
             .get(uuid)
             .and_then(|p| i32::try_from(p.id()).ok())
             && live.players.owns_entity(id)
-            && i32::from(super::dimensions::code(live.players.dimension(id)?))
-                == frame.dimension()
+            && i32::from(super::dimensions::code(live.players.dimension(id)?)) == frame.dimension()
         {
             sender = id;
         }
     }
     data.extend(event.experience.to_be_bytes());
-    let parents = [(event.parent_id, event.parent), (event.partner_id, event.partner)];
+    let parents = [
+        (event.parent_id, event.parent),
+        (event.partner_id, event.partner),
+    ];
     for (id, mob) in parents.into_iter().chain(child) {
         if !event.owner.owns(mob.pose.chunk()) {
             return None;
@@ -565,10 +573,19 @@ pub(super) fn sit(callback: Dispatch) -> rustolia::play::WolfSitEvents {
 fn wolf_change(callback: Dispatch, event: rustolia::play::WolfEvent, action: u8) -> Option<String> {
     let live = live_access()?;
     let mob = event.mob;
-    if !matches!(mob.kind, "minecraft:wolf" | "minecraft:cat" | "minecraft:parrot" | "minecraft:ocelot"
-        | "minecraft:nautilus" | "minecraft:zombie_nautilus")
-        || mob.kind == "minecraft:parrot" && action < 16
-        || matches!(mob.kind, "minecraft:ocelot" | "minecraft:nautilus" | "minecraft:zombie_nautilus") && action != 16
+    if !matches!(
+        mob.kind,
+        "minecraft:wolf"
+            | "minecraft:cat"
+            | "minecraft:parrot"
+            | "minecraft:ocelot"
+            | "minecraft:nautilus"
+            | "minecraft:zombie_nautilus"
+    ) || mob.kind == "minecraft:parrot" && action < 16
+        || matches!(
+            mob.kind,
+            "minecraft:ocelot" | "minecraft:nautilus" | "minecraft:zombie_nautilus"
+        ) && action != 16
         || event.chunk.pos() != mob.pose.chunk()
         || event.collar > 15
     {
@@ -676,7 +693,9 @@ pub(super) fn horse(callback: Dispatch) -> rustolia::play::HorseEvents {
                 return None;
             }
             let (id, frame) = if event.sit.is_some() {
-                if event.jump.is_some() || !matches!(horse.kind, "minecraft:camel" | "minecraft:camel_husk") {
+                if event.jump.is_some()
+                    || !matches!(horse.kind, "minecraft:camel" | "minecraft:camel_husk")
+                {
                     return None;
                 }
                 (-1, Frame::local(&live, &event.owner, event.chunk)?)
@@ -725,7 +744,9 @@ fn ride(event: rustolia::play::RideEvent, callback: Dispatch) -> Option<String> 
         return None;
     }
     let (id, frame) = if let Some(rider) = &event.rider {
-        if rider.uuid != event.uuid || event.entity_id <= 0 || event.entity_id == event.animal_id
+        if rider.uuid != event.uuid
+            || event.entity_id <= 0
+            || event.entity_id == event.animal_id
             || !event.owner.owns(rider.pose.chunk())
         {
             return None;
@@ -761,7 +782,13 @@ fn ride(event: rustolia::play::RideEvent, callback: Dispatch) -> Option<String> 
     let vehicle = event.kind.ends_with("_boat")
         || event.kind.ends_with("_raft")
         || super::boats::cart(event.kind);
-    if event.passengers.len() > (if event.kind == "minecraft:happy_ghast" { 4 } else { 2 }) {
+    if event.passengers.len()
+        > (if event.kind == "minecraft:happy_ghast" {
+            4
+        } else {
+            2
+        })
+    {
         return None;
     }
     if let Some(rider) = event.rider {
@@ -770,7 +797,14 @@ fn ride(event: rustolia::play::RideEvent, callback: Dispatch) -> Option<String> 
         }
         data[1] |= 8;
         data.extend(event.entity_id.to_be_bytes());
-        write_mob(&live, &mut data, rider.uuid, rider.kind, rider.pose, rider.health)?;
+        write_mob(
+            &live,
+            &mut data,
+            rider.uuid,
+            rider.kind,
+            rider.pose,
+            rider.health,
+        )?;
         for passenger in event.passengers {
             data.extend(passenger.to_be_bytes());
         }
@@ -905,14 +939,17 @@ fn hit(mut event: BottleImpact, mob: Option<HitMob>, callback: Dispatch) -> Opti
     let stand = event.stand.take();
     let vehicle = event.vehicle.take();
     if let Some(cart) = &vehicle
-        && (stand.is_some() || mob.is_some() || event.decoration.is_some()
+        && (stand.is_some()
+            || mob.is_some()
+            || event.decoration.is_some()
             || !matches!(event.hit, PotionHit::Entity(id) if id == cart.id))
     {
         return None;
     }
     let decoration = event.decoration.take();
     if let Some(attachment) = decoration.as_ref()
-        && (stand.is_some() || mob.is_some()
+        && (stand.is_some()
+            || mob.is_some()
             || !matches!(event.hit, PotionHit::Entity(id) if id == attachment.entity))
     {
         return None;
@@ -1144,21 +1181,26 @@ pub(super) fn thrown_frame(
         // after its owner leaves the active region.
         if let Some((id, mob)) = event.llama {
             if !matches!(mob.kind, "minecraft:llama" | "minecraft:trader_llama")
-                || id != event.shooter || !event.owner.owns(mob.pose.chunk())
+                || id != event.shooter
+                || !event.owner.owns(mob.pose.chunk())
             {
                 return None;
             }
             super::witch::shooter(live, &mut data, event.shooter_uuid, (id, mob))?;
         } else {
-            let flags = data.len().checked_sub(if event.shooter_uuid.is_some() { 17 } else { 1 })?;
+            let flags =
+                data.len()
+                    .checked_sub(if event.shooter_uuid.is_some() { 17 } else { 1 })?;
             data[flags] |= 8;
         }
         return Some((frame, -1, data, event.hit));
     }
     if let Some((id, mob)) = event.witch.or(event.snow_golem) {
-        if !matches!((event.item.id.as_str(), mob.kind),
-            ("minecraft:splash_potion", "minecraft:witch") | ("minecraft:snowball", "minecraft:snow_golem"))
-            || sender != -1
+        if !matches!(
+            (event.item.id.as_str(), mob.kind),
+            ("minecraft:splash_potion", "minecraft:witch")
+                | ("minecraft:snowball", "minecraft:snow_golem")
+        ) || sender != -1
             || event.shooter != id
             || !event.owner.owns(mob.pose.chunk())
         {
@@ -1215,7 +1257,10 @@ pub(super) fn wind_launches(callback: Dispatch) -> rustolia::play::WindLaunchEve
             if event.item.count != 1 {
                 return None;
             }
-            if matches!(event.item.id.as_str(), "minecraft:splash_potion" | "minecraft:snowball") {
+            if matches!(
+                event.item.id.as_str(),
+                "minecraft:splash_potion" | "minecraft:snowball"
+            ) {
                 let actor = event.shooter.clone()?;
                 if !event.owner.owns(actor.1.pose.chunk()) {
                     return None;
@@ -1226,7 +1271,10 @@ pub(super) fn wind_launches(callback: Dispatch) -> rustolia::play::WindLaunchEve
             if event.item.id == "minecraft:wind_charge" {
                 wind_shooter(&live, &mut data, uuid.is_some(), event.shooter)?;
             } else if uuid.is_some()
-                && !matches!(event.item.id.as_str(), "minecraft:splash_potion" | "minecraft:snowball")
+                && !matches!(
+                    event.item.id.as_str(),
+                    "minecraft:splash_potion" | "minecraft:snowball"
+                )
             {
                 return None;
             }

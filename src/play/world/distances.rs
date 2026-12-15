@@ -186,7 +186,8 @@ impl World {
         center: ChunkPos,
         previous: &View,
     ) -> io::Result<Option<(View, Vec<Arc<ChunkData>>)>> {
-        Ok(self.try_window(center, Some(&previous.window), None, false)?
+        Ok(self
+            .try_window(center, Some(&previous.window), None, false)?
             .map(|window| window.subscribe(self.biome_revision())))
     }
 }
@@ -253,9 +254,13 @@ impl View {
         // The foreground window already has a level-31 ticket at its
         // center. Every other cell waits for a complete two-column halo.
         if self.expansion.as_ref().is_none_or(|lease| {
-            lease.center != self.center || lease.radius != radius || lease.load != load || lease.generate != generate
+            lease.center != self.center
+                || lease.radius != radius
+                || lease.load != load
+                || lease.generate != generate
         }) {
-            self.expansion = Some(world.expand_simulation(self.center, load, radius, generate, budget)?);
+            self.expansion =
+                Some(world.expand_simulation(self.center, load, radius, generate, budget)?);
         }
         Ok(())
     }

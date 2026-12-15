@@ -57,9 +57,10 @@ pub(super) fn boat(
         return adjacent(session, pose, body.max[1], true, rider);
     }
     let width = body.max[0] - body.min[0];
-    let distance =
-        (width * f64::from(std::f32::consts::SQRT_2) + f64::from(0.6f32 * rider) + f64::from(1e-5f32))
-            * 0.5;
+    let distance = (width * f64::from(std::f32::consts::SQRT_2)
+        + f64::from(0.6f32 * rider)
+        + f64::from(1e-5f32))
+        * 0.5;
     let (sin, cos) = sin_cos_degrees(yaw);
     let scale = f64::from(sin.abs().max(cos.abs()));
     let tx = x - f64::from(sin) * distance / scale;

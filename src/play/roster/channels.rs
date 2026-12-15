@@ -2,6 +2,8 @@ use super::*;
 use crate::protocol::{Packet, custom};
 use std::collections::HashMap;
 
+type ResourcePackPush = ([u8; 16], String, String, bool, Option<Vec<u8>>);
+
 #[derive(Default)]
 pub(in crate::play) struct Channels {
     brand: Option<String>,
@@ -127,7 +129,7 @@ impl PlayerEntities {
     pub fn resource_pack_bundle(
         &self,
         id: i32,
-        pushes: Vec<([u8; 16], String, String, bool, Option<Vec<u8>>)>,
+        pushes: Vec<ResourcePackPush>,
         pops: Vec<[u8; 16]>,
     ) -> bool {
         let Some(channels) = self.channels(id) else {

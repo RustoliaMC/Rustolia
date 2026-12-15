@@ -127,7 +127,9 @@ impl Simulation {
                 .circuit
                 .conduits
                 .get_or_insert_with(|| scan(&loaded.chunk.read().unwrap()));
-            let vents = loaded.circuit.sulfur
+            let vents = loaded
+                .circuit
+                .sulfur
                 .get_or_insert_with(|| sulfur::scan(&loaded.chunk.read().unwrap()));
             if group.is_empty() && vents.is_empty()
                 || !live.owns(key)

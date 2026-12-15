@@ -132,7 +132,7 @@ impl Warden {
                         return Err(invalid("invalid warden suspect UUID"));
                     }
                     let mut uuid = [0; 16];
-                    for (out, n) in uuid.chunks_exact_mut(4).zip(parts) {
+                    for (out, n) in uuid.as_chunks_mut::<4>().0.iter_mut().zip(parts) {
                         out.copy_from_slice(&n.to_be_bytes())
                     }
                     self.set_anger(uuid, level);
@@ -182,8 +182,10 @@ impl Warden {
             .iter()
             .map(|(id, n)| {
                 let uuid = id
-                    .chunks_exact(4)
-                    .map(|p| i32::from_be_bytes(p.try_into().unwrap()))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&p| i32::from_be_bytes(p))
                     .collect();
                 Tag::Compound(
                     [("uuid", Tag::IntArray(uuid)), ("anger", Tag::Int(*n))]

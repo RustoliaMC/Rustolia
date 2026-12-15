@@ -289,7 +289,7 @@ fn zip64_fields(header: &[u8], mut extra: &[u8]) -> io::Result<(u64, u64, u64)> 
             .get(4..4 + len)
             .ok_or_else(|| invalid("truncated ZIP extra field"))?;
         if id == 1 {
-            let mut values = field.chunks_exact(8);
+            let mut values = field.as_chunks::<8>().0.iter();
             for size in &mut sizes {
                 if *size == u64::from(u32::MAX) {
                     *size = u64_at(

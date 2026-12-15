@@ -232,13 +232,14 @@ impl<'a> Context<'a> {
 
 fn hook(kind: DataTypeId, value: &mut NbtValue, version: Version, post: bool) {
     use DataTypeId::*;
-    if kind == Objective && version >= Version::new(1451, 6) {
-        if let Some(map) = value.as_map_mut() {
-            if post {
-                super::stats::pack_objective(map);
-            } else {
-                super::stats::unpack_objective(map);
-            }
+    if kind == Objective
+        && version >= Version::new(1451, 6)
+        && let Some(map) = value.as_map_mut()
+    {
+        if post {
+            super::stats::pack_objective(map);
+        } else {
+            super::stats::unpack_objective(map);
         }
     }
     if post {

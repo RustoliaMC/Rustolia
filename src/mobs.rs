@@ -3,8 +3,8 @@ mod hive;
 pub(crate) use hive::bee_flower;
 mod age;
 mod attributes;
-mod squid;
 mod frog;
+mod squid;
 pub(crate) use frog::Frog;
 #[cfg(test)]
 mod animal_comparison;
@@ -32,9 +32,9 @@ mod fish;
 mod nautilus;
 pub(crate) use fish::{Activity as FishActivity, Fish};
 pub(crate) mod allay;
+mod copper;
 mod environment;
 mod equipment;
-mod copper;
 pub(crate) use copper::CopperGolem;
 mod protection;
 pub(crate) use environment::{BeforeExtinguish, sky_darkening};
@@ -61,17 +61,17 @@ pub(crate) use village_ai::VillagerAi;
 mod cat;
 mod saved;
 pub(crate) use cat::Cat;
-mod wolf;
 mod rabbit;
 mod wildlife;
+mod wolf;
 pub(crate) use wildlife::{Fox, Panda};
 mod armadillo;
 pub(crate) use armadillo::{Armadillo, Shell};
-mod goat;
 mod creaking;
+mod goat;
 mod wither;
-pub(crate) use wither::Wither;
 pub(crate) use goat::{Goat, Ram};
+pub(crate) use wither::Wither;
 pub(crate) use wolf::Wolf;
 mod villager;
 pub(crate) use villager::Villager;
@@ -463,7 +463,10 @@ impl Kind {
     }
 
     pub(crate) fn sensitive_to_water(self) -> bool {
-        matches!(self, Self::Blaze | Self::Strider | Self::Enderman | Self::SnowGolem)
+        matches!(
+            self,
+            Self::Blaze | Self::Strider | Self::Enderman | Self::SnowGolem
+        )
     }
 
     // A shulker is an AbstractGolem. Its sound category is hostile but
@@ -678,7 +681,9 @@ impl Kind {
     pub fn speed(self) -> f64 {
         match self {
             Self::Cow => 0.2f32.into(),
-            Self::Strider | Self::Donkey | Self::Mule | Self::TraderLlama | Self::Llama => 0.175f32.into(),
+            Self::Strider | Self::Donkey | Self::Mule | Self::TraderLlama | Self::Llama => {
+                0.175f32.into()
+            }
             Self::Ravager => 0.3,
             Self::Warden => f64::from(0.3f32),
             Self::Horse | Self::ZombieHorse => 0.225f32.into(),
@@ -694,8 +699,12 @@ impl Kind {
             Self::Ocelot => f64::from(0.3f32),
             Self::Armadillo => 0.14,
             Self::Goat => f64::from(0.2f32),
-            Self::Cod | Self::Salmon | Self::TropicalFish | Self::Pufferfish
-            | Self::Squid | Self::GlowSquid => 0.7,
+            Self::Cod
+            | Self::Salmon
+            | Self::TropicalFish
+            | Self::Pufferfish
+            | Self::Squid
+            | Self::GlowSquid => 0.7,
             Self::Axolotl | Self::Tadpole | Self::Frog => 1.,
             Self::Dolphin => 1.2,
             Self::Nautilus => 1.,
@@ -1303,7 +1312,13 @@ impl Mob {
         getrandom::fill(&mut uuid).map_err(io::Error::other)?;
         uuid[6] = (uuid[6] & 15) | 64;
         uuid[8] = (uuid[8] & 63) | 128;
-        Ok(Self::with_uuid(id, uuid, kind, pose, persistent || kind == Kind::CopperGolem))
+        Ok(Self::with_uuid(
+            id,
+            uuid,
+            kind,
+            pose,
+            persistent || kind == Kind::CopperGolem,
+        ))
     }
 
     pub(crate) fn likes(&self, player: [u8; 16]) -> bool {
@@ -1366,7 +1381,9 @@ impl Mob {
                 }
                 Some(item)
             }
-            Kind::Allay | Kind::Witch | Kind::Fox | Kind::Panda | Kind::CopperGolem => self.carried_item().cloned(),
+            Kind::Allay | Kind::Witch | Kind::Fox | Kind::Panda | Kind::CopperGolem => {
+                self.carried_item().cloned()
+            }
             Kind::Vex => Some(
                 crate::player_data::Item::new("minecraft:iron_sword", 1).expect("valid vex sword"),
             ),
@@ -1473,20 +1490,26 @@ impl Mob {
             ravager: (kind == Kind::Ravager).then(Box::default),
             warden: (kind == Kind::Warden).then(Box::default),
             allay: Default::default(),
-            squid: kind.squid().then(|| Box::new(squid::Squid::new(&mut brain))),
-            dolphin: (kind == Kind::Dolphin).then(|| Box::default()),
+            squid: kind
+                .squid()
+                .then(|| Box::new(squid::Squid::new(&mut brain))),
+            dolphin: (kind == Kind::Dolphin).then(Box::default),
             nautilus: nautilus::Nautilus::default(),
             frog: (kind == Kind::Frog).then(Box::default),
             bat_flags: i8::from(kind == Kind::Bat),
             nether: kind.nether().then(|| Box::new(Nether::default())),
             phantom: matches!(kind, Kind::Phantom(_)).then(|| Box::new(Phantom::new(pose.pos))),
-            turtle: (kind == Kind::Turtle).then(|| Box::new(fish::Turtle {
-                home: pose.pos.map(|v| v.floor() as i32),
-                ..Default::default()
-            })),
+            turtle: (kind == Kind::Turtle).then(|| {
+                Box::new(fish::Turtle {
+                    home: pose.pos.map(|v| v.floor() as i32),
+                    ..Default::default()
+                })
+            }),
             fish: {
-                let mut fish = Fish::default();
-                fish.from_bucket = kind == Kind::Tadpole;
+                let mut fish = Fish {
+                    from_bucket: kind == Kind::Tadpole,
+                    ..Fish::default()
+                };
                 if kind.schooling() {
                     let mut random = brain.rng();
                     fish.reset_school_delay(&mut random);
@@ -1518,7 +1541,8 @@ impl Mob {
                 anger_end: -1,
                 ..Default::default()
             },
-            copper: (kind == Kind::CopperGolem).then(|| Box::new(copper::CopperGolem::new(&mut brain))),
+            copper: (kind == Kind::CopperGolem)
+                .then(|| Box::new(copper::CopperGolem::new(&mut brain))),
             bee: Bee::new(kind, &mut brain),
             brain,
         }
@@ -1543,8 +1567,8 @@ pub enum TargetReason {
 
 /// Called before the attack goal uses a changed target. The outer None
 /// cancels the change, while a successful inner None clears the target.
-pub(crate) type TargetFilter<'a> = dyn Fn(&Mob, Option<i32>, Option<Target>, TargetReason)
-    -> Option<Option<Target>> + 'a;
+pub(crate) type TargetFilter<'a> =
+    dyn Fn(&Mob, Option<i32>, Option<Target>, TargetReason) -> Option<Option<Target>> + 'a;
 
 /// Immutable player information visible to an entity tick.
 #[derive(Clone, Copy, Debug)]

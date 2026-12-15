@@ -87,7 +87,10 @@ impl PlayerEntities {
         potion: u32,
     ) -> bool {
         let crate::play::world::CloudPulse {
-            source, duration_scale, custom_color, custom_effects,
+            source,
+            duration_scale,
+            custom_color,
+            custom_effects,
         } = pulse.into();
         if source.waiting || effects.is_empty() || !crate::effects::ActiveEffects::supports(effects)
         {

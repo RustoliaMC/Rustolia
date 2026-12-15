@@ -1390,6 +1390,7 @@ fn parse(input: &str, registry: &RegistrySnapshot) -> String {
             "setblock {x} {y} {z} {}",
             registry.block_id(&state).unwrap()
         ),
+        other => format!("unexpected parse: {other:?}"),
     }
 }
 

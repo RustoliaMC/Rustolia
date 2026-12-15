@@ -39,7 +39,7 @@ fn level_transitions_debt_and_persistent_player_state() {
     data.insert("Mod", Tag::Long(-1));
     let mut profile = PlayerData::from_nbt(data.clone(), [7; 16]).unwrap();
     assert_eq!(profile.experience().unwrap(), xp);
-    for progress in [f32::NAN, -0.125, 1., f32::INFINITY] {
+    for progress in [f32::NAN, -0.125, 1.125, f32::INFINITY] {
         assert!(
             profile
                 .set_experience(Experience { progress, ..xp })
@@ -47,6 +47,9 @@ fn level_transitions_debt_and_persistent_player_state() {
         );
         assert_eq!(profile.as_nbt(), &data);
     }
+    let full_bar = Experience { progress: 1., ..xp };
+    profile.set_experience(full_bar).unwrap();
+    assert_eq!(profile.experience().unwrap(), full_bar);
     xp.give_levels(-200);
     profile.set_experience(xp).unwrap();
     assert_eq!(profile.as_nbt().get("Mod"), Some(&Tag::Long(-1)));

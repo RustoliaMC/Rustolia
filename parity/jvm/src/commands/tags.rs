@@ -79,7 +79,9 @@ pub extern "C" fn rustolia_live_player_tag(
         let Some(name) = name else {
             return Some(0);
         };
-        let changed = crate::plugins::live_access()?.players.change_scoreboard_tag(id, &name, add == 1)?;
+        let changed = crate::plugins::live_access()?
+            .players
+            .change_scoreboard_tag(id, &name, add == 1)?;
         Some(i32::from(changed))
     })
 }

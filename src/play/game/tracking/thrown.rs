@@ -38,8 +38,10 @@ pub(super) struct Flight<const INTERVAL: u32> {
 }
 
 impl Tracker {
-    pub(in crate::play::game) fn shown(&self,id:i32)->bool {
-        self.known.get(&id).is_some_and(|known|known.flight.is_some())
+    pub(in crate::play::game) fn shown(&self, id: i32) -> bool {
+        self.known
+            .get(&id)
+            .is_some_and(|known| known.flight.is_some())
     }
 
     pub(in crate::play::game) fn new(
@@ -251,7 +253,10 @@ impl Tracker {
 // is then synchronized on the following tick. Fireball's fire charge is
 // already the default entity-data value, unlike ThrowableItemProjectile.
 fn burning(shot: &Thrown) -> bool {
-    matches!(shot.kind, ThrownKind::SmallFireball { .. } | ThrownKind::LargeFireball { .. }) && shot.ticks >= 2
+    matches!(
+        shot.kind,
+        ThrownKind::SmallFireball { .. } | ThrownKind::LargeFireball { .. }
+    ) && shot.ticks >= 2
 }
 
 fn flames(id: i32) -> Vec<u8> {
@@ -283,8 +288,17 @@ impl ArrowData {
             loyalty: shot.loyalty(),
             foil: arrow.trident
                 && matches!(shot.item.components().get(crate::enchantments::ACTIVE), Some(crate::nbt::Tag::Compound(levels)) if !levels.is_empty()),
-            color: crate::thrown::coating::color(&shot.item, arrow.stray, arrow.bogged, arrow.parched, brewing),
-            coated: crate::thrown::coating::decays(&shot.item, arrow.stray || arrow.bogged || arrow.parched),
+            color: crate::thrown::coating::color(
+                &shot.item,
+                arrow.stray,
+                arrow.bogged,
+                arrow.parched,
+                brewing,
+            ),
+            coated: crate::thrown::coating::decays(
+                &shot.item,
+                arrow.stray || arrow.bogged || arrow.parched,
+            ),
         }
     }
 
@@ -533,7 +547,14 @@ fn short_throws_pair_once_with_owner_and_item_before_impact() -> io::Result<()> 
         "minecraft:blue_egg",
         "minecraft:ender_pearl",
     ] {
-        let mut tracker = Tracker::new(false, false, 100);
+        let mut tracker = Tracker::new(
+            false,
+            false,
+            crate::config::TrackingRange {
+                horizontal: 100,
+                vertical: None,
+            },
+        );
         let mut shot = Thrown::launch(42, 300, Item::new(item, 1)?, pose, 1.62, &mut rng)?;
         shot.hit = Some(crate::thrown::Hit::Block([0, 1, 1], 2));
         let mut packets = Vec::new();

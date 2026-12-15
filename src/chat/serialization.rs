@@ -841,7 +841,7 @@ fn decode_uuid(node: &Node, lenient: bool) -> Result<[u8; 16]> {
     if ints.len() != 4 {
         return Err(CodecError::new("UUID needs four integers"));
     }
-    for (target, word) in bytes.chunks_exact_mut(4).zip(ints) {
+    for (target, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(ints) {
         target.copy_from_slice(&word.to_be_bytes());
     }
     Ok(bytes)
@@ -874,10 +874,10 @@ fn decode_profile(node: &Node) -> Result<Compound> {
         if let Some(name) = profile_name {
             normalized.put("name", Node::text(name));
         }
-        if let Some(props) = fields.optional("properties", profile_properties)? {
-            if !props.is_empty() {
-                normalized.put("properties", Node::List(props));
-            }
+        if let Some(props) = fields.optional("properties", profile_properties)?
+            && !props.is_empty()
+        {
+            normalized.put("properties", Node::List(props));
         }
         for key in ["texture", "cape", "elytra"] {
             if let Some(id) = fields.optional(key, Node::identifier)? {

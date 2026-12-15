@@ -8,7 +8,11 @@ use std::array::from_fn;
 const EPSILON: f64 = 1.0e-5f32 as f64;
 
 fn axes(delta: Point) -> [usize; 3] {
-    if delta[0].abs() < delta[2].abs() { [1, 2, 0] } else { [1, 0, 2] }
+    if delta[0].abs() < delta[2].abs() {
+        [1, 2, 0]
+    } else {
+        [1, 0, 2]
+    }
 }
 
 fn blocks(body: CollisionBox) -> (Pos, Pos) {
@@ -35,7 +39,13 @@ fn stationary(body: CollisionBox, visit: &mut impl FnMut(Pos, bool)) {
 fn between((a, b): (Pos, Pos), delta: Point, mut visit: impl FnMut(Pos)) {
     let [i, j, k] = axes(delta);
     let len: Pos = from_fn(|n| (b[n] - a[n]).abs());
-    let at = |n: usize, d| if delta[n] >= 0. { a[n].min(b[n]) + d } else { a[n].max(b[n]) - d };
+    let at = |n: usize, d| {
+        if delta[n] >= 0. {
+            a[n].min(b[n]) + d
+        } else {
+            a[n].max(b[n]) - d
+        }
+    };
     let mut pos = [0; 3];
     for u in 0..=len[i] {
         pos[i] = at(i, u);
@@ -86,12 +96,7 @@ fn corner(delta: Point) -> Point {
     }
 }
 
-fn travel(
-    body: CollisionBox,
-    delta: Point,
-    budget: i32,
-    visit: &mut impl FnMut(Pos, bool),
-) -> i32 {
+fn travel(body: CollisionBox, delta: Point, budget: i32, visit: &mut impl FnMut(Pos, bool)) -> i32 {
     if delta.iter().map(|n| n * n).sum::<f64>() < EPSILON * EPSILON {
         stationary(body, visit);
         return 1;
@@ -110,9 +115,10 @@ fn travel(
     let mut last = 0;
     let mut slice = |pair, step| {
         between(pair, delta, |pos| {
-            if !seen[..used].iter().any(|&(a, b)| {
-                (0..3).all(|i| (a[i].min(b[i])..=a[i].max(b[i])).contains(&pos[i]))
-            }) {
+            if !seen[..used]
+                .iter()
+                .any(|&(a, b)| (0..3).all(|i| (a[i].min(b[i])..=a[i].max(b[i])).contains(&pos[i])))
+            {
                 last = step;
                 emit(pos);
             }
@@ -130,9 +136,13 @@ fn travel(
     let dt = delta.map(|v| 1. / v.abs());
     let mut t: Point = from_fn(|i| {
         let f = from[i] - from[i].floor();
-        if delta[i] == 0. { f64::INFINITY }
-        else if delta[i] > 0. { dt[i] * (1. - f) }
-        else { dt[i] * f }
+        if delta[i] == 0. {
+            f64::INFINITY
+        } else if delta[i] > 0. {
+            dt[i] * (1. - f)
+        } else {
+            dt[i] * f
+        }
     });
     let mut iteration = 0;
     while t.iter().any(|&v| v <= 1.) {
@@ -144,7 +154,9 @@ fn travel(
             min: cell.map(f64::from),
             max: cell.map(|v| f64::from(v) + 1.),
         };
-        let Some(hit) = clip_entity(from, to, block) else { continue };
+        let Some(hit) = clip_entity(from, to, block) else {
+            continue;
+        };
         iteration += 1;
         if iteration >= budget {
             return budget;
@@ -164,7 +176,12 @@ fn travel(
 
 /// Diagonal segments used by ThrowableProjectile, AbstractArrow and
 /// ShulkerBullet. Their rays do not follow zero-width, axis-aligned steps.
-pub(crate) fn visit_segment(from: Point, to: Point, body: CollisionBox, mut visit: impl FnMut(Pos, bool)) {
+pub(crate) fn visit_segment(
+    from: Point,
+    to: Point,
+    body: CollisionBox,
+    mut visit: impl FnMut(Pos, bool),
+) {
     let delta = from_fn(|i| to[i] - from[i]);
     if travel(body, delta, 16, &mut visit) >= 16 {
         stationary(body, &mut visit);
@@ -188,12 +205,17 @@ pub(crate) fn visit_resolved(
     // Small movements normally stay in the same set of cells. Y is
     // visited first, so no later axis can change the shape result here.
     if blocks(body) == blocks(body_at_to) {
-        let axis = axes(requested).into_iter().find(|&i| delta[i] != 0.).unwrap();
+        let axis = axes(requested)
+            .into_iter()
+            .find(|&i| delta[i] != 0.)
+            .unwrap();
         if delta[axis].abs() >= EPSILON {
             let mut first = [0.; 3];
             first[axis] = delta[axis];
             let target = body.translated(first);
-            between(blocks(body), first, |cell| visit(cell, touches_end(cell, target, first)));
+            between(blocks(body), first, |cell| {
+                visit(cell, touches_end(cell, target, first))
+            });
             return;
         }
     }
@@ -213,6 +235,11 @@ pub(crate) fn visit_resolved(
     }
 }
 
-pub(crate) fn visit_movement(from: Point, to: Point, body: CollisionBox, visit: impl FnMut(Pos, bool)) {
+pub(crate) fn visit_movement(
+    from: Point,
+    to: Point,
+    body: CollisionBox,
+    visit: impl FnMut(Pos, bool),
+) {
     visit_resolved(from, to, body, from_fn(|i| to[i] - from[i]), visit)
 }

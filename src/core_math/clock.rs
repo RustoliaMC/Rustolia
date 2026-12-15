@@ -124,11 +124,14 @@ impl ClockState {
     }
 
     pub fn from_nbt(compound: &Compound) -> Result<Self, String> {
-        let mut state = Self::default();
-        state.total_ticks = match compound.get("total_ticks") {
+        let total_ticks = match compound.get("total_ticks") {
             Some(Tag::Long(ticks)) => *ticks,
             Some(number) => Self::number(number).ok_or("invalid total_ticks")? as i64,
             None => return Err("missing total_ticks".into()),
+        };
+        let mut state = Self {
+            total_ticks,
+            ..Self::default()
         };
         if let Some(value) = compound.get("partial_tick") {
             state.partial_tick = Self::number(value).ok_or("invalid partial_tick")? as f32;

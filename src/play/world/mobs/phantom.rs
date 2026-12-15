@@ -175,6 +175,10 @@ impl Simulation {
         filter(mob, None, Some(candidate), TargetReason::ClosestPlayer).flatten()
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep owner-local state and inputs explicit at the simulation call site"
+    )]
     pub(super) fn phantom_ai(
         &self,
         mob: &mut Mob,

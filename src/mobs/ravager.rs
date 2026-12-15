@@ -110,16 +110,24 @@ impl Mob {
         if self.kind == Kind::Ravager {
             return self.mount_raider(rider);
         }
-        if self.health <= 0. || rider.health <= 0. || self.uuid == rider.uuid
-            || self.id == rider.id || self.brain.cart.is_some() || rider.brain.cart.is_some()
+        if self.health <= 0.
+            || rider.health <= 0.
+            || self.uuid == rider.uuid
+            || self.id == rider.id
+            || self.brain.cart.is_some()
+            || rider.brain.cart.is_some()
             || rider.brain.mob_mount.is_some()
-            || self.brain.mob_mount.is_some() || rider.mob_passenger().is_some()
+            || self.brain.mob_mount.is_some()
+            || rider.mob_passenger().is_some()
         {
             return false;
         }
         if let Some(first) = self.brain.jockey_rider {
-            if self.kind != Kind::CamelHusk || self.camel.rear_mob.is_some()
-                || rider.kind != Kind::Parched || first == rider.id {
+            if self.kind != Kind::CamelHusk
+                || self.camel.rear_mob.is_some()
+                || rider.kind != Kind::Parched
+                || first == rider.id
+            {
                 return false;
             }
             self.camel.rear_mob = Some(rider.id);
@@ -129,8 +137,11 @@ impl Mob {
         }
         match self.kind {
             Kind::CamelHusk if matches!(rider.kind, Kind::Husk | Kind::Parched) => {}
-            Kind::Chicken if rider.kind.zombie() && rider.baby()
-                || rider.kind == Kind::Villager => self.chicken_jockey = true,
+            Kind::Chicken
+                if rider.kind.zombie() && rider.baby() || rider.kind == Kind::Villager =>
+            {
+                self.chicken_jockey = true
+            }
             Kind::Spider if matches!(rider.kind, Kind::Skeleton | Kind::Stray) => {}
             Kind::SkeletonHorse if matches!(rider.kind, Kind::Skeleton | Kind::Stray) => {}
             Kind::ZombieHorse if rider.kind == Kind::Zombie => {}
@@ -144,11 +155,14 @@ impl Mob {
     }
 
     pub fn ride_jockey(&mut self, mount: &Mob) {
-        if mount.kind == Kind::Ravager && matches!(self.kind, Kind::Pillager | Kind::Vindicator | Kind::Evoker) {
+        if mount.kind == Kind::Ravager
+            && matches!(self.kind, Kind::Pillager | Kind::Vindicator | Kind::Evoker)
+        {
             self.ride_ravager(mount.pose);
             return;
         }
-        if !(mount.kind == Kind::Chicken && (self.kind == Kind::Villager || self.kind.zombie() && self.baby())
+        if !(mount.kind == Kind::Chicken
+            && (self.kind == Kind::Villager || self.kind.zombie() && self.baby())
             || mount.kind == Kind::Spider && matches!(self.kind, Kind::Skeleton | Kind::Stray))
         {
             self.command_position(mount);
@@ -191,6 +205,9 @@ impl Mob {
         if self.health <= 0. {
             return None;
         }
-        self.ravager.as_ref().and_then(|r| r.rider).or(self.brain.jockey_rider)
+        self.ravager
+            .as_ref()
+            .and_then(|r| r.rider)
+            .or(self.brain.jockey_rider)
     }
 }

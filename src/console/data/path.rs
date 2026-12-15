@@ -65,8 +65,13 @@ impl Pattern {
     }
 }
 
-pub(super) fn matches_tag(expected:&Tag,actual:&Tag)->bool {
-    Pattern {tag:Tag::Byte(0), cost:0,budget:Cell::new(1_000_000)}.compare(expected,actual)
+pub(super) fn matches_tag(expected: &Tag, actual: &Tag) -> bool {
+    Pattern {
+        tag: Tag::Byte(0),
+        cost: 0,
+        budget: Cell::new(1_000_000),
+    }
+    .compare(expected, actual)
 }
 
 pub(super) struct Path<'a> {

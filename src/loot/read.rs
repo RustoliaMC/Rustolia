@@ -524,9 +524,11 @@ mod tests {
         };
         let mut ctx = Context::<LegacyRandomSource> {
             state: &state,
+            entity_present: false,
             tool: None,
             tags: &loot.item_tags,
             random: None,
+            survival: None,
         };
         let entry = &loot.blocks["test:block"][0].entry;
         assert_eq!(ctx.select(entry).unwrap().unwrap().0, "test:first");

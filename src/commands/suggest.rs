@@ -26,7 +26,11 @@ fn suggest_biome(input: &str, tail: &str, registry: &RegistrySnapshot, filter: b
     let mut result = Candidates::resources(
         input,
         tail,
-        registry.entries(BIOME).unwrap_or_default().iter().map(String::as_str),
+        registry
+            .entries(BIOME)
+            .unwrap_or_default()
+            .iter()
+            .map(String::as_str),
     );
     if filter && (tail.is_empty() || tail.starts_with('#')) {
         let prefix = tail.strip_prefix('#').unwrap_or(tail);
@@ -34,7 +38,9 @@ fn suggest_biome(input: &str, tail: &str, registry: &RegistrySnapshot, filter: b
             .selected_tag_ids(|table, _| table == BIOME)
             .unwrap_or_default();
         let tags = Candidates::resources(input, prefix, tags.keys().map(|&(_, key)| key));
-        result.values.extend(tags.values.into_iter().map(|tag| format!("#{tag}")));
+        result
+            .values
+            .extend(tags.values.into_iter().map(|tag| format!("#{tag}")));
     }
     result
 }
@@ -260,9 +266,15 @@ impl CommandSet {
         (!result.values.is_empty()).then(|| result.packet(id, input))
     }
 
-    pub(crate) fn entity_tag_suggestions(self,id:i32,input:&str,name:&str,names:&[String])->Option<Vec<u8>>{
+    pub(crate) fn entity_tag_suggestions(
+        self,
+        id: i32,
+        input: &str,
+        name: &str,
+        names: &[String],
+    ) -> Option<Vec<u8>> {
         let suggestions = Candidates::prefix(input, name, names.iter().map(String::as_str));
-        (!suggestions.values.is_empty()).then(||suggestions.packet(id,input))
+        (!suggestions.values.is_empty()).then(|| suggestions.packet(id, input))
     }
 
     pub(crate) fn attribute_suggestions(
@@ -276,7 +288,10 @@ impl CommandSet {
         if !self.contains(CommandKind::Attribute) {
             return None;
         }
-        let args = input.strip_prefix('/').unwrap_or(input).strip_prefix("attribute ")?;
+        let args = input
+            .strip_prefix('/')
+            .unwrap_or(input)
+            .strip_prefix("attribute ")?;
         let result = suggest_attributes(input, args, players, registry, lookup);
         (!result.values.is_empty()).then(|| result.packet(id, input))
     }
@@ -383,16 +398,31 @@ impl CommandSet {
         let players = scores.players;
         let (root, args) = if root == "canvas" {
             match args.split_once(' ') {
-                None => return Candidates::prefix(input, args, super::canvas::ROOTS.into_iter()
-                    .filter_map(|(name, kind, _)| self.contains(kind).then_some(name))),
+                None => {
+                    return Candidates::prefix(
+                        input,
+                        args,
+                        super::canvas::ROOTS
+                            .into_iter()
+                            .filter_map(|(name, kind, _)| self.contains(kind).then_some(name)),
+                    );
+                }
                 Some((name, tail)) if self.canvas_child(name).is_some() => (name, tail),
                 _ => return Candidates::default(),
             }
-        } else { (root, args) };
+        } else {
+            (root, args)
+        };
         match self.root_kind(root) {
             Some(CommandKind::RegionTick) => {
                 let handle = match args.split_once(' ') {
-                    None => return Candidates::prefix(input, args, ["rate", "sprint", "walk", "pause", "play"]),
+                    None => {
+                        return Candidates::prefix(
+                            input,
+                            args,
+                            ["rate", "sprint", "walk", "pause", "play"],
+                        );
+                    }
                     Some(("pause" | "walk" | "play", tail)) => tail,
                     Some(("sprint", rest)) => match rest.split_once(' ') {
                         Some((_, tail)) => tail,
@@ -404,24 +434,39 @@ impl CommandSet {
             }
             Some(CommandKind::MobCaps) => match args.split_once(' ') {
                 None => Candidates::prefix(input, args, ["get", "set", "reset"]),
-                Some(("get" | "set" | "reset", value)) if !value.contains(' ') => Candidates::at(input, value, super::canvas::CATEGORIES),
+                Some(("get" | "set" | "reset", value)) if !value.contains(' ') => {
+                    Candidates::at(input, value, super::canvas::CATEGORIES)
+                }
                 _ => Candidates::default(),
             },
             Some(CommandKind::WorldDistance) => match args.split_once(' ') {
                 None => Candidates::at(input, args, ["view", "simulation"]),
                 Some((_, tail)) => match tail.split_once(' ') {
-                    None => Candidates::resources(input, tail, ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"]),
+                    None => Candidates::resources(
+                        input,
+                        tail,
+                        [
+                            "minecraft:overworld",
+                            "minecraft:the_nether",
+                            "minecraft:the_end",
+                        ],
+                    ),
                     Some((_, value)) => Candidates::prefix(input, value, ["set", "unset", "get"]),
-                }
+                },
             },
             Some(CommandKind::SetMaxPlayers) => match args.split_once(' ') {
                 Some((_, value)) => Candidates::prefix(input, value, ["true", "false"]),
                 _ => Candidates::default(),
             },
             Some(CommandKind::Advancement) => suggest_advancement(input, args, players, None),
-            Some(kind @ (CommandKind::Rotate | CommandKind::Spectate | CommandKind::Swing
-                | CommandKind::PostEffect | CommandKind::Waypoint | CommandKind::Ride)) =>
-                suggest_view(input, args, kind, players),
+            Some(
+                kind @ (CommandKind::Rotate
+                | CommandKind::Spectate
+                | CommandKind::Swing
+                | CommandKind::PostEffect
+                | CommandKind::Waypoint
+                | CommandKind::Ride),
+            ) => suggest_view(input, args, kind, players),
             Some(kind @ (CommandKind::PlaySound | CommandKind::StopSound)) => suggest_sound(
                 input,
                 args,
@@ -431,26 +476,55 @@ impl CommandSet {
             ),
             Some(CommandKind::Tag) if args.contains(' ') => {
                 let mut rest = args;
-                if super::data::Selector::read_entities(&mut rest,true).is_ok() {
-                    Candidates::prefix(input, rest, ["add","remove","list"])
-                } else { Candidates::default() }
+                if super::data::Selector::read_entities(&mut rest, true).is_ok() {
+                    Candidates::prefix(input, rest, ["add", "remove", "list"])
+                } else {
+                    Candidates::default()
+                }
             }
-            Some(CommandKind::Kill | CommandKind::Tag) if !args.contains(' ') => Candidates::resources(
-                input, args, players.iter().map(String::as_str).chain(["@a","@e","@s","@n","@p","@r"])),
+            Some(CommandKind::Kill | CommandKind::Tag) if !args.contains(' ') => {
+                Candidates::resources(
+                    input,
+                    args,
+                    players
+                        .iter()
+                        .map(String::as_str)
+                        .chain(["@a", "@e", "@s", "@n", "@p", "@r"]),
+                )
+            }
             Some(CommandKind::Damage) => {
-                let entity = |word: &str| Candidates::resources(input, word,
-                    players.iter().map(String::as_str).chain(["@s","@p","@n","@r","@e[limit=1]"]));
+                let entity = |word: &str| {
+                    Candidates::resources(
+                        input,
+                        word,
+                        players.iter().map(String::as_str).chain([
+                            "@s",
+                            "@p",
+                            "@n",
+                            "@r",
+                            "@e[limit=1]",
+                        ]),
+                    )
+                };
                 let words: Vec<_> = args.split(' ').collect();
                 match words.as_slice() {
-                    [name] | [_,_,_,"by",name] | [_,_,_,"by",_,"from",name] => entity(name),
-                    [_,_,kind] => Candidates::resources(input, kind, super::harm::TYPES.iter().copied()
-                        .filter(|id| registry.id(super::harm::REGISTRY,id).is_some())),
-                    [_,_,_,where_] => Candidates::prefix(input,where_,["at","by"]),
-                    [_,_,_,"by",_,from] => Candidates::prefix(input,from,["from"]),
-                    [_,_,_,"at",_,_,z] => Candidates::prefix(input,z,["~","^"]),
-                    [_,_,_,"at",_,y] => Candidates::prefix(input,y,["~ ~","^ ^"]),
-                    [_,_,_,"at",x] => Candidates::prefix(input,x,["~ ~ ~","^ ^ ^"]),
-                    _ => Candidates::default()
+                    [name] | [_, _, _, "by", name] | [_, _, _, "by", _, "from", name] => {
+                        entity(name)
+                    }
+                    [_, _, kind] => Candidates::resources(
+                        input,
+                        kind,
+                        super::harm::TYPES
+                            .iter()
+                            .copied()
+                            .filter(|id| registry.id(super::harm::REGISTRY, id).is_some()),
+                    ),
+                    [_, _, _, where_] => Candidates::prefix(input, where_, ["at", "by"]),
+                    [_, _, _, "by", _, from] => Candidates::prefix(input, from, ["from"]),
+                    [_, _, _, "at", _, _, z] => Candidates::prefix(input, z, ["~", "^"]),
+                    [_, _, _, "at", _, y] => Candidates::prefix(input, y, ["~ ~", "^ ^"]),
+                    [_, _, _, "at", x] => Candidates::prefix(input, x, ["~ ~ ~", "^ ^ ^"]),
+                    _ => Candidates::default(),
                 }
             }
             Some(CommandKind::Message) if !args.contains(' ') => {
@@ -470,8 +544,9 @@ impl CommandSet {
                 _ => Candidates::default(),
             },
             Some(CommandKind::Data) => suggest_data(input, args, &[], players, registry),
-            Some(CommandKind::Attribute) =>
-                suggest_attributes(input, args, players, registry, |_, _| Vec::new()),
+            Some(CommandKind::Attribute) => {
+                suggest_attributes(input, args, players, registry, |_, _| Vec::new())
+            }
             Some(CommandKind::Loot) => suggest_loot(input, args, players, registry),
             Some(CommandKind::Item) => suggest_item_command(input, args, players, registry),
             Some(CommandKind::Execute) => {
@@ -576,13 +651,19 @@ impl CommandSet {
             }
             Some(CommandKind::Locate) => match args.split_once(' ') {
                 None => Candidates::prefix(input, args, ["structure", "biome"]),
-                Some(("biome", rest)) if !rest.contains(' ') => suggest_biome(input, rest, registry, true),
+                Some(("biome", rest)) if !rest.contains(' ') => {
+                    suggest_biome(input, rest, registry, true)
+                }
                 Some(("structure", rest)) if !rest.contains(' ') => {
                     use super::locate::{STRUCTURES, TAGS};
                     let mut result = Candidates::resources(input, rest, STRUCTURES.iter().copied());
                     if rest.is_empty() || rest.starts_with('#') {
                         let prefix = rest.strip_prefix('#').unwrap_or(rest);
-                        let tags = Candidates::resources(input, prefix, TAGS.iter().map(|&(name, _)| name));
+                        let tags = Candidates::resources(
+                            input,
+                            prefix,
+                            TAGS.iter().map(|&(name, _)| name),
+                        );
                         result
                             .values
                             .extend(tags.values.into_iter().map(|tag| format!("#{tag}")));
@@ -662,11 +743,20 @@ impl CommandSet {
             },
             Some(CommandKind::GameMode) if args.contains(' ') => {
                 let (mode, target) = args.split_once(' ').unwrap();
-                if MODES.iter().any(|(name,_)|*name==mode) {
-                    Candidates::resources(input,target,players.iter().map(String::as_str).chain(["@a","@s","@p","@r"]))
-                } else { Candidates::default() }
+                if MODES.iter().any(|(name, _)| *name == mode) {
+                    Candidates::resources(
+                        input,
+                        target,
+                        players
+                            .iter()
+                            .map(String::as_str)
+                            .chain(["@a", "@s", "@p", "@r"]),
+                    )
+                } else {
+                    Candidates::default()
+                }
             }
-            Some(CommandKind::DefaultGameMode|CommandKind::GameMode) => {
+            Some(CommandKind::DefaultGameMode | CommandKind::GameMode) => {
                 Candidates::prefix(input, args, MODES.iter().map(|&(name, _)| name))
             }
             Some(CommandKind::TimeSet | CommandKind::TimeQuery) => self.suggest_time(input, args),
@@ -677,52 +767,69 @@ impl CommandSet {
                 }
                 _ => Candidates::default(),
             },
-            Some(CommandKind::List) => Candidates::prefix(input,args,["uuids"]),
-            Some(CommandKind::BanList) => Candidates::prefix(input,args,["ips","players"]),
-            Some(CommandKind::Whitelist) if !args.contains(' ') =>
-                Candidates::prefix(input,args,["on","off","add","remove","list","reload"]),
+            Some(CommandKind::List) => Candidates::prefix(input, args, ["uuids"]),
+            Some(CommandKind::BanList) => Candidates::prefix(input, args, ["ips", "players"]),
+            Some(CommandKind::Whitelist) if !args.contains(' ') => Candidates::prefix(
+                input,
+                args,
+                ["on", "off", "add", "remove", "list", "reload"],
+            ),
             Some(CommandKind::Place) => suggest_place(input, args),
             Some(CommandKind::Particle) => {
-                let Ok((name,_,tail))=super::particle::split(args) else{return Candidates::default()};
-                if name==args {
-                    let ids=registry.entries(crate::protocol::particle::REGISTRY).unwrap_or_default();
-                    return Candidates::resources(input,name,ids.iter().map(String::as_str));
+                let Ok((name, _, tail)) = super::particle::split(args) else {
+                    return Candidates::default();
+                };
+                if name == args {
+                    let ids = registry
+                        .entries(crate::protocol::particle::REGISTRY)
+                        .unwrap_or_default();
+                    return Candidates::resources(input, name, ids.iter().map(String::as_str));
                 }
-                let Some(tail)=tail.strip_prefix(' ') else{return Candidates::default()};
-                let fields=tail.split(' ').collect::<Vec<_>>();
-                let last=fields.last().copied().unwrap_or_default();
-                match fields.len(){
-                    1|4=>Candidates::prefix(input,last,["~ ~ ~"]),
-                    2|5=>Candidates::prefix(input,last,["~ ~"]),
-                    3|6=>Candidates::prefix(input,last,["~"]),
-                    9=>Candidates::prefix(input,last,["force","normal"]),
-                    10 if matches!(fields[8],"force"|"normal")=>Candidates::prefix(input,last,players.iter().map(String::as_str)),
-                    _=>Candidates::default(),
+                let Some(tail) = tail.strip_prefix(' ') else {
+                    return Candidates::default();
+                };
+                let fields = tail.split(' ').collect::<Vec<_>>();
+                let last = fields.last().copied().unwrap_or_default();
+                match fields.len() {
+                    1 | 4 => Candidates::prefix(input, last, ["~ ~ ~"]),
+                    2 | 5 => Candidates::prefix(input, last, ["~ ~"]),
+                    3 | 6 => Candidates::prefix(input, last, ["~"]),
+                    9 => Candidates::prefix(input, last, ["force", "normal"]),
+                    10 if matches!(fields[8], "force" | "normal") => {
+                        Candidates::prefix(input, last, players.iter().map(String::as_str))
+                    }
+                    _ => Candidates::default(),
                 }
             }
             Some(CommandKind::Random) => {
                 let named = self.contains(CommandKind::RandomReset);
                 match args.split(' ').collect::<Vec<_>>().as_slice() {
-                    [p] if named => Candidates::prefix(input,p,["value","roll","reset"]),
-                    [p] => Candidates::prefix(input,p,["value","roll"]),
-                    ["reset",p] if named => Candidates::prefix(input,p,["*"]),
-                    ["reset",_,_,p] | ["reset",_,_,_,p] if named => Candidates::prefix(input,p,["false","true"]),
+                    [p] if named => Candidates::prefix(input, p, ["value", "roll", "reset"]),
+                    [p] => Candidates::prefix(input, p, ["value", "roll"]),
+                    ["reset", p] if named => Candidates::prefix(input, p, ["*"]),
+                    ["reset", _, _, p] | ["reset", _, _, _, p] if named => {
+                        Candidates::prefix(input, p, ["false", "true"])
+                    }
                     _ => Candidates::default(),
                 }
             }
             Some(CommandKind::WorldBorder) => {
-                let words:Vec<_>=args.split(' ').collect();
-                match words.as_slice(){
-                    [prefix]=>Candidates::prefix(input,prefix,["add","center","damage","get","set","warning"]),
-                    ["damage",prefix]=>Candidates::prefix(input,prefix,["amount","buffer"]),
-                    ["warning",prefix]=>Candidates::prefix(input,prefix,["distance","time"]),
-                    ["center",x]=>Candidates::prefix(input,x,["~ ~"]),
-                    ["center",_,z]=>Candidates::prefix(input,z,["~"]),
-                    ["warning","time",value]|["set"|"add",_,value]=>{
-                        time_number(value).map_or_else(Candidates::default,|(_,suffix)|
-                            Candidates::prefix(input,suffix,["d","s","t"]))
-                    }
-                    _=>Candidates::default()
+                let words: Vec<_> = args.split(' ').collect();
+                match words.as_slice() {
+                    [prefix] => Candidates::prefix(
+                        input,
+                        prefix,
+                        ["add", "center", "damage", "get", "set", "warning"],
+                    ),
+                    ["damage", prefix] => Candidates::prefix(input, prefix, ["amount", "buffer"]),
+                    ["warning", prefix] => Candidates::prefix(input, prefix, ["distance", "time"]),
+                    ["center", x] => Candidates::prefix(input, x, ["~ ~"]),
+                    ["center", _, z] => Candidates::prefix(input, z, ["~"]),
+                    ["warning", "time", value] | ["set" | "add", _, value] => time_number(value)
+                        .map_or_else(Candidates::default, |(_, suffix)| {
+                            Candidates::prefix(input, suffix, ["d", "s", "t"])
+                        }),
+                    _ => Candidates::default(),
                 }
             }
             Some(CommandKind::Weather) => match args.split_once(' ') {
@@ -817,7 +924,11 @@ impl CommandSet {
                                 return Candidates::default();
                             }
                             let values = [format!("{x} ^"), format!("{x} ^ ^")];
-                            return Candidates::prefix(input, pos, values.iter().map(String::as_str));
+                            return Candidates::prefix(
+                                input,
+                                pos,
+                                values.iter().map(String::as_str),
+                            );
                         };
                         let value = format!("{x} {y} ^");
                         if y.contains(' ') || super::summon::local(&value).is_err() {
@@ -969,17 +1080,23 @@ fn suggest_place(input: &str, args: &str) -> Candidates {
         return Candidates::prefix(input, args, ["feature", "jigsaw", "structure", "template"]);
     };
     let Some((_, mut tail)) = args.split_once(' ') else {
-        let Ok(names) = crate::terrain::place::names(branch) else { return Candidates::default() };
+        let Ok(names) = crate::terrain::place::names(branch) else {
+            return Candidates::default();
+        };
         return Candidates::resources(input, args, names.iter().map(String::as_str));
     };
     if branch == "jigsaw" {
-        let Some(pos) = tail.splitn(3, ' ').nth(2) else {return Candidates::default()};
+        let Some(pos) = tail.splitn(3, ' ').nth(2) else {
+            return Candidates::default();
+        };
         tail = pos;
     }
     let Some(options) = tail.splitn(4, ' ').nth(3) else {
         return suggest_position(input, tail, true);
     };
-    if branch != "template" {return Candidates::default();}
+    if branch != "template" {
+        return Candidates::default();
+    }
     match options.split(' ').collect::<Vec<_>>().as_slice() {
         [prefix] => Candidates::prefix(input, prefix, super::place::ROTATIONS),
         [_, prefix] => Candidates::prefix(input, prefix, super::place::MIRRORS),
@@ -989,12 +1106,22 @@ fn suggest_place(input: &str, args: &str) -> Candidates {
 }
 
 fn suggest_view(input: &str, mut args: &str, kind: CommandKind, players: &[String]) -> Candidates {
-    let entity = |word: &str| Candidates::resources(input, word,
-        players.iter().map(String::as_str).chain(["@a", "@e", "@s", "@n", "@p", "@r"]));
+    let entity = |word: &str| {
+        Candidates::resources(
+            input,
+            word,
+            players
+                .iter()
+                .map(String::as_str)
+                .chain(["@a", "@e", "@s", "@n", "@p", "@r"]),
+        )
+    };
     if kind == CommandKind::PostEffect {
         return match args.split_once(' ') {
             None => Candidates::prefix(input, args, ["add", "clear", "list", "remove"]),
-            Some(("add" | "clear" | "list" | "remove", word)) if !word.contains(' ') => entity(word),
+            Some(("add" | "clear" | "list" | "remove", word)) if !word.contains(' ') => {
+                entity(word)
+            }
             _ => Candidates::default(),
         };
     }
@@ -1020,24 +1147,34 @@ fn suggest_view(input: &str, mut args: &str, kind: CommandKind, players: &[Strin
         },
         CommandKind::Waypoint => match args.split_once(' ') {
             None => Candidates::prefix(input, args, ["color", "style"]),
-            Some(("color", value)) if !value.contains(' ') =>
-                Candidates::resources(input, value, TEAM_COLORS.into_iter().chain(["hex", "reset"])),
-            Some(("color", value)) if value.starts_with("hex ") =>
-                Candidates::prefix(input, &value[4..], ["F00", "FF0000"]),
+            Some(("color", value)) if !value.contains(' ') => Candidates::resources(
+                input,
+                value,
+                TEAM_COLORS.into_iter().chain(["hex", "reset"]),
+            ),
+            Some(("color", value)) if value.starts_with("hex ") => {
+                Candidates::prefix(input, &value[4..], ["F00", "FF0000"])
+            }
             Some(("style", value)) => Candidates::prefix(input, value, ["set", "reset"]),
             _ => Candidates::default(),
         },
         CommandKind::Rotate => match args.split_once(' ') {
             None => Candidates::prefix(input, args, ["facing"]),
-            Some(("facing", word)) if !word.contains(' ') => Candidates::prefix(input, word, ["entity"]),
+            Some(("facing", word)) if !word.contains(' ') => {
+                Candidates::prefix(input, word, ["entity"])
+            }
             Some(("facing", word)) => {
-                let Some(mut tail) = word.strip_prefix("entity ") else { return Candidates::default() };
+                let Some(mut tail) = word.strip_prefix("entity ") else {
+                    return Candidates::default();
+                };
                 if !tail.contains(' ') {
                     return entity(tail);
                 }
                 if super::data::Selector::read(&mut tail).is_ok() {
                     Candidates::prefix(input, tail, ["eyes", "feet"])
-                } else { Candidates::default() }
+                } else {
+                    Candidates::default()
+                }
             }
             _ => Candidates::default(),
         },
@@ -1045,9 +1182,11 @@ fn suggest_view(input: &str, mut args: &str, kind: CommandKind, players: &[Strin
             None => Candidates::prefix(input, args, ["mainhand", "offhand"]),
             Some(("mainhand" | "offhand", value)) => match value.split_once(' ') {
                 None => Candidates::prefix(input, value, super::view::ANIMATIONS),
-                Some((name, duration)) if super::view::ANIMATIONS.contains(&name) =>
-                    time_number(duration).map_or_else(Candidates::default, |(_, unit)|
-                        Candidates::prefix(input, unit, ["d", "s", "t"])),
+                Some((name, duration)) if super::view::ANIMATIONS.contains(&name) => {
+                    time_number(duration).map_or_else(Candidates::default, |(_, unit)| {
+                        Candidates::prefix(input, unit, ["d", "s", "t"])
+                    })
+                }
                 _ => Candidates::default(),
             },
             _ => Candidates::default(),
@@ -1175,7 +1314,9 @@ fn suggest_effect(
 }
 
 fn item_components(input: &str, raw: &str, registry: &RegistrySnapshot) -> Candidates {
-    let Some((item, mut remaining)) = raw.split_once('[') else { return Candidates::default() };
+    let Some((item, mut remaining)) = raw.split_once('[') else {
+        return Candidates::default();
+    };
     if !matches!(clear::predicate(item, registry), Ok(Some(id)) if !id.starts_with('#')) {
         return Candidates::default();
     }
@@ -1187,8 +1328,10 @@ fn item_components(input: &str, raw: &str, registry: &RegistrySnapshot) -> Candi
             let end = raw_key.find([',', ']']).unwrap_or(raw_key.len());
             let key = block::qualified(raw_key[..end].trim_end());
             if removal::key(&key).is_none() || seen.contains(&key) {
-                let keys = registry.entries("minecraft:data_component_type")
-                    .unwrap_or_default().iter()
+                let keys = registry
+                    .entries("minecraft:data_component_type")
+                    .unwrap_or_default()
+                    .iter()
                     .filter(|name| removal::key(name).is_some() && !seen.contains(name))
                     .map(String::as_str);
                 return Candidates::resources(input, raw_key, keys);
@@ -1197,7 +1340,9 @@ fn item_components(input: &str, raw: &str, registry: &RegistrySnapshot) -> Candi
             if end == raw_key.len() {
                 return Candidates::at(input, "", [",", "]"]);
             }
-            let Some(next) = raw_key[end..].strip_prefix(',') else { return Candidates::default() };
+            let Some(next) = raw_key[end..].strip_prefix(',') else {
+                return Candidates::default();
+            };
             remaining = next;
             continue;
         }
@@ -1206,12 +1351,19 @@ fn item_components(input: &str, raw: &str, registry: &RegistrySnapshot) -> Candi
             if super::give::components::supported(&name) && !seen.contains(&name) {
                 return Candidates::at(input, "", ["="]);
             }
-            let names = registry.entries("minecraft:data_component_type").unwrap_or_default().iter()
+            let names = registry
+                .entries("minecraft:data_component_type")
+                .unwrap_or_default()
+                .iter()
                 .filter(|name| super::give::components::supported(name) && !seen.contains(name))
                 .map(String::as_str);
             let mut candidates = Candidates::resources(input, remaining, names);
-            for value in &mut candidates.values { value.push('='); }
-            if remaining.is_empty() { candidates.values.push("!".into()); }
+            for value in &mut candidates.values {
+                value.push('=');
+            }
+            if remaining.is_empty() {
+                candidates.values.push("!".into());
+            }
             if remaining.is_empty() && seen.is_empty() {
                 candidates.values.push("]".into());
             }
@@ -1229,7 +1381,9 @@ fn item_components(input: &str, raw: &str, registry: &RegistrySnapshot) -> Candi
         if suffix.is_empty() {
             return Candidates::at(input, "", [",", "]"]);
         }
-        let Some(next) = suffix.strip_prefix(',') else { return Candidates::default() };
+        let Some(next) = suffix.strip_prefix(',') else {
+            return Candidates::default();
+        };
         remaining = next;
     }
     Candidates::default()
@@ -1254,7 +1408,9 @@ fn suggest_clear(
     if raw.contains('[') && !raw.starts_with(['#', '*']) {
         return item_components(input, raw, registry);
     }
-    if raw.contains(' ') { return Candidates::default(); }
+    if raw.contains(' ') {
+        return Candidates::default();
+    }
     // Tags and wildcard predicates only admit an empty condition list.
     if let Some(base) = raw.strip_suffix('[') {
         return if clear::predicate(base, registry).is_ok() {
@@ -1654,13 +1810,25 @@ fn single_entity(
         return Candidates::prefix(
             input,
             option,
-            ["type=", "name=", "distance=", "limit=1", "sort=", "x=", "y=", "z="],
+            [
+                "type=",
+                "name=",
+                "distance=",
+                "limit=1",
+                "sort=",
+                "x=",
+                "y=",
+                "z=",
+            ],
         );
     }
     Candidates::prefix(
         input,
         prefix,
-        players.iter().map(String::as_str).chain(["@s", "@p", "@n", "@e[limit=1]"]),
+        players
+            .iter()
+            .map(String::as_str)
+            .chain(["@s", "@p", "@n", "@e[limit=1]"]),
     )
 }
 
@@ -1680,10 +1848,20 @@ fn suggest_attributes(
         return single_entity(input, args, players, registry);
     }
     let Some((attribute, tail)) = rest.split_once(' ') else {
-        return Candidates::resources(input, rest, registry.entries(REGISTRY).unwrap_or_default()
-            .iter().map(String::as_str).filter(|id| Key::parse(id).is_some()));
+        return Candidates::resources(
+            input,
+            rest,
+            registry
+                .entries(REGISTRY)
+                .unwrap_or_default()
+                .iter()
+                .map(String::as_str)
+                .filter(|id| Key::parse(id).is_some()),
+        );
     };
-    let Some(key) = Key::parse(attribute) else { return Candidates::default() };
+    let Some(key) = Key::parse(attribute) else {
+        return Candidates::default();
+    };
     let words = tail.split(' ').collect::<Vec<_>>();
     match words.as_slice() {
         [head] => Candidates::prefix(input, head, ["get", "base", "modifier"]),
@@ -1698,7 +1876,12 @@ fn suggest_attributes(
     }
 }
 
-fn suggest_loot(input: &str, args: &str, players: &[String], registry: &RegistrySnapshot) -> Candidates {
+fn suggest_loot(
+    input: &str,
+    args: &str,
+    players: &[String],
+    registry: &RegistrySnapshot,
+) -> Candidates {
     use super::{data::Selector, fill::BlockPosition, item::Slots, loot};
     let Some((dest, mut tail)) = args.split_once(' ') else {
         return Candidates::prefix(input, args, loot::DESTINATIONS);
@@ -1709,7 +1892,9 @@ fn suggest_loot(input: &str, args: &str, players: &[String], registry: &Registry
         };
         tail = rest;
         kind
-    } else { dest };
+    } else {
+        dest
+    };
     match kind {
         "entity" | "give" => {
             let before = tail;
@@ -1724,7 +1909,9 @@ fn suggest_loot(input: &str, args: &str, players: &[String], registry: &Registry
             let rest = if block {
                 BlockPosition::parse(tail).ok().map(|p| p.1)
             } else {
-                super::particle::Point::parse(tail, [0.; 3], true).ok().map(|p| p.1)
+                super::particle::Point::parse(tail, [0.; 3], true)
+                    .ok()
+                    .map(|p| p.1)
             };
             match rest {
                 Some(rest) if !rest.is_empty() || input.ends_with(' ') => tail = rest.trim_start(),
@@ -1735,7 +1922,9 @@ fn suggest_loot(input: &str, args: &str, players: &[String], registry: &Registry
     }
     if dest == "replace" {
         let Some((slot, rest)) = tail.split_once(' ') else {
-            let names = super::item::names().filter(|s| !s.ends_with('*')).collect::<Vec<_>>();
+            let names = super::item::names()
+                .filter(|s| !s.ends_with('*'))
+                .collect::<Vec<_>>();
             return Candidates::resources(input, tail, names.iter().map(String::as_str));
         };
         if !Slots::parse(slot).is_ok_and(|s| s.ids.len() == 1) {
@@ -1756,7 +1945,9 @@ fn suggest_loot(input: &str, args: &str, players: &[String], registry: &Registry
                 let names = loot::tables().collect::<Vec<_>>();
                 return Candidates::resources(input, tail, names.iter().map(String::as_str));
             };
-            if source == "loot" { return Candidates::default(); }
+            if source == "loot" {
+                return Candidates::default();
+            }
             tail = rest;
         }
         "mine" => {}
@@ -1805,8 +1996,12 @@ fn suggest_item_command(
                         return single_entity(input, target, players, registry);
                     }
                     return Candidates::prefix(
-                        input, target,
-                        players.iter().map(String::as_str).chain(["@s", "@a", "@p", "@e", "@n"]),
+                        input,
+                        target,
+                        players
+                            .iter()
+                            .map(String::as_str)
+                            .chain(["@s", "@a", "@p", "@e", "@n"]),
                     );
                 }
                 suffix

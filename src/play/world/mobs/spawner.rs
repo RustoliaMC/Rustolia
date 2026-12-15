@@ -150,7 +150,13 @@ impl<'a> Area<'a> {
             let Some(dry) = checks::check(sim, &self.terrain, kind, pos, random, light)? else {
                 continue;
             };
-            if !sim.reload.get(sim.spawner.disable_max_nearby_entities_check, |s| s.spawner.disable_max_nearby_entities_check) && self.full(spawner, kind) {
+            if !sim
+                .reload
+                .get(sim.spawner.disable_max_nearby_entities_check, |s| {
+                    s.spawner.disable_max_nearby_entities_check
+                })
+                && self.full(spawner, kind)
+            {
                 return Ok(true);
             }
             let yaw = random.next_float() * 360.;
@@ -214,12 +220,21 @@ impl<'a> Area<'a> {
             let snapshot = || self.terrain[&pose.chunk()].clone();
             if sim.approve_slime(&mob, SlimeSpawnReason::Spawner, snapshot)
                 && sim.approve_silverfish(&mob, events::CreatureSpawnReason::Spawner, snapshot)
-                && (!(mob.kind.aquatic() || mob.kind.nether() || matches!(mob.kind, Kind::Frog | Kind::Parrot | Kind::Bat | Kind::Turtle | Kind::Phantom(_)))
+                && (!(mob.kind.aquatic()
+                    || mob.kind.nether()
+                    || matches!(
+                        mob.kind,
+                        Kind::Frog | Kind::Parrot | Kind::Bat | Kind::Turtle | Kind::Phantom(_)
+                    ))
                     || sim.approve_creature(&mob, events::CreatureSpawnReason::Spawner, snapshot))
             {
                 self.mobs.push((kind, mob.body(pos)));
                 if let Some(body) = sim.insert_spawn(mob, snapshot, random)? {
-                    let companion = if kind == Kind::Spider { Kind::Skeleton } else { Kind::Chicken };
+                    let companion = if kind == Kind::Spider {
+                        Kind::Skeleton
+                    } else {
+                        Kind::Chicken
+                    };
                     self.mobs.push((companion, body));
                 }
             }

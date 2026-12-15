@@ -93,6 +93,10 @@ impl Simulation {
         chunks.sensor_motion = Some(movement);
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep owner-local state and inputs explicit at the simulation call site"
+    )]
     fn motion(
         &self,
         chunks: &mut Chunks,

@@ -28,23 +28,39 @@ impl Mob {
 
     /// LootCommand uses magic damage on a live entity. It invokes the
     /// table directly, without custom death hooks, equipment rolls or XP.
-    pub(crate) fn command_loot(&self, rng: &mut XoroshiroRandomSource, player: bool, looting: u8)
-        -> io::Result<Vec<Item>>
-    {
-        self.roll_loot(rng, player, looting, false).map(|(items, _)| items)
+    pub(crate) fn command_loot(
+        &self,
+        rng: &mut XoroshiroRandomSource,
+        player: bool,
+        looting: u8,
+    ) -> io::Result<Vec<Item>> {
+        self.roll_loot(rng, player, looting, false)
+            .map(|(items, _)| items)
     }
 
     fn roll_loot(
-        &self, rng: &mut XoroshiroRandomSource, player_kill: bool,
-        looting: u8, death: bool,
+        &self,
+        rng: &mut XoroshiroRandomSource,
+        player_kill: bool,
+        looting: u8,
+        death: bool,
     ) -> io::Result<(Vec<Item>, i32)> {
         // LivingEntity.shouldDropLoot and shouldDropExperience both
         // reject young farm animals, even with direct player kill credit.
         if death && self.kind.farm_animal() && self.baby() {
-            if self.mouth_drop && let Some(item) = self.mouth.as_deref() {
+            if self.mouth_drop
+                && let Some(item) = self.mouth.as_deref()
+            {
                 return Ok((vec![item.clone()], 0));
             }
-            return Ok((Vec::new(), if self.kind == Kind::Hoglin && player_kill { 3 } else { 0 }));
+            return Ok((
+                Vec::new(),
+                if self.kind == Kind::Hoglin && player_kill {
+                    3
+                } else {
+                    0
+                },
+            ));
         }
         // The furnace_smelt modifier checks the entity's is_on_fire flag.
         let food = |raw, cooked| if self.fire_ticks > 0 { cooked } else { raw };
@@ -60,15 +76,25 @@ impl Mob {
                 if self.kind == Kind::Panda {
                     add("minecraft:bamboo", 1)?;
                 }
-                if death && let Some(item) = self.mouth.as_deref()
-                    && (self.mouth_drop || player_kill && rng.next_float() < 0.085 + f32::from(looting) * 0.01) {
+                if death
+                    && let Some(item) = self.mouth.as_deref()
+                    && (self.mouth_drop
+                        || player_kill && rng.next_float() < 0.085 + f32::from(looting) * 0.01)
+                {
                     drops.push(item.clone());
                 }
             }
-            Kind::Villager | Kind::WanderingTrader | Kind::Vex | Kind::Axolotl | Kind::Frog | Kind::Tadpole => {}
+            Kind::Villager
+            | Kind::WanderingTrader
+            | Kind::Vex
+            | Kind::Axolotl
+            | Kind::Frog
+            | Kind::Tadpole => {}
             Kind::Turtle => {
                 let count = rng.next_bounded(3);
-                let bonus = if looting == 0 { 0 } else {
+                let bonus = if looting == 0 {
+                    0
+                } else {
                     (rng.next_float() * f32::from(looting)).round() as i32
                 };
                 add("minecraft:seagrass", count + bonus)?;
@@ -84,7 +110,9 @@ impl Mob {
             Kind::ZombieNautilus => {
                 if player_kill {
                     let count = rng.next_bounded(4);
-                    let bonus = if looting == 0 { 0 } else {
+                    let bonus = if looting == 0 {
+                        0
+                    } else {
                         (rng.next_float() * f32::from(looting)).round() as i32
                     };
                     add("minecraft:rotten_flesh", count + bonus)?;
@@ -92,20 +120,26 @@ impl Mob {
             }
             Kind::Dolphin => {
                 let count = rng.next_bounded(2);
-                let bonus = if looting == 0 { 0 } else {
+                let bonus = if looting == 0 {
+                    0
+                } else {
                     (rng.next_float() * f32::from(looting)).round() as i32
                 };
                 add(food("minecraft:cod", "minecraft:cooked_cod"), count + bonus)?;
-                if death && let Some(item) = self.mouth.as_deref()
+                if death
+                    && let Some(item) = self.mouth.as_deref()
                     && item.enchantment("vanishing_curse") == 0
-                    && (self.mouth_drop || player_kill && rng.next_float() < 0.085 + f32::from(looting) * 0.01)
+                    && (self.mouth_drop
+                        || player_kill && rng.next_float() < 0.085 + f32::from(looting) * 0.01)
                 {
                     drops.push(item.clone());
                 }
             }
             Kind::Squid | Kind::GlowSquid => {
                 let count = 1 + rng.next_bounded(3);
-                let bonus = if looting == 0 { 0 } else {
+                let bonus = if looting == 0 {
+                    0
+                } else {
                     (rng.next_float() * f32::from(looting)).round() as i32
                 };
                 let item = if self.kind == Kind::Squid {
@@ -141,7 +175,8 @@ impl Mob {
                     bottle.set_ominous_amplifier(rng.next_bounded(5) as u32)?;
                     drops.push(bottle);
                 }
-                if death && player_kill
+                if death
+                    && player_kill
                     && let Some(mut bow) = self.main_hand()
                     && rng.next_float() < 0.085 + f32::from(looting) * 0.01
                 {
@@ -163,7 +198,8 @@ impl Mob {
                         add("minecraft:emerald", count.min(64))?;
                         count -= 64;
                     }
-                    if death && self.kind == Kind::Vindicator
+                    if death
+                        && self.kind == Kind::Vindicator
                         && rng.next_float() < 0.085 + f32::from(looting) * 0.01
                         && let Some(mut axe) = self.main_hand()
                     {
@@ -229,7 +265,8 @@ impl Mob {
                     add("minecraft:copper_ingot", count.min(64))?;
                     count -= 64;
                 }
-                if death && let Some(item) = self.carried_item()
+                if death
+                    && let Some(item) = self.carried_item()
                     && item.enchantment("minecraft:vanishing_curse") == 0
                 {
                     drops.push(item.clone());
@@ -246,7 +283,9 @@ impl Mob {
                 } else {
                     ("minecraft:rotten_flesh", 2 + rng.next_bounded(2))
                 };
-                let bonus = if looting == 0 { 0 } else {
+                let bonus = if looting == 0 {
+                    0
+                } else {
                     (rng.next_float() * f32::from(looting)).round() as i32
                 };
                 add(id, count + bonus)?;
@@ -287,12 +326,23 @@ impl Mob {
             }
             Kind::Rabbit => {
                 let hide = rng.next_int_inclusive(0, 1);
-                let mut bonus = || if looting == 0 { 0 } else {
-                    (rng.next_float() * f32::from(looting)).round() as i32
+                let mut bonus = || {
+                    if looting == 0 {
+                        0
+                    } else {
+                        (rng.next_float() * f32::from(looting)).round() as i32
+                    }
                 };
                 add("minecraft:rabbit_hide", hide + bonus())?;
-                add(food("minecraft:rabbit", "minecraft:cooked_rabbit"), 1 + bonus())?;
-                let chance = if looting == 0 { 0.1 } else { 0.13 + 0.03 * f32::from(looting-1) };
+                add(
+                    food("minecraft:rabbit", "minecraft:cooked_rabbit"),
+                    1 + bonus(),
+                )?;
+                let chance = if looting == 0 {
+                    0.1
+                } else {
+                    0.13 + 0.03 * f32::from(looting - 1)
+                };
                 if player_kill && rng.next_float() < chance {
                     add("minecraft:rabbit_foot", 1)?;
                 }
@@ -301,7 +351,11 @@ impl Mob {
             Kind::Bee | Kind::Bat => {}
             Kind::Parrot => {
                 let count = rng.next_int_inclusive(1, 2);
-                let extra = if looting > 0 { (rng.next_float() * f32::from(looting)).round() as i32 } else { 0 };
+                let extra = if looting > 0 {
+                    (rng.next_float() * f32::from(looting)).round() as i32
+                } else {
+                    0
+                };
                 add("minecraft:feather", count + extra)?;
             }
             Kind::Piglin | Kind::PiglinBrute => {
@@ -312,14 +366,24 @@ impl Mob {
             }
             Kind::Hoglin | Kind::Zoglin => {
                 let entries: &[(&str, i32, i32)] = if self.kind == Kind::Hoglin {
-                    &[(food("minecraft:porkchop", "minecraft:cooked_porkchop"), 2, 4),
-                      ("minecraft:leather", 0, 1)]
+                    &[
+                        (
+                            food("minecraft:porkchop", "minecraft:cooked_porkchop"),
+                            2,
+                            4,
+                        ),
+                        ("minecraft:leather", 0, 1),
+                    ]
                 } else {
                     &[("minecraft:rotten_flesh", 1, 3)]
                 };
                 for &(id, min, max) in entries {
                     let count = rng.next_int_inclusive(min, max);
-                    let extra = if looting > 0 { (rng.next_float() * f32::from(looting)).round() as i32 } else { 0 };
+                    let extra = if looting > 0 {
+                        (rng.next_float() * f32::from(looting)).round() as i32
+                    } else {
+                        0
+                    };
                     add(id, count + extra)?;
                 }
             }
@@ -395,7 +459,11 @@ impl Mob {
                     add("minecraft:gunpowder", count.min(64))?;
                     count -= 64;
                 }
-                if death && self.kind == Kind::Ghast && player_kill && self.brain.ghast.killed_by_fireball {
+                if death
+                    && self.kind == Kind::Ghast
+                    && player_kill
+                    && self.brain.ghast.killed_by_fireball
+                {
                     add("minecraft:music_disc_tears", 1)?;
                 }
             }
@@ -465,11 +533,14 @@ impl Mob {
             }
             Kind::MagmaCube(size) => {
                 if death && let Some(variant) = self.brain.eaten_by_frog {
-                    add(match variant {
-                        "minecraft:warm" => "minecraft:pearlescent_froglight",
-                        "minecraft:cold" => "minecraft:verdant_froglight",
-                        _ => "minecraft:ochre_froglight",
-                    }, 1)?;
+                    add(
+                        match variant {
+                            "minecraft:warm" => "minecraft:pearlescent_froglight",
+                            "minecraft:cold" => "minecraft:verdant_froglight",
+                            _ => "minecraft:ochre_froglight",
+                        },
+                        1,
+                    )?;
                 }
                 // The ordinary pool excludes tiny cubes. Only frogs use the
                 // alternate froglight entries.
@@ -484,7 +555,9 @@ impl Mob {
                     }
                 }
             }
-            Kind::Slime(1) if death && self.brain.eaten_by_frog.is_some() => add("minecraft:slime_ball", 1)?,
+            Kind::Slime(1) if death && self.brain.eaten_by_frog.is_some() => {
+                add("minecraft:slime_ball", 1)?
+            }
             Kind::Slime(1) => add("minecraft:slime_ball", rng.next_int_inclusive(0, 2))?,
             Kind::Creaking | Kind::Endermite | Kind::Silverfish | Kind::Slime(_) => {}
             Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched => {
@@ -502,7 +575,10 @@ impl Mob {
                         count -= 64;
                     }
                 }
-                if matches!(self.kind, Kind::Stray | Kind::Bogged | Kind::Parched) && player_kill && amount(1) > 0 {
+                if matches!(self.kind, Kind::Stray | Kind::Bogged | Kind::Parched)
+                    && player_kill
+                    && amount(1) > 0
+                {
                     // The loot table sets a base potion on a tipped arrow.
                     // Fired arrows use custom effects instead.
                     use crate::nbt::{Compound, Tag};
@@ -540,7 +616,8 @@ impl Mob {
                     add(item, rng.next_int_inclusive(0, 2))?;
                 }
                 add("minecraft:redstone", rng.next_int_inclusive(4, 8))?;
-                if death && player_kill
+                if death
+                    && player_kill
                     && let Some(potion) = self.carried_item()
                     && rng.next_float() < 0.085 + f32::from(looting) * 0.01
                 {
@@ -566,7 +643,8 @@ impl Mob {
                 if player_kill && rng.next_float() < chance {
                     add("minecraft:gold_ingot", 1)?;
                 }
-                if death && player_kill
+                if death
+                    && player_kill
                     && rng.next_float() < 0.085 + f32::from(looting) * 0.01
                     && let Some(mut item) = self.main_hand()
                 {
@@ -606,7 +684,8 @@ impl Mob {
         }
         if self.kind.horse_family() || self.kind.nautilus() || self.kind == Kind::HappyGhast {
             if let Some(armor) = &self.horse.armor
-                && (self.kind != Kind::HappyGhast || self.horse.armor_drop
+                && (self.kind != Kind::HappyGhast
+                    || self.horse.armor_drop
                     || player_kill && rng.next_float() < 0.085 + f32::from(looting) * 0.01)
                 && armor.enchantment("vanishing_curse") == 0
             {
@@ -635,11 +714,12 @@ impl Mob {
                 }
             }
         }
-        let equipment = if self.kind.rolls_gear() || matches!(self.kind, Kind::Piglin | Kind::PiglinBrute) {
-            self.gear_loot(rng, looting, &mut drops)?
-        } else {
-            0
-        };
+        let equipment =
+            if self.kind.rolls_gear() || matches!(self.kind, Kind::Piglin | Kind::PiglinBrute) {
+                self.gear_loot(rng, looting, &mut drops)?
+            } else {
+                0
+            };
         Ok((drops, self.experience_reward(rng, equipment)))
     }
 
@@ -649,11 +729,12 @@ impl Mob {
         if self.baby() && !self.baby_zombie && !self.kind.nether() {
             return 0;
         }
-        let equipment = if self.kind.rolls_gear() || matches!(self.kind, Kind::Piglin | Kind::PiglinBrute) {
-            self.gear_experience(rng)
-        } else {
-            0
-        };
+        let equipment =
+            if self.kind.rolls_gear() || matches!(self.kind, Kind::Piglin | Kind::PiglinBrute) {
+                self.gear_experience(rng)
+            } else {
+                0
+            };
         self.experience_reward(rng, equipment)
     }
 
@@ -665,12 +746,25 @@ impl Mob {
             Kind::PiglinBrute => 20 + equipment,
             Kind::Hoglin if self.baby() => 3,
             Kind::Hoglin | Kind::Zoglin => 5,
-            Kind::Villager | Kind::WanderingTrader | Kind::IronGolem | Kind::SnowGolem
+            Kind::Villager
+            | Kind::WanderingTrader
+            | Kind::IronGolem
+            | Kind::SnowGolem
             | Kind::CopperGolem
-            | Kind::Allay | Kind::Tadpole | Kind::Bat => 0,
-            Kind::Cod | Kind::Salmon | Kind::TropicalFish | Kind::Pufferfish
-            | Kind::Squid | Kind::GlowSquid | Kind::Axolotl | Kind::Dolphin | Kind::Turtle
-            | Kind::Nautilus | Kind::ZombieNautilus => 1 + rng.next_bounded(3),
+            | Kind::Allay
+            | Kind::Tadpole
+            | Kind::Bat => 0,
+            Kind::Cod
+            | Kind::Salmon
+            | Kind::TropicalFish
+            | Kind::Pufferfish
+            | Kind::Squid
+            | Kind::GlowSquid
+            | Kind::Axolotl
+            | Kind::Dolphin
+            | Kind::Turtle
+            | Kind::Nautilus
+            | Kind::ZombieNautilus => 1 + rng.next_bounded(3),
             _ if self.kind.rolls_gear() => 5 + equipment,
             Kind::Witch if self.carried_item().is_some() => 6 + rng.next_bounded(3),
             Kind::Zombie

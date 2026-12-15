@@ -338,6 +338,10 @@ impl FileFixerUpper {
         Ok(fixed)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep conversion context and progress reporting explicit"
+    )]
     fn stage(
         &self,
         world: &Path,

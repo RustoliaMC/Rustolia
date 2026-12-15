@@ -169,7 +169,10 @@ pub(super) fn bound(
     if let Some(target) = target {
         out.extend(crate::nbt::write_network(target).map_err(io::Error::other)?);
     }
-    let whisper = matches!(kind, Some("minecraft:msg_command_incoming" | "minecraft:msg_command_outgoing"));
+    let whisper = matches!(
+        kind,
+        Some("minecraft:msg_command_incoming" | "minecraft:msg_command_outgoing")
+    );
     let translation = match kind {
         Some("minecraft:chat") => Some("chat.type.text"),
         Some("minecraft:say_command") => Some("chat.type.announcement"),
@@ -180,12 +183,17 @@ pub(super) fn bound(
         Some("minecraft:team_msg_command_outgoing") => Some("chat.type.team.sent"),
         _ => None,
     };
-    let prefix = match (target,whisper) {
+    let prefix = match (target, whisper) {
         (Some(target), true) => vec![target.clone()],
         (Some(target), false) => vec![target.clone(), name.clone()],
         _ => vec![name.clone()],
     };
-    Ok(Arc::new(wire::Bound { wire: out, translation, prefix, whisper }))
+    Ok(Arc::new(wire::Bound {
+        wire: out,
+        translation,
+        prefix,
+        whisper,
+    }))
 }
 
 pub(super) fn translated(key: &str, red: bool) -> io::Result<Vec<u8>> {
@@ -200,14 +208,18 @@ pub(super) fn translated(key: &str, red: bool) -> io::Result<Vec<u8>> {
 impl Session<'_> {
     pub(super) fn disconnect_player(&mut self, cause: &str, reason: &[u8]) -> io::Result<bool> {
         let reply = if self.controls.is_some() {
-            self.control(PlayerControl::Kick { cause: cause.into(), reason: reason.to_vec() })?
+            self.control(PlayerControl::Kick {
+                cause: cause.into(),
+                reason: reason.to_vec(),
+            })?
         } else {
             ControlReply::default()
         };
         if reply.cancelled {
             return Ok(false);
         }
-        self.conn.send(32, reply.kick_reason.as_deref().unwrap_or(reason))?;
+        self.conn
+            .send(32, reply.kick_reason.as_deref().unwrap_or(reason))?;
         self.conn.flush_packets()?;
         Ok(true)
     }
@@ -275,15 +287,16 @@ impl Session<'_> {
             return self.system_message(delivery.decorated());
         }
         let message = &delivery.message;
-        if !self.slot.sees_sender(message.sender){
+        if !self.slot.sees_sender(message.sender) {
             // Paper sends hidden authors as disguised chat. No key or
             // signature enters this recipient's last-seen acknowledgements.
-            return self.conn.send(33,&delivery.disguised_packet()?);
+            return self.conn.send(33, &delivery.disguised_packet()?);
         }
         if let Some(key) = &message.key {
             self.chat.show_key(self.conn, message.sender, key)?;
         }
-        self.conn.send(66, &delivery.packet(&self.chat.last_seen)?)?;
+        self.conn
+            .send(66, &delivery.packet(&self.chat.last_seen)?)?;
         if !self.chat.last_seen.sent(message) {
             return self.chat_disconnect("multiplayer.disconnect.too_many_pending_chats");
         }
@@ -311,7 +324,9 @@ impl Session<'_> {
             return self.chat_disconnect(BAD_ACK);
         };
         let text = packet.text;
-        if !self.validate_chat_text(text)? { return Ok(()); }
+        if !self.validate_chat_text(text)? {
+            return Ok(());
+        }
         let visibility = self.slot.chat_visibility();
         if visibility == ChatVisibility::Hidden {
             return self.feedback("chat.disabled.options");
@@ -378,7 +393,9 @@ impl Session<'_> {
         let Some(seen) = self.chat.last_seen.acknowledge(packet.update)? else {
             return self.chat_disconnect(BAD_ACK);
         };
-        if !self.validate_chat_text(packet.text)? { return Ok(None); }
+        if !self.validate_chat_text(packet.text)? {
+            return Ok(None);
+        }
         let expected = self.input_commands(true)?.signable_message(packet.text);
         let mut signatures = packet.signatures;
         if self.chat.disable_reporting {

@@ -82,7 +82,8 @@ impl Simulation {
             return Ok(());
         }
         let shooter = self.players.shot_player(shot.owner, &live);
-        let attacker = (shooter.is_some() || ((shot.snow_golem || spit) && shot.owner != 0)).then_some(shot.owner);
+        let attacker = (shooter.is_some() || ((shot.snow_golem || spit) && shot.owner != 0))
+            .then_some(shot.owner);
         if shooter.is_some_and(|player| mob.likes(player)) {
             return Ok(());
         }

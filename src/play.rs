@@ -2,8 +2,8 @@
 //! share one listener. Dedicated mode also loads the host's admission rules.
 mod admission;
 mod configure;
-pub use configure::{ConfigureEvent, ConfigureEvents};
 pub use admission::Admission;
+pub use configure::{ConfigureEvent, ConfigureEvents};
 pub mod assets;
 mod autosave;
 use autosave::PearlSave;
@@ -13,54 +13,61 @@ mod dedicated;
 pub use dedicated::DedicatedWorld;
 mod diagnostics;
 mod dimensions;
+pub use events::{CopperSortEvent, CopperSortEvents};
 pub use events::{CureEffectEvent, CureEffectEvents};
 pub use events::{GolemEvent, GolemEvents, MobRegainEvent, MobRegainEvents};
-pub use events::{CopperSortEvent, CopperSortEvents};
 pub use events::{ShearEntityEvent, ShearEntityEvents};
 mod events;
 pub use crate::hopper::InventoryMoveReply;
+pub use crate::mobs::TargetReason;
 pub use events::{AdvancementDecision, AdvancementEvents, StatisticEvents, statistic_event_needed};
-pub use events::{ArmorStandEvent, ArmorStandEvents, BellEvent, BellEvents, StandCause, StandTarget};
+pub use events::{AnvilDamageEvent, AnvilDamageEvents};
 pub use events::{
-    ArrowEvent, ArrowEvents, ArrowPickupEvent, ArrowPickupEvents, SmallFireballEvent,
-    SmallFireballEvents, FireballPrimeEvents,
+    ArmorStandEvent, ArmorStandEvents, BellEvent, BellEvents, StandCause, StandTarget,
 };
 pub use events::{
-    BlockClick, BlockDropEvents, BlockDropReply, BlockEvent, BlockEvents, BlockExplodeEvent,
-    BlockExplodeEvents, BlockInteractEvent, BlockInteractEvents, BlockMultiPlaceEvent,
-    BlockMultiPlaceEvents, BlockPlacement, BlockUse, BoatPlaceEvent, BoatPlaceEvents, BottleImpact,
-    BreakEvents, BreakRewards, BucketEvent, BucketEvents, BucketReply, CauldronEvent,
-    CauldronEvents, CauldronSource, CloudApplyEvent, CloudApplyEvents, CloudProposal,
-    ConversionEvent, ConversionEvents, ConversionReason, ConversionStage, CrystalHitEvent,
-    CrystalHitEvents, CrystalPlaceEvent, CrystalPlaceEvents, DecayEvent, DecayEvents,
-    DragonEggFormEvent, DragonEggFormEvents, EggHatchEvent, EggHatchEvents, EntityChangeBlockEvent,
+    ArrowEvent, ArrowEvents, ArrowPickupEvent, ArrowPickupEvents, FireballPrimeEvents,
+    SmallFireballEvent, SmallFireballEvents,
+};
+pub use events::{BatEvent, BatEvents};
+pub use events::{BeaconAction, BeaconEvent, BeaconEvents};
+pub use events::{
+    BlockClick, BlockDestroyEvent, BlockDestroyEvents, BlockDestroyReply, BlockDropEvents,
+    BlockDropReply, BlockEvent, BlockEvents, BlockExplodeEvent, BlockExplodeEvents,
+    BlockInteractEvent, BlockInteractEvents, BlockMultiPlaceEvent, BlockMultiPlaceEvents,
+    BlockPlacement, BlockUse, BoatPlaceEvent, BoatPlaceEvents, BottleImpact, BreakEvents,
+    BreakRewards, BucketEvent, BucketEvents, BucketReply, CauldronEvent, CauldronEvents,
+    CauldronSource, CloudApplyEvent, CloudApplyEvents, CloudProposal, ConversionEvent,
+    ConversionEvents, ConversionReason, ConversionStage, CrystalHitEvent, CrystalHitEvents,
+    CrystalPlaceEvent, CrystalPlaceEvents, DecayEvent, DecayEvents, DragonEggFormEvent,
+    DragonEggFormEvents, EggHatchEvent, EggHatchEvents, EntityChangeBlockEvent,
     EntityChangeBlockEvents, EntityChangeSource, EntityExplodeEvent, EntityExplodeEvents,
     FireAction, FireEvent, FireEvents, FireReply, FormEvent, FormEvents, GatewayEvent,
-    BlockDestroyEvent, BlockDestroyEvents, BlockDestroyReply,
-    GatewayEvents, GrowthChange, GrowthEvent, GrowthEvents, HarvestEvent, HarvestEvents, HitMob, InventoryMoveEvent,
-    InventoryMoveEvents, InventoryPickupEvent, InventoryPickupEvents, LecternEvent, LecternEvents,
+    GatewayEvents, GrowthChange, GrowthEvent, GrowthEvents, HarvestEvent, HarvestEvents, HitMob,
+    InventoryMoveEvent, InventoryMoveEvents, InventoryPickupEvent, InventoryPickupEvents,
     InventoryPrepareEvent, InventoryPrepareEvents, InventorySearchEvent, InventorySearchEvents,
-    LecternInsertEvents, LoveEvent, LoveEvents, LoveReply, MapFilledEvents, MoveInventory,
-    PortalCreateEvent, PortalCreateEvents, PortalCreateReason, PotionHit, PotionSplashEvent,
-    PotionSplashEvents, PotionSplashReply, ProjectileHitEvents, RedstoneEvent, RedstoneEvents,
-    RideAction, RideEvent, RideEvents, SignChangeEvent, SignChangeEvents, SlimeSpawnEvent,
-    SlimeSpawnEvents, SlimeSpawnReason, SlimeSplitEvent, SlimeSplitEvents, TargetHitEvents,
-    XpBottleEvents,
+    LecternEvent, LecternEvents, LecternInsertEvents, LoveEvent, LoveEvents, LoveReply,
+    MapFilledEvents, MoveInventory, PortalCreateEvent, PortalCreateEvents, PortalCreateReason,
+    PotionHit, PotionSplashEvent, PotionSplashEvents, PotionSplashReply, ProjectileHitEvents,
+    RedstoneEvent, RedstoneEvents, RideAction, RideEvent, RideEvents, SignChangeEvent,
+    SignChangeEvents, SlimeSpawnEvent, SlimeSpawnEvents, SlimeSpawnReason, SlimeSplitEvent,
+    SlimeSplitEvents, TargetHitEvents, XpBottleEvents,
 };
 pub use events::{BoatBlast, BoatDamageEvent, BoatDamageEvents, BoatHazard, BoatInventory};
-pub use events::{PickEvent, PickEvents, PickTarget};
 pub use events::{BreedEvent, BreedEvents, FertilizeEvent, FertilizeEvents};
-pub use events::{TurtleEvent, TurtleEvents, TurtleAction};
-pub use events::{BatEvent, BatEvents};
-pub use events::{PiglinBarterEvent, PiglinBarterEvents};
-pub use events::{PhantomEvent, PhantomEvents};
+pub use events::{CampfireEvent, CampfireEvents, CampfireReply};
 pub use events::{CareerEvent, CareerEvents, VillagerItemEvent, VillagerItemEvents};
+pub use events::{CompostEvent, CompostEvents};
+pub use events::{CrafterEvent, CrafterEvents};
 pub use events::{
-    CreatureSpawnEvent, CreatureSpawnEvents, CreatureSpawnReason, SpellEvent, SpellEvents,
-    MobResurrectEvent, MobResurrectEvents,
+    CreatureSpawnEvent, CreatureSpawnEvents, CreatureSpawnReason, MobResurrectEvent,
+    MobResurrectEvents, SpellEvent, SpellEvents,
 };
 pub use events::{CreeperAction, CreeperEvent, CreeperEvents};
 pub use events::{CreeperPrimeEvent, CreeperPrimeEvents};
+pub use events::{CrystalPrimeEvent, CrystalPrimeEvents};
+pub use events::{CushionEvent, CushionEvents};
+pub use events::{DecorationEvent, DecorationEvents, DecorationTarget};
 pub use events::{DispenseAction, DispenseEvent, DispenseEvents, DispenseReply};
 pub use events::{
     EndermanAttackPlayerEvent, EndermanAttackPlayerEvents, EndermanEscapeEvent,
@@ -68,66 +75,66 @@ pub use events::{
 };
 pub use events::{EnterHiveEvent, EnterHiveEvents};
 pub use events::{EntityTeleportEvent, EntityTeleportEvents};
-pub use events::{MobPortalAction, MobPortalDecision, MobPortalEvent, MobPortalEvents, PortalActor};
 pub use events::{FangSpawnEvent, FangSpawnEvents};
-pub use events::{CompostEvent, CompostEvents};
 pub use events::{FireworkEvent, FireworkEvents};
+pub use events::{FishBucketEvent, FishBucketEvents, PufferStateEvent, PufferStateEvents};
 pub use events::{FishingAction, FishingEvent, FishingEvents};
+pub use events::{FlowerPotEvent, FlowerPotEvents};
 pub use events::{GameEvent, GameEvents, PlateEntity, PlateEvent, PlateEvents};
 pub use events::{GeyserEvent, GeyserEvents};
-pub use events::{TntAction, TntCause, TntEvent, TntEvents, TntSource};
+pub use events::{GrindstoneEvent, GrindstoneEvents};
+pub use events::{GroundDamageEvent, GroundDamageEvents};
 pub use events::{HorseEvent, HorseEvents};
 pub use events::{ItemFrameAction, ItemFrameEvent, ItemFrameEvents};
-pub use events::{CushionEvent, CushionEvents};
-pub use events::{NameEntityEvent, NameEntityEvents, NameEntityReply};
-pub use events::{DecorationEvent, DecorationEvents, DecorationTarget};
 pub use events::{KnotEvent, KnotEvents, LeashEvent, LeashEvents, LeashKnot};
 pub use events::{LightningAction, LightningEvent, LightningEvents, LightningSource};
-pub use events::{SkeletonTrapEvent, SkeletonTrapEvents};
-pub use events::{GroundDamageEvent, GroundDamageEvents};
+pub use events::{
+    MobPortalAction, MobPortalDecision, MobPortalEvent, MobPortalEvents, PortalActor,
+};
+pub use events::{NameEntityEvent, NameEntityEvents, NameEntityReply};
+pub use events::{NoteEvent, NoteEvents};
+pub use events::{PhantomEvent, PhantomEvents};
+pub use events::{PickEvent, PickEvents, PickTarget};
 pub use events::{PigZombieAngerEvent, PigZombieAngerEvents};
+pub use events::{PiglinBarterEvent, PiglinBarterEvents};
 pub use events::{PistonBreakEvent, PistonBreakEvents, PistonEvent, PistonEvents};
 pub use events::{RaidAction, RaidEvent, RaidEvents, RaidStatus};
 pub use events::{SculkBloomEvent, SculkBloomEvents};
 pub use events::{ShearBlockEvent, ShearBlockEvents};
 pub use events::{ShulkerDuplicateEvent, ShulkerDuplicateEvents, ShulkerSnapshot};
+pub use events::{SkeletonTrapEvent, SkeletonTrapEvents};
 pub use events::{StructuresLocateEvent, StructuresLocateEvents, StructuresLocateReply};
+pub use events::{TargetEvent, TargetEvents};
+pub use events::{TntAction, TntCause, TntEvent, TntEvents, TntSource};
 pub use events::{TradeEvent, TradeEvents, TradeReply};
 pub use events::{TrialSpawnEvent, TrialSpawnEvents, VaultEvent, VaultEvents};
+pub use events::{TurtleAction, TurtleEvent, TurtleEvents};
 pub use events::{VehicleAction, VehicleEvent, VehicleEvents, VehicleSnapshot};
 pub use events::{VillageDefenseEvent, VillageDefenseEvents};
 pub use events::{WardenAngerEvent, WardenAngerEvents};
-pub use events::{BeaconEvent, BeaconEvents, BeaconAction};
-pub use events::{AnvilDamageEvent, AnvilDamageEvents};
-pub use events::{GrindstoneEvent, GrindstoneEvents};
-pub use events::{NoteEvent, NoteEvents};
-pub use crate::mobs::TargetReason;
-pub use events::{TargetEvent, TargetEvents};
-pub use events::{CrystalPrimeEvent, CrystalPrimeEvents};
-pub use events::{CrafterEvent, CrafterEvents};
-pub use events::{FlowerPotEvent, FlowerPotEvents};
-pub use events::{CampfireEvent, CampfireEvents, CampfireReply};
-pub use events::{FishBucketEvent, FishBucketEvents, PufferStateEvent, PufferStateEvents};
 pub use events::{WindContact, WindLaunchEvent, WindLaunchEvents, WindPrimeEvent, WindPrimeEvents};
 pub use events::{WitchAction, WitchEvent, WitchEvents};
 pub use events::{WolfEvent, WolfEvents, WolfSitEvents};
 mod game;
 pub use game::{
     BedEnterResult, ChatEvents, CommandDamageActor, CommandDamageSource, ControlReply,
-    CreeperSource, EffectCause, FireworkSource,
-    LifeChange, PlayerControl, PlayerControls, PlayerDeath, PlayerHands, PluginCommand,
-    PluginCommands, RaidBar, RespawnSource, SpawnChangeCause, TeleportCause,
+    CreeperSource, EffectCause, FireworkSource, LifeChange, PlayerControl, PlayerControls,
+    PlayerDeath, PlayerHands, PluginCommand, PluginCommands, RaidBar, RespawnSource,
+    SpawnChangeCause, TeleportCause,
 };
 mod ids;
 mod limits;
 mod operators;
-pub(crate) use operators::parse_uuid;
 pub use operators::Operators;
+pub(crate) use operators::parse_uuid;
 mod roster;
 pub use roster::{ClientFeedback, ConnectionInfo, ExperienceEdit, ViewerChange};
 mod time;
 pub use time::boss;
-pub use time::{ClockTimeSkipEvents, DifficultyEvents, GameRuleAccess, GameRuleEvents, WeatherCause, WeatherEvents};
+pub use time::{
+    ClockTimeSkipEvents, DifficultyEvents, GameRuleAccess, GameRuleEvents, WeatherCause,
+    WeatherEvents,
+};
 mod transport;
 mod world;
 pub(crate) use world::can_summon;
@@ -958,7 +965,8 @@ impl PlaySettings {
         self.disable_creeper_lingering_effect = level.disable_creeper_lingering_effect;
         self.zombies_target_turtle_eggs = level.zombies_target_turtle_eggs;
         self.piglins_guard_chests = level.piglins_guard_chests;
-        self.parrots_are_unaffected_by_player_movement = level.parrots_are_unaffected_by_player_movement;
+        self.parrots_are_unaffected_by_player_movement =
+            level.parrots_are_unaffected_by_player_movement;
         self.phantoms = level.phantoms;
         Ok(())
     }
@@ -1106,6 +1114,10 @@ impl LocalServer {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep independent operation inputs explicit in the existing interface"
+    )]
     fn listen(
         directory: impl AsRef<Path>,
         port: u16,
@@ -1191,8 +1203,16 @@ impl LocalServer {
         let directory = directory.as_ref().canonicalize()?;
         let mut roster = Roster::start(&world, &settings)?;
         roster.admission = admission.clone();
-        let caps = settings.config_root.as_deref().or(root)
-            .map(crate::config::spawn_caps).transpose()?.unwrap_or((crate::config::DEFAULT_SPAWN_CAPS, crate::config::DEFAULT_SPAWN_TICKS));
+        let caps = settings
+            .config_root
+            .as_deref()
+            .or(root)
+            .map(crate::config::spawn_caps)
+            .transpose()?
+            .unwrap_or((
+                crate::config::DEFAULT_SPAWN_CAPS,
+                crate::config::DEFAULT_SPAWN_TICKS,
+            ));
         let capacity = roster.configure_limit(max_players, root, caps);
         roster.limits.init_idle(settings.player_idle_timeout);
         let (worlds, executors) = dimensions::Worlds::open(
@@ -1205,7 +1225,10 @@ impl LocalServer {
         )?;
         let service = worlds.primary().clone();
         for mounted in &worlds.levels {
-            mounted.world.border.bind(&service, &mounted.world, settings.border_events.clone())?;
+            mounted
+                .world
+                .border
+                .bind(&service, &mounted.world, settings.border_events.clone())?;
         }
         let destinations = worlds.clone();
         let limits = roster.limits.clone();
@@ -1221,7 +1244,7 @@ impl LocalServer {
         )?;
         let players = roster.clone();
         let rules = admission.clone();
-        let login = move |stream: TcpStream,handshake:crate::status::Handshake| {
+        let login = move |stream: TcpStream, handshake: crate::status::Handshake| {
             let result = (|| {
                 let address = handshake.remote.ip().to_canonical();
                 let (mut conn, profile) = session.accept(stream)?;
@@ -1249,7 +1272,7 @@ impl LocalServer {
                 };
                 let world = &destination.world;
                 let settings = &destination.settings;
-                let Some(slot) = players.reserve_from(world,&profile,Some(handshake))? else {
+                let Some(slot) = players.reserve_from(world, &profile, Some(handshake))? else {
                     return disconnect(&mut conn, "World full or name already connected");
                 };
                 // A ban published between the first lookup and reserve could
@@ -1257,18 +1280,29 @@ impl LocalServer {
                 if let Some(reason) = denied() {
                     return disconnect(&mut conn, &reason);
                 }
-                let login = settings.configure_events.as_ref().map(|events| configure::Login {
-                    world, slot: &slot, profile: &profile, events,
-                });
+                let login = settings
+                    .configure_events
+                    .as_ref()
+                    .map(|events| configure::Login {
+                        world,
+                        slot: &slot,
+                        profile: &profile,
+                        events,
+                    });
                 let mut handler = |request| login.as_ref().unwrap().handle(request);
                 let client = if login.is_some() {
                     configuration.configure_with_handler(
-                        &mut conn, &settings.configuration_tasks, Some(transport::Transport::socket),
-                        settings.alternative_keepalive, Some(&mut handler),
+                        &mut conn,
+                        &settings.configuration_tasks,
+                        Some(transport::Transport::socket),
+                        settings.alternative_keepalive,
+                        Some(&mut handler),
                     )
                 } else {
                     configuration.configure_client(
-                        &mut conn, &settings.configuration_tasks, Some(transport::Transport::socket),
+                        &mut conn,
+                        &settings.configuration_tasks,
+                        Some(transport::Transport::socket),
                         settings.alternative_keepalive,
                     )
                 }?;
@@ -1298,7 +1332,13 @@ impl LocalServer {
             result
         };
         let network = if dedicated {
-            StatusService::with_sessions(listener, status, Arc::new(move || limits.capacity()), Arc::new(login),properties.accepts_transfers)?
+            StatusService::with_sessions(
+                listener,
+                status,
+                Arc::new(move || limits.capacity()),
+                Arc::new(login),
+                properties.accepts_transfers,
+            )?
         } else {
             StatusService::with_incoming(
                 listener,

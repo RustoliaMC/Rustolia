@@ -52,10 +52,16 @@ impl Hook {
         mount: bool,
         cancellable: bool,
     ) -> bool {
-        let vehicle = mob.kind.horse_family() || mob.kind.nautilus()
+        let vehicle = mob.kind.horse_family()
+            || mob.kind.nautilus()
             || matches!(mob.kind, Kind::Pig | Kind::Strider | Kind::HappyGhast);
-        self.dispatch(chunks, mount, cancellable, vehicle, mob.pose, |action, chunk| {
-            RideEvent {
+        self.dispatch(
+            chunks,
+            mount,
+            cancellable,
+            vehicle,
+            mob.pose,
+            |action, chunk| RideEvent {
                 action,
                 rider: self.rider.clone(),
                 cancellable,
@@ -72,8 +78,8 @@ impl Hook {
                 passengers: mob.rider_ids().into_iter().flatten().collect(),
                 chunk,
                 owner: self.owner.clone(),
-            }
-        })
+            },
+        )
     }
 
     pub(in crate::play::world::mobs) fn boat(
@@ -83,9 +89,14 @@ impl Hook {
         mount: bool,
         cancellable: bool,
     ) -> bool {
-        self.dispatch(chunks, mount, cancellable, true, boat.pose, |action, chunk| {
-            self.boat_event(boat, action, cancellable, chunk)
-        })
+        self.dispatch(
+            chunks,
+            mount,
+            cancellable,
+            true,
+            boat.pose,
+            |action, chunk| self.boat_event(boat, action, cancellable, chunk),
+        )
     }
 
     pub(in crate::play::world::mobs) fn create_boat(
@@ -175,13 +186,23 @@ impl World {
                 grid(center)
                     .filter_map(|pos| state.by_chunk.get(&pos))
                     .flat_map(|group| group.iter())
-                    .find(|mob| mob.id == entity
-                        && (mob.brain.rider.ptr_eq(&rider) || mob.camel.rear.ptr_eq(&rider)
-                            || mob.brain.ghast.extra.iter().any(|row| row.iter().any(|s| s.ptr_eq(&rider)))))
+                    .find(|mob| {
+                        mob.id == entity
+                            && (mob.brain.rider.ptr_eq(&rider)
+                                || mob.camel.rear.ptr_eq(&rider)
+                                || mob
+                                    .brain
+                                    .ghast
+                                    .extra
+                                    .iter()
+                                    .any(|row| row.iter().any(|s| s.ptr_eq(&rider))))
+                    })
                     .cloned()
             };
             let Some(mob) = mob else { return true };
-            if hook.is_some_and(|event| !event.fire(chunks, &mob, false, cancellable && mob.health > 0.)) {
+            if hook.is_some_and(|event| {
+                !event.fire(chunks, &mob, false, cancellable && mob.health > 0.)
+            }) {
                 return false;
             }
             sim.vehicle_event(chunks, mob.pose.pos, "minecraft:entity_dismount", player);

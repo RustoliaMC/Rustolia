@@ -165,7 +165,10 @@ impl Mob {
                     goat.horns[usize::from(!random.next_boolean())] = false;
                 }
             }
-            if matches!(self.kind, Kind::Goat | Kind::Armadillo) && group.is_some() && random.next_float() <= 0.05 {
+            if matches!(self.kind, Kind::Goat | Kind::Armadillo)
+                && group.is_some()
+                && random.next_float() <= 0.05
+            {
                 self.age = -24_000;
             }
             if matches!(self.kind, Kind::Ocelot | Kind::PolarBear) && group.is_some() {

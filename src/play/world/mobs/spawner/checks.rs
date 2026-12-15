@@ -99,7 +99,7 @@ pub(super) fn check(
     ) {
         return Ok(Some(dry));
     }
-    let point @ [x, y, z] = pos.map(|n| n.floor() as i32);
+    let point @ [_, y, _] = pos.map(|n| n.floor() as i32);
     if matches!(kind, Kind::Tadpole | Kind::ZombieNautilus) {
         // No SpawnPlacements entry. AbstractFish only checks obstruction.
         return Ok(Some(true));
@@ -107,9 +107,10 @@ pub(super) fn check(
     if kind == Kind::Bat {
         let (day, weather) = sim.clock.climate();
         let darkness = sky_darkening(day, weather.rain, weather.thunder);
-        return Ok(super::super::bat::can_spawn(
-            sim, terrain, light, point, random, darkness,
-        )?.then_some(dry));
+        return Ok(
+            super::super::bat::can_spawn(sim, terrain, light, point, random, darkness)?
+                .then_some(dry),
+        );
     }
     if matches!(kind, Kind::Phantom(_)) {
         // Phantom has no registered SpawnPlacements rule.
@@ -118,18 +119,23 @@ pub(super) fn check(
     if kind.aquatic() {
         // BaseSpawner calls the species rule directly. WaterAnimal overrides
         // the ordinary liquid obstruction rejection.
-        return Ok(super::super::natural::habitat::fish_depth(sim, terrain, light, kind, point)?
-            .then_some(true));
+        return Ok(
+            super::super::natural::habitat::fish_depth(sim, terrain, light, kind, point)?
+                .then_some(true),
+        );
     }
     // Mob.checkMobSpawnRules bypasses the floor for SPAWNER. The animal
     // predicate instead requires #animals_spawnable_on and unadjusted light.
     if !kind.hostile() && !matches!(kind, Kind::ZombieHorse | Kind::CamelHusk) {
         if (kind == Kind::Turtle && y >= sim.sea_level + 4)
             || kind != Kind::SkeletonHorse
-                && !super::super::natural::habitat::wild_floor(sim, terrain, kind, point, random) {
+                && !super::super::natural::habitat::wild_floor(sim, terrain, kind, point, random)
+        {
             return Ok(None);
         }
-        if kind == Kind::Ocelot { return Ok(Some(dry)); }
+        if kind == Kind::Ocelot {
+            return Ok(Some(dry));
+        }
         let (sky, block) = light.sample(terrain, registry, point)?;
         return Ok((sky.max(block) > 8).then_some(dry));
     }

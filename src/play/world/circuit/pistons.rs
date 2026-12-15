@@ -7,8 +7,8 @@ use crate::redstone::{
     direction, offset,
     piston::{self, Obstacle, Plan, Resolver},
 };
-mod motion;
 mod breakage;
+mod motion;
 mod movement;
 use motion::Motion;
 pub(in crate::play::world) use motion::PistonShapes;
@@ -87,14 +87,20 @@ struct Context<'a> {
 impl Simulation {
     pub(super) fn queue_tone(&self, loaded: &mut Loaded, tone: Tone) {
         let tones = &mut local(loaded).tones;
-        if !tones.iter().any(|n| n.pos == tone.pos && n.tick == tone.tick) {
+        if !tones
+            .iter()
+            .any(|n| n.pos == tone.pos && n.tick == tone.tick)
+        {
             tones.push(tone);
         }
     }
 
     pub(super) fn queue_note(&self, loaded: &mut Loaded, pos: Pos) {
         let pending = &mut local(loaded).pending;
-        if !pending.iter().any(|e| matches!(e, Queued::Note { pos: p, .. } if *p == pos)) {
+        if !pending
+            .iter()
+            .any(|e| matches!(e, Queued::Note { pos: p, .. } if *p == pos))
+        {
             pending.push(Queued::Note {
                 order: self.next_tick_order.fetch_add(1, Ordering::Relaxed),
                 pos,
@@ -138,10 +144,9 @@ impl Simulation {
             }
         };
         let pending = &mut local(chunks.get_mut(&chunk(pos)).unwrap()).pending;
-        if !pending
-            .iter()
-            .any(|e| matches!(e, Queued::Piston(e) if e.pos == pos && e.id == id && e.action == action))
-        {
+        if !pending.iter().any(
+            |e| matches!(e, Queued::Piston(e) if e.pos == pos && e.id == id && e.action == action),
+        ) {
             pending.push(Queued::Piston(Event {
                 order: self.next_tick_order.fetch_add(1, Ordering::Relaxed),
                 pos,
@@ -184,13 +189,14 @@ impl Simulation {
                 Queued::Note { order, .. } => *order,
             });
             for event in work.drain(..) {
-                let defer = budget == 0 || match event {
-                    Queued::Piston(e) => self.fire_piston(chunks, &ctx, e)?,
-                    Queued::Note { pos, .. } => {
-                        self.play_note(chunks, sim, pos)?;
-                        false
-                    }
-                };
+                let defer = budget == 0
+                    || match event {
+                        Queued::Piston(e) => self.fire_piston(chunks, &ctx, e)?,
+                        Queued::Note { pos, .. } => {
+                            self.play_note(chunks, sim, pos)?;
+                            false
+                        }
+                    };
                 if defer {
                     later.push(event);
                 }
@@ -204,8 +210,9 @@ impl Simulation {
             };
             let pending = &mut local(chunks.get_mut(&chunk(pos)).unwrap()).pending;
             if !pending.iter().any(|e| match (*e, event) {
-                (Queued::Piston(a), Queued::Piston(b)) =>
-                    a.pos == b.pos && a.id == b.id && a.action == b.action,
+                (Queued::Piston(a), Queued::Piston(b)) => {
+                    a.pos == b.pos && a.id == b.id && a.action == b.action
+                }
                 (Queued::Note { pos: a, .. }, Queued::Note { pos: b, .. }) => a == b,
                 _ => false,
             }) {

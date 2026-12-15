@@ -278,15 +278,22 @@ impl TickWorld {
         let xs = (min.x >> shift)..=(max.x >> shift);
         let mut zs = (min.z >> shift)..=(max.z >> shift);
         if let Some(id) = state.shutdown_owner() {
-            return zs.all(|z| xs.clone().all(|x| {
-                world.regions.owner(ChunkPos::new(x << shift, z << shift)) == Some(id)
-            }));
+            return zs.all(|z| {
+                xs.clone()
+                    .all(|x| world.regions.owner(ChunkPos::new(x << shift, z << shift)) == Some(id))
+            });
         }
         if xs.is_empty() || zs.is_empty() {
             // Canvas checks for a tick thread before scanning an empty range.
-            return world.in_flight.values().any(|claim| claim.thread == thread::current().id());
+            return world
+                .in_flight
+                .values()
+                .any(|claim| claim.thread == thread::current().id());
         }
-        zs.all(|z| xs.clone().all(|x| world.owns(ChunkPos::new(x << shift, z << shift))))
+        zs.all(|z| {
+            xs.clone()
+                .all(|x| world.owns(ChunkPos::new(x << shift, z << shift)))
+        })
     }
 
     pub(crate) fn owns_teleport_area(&self, center: ChunkPos) -> bool {

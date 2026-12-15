@@ -15,16 +15,30 @@ pub(super) fn provider(dispatch: Dispatch) -> BorderEvents {
                     data.extend(value.to_be_bytes());
                 }
             }
-            BorderEvent::Bounds { from, target, ticks }
-            | BorderEvent::Finished { from, target, ticks } => {
-                data.push(if matches!(change, BorderEvent::Finished { .. }) { 2 } else { 1 });
+            BorderEvent::Bounds {
+                from,
+                target,
+                ticks,
+            }
+            | BorderEvent::Finished {
+                from,
+                target,
+                ticks,
+            } => {
+                data.push(if matches!(change, BorderEvent::Finished { .. }) {
+                    2
+                } else {
+                    1
+                });
                 data.extend(from.to_be_bytes());
                 data.extend(target.to_be_bytes());
                 data.extend(ticks.to_be_bytes());
             }
         }
         let result = exchange_bytes(dispatch, -1, 216, data)?;
-        let [line] = result.as_slice() else { return None };
+        let [line] = result.as_slice() else {
+            return None;
+        };
         let mut fields = line.split_ascii_whitespace();
         let edit = match change {
             BorderEvent::Center { .. } if fields.next()? == "center" => {
@@ -103,7 +117,9 @@ pub extern "C" fn rustolia_live_set_world_border(
             6 => BorderEdit::WarningDistance(i32::try_from(value).ok()?),
             _ => return None,
         };
-        Some(i32::from(live_access()?.dimension(world)?.apply_border(change)))
+        Some(i32::from(
+            live_access()?.dimension(world)?.apply_border(change),
+        ))
     })
 }
 
@@ -125,17 +141,21 @@ pub extern "C" fn rustolia_live_client_border(
         if ![x, z, size, target].into_iter().all(f64::is_finite) {
             return None;
         }
-        live_access()?.players.client_border(id, action, rustolia::level::BorderState {
-            center_x: x,
-            center_z: z,
-            size,
-            lerp_target: target,
-            lerp_time: ticks,
-            warning_time: warning,
-            warning_blocks: distance,
-            damage_per_block: 0.,
-            safe_zone: 0.,
-        })?;
+        live_access()?.players.client_border(
+            id,
+            action,
+            rustolia::level::BorderState {
+                center_x: x,
+                center_z: z,
+                size,
+                lerp_target: target,
+                lerp_time: ticks,
+                warning_time: warning,
+                warning_blocks: distance,
+                damage_per_block: 0.,
+                safe_zone: 0.,
+            },
+        )?;
         Some(1)
     })
 }

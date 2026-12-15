@@ -81,8 +81,9 @@ impl Route {
 
     pub fn closest(&self, pos: Point, crystals: usize) -> usize {
         let mut best = (0, 10000.);
-        for i in (if crystals == 0 { 12 } else { 0 })..24 {
-            let distance = distance(self.nodes[i], pos.map(f64::floor)) as f32;
+        let first = if crystals == 0 { 12 } else { 0 };
+        for (i, &node) in self.nodes.iter().enumerate().skip(first) {
+            let distance = distance(node, pos.map(f64::floor)) as f32;
             if distance < best.1 {
                 best = (i, distance);
             }

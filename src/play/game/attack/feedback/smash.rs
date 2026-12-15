@@ -47,7 +47,12 @@ impl Player {
             return Ok(());
         }
         self.attack.smash_particles = false;
-        if session.world.visual_settings().particles.disable_fall_particles {
+        if session
+            .world
+            .visual_settings()
+            .particles
+            .disable_fall_particles
+        {
             return Ok(());
         }
         let registry = session.registry;

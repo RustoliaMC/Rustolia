@@ -120,10 +120,7 @@ impl HashedPatchMap {
     }
 
     pub fn stream_codec() -> StreamCodec<Self> {
-        StreamCodec::new(
-            |input| Self::read(input),
-            |output, value: &Self| value.write(output),
-        )
+        StreamCodec::new(Self::read, |output, value: &Self| value.write(output))
     }
 }
 
@@ -170,10 +167,7 @@ impl ActualItem {
     }
 
     pub fn stream_codec() -> StreamCodec<Self> {
-        StreamCodec::new(
-            |input| Self::read(input),
-            |output, value: &Self| value.write(output),
-        )
+        StreamCodec::new(Self::read, |output, value: &Self| value.write(output))
     }
 
     pub fn matches(&self, stack: ItemStackRef<'_>, hasher: &impl HashGenerator) -> bool {
@@ -232,10 +226,7 @@ impl HashedStack {
     }
 
     pub fn stream_codec() -> StreamCodec<Self> {
-        StreamCodec::new(
-            |input| Self::read(input),
-            |output, value: &Self| value.write(output),
-        )
+        StreamCodec::new(Self::read, |output, value: &Self| value.write(output))
     }
 }
 

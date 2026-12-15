@@ -140,6 +140,7 @@ mod tests {
     fn beard_changes_sign_at_ground_and_stops_at_kernel_edges() {
         let beard = Beardifier {
             rigid: vec![[-12, 59, -28, -4, 62, -24]],
+            ..Beardifier::default()
         };
         assert!(beard.sample([-8, 58, -25]) > 0.);
         assert_eq!(beard.sample([-8, 59, -25]), -beard.sample([-8, 58, -25]));

@@ -177,7 +177,9 @@ impl Anvils {
         registry: &RegistrySnapshot,
     ) -> io::Result<Repair> {
         let input_meta = menu::metadata(registry, input)?;
-        let other_meta = addition.map(|other| menu::metadata(registry, other)).transpose()?;
+        let other_meta = addition
+            .map(|other| menu::metadata(registry, other))
+            .transpose()?;
         let definition = self
             .items
             .get(&input.id)
@@ -193,7 +195,11 @@ impl Anvils {
         let other_cost = addition.map_or(0, Item::repair_cost);
         let mut price = 0;
         let mut consumed = 0;
-        let durability = if input.unbreakable() { 0 } else { input_meta.max_damage };
+        let durability = if input.unbreakable() {
+            0
+        } else {
+            input_meta.max_damage
+        };
         if let Some(other) = addition {
             let book = other.id == "minecraft:enchanted_book";
             if durability > 0 && definition.materials.contains(&other.id) {

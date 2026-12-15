@@ -297,23 +297,22 @@ impl<F: Eq, T: Eq> EntityFluidInteraction<F, T> {
                     }
                     tracker.height = tracker.height.max(top - entity.bounding_box_min_y);
 
-                    if !ignore_current {
-                        if let Some((_, current)) = self
+                    if !ignore_current
+                        && let Some((_, current)) = self
                             .currents
                             .iter_mut()
                             .find(|(tag, _)| world.matches_tag(&tracker.fluid, tag))
-                        {
-                            current.height = current.height.max(tracker.height);
-                            let flow = if current.height < 0.4 {
-                                cell.flow.scale(current.height)
-                            } else {
-                                cell.flow
-                            };
-                            current.flow = current.flow + flow;
-                            current.count = current.count.wrapping_add(1);
-                            if cell.lava {
-                                lava_contact(pos);
-                            }
+                    {
+                        current.height = current.height.max(tracker.height);
+                        let flow = if current.height < 0.4 {
+                            cell.flow.scale(current.height)
+                        } else {
+                            cell.flow
+                        };
+                        current.flow = current.flow + flow;
+                        current.count = current.count.wrapping_add(1);
+                        if cell.lava {
+                            lava_contact(pos);
                         }
                     }
                 }

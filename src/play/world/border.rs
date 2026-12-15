@@ -2,20 +2,23 @@
 //! including when a region freezes. The global owner serializes mutations.
 //! Each login keeps a cursor so one connection cannot consume another's events.
 use super::{Mutex, Save, VecDeque};
+use crate::level::BuiltinDimension;
 use crate::level::{
     BorderState, WorldBorder,
     saved::{self, SavedLevel},
 };
 use crate::nbt::{Compound, Tag};
-use crate::protocol::{Packet, put_varint};
-use std::{io, sync::{Arc, OnceLock, RwLock, Weak}};
-use crate::level::BuiltinDimension;
 use crate::play::GameRuleAccess;
+use crate::protocol::{Packet, put_varint};
 use crate::scheduler::TickWorld;
+use std::{
+    io,
+    sync::{Arc, OnceLock, RwLock, Weak},
+};
 
 mod events;
-pub use events::{BorderEdit, BorderEvent, BorderEvents};
 use events::Transition;
+pub use events::{BorderEdit, BorderEvent, BorderEvents};
 
 struct Binding {
     owner: Weak<TickWorld>,
@@ -114,7 +117,10 @@ impl Live {
                 border,
                 revision: 0,
                 updates: VecDeque::new(),
-                transition: Transition::new(border.initial_game_time(), border.at(border.initial_game_time())),
+                transition: Transition::new(
+                    border.initial_game_time(),
+                    border.at(border.initial_game_time()),
+                ),
             }),
             disk: Mutex::new(Disk {
                 level,

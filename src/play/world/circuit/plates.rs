@@ -2,8 +2,8 @@
 //! plate checks for new subjects. While pressed, only its block tick may
 //! change strength or release it, even if the contact set changes earlier.
 use super::*;
-use crate::play::{PlateEntity, PlateEvent};
 use crate::play::world::farming::dripleaf;
+use crate::play::{PlateEntity, PlateEvent};
 use crate::redstone::tripwire;
 use crate::redstone::{
     Plate,
@@ -13,15 +13,20 @@ use crate::registry::CollisionBox;
 use std::collections::BTreeMap;
 
 fn contact_block(state: &BlockState) -> bool {
-    if *state.name() == DETECTOR || *state.name() == tripwire::WIRE || *state.name() == dripleaf::BIG {
+    if *state.name() == DETECTOR
+        || *state.name() == tripwire::WIRE
+        || *state.name() == dripleaf::BIG
+    {
         return true;
     }
     let name = state.name().as_utf16();
-    let suffix = |suffix: &[u8]| name.len() >= suffix.len()
-        && name[name.len() - suffix.len()..]
-            .iter()
-            .copied()
-            .eq(suffix.iter().copied().map(u16::from));
+    let suffix = |suffix: &[u8]| {
+        name.len() >= suffix.len()
+            && name[name.len() - suffix.len()..]
+                .iter()
+                .copied()
+                .eq(suffix.iter().copied().map(u16::from))
+    };
     suffix(b"_pressure_plate") || suffix(b"_button")
 }
 
@@ -171,7 +176,9 @@ impl PlateScan<'_> {
                         (inside, touches)
                     };
                     if inside || touches {
-                        let rising = inside && !detector && *block.name() != tripwire::WIRE
+                        let rising = inside
+                            && !detector
+                            && *block.name() != tripwire::WIRE
                             && !block.property("powered").is_some_and(|v| *v == "true")
                             && block.property("power").is_none_or(|v| *v == "0");
                         self.contacts.entry(pos).or_default().push(Contact {
@@ -278,18 +285,31 @@ fn strength(
 
 impl Simulation {
     fn plate_signal(
-        &self, chunks: &mut Chunks, ground: &ground::Ground, sim: &mobs::Simulation,
-        pos: Pos, signal: u8, actor: Option<&PlateEntity>,
+        &self,
+        chunks: &mut Chunks,
+        ground: &ground::Ground,
+        sim: &mobs::Simulation,
+        pos: Pos,
+        signal: u8,
+        actor: Option<&PlateEntity>,
     ) -> io::Result<()> {
         let pressed = |chunks: &Chunks| {
             let state = self.registry.block_state(self.read(chunks, pos)?)?;
-            let Kind::Plate(plate) = kind(&state.name) else { return None };
+            let Kind::Plate(plate) = kind(&state.name) else {
+                return None;
+            };
             Some(plate.current(state) != 0)
         };
         let before = pressed(chunks);
         self.apply(chunks, ground, &[Action::Plate(pos, signal)], None)?;
-        if let (Some(old), Some(now)) = (before, pressed(chunks)) && old != now {
-            let name = if now { "minecraft:block_activate" } else { "minecraft:block_deactivate" };
+        if let (Some(old), Some(now)) = (before, pressed(chunks))
+            && old != now
+        {
+            let name = if now {
+                "minecraft:block_activate"
+            } else {
+                "minecraft:block_deactivate"
+            };
             self.contact_event(chunks, sim, pos, name, actor);
         }
         Ok(())
@@ -371,8 +391,12 @@ impl Simulation {
         for key in keys {
             for (pos, contacts) in collect(chunks, sim, ground, &players, key, None) {
                 for subject in contacts.iter().filter(|c| c.inside) {
-                    let Some(id) = self.read(chunks, pos) else { break };
-                    let Some(state) = self.registry.block_state(id) else { break };
+                    let Some(id) = self.read(chunks, pos) else {
+                        break;
+                    };
+                    let Some(state) = self.registry.block_state(id) else {
+                        break;
+                    };
                     if let Kind::Button(delay) = kind(&state.name) {
                         // EntityInsideBlockEvent is for the entering actor.
                         // EntityInteractEvent is for the first arrow in the
@@ -385,11 +409,23 @@ impl Simulation {
                             let actor = PlateEntity::Arrow(Box::new(arrow));
                             if sim.plate_events.as_ref().is_none_or(|listener| {
                                 let chunk = chunks[&key].chunk.read().unwrap().clone();
-                                sim.owner.upgrade().is_some_and(|owner| listener(PlateEvent {
-                                    owner, chunk, pos, entity: actor.clone(), inside: false,
-                                }))
+                                sim.owner.upgrade().is_some_and(|owner| {
+                                    listener(PlateEvent {
+                                        owner,
+                                        chunk,
+                                        pos,
+                                        entity: actor.clone(),
+                                        inside: false,
+                                    })
+                                })
                             }) {
-                                self.apply_contact(chunks, ground, &[Action::Use(pos)], None, Some((sim, &actor)))?;
+                                self.apply_contact(
+                                    chunks,
+                                    ground,
+                                    &[Action::Use(pos)],
+                                    None,
+                                    Some((sim, &actor)),
+                                )?;
                             }
                         }
                         if sim.plate_events.is_none() {
@@ -451,7 +487,14 @@ impl Simulation {
                     }
                     let signal = strength(sim, chunks, pos, plate, &contacts, false);
                     if signal > 0 {
-                        self.plate_signal(chunks, ground, sim, pos, signal, subject.actor.as_deref())?;
+                        self.plate_signal(
+                            chunks,
+                            ground,
+                            sim,
+                            pos,
+                            signal,
+                            subject.actor.as_deref(),
+                        )?;
                     } else if sim.plate_events.is_none() {
                         break;
                     }

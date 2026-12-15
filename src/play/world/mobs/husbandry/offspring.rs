@@ -39,8 +39,8 @@ impl Simulation {
         if let Some(goat) = &mut child.goat {
             goat.initialize(rng);
             let donor = if rng.next_boolean() { parent } else { partner };
-            goat.screaming = donor.goat.as_ref().is_some_and(|g| g.screaming)
-                || rng.next_double() < 0.02;
+            goat.screaming =
+                donor.goat.as_ref().is_some_and(|g| g.screaming) || rng.next_double() < 0.02;
         }
         if kind == Kind::Axolotl {
             child.fish.axolotl = if rng.next_bounded(1200) == 0 {
@@ -79,24 +79,35 @@ impl Simulation {
             let donor = if rng.next_boolean() { parent } else { partner };
             fox.snow = donor.fox.as_ref().is_some_and(|p| p.snow);
             if parent.id != partner.id {
-                let mut breeders = [parent.love_cause, partner.love_cause].into_iter().flatten();
+                let mut breeders = [parent.love_cause, partner.love_cause]
+                    .into_iter()
+                    .flatten();
                 fox.trusted[0] = breeders.next();
                 fox.trusted[1] = breeders.next().filter(|id| Some(*id) != fox.trusted[0]);
             }
-        } else if let (Some(child_genes), Some(a), Some(b)) = (&mut child.panda, &parent.panda, &partner.panda) {
+        } else if let (Some(child_genes), Some(a), Some(b)) =
+            (&mut child.panda, &parent.panda, &partner.panda)
+        {
             child_genes.inherit(a, b, rng);
             child.health = child.max_health();
         } else if kind == Kind::Rabbit {
             let point = parent.pose.pos.map(|x| x.floor() as i32);
-            let [x,y,z] = self.biomes.zoomed_cell(point);
-            let [a,b,c] = point;
-            let name = chunk.biome(x,y,z).or_else(|| chunk.biome(a,b,c))
+            let [x, y, z] = self.biomes.zoomed_cell(point);
+            let [a, b, c] = point;
+            let name = chunk
+                .biome(x, y, z)
+                .or_else(|| chunk.biome(a, b, c))
                 .ok_or_else(|| invalid("missing rabbit breeding biome"))?;
             let random = crate::play::world::farming::precipitation::with_level_random(|level| {
                 Ok(Mob::rabbit_variant(&name.to_string_lossy(), level))
             })?;
-            child.rabbit.variant = if rng.next_bounded(20) == 0 { random }
-                else if rng.next_boolean() { partner.rabbit.variant } else { parent.rabbit.variant };
+            child.rabbit.variant = if rng.next_bounded(20) == 0 {
+                random
+            } else if rng.next_boolean() {
+                partner.rabbit.variant
+            } else {
+                parent.rabbit.variant
+            };
         } else if kind == Kind::Sheep {
             child.wool_color = crate::mobs::offspring::offspring_color(
                 parent.wool_color,
@@ -110,7 +121,10 @@ impl Simulation {
         } else if kind == Kind::Chicken {
             child.chicken_variant =
                 if rng.next_boolean() { parent } else { partner }.chicken_variant;
-        } else if kind.horse_family() && !kind.undead_horse() && !matches!(parent.kind, Kind::Mule | Kind::Camel) {
+        } else if kind.horse_family()
+            && !kind.undead_horse()
+            && !matches!(parent.kind, Kind::Mule | Kind::Camel)
+        {
             let (a, b, baby) = (&parent.horse, &partner.horse, &mut child.horse);
             if kind == Kind::Horse {
                 let coat = match rng.next_bounded(9) {

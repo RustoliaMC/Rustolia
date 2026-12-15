@@ -176,9 +176,17 @@ pub(super) fn items(callback: Dispatch) -> rustolia::play::VillagerItemEvents {
                 data
             } else if matches!(
                 event.mob.kind,
-                "minecraft:allay" | "minecraft:piglin" | "minecraft:piglin_brute"
-                    | "minecraft:fox" | "minecraft:panda" | "minecraft:armadillo" | "minecraft:dolphin"
-                    | "minecraft:goat" | "minecraft:sheep" | "minecraft:snow_golem" | "minecraft:bogged"
+                "minecraft:allay"
+                    | "minecraft:piglin"
+                    | "minecraft:piglin_brute"
+                    | "minecraft:fox"
+                    | "minecraft:panda"
+                    | "minecraft:armadillo"
+                    | "minecraft:dolphin"
+                    | "minecraft:goat"
+                    | "minecraft:sheep"
+                    | "minecraft:snow_golem"
+                    | "minecraft:bogged"
             ) {
                 // A villager header always starts with its positive level.
                 let mut data = vec![0];

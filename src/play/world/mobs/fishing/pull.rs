@@ -219,8 +219,12 @@ impl Hook {
             // FishingHook.pullEntity does not set syncVelocity.
             Caught::Player(_) => {
                 sim.players.shot_player(id, &live)?;
-                if sim.reload.get(sim.vanilla_fixes.mc100991, |s| s.vanilla_fixes.mc100991) {
-                    sim.players.reeled_by(&live, id, self.bobber.pose.chunk(), self.player);
+                if sim
+                    .reload
+                    .get(sim.vanilla_fixes.mc100991, |s| s.vanilla_fixes.mc100991)
+                {
+                    sim.players
+                        .reeled_by(&live, id, self.bobber.pose.chunk(), self.player);
                 }
                 5
             }

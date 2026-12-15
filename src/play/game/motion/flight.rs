@@ -2,8 +2,8 @@
 //! temporarily moves during doTick, then the packet handler restores the
 //! accepted coordinates. Only the velocity and the swept contacts persist.
 use super::*;
-use crate::effects::Kind;
 use crate::attributes::Key;
+use crate::effects::Kind;
 
 #[derive(Clone, Copy)]
 pub(super) struct Step {
@@ -90,7 +90,8 @@ impl Player {
         }
         let mut drag = if self.motion.sprint { 0.9f32 } else { 0.8 };
         if !(mc136249 && self.spinning()) {
-            let mut efficiency = self.command_value(Key::Water, self.passives().water_movement_efficiency()) as f32;
+            let mut efficiency =
+                self.command_value(Key::Water, self.passives().water_movement_efficiency()) as f32;
             if !self.pose.grounded {
                 efficiency *= 0.5;
             }
@@ -108,11 +109,7 @@ impl Player {
         falling: bool,
         mc136249: bool,
     ) -> io::Result<()> {
-        let threshold = if self.geometry().eye() < 0.4 {
-            0.
-        } else {
-            0.4
-        };
+        let threshold = if self.geometry().eye() < 0.4 { 0. } else { 0.4 };
         let deep_lava = matches!(liquid, Liquid::Lava(depth) if depth > threshold);
         let drag = match liquid {
             Liquid::Water => {
@@ -183,18 +180,32 @@ impl Player {
         let Ok(mut shapes) = shapes(session, bounds) else {
             return Ok(None);
         };
-        session.world.border_obstacles(self.pose.pos,bounds,&mut shapes);
+        session
+            .world
+            .border_obstacles(self.pose.pos, bounds, &mut shapes);
         let displacement = move_with_step(body, delta, &shapes, self.pose.grounded, step_height);
         let blocked =
             std::array::from_fn::<_, 3, _>(|i| (delta[i] - displacement[i]).abs() > EPSILON);
-        let bounce = if self.motion.shift { 0. } else { self.command_value(Key::Bounce, 0.) };
+        let bounce = if self.motion.shift {
+            0.
+        } else {
+            self.command_value(Key::Bounce, 0.)
+        };
         let mut step = Step {
             displacement,
             velocity: std::array::from_fn(|i| {
-                if !blocked[i] { return delta[i]; }
-                if bounce == 0. { return 0.; }
-                if i != 1 { return -delta[i] * bounce; }
-                if delta[i] == 0. || falling && -delta[i] <= gravity { return 0.; }
+                if !blocked[i] {
+                    return delta[i];
+                }
+                if bounce == 0. {
+                    return 0.;
+                }
+                if i != 1 {
+                    return -delta[i] * bounce;
+                }
+                if delta[i] == 0. || falling && -delta[i] <= gravity {
+                    return 0.;
+                }
                 let portion = displacement[i] / delta[i];
                 let drag = f64::from(self.attributes.friction(Key::Drag, 0.98));
                 (portion * gravity - delta[i]) * (1. + portion * (drag - 1.)) * bounce

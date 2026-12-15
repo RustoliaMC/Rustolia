@@ -2,8 +2,8 @@
 //! only then distribute the copies. Player tasks run on their own connection.
 mod holders;
 mod inventory;
-mod mount;
 pub(in crate::play) mod loot;
+mod mount;
 mod response;
 
 use super::{Player, Roster, Session, World, mailbox, targets, team};

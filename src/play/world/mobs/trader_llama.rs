@@ -6,13 +6,18 @@ use crate::random::RandomSource;
 
 impl Simulation {
     pub(super) fn trader_guarded(&self, mob: &Mob) -> bool {
-        mob.kind == Kind::TraderLlama && mob.leash.is_some_and(|link| {
-            link.post.is_none() && link.holder.is_none_or(|id| {
-                (FIRST_ID..END_ID).contains(&id) && self.holder_mob(
-                    mob.pose.chunk(), link, |m| m.kind == Kind::WanderingTrader
-                ).unwrap_or(true)
+        mob.kind == Kind::TraderLlama
+            && mob.leash.is_some_and(|link| {
+                link.post.is_none()
+                    && link.holder.is_none_or(|id| {
+                        (FIRST_ID..END_ID).contains(&id)
+                            && self
+                                .holder_mob(mob.pose.chunk(), link, |m| {
+                                    m.kind == Kind::WanderingTrader
+                                })
+                                .unwrap_or(true)
+                    })
             })
-        })
     }
 
     pub(in crate::play::world) fn spawn_trader_llama(

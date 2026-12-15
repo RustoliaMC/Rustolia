@@ -16,7 +16,9 @@ use super::{COMPONENTS, StackView, finish};
 use crate::anvil::{CUSTOM_NAME, valid_name};
 use crate::books::{WRITABLE_CONTENT, WRITTEN_CONTENT};
 use crate::brewing::{CONTENTS, POTIONS, potion_name};
-use crate::consumption::custom::{self, COOLDOWN, DEATH_PROTECTION, FOOD, REMAINDER, USE, USE_EFFECTS};
+use crate::consumption::custom::{
+    self, COOLDOWN, DEATH_PROTECTION, FOOD, REMAINDER, USE, USE_EFFECTS,
+};
 use crate::consumption::drink;
 use crate::crafting::fireworks::{EXPLOSION, Explosion, FIREWORKS, Fireworks, ROCKET, STAR};
 use crate::crafting::stew::{self, StewEffect};
@@ -51,9 +53,11 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
             (key, Tag::Compound(body)) if custom::removal::KEYS.contains(&key) => {
                 body.is_empty() && item.components().get(&key[1..]).is_none()
             }
-            (Item::MAX_DAMAGE, Tag::Int(n)) => *n > 0
-                && item.count == 1
-                && registry.is_none_or(|registry| item.metadata(registry).is_some()),
+            (Item::MAX_DAMAGE, Tag::Int(n)) => {
+                *n > 0
+                    && item.count == 1
+                    && registry.is_none_or(|registry| item.metadata(registry).is_some())
+            }
             (Item::UNBREAKABLE, _) => item.unbreakable(),
             (Item::MAX_STACK_SIZE, Tag::Int(_)) => {
                 item.stack_size(0).is_some_and(|limit| item.count <= limit)
@@ -66,10 +70,9 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
             ("minecraft:damage", Tag::Int(n)) => {
                 *n >= 0
                     && registry.is_none_or(|registry| {
-                        item.metadata(registry)
-                            .is_some_and(|meta| {
-                                meta.max_damage != 0 && *n as u32 <= meta.max_damage
-                            })
+                        item.metadata(registry).is_some_and(|meta| {
+                            meta.max_damage != 0 && *n as u32 <= meta.max_damage
+                        })
                     })
             }
             ("minecraft:repair_cost", Tag::Int(n)) => *n >= 0,
@@ -83,9 +86,11 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
             (Item::INSTRUMENT, Tag::String(_)) => item.horn_variant().is_some_and(|index| {
                 registry.is_none_or(|r| r.id(Item::INSTRUMENT, Item::HORNS[index]).is_some())
             }),
-            (Item::PAINTING_VARIANT, Tag::String(_)) => item.painting_variant().is_some_and(|key| {
-                registry.is_none_or(|r| r.id(Item::PAINTING_TABLE, &key).is_some())
-            }),
+            (Item::PAINTING_VARIANT, Tag::String(_)) => {
+                item.painting_variant().is_some_and(|key| {
+                    registry.is_none_or(|r| r.id(Item::PAINTING_TABLE, &key).is_some())
+                })
+            }
             (Item::MAP_DECORATIONS, Tag::Compound(_)) => {
                 item.map_target().is_some_and(|(icon, _, _)| {
                     registry.is_none_or(|r| r.id("minecraft:map_decoration_type", icon).is_some())
@@ -101,8 +106,9 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
                             .is_some()
                     })
             }
-            (Item::BLOCK_STATE, Tag::Compound(_)) =>
-                item.is_hive() && item.honey_level().is_ok() || item.statue_pose().is_ok(),
+            (Item::BLOCK_STATE, Tag::Compound(_)) => {
+                item.is_hive() && item.honey_level().is_ok() || item.statue_pose().is_ok()
+            }
             (Item::PATROL_NAME, tag) if item.id == "minecraft:abandoned_camp_map" => {
                 Item::camp_name(tag).is_some()
             }
@@ -119,7 +125,8 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
             (EXPLOSION, tag) => item.id == STAR && Explosion::parse(tag).is_some(),
             (FIREWORKS, tag) => item.id == ROCKET && Fireworks::parse(tag).is_some(),
             (CONTENTS, Tag::Compound(fields))
-                if drink::carries_contents(&item.id) || item.components().get(USE).is_some() => {
+                if drink::carries_contents(&item.id) || item.components().get(USE).is_some() =>
+            {
                 drink::Bottle::parse(fields, registry).is_some()
             }
             (CONTENTS, Tag::Compound(fields)) => potion_name(fields, registry).is_some(),
@@ -181,11 +188,23 @@ pub fn read_patch(
         return Ok(false);
     }
     finish(data)?;
-    if proposal.metadata(registry).is_none_or(|meta| proposal.count > meta.max_stack_size) {
+    if proposal
+        .metadata(registry)
+        .is_none_or(|meta| proposal.count > meta.max_stack_size)
+    {
         return Ok(false);
     }
-    if (entries_left < 99 || proposal.has_container() || [CONTENTS, drink::SCALE, stew::COMPONENT, Item::MAX_DAMAGE, "minecraft:damage"]
-        .iter().any(|name| proposal.components().get(name).is_some()))
+    if (entries_left < 99
+        || proposal.has_container()
+        || [
+            CONTENTS,
+            drink::SCALE,
+            stew::COMPONENT,
+            Item::MAX_DAMAGE,
+            "minecraft:damage",
+        ]
+        .iter()
+        .any(|name| proposal.components().get(name).is_some()))
         && !valid(&proposal, Some(registry))
     {
         return Ok(false);
@@ -315,9 +334,12 @@ fn read_values(
                 if !(1..=i32::MAX as u32).contains(&limit) {
                     return Ok(false);
                 }
-                let Some(meta) = registry.id("minecraft:item", &proposal.id)
+                let Some(meta) = registry
+                    .id("minecraft:item", &proposal.id)
                     .and_then(|id| registry.item_metadata(id))
-                else { return Ok(false) };
+                else {
+                    return Ok(false);
+                };
                 proposal.set_durability(limit, if delimited { meta.max_damage } else { 0 })?;
             }
             Item::MAX_STACK_SIZE => {
@@ -339,7 +361,8 @@ fn read_values(
                 }
             }
             Item::INSTRUMENT => {
-                let Some(key) = varint(&mut body, 5)?.checked_sub(1)
+                let Some(key) = varint(&mut body, 5)?
+                    .checked_sub(1)
                     .and_then(|id| registry.name(Item::INSTRUMENT, id))
                 else {
                     return Ok(false);
@@ -351,7 +374,8 @@ fn read_values(
             Item::PAINTING_VARIANT => {
                 // PaintingVariant.STREAM_CODEC uses ByteBufCodecs.holder.
                 // Inline variants lack a durable registry identity.
-                let Some(key) = varint(&mut body, 5)?.checked_sub(1)
+                let Some(key) = varint(&mut body, 5)?
+                    .checked_sub(1)
                     .and_then(|id| registry.name(Item::PAINTING_TABLE, id))
                 else {
                     return Ok(false);
@@ -513,7 +537,14 @@ fn read_values(
                         return Ok(false);
                     }
                     let mut side = Item::new(name, 1)?;
-                    if !read_values(&mut body, registry, &mut side, PatchKind::Template, depth, entries_left)? {
+                    if !read_values(
+                        &mut body,
+                        registry,
+                        &mut side,
+                        PatchKind::Template,
+                        depth,
+                        entries_left,
+                    )? {
                         return Ok(false);
                     }
                     *slot = Some(side);
@@ -601,7 +632,11 @@ fn read_values(
             Item::RECIPES => {
                 // DataComponents.RECIPES uses fromCodecWithRegistries; the
                 // network value is an unnamed NBT list of recipe resource keys.
-                let limits = nbt::Limits { max_bytes: 4090, max_tags: 257, max_depth: 2 };
+                let limits = nbt::Limits {
+                    max_bytes: 4090,
+                    max_tags: 257,
+                    max_depth: 2,
+                };
                 let Ok((value, len)) = nbt::read_network_prefix(body, limits) else {
                     return Ok(false);
                 };
@@ -649,9 +684,14 @@ fn read_values(
     }
     for index in count as usize..(count + removed) as usize {
         let id = varint(data, 5)?;
-        let Some(name) = registry.name(COMPONENTS, id) else { return Ok(false) };
-        let Some(key) = custom::removal::key(name) else { return Ok(false) };
-        if seen[..index].contains(&Some(id)) || proposal.components().get(name).is_some()
+        let Some(name) = registry.name(COMPONENTS, id) else {
+            return Ok(false);
+        };
+        let Some(key) = custom::removal::key(name) else {
+            return Ok(false);
+        };
+        if seen[..index].contains(&Some(id))
+            || proposal.components().get(name).is_some()
             || proposal.components().get(key).is_some()
         {
             return Err(invalid("duplicate item component removal"));
@@ -680,12 +720,15 @@ pub(super) fn write_patch_view(
     // one entry. Skip only the top-level value without cloning the stack.
     let omit = view == StackView::HideLore
         && matches!(item.components().get(Item::LORE), Some(Tag::List(lines)) if !lines.is_empty());
-    let removed = item.components().iter()
+    let removed = item
+        .components()
+        .iter()
         .filter(|(name, _)| name.as_utf16().first() == Some(&u16::from(b'!')))
         .count();
     put_varint(
         bytes,
-        item.components().len() - removed - usize::from(omit) + usize::from(view == StackView::SwordBlock),
+        item.components().len() - removed - usize::from(omit)
+            + usize::from(view == StackView::SwordBlock),
     );
     put_varint(bytes, removed);
     for (key, tag) in item.components().iter() {
@@ -732,7 +775,8 @@ pub(super) fn write_patch_view(
         for (name, _) in item.components().iter() {
             let name = name.to_string_lossy();
             if let Some(key) = name.strip_prefix('!') {
-                let id = registry.id(COMPONENTS, key)
+                let id = registry
+                    .id(COMPONENTS, key)
                     .ok_or_else(|| invalid("unknown removed item component"))?;
                 put_varint(bytes, id as usize);
             }
@@ -792,16 +836,23 @@ fn write_value(
             crate::protocol::put_string(bytes, &name.to_string_lossy());
         }
         Tag::String(name) if component == Item::INSTRUMENT => {
-            let id = registry.id(Item::INSTRUMENT, &name.to_string_lossy())
+            let id = registry
+                .id(Item::INSTRUMENT, &name.to_string_lossy())
                 .ok_or_else(|| invalid("unknown instrument"))?;
             put_varint(bytes, id as usize + 1);
         }
         Tag::String(name) if component == Item::PAINTING_VARIANT => {
-            let id = registry.id(Item::PAINTING_TABLE, &name.to_string_lossy())
+            let id = registry
+                .id(Item::PAINTING_TABLE, &name.to_string_lossy())
                 .ok_or_else(|| invalid("unknown painting variant"))?;
             put_varint(bytes, id as usize + 1);
         }
-        Tag::Compound(_) if matches!(component, FOOD | USE | REMAINDER | COOLDOWN | USE_EFFECTS | DEATH_PROTECTION) => {
+        Tag::Compound(_)
+            if matches!(
+                component,
+                FOOD | USE | REMAINDER | COOLDOWN | USE_EFFECTS | DEATH_PROTECTION
+            ) =>
+        {
             consumable::write(bytes, registry, component, value)?;
         }
         Tag::Compound(data) if component == Item::ENTITY_DATA => {
@@ -839,10 +890,12 @@ fn write_value(
             bytes.extend(nbt::write_network(value).map_err(|_| invalid("invalid recipe keys"))?);
         }
         Tag::List(_) if component == stew::COMPONENT => {
-            let effects = StewEffect::parse_all(value, None).ok_or_else(|| invalid("invalid stew effects"))?;
+            let effects = StewEffect::parse_all(value, None)
+                .ok_or_else(|| invalid("invalid stew effects"))?;
             put_varint(bytes, effects.len());
             for effect in effects {
-                let id = registry.id(stew::EFFECTS, effect.kind.name())
+                let id = registry
+                    .id(stew::EFFECTS, effect.kind.name())
                     .ok_or_else(|| invalid("unknown stew effect"))?;
                 put_varint(bytes, id as usize);
                 put_varint(bytes, effect.duration as usize);

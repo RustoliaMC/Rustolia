@@ -64,7 +64,11 @@ impl Tracker {
             if self.ready
                 && let Some(&(pos @ [x, _, z], state)) = seen.landing.get()
                 && view.visible(crate::region::ChunkPos::new(x >> 4, z >> 4))
-                && session.view.block(pos).and_then(|b| session.registry.block_id(&b)) == Some(state)
+                && session
+                    .view
+                    .block(pos)
+                    .and_then(|b| session.registry.block_id(&b))
+                    == Some(state)
             {
                 // FallingBlockEntity sends a direct update and the matching
                 // transient block before removing the entity. Avoid replaying

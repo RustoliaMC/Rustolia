@@ -198,7 +198,10 @@ impl Simulation {
     ) -> io::Result<Broken> {
         let mut losses = Vec::new();
         if !self.clock.rules().mob_griefing
-            && matches!(source, BlastSource::Creeper { .. } | BlastSource::Fireball { .. } | BlastSource::Pillar)
+            && matches!(
+                source,
+                BlastSource::Creeper { .. } | BlastSource::Fireball { .. } | BlastSource::Pillar
+            )
         {
             return Ok(Broken(losses));
         }

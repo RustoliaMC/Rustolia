@@ -430,7 +430,8 @@ impl Simulation {
     }
 
     pub(super) fn supply_at(&self, chunks: &Chunks, pos: Pos) -> Option<bool> {
-        self.signals(&|p| self.read(chunks, p), &self.preview(chunks)).powered_at(pos)
+        self.signals(&|p| self.read(chunks, p), &self.preview(chunks))
+            .powered_at(pos)
     }
 
     fn signals<'a>(
@@ -472,7 +473,10 @@ impl Simulation {
             let read = |p| self.read(chunks, p);
             let analog = self.preview(chunks);
             let current = self.registry.block_state(self.registry.block_id(&state)?)?;
-            return self.signals(&read, &analog).sulfur_shape(pos, current).map(|id| self.state(id));
+            return self
+                .signals(&read, &analog)
+                .sulfur_shape(pos, current)
+                .map(|id| self.state(id));
         }
         let ty = kind(&name);
         if matches!(ty, Kind::Other | Kind::Block | Kind::Bulb) {
@@ -513,14 +517,16 @@ impl Simulation {
             Kind::Wire => view.shape(pos, id, false, true),
             Kind::WoodenShelf => {
                 let powered = view.powered_at(pos)?;
-                return Some(state.with_property("powered", if powered { "true" } else { "false" }));
+                return Some(
+                    state.with_property("powered", if powered { "true" } else { "false" }),
+                );
             }
             Kind::Crafter => {
                 let triggered = view.powered_at(pos)?;
-                return Some(self.state(id).with_property(
-                    "triggered",
-                    if triggered { "true" } else { "false" },
-                ));
+                return Some(
+                    self.state(id)
+                        .with_property("triggered", if triggered { "true" } else { "false" }),
+                );
             }
             Kind::Tripwire => crate::redstone::tripwire::refresh(&view, pos, id),
             Kind::Repeater => repeater::shape(&view, pos, self.registry.block_state(id)?)?,
@@ -644,8 +650,11 @@ impl Simulation {
                 if loaded.copied || data.potent_sulfur(pos).is_err() {
                     return Ok(());
                 }
-                if new.property(crate::redstone::sulfur::PROPERTY).is_some_and(|v| *v == "dormant")
-                    && !data.block(x, y, z)
+                if new
+                    .property(crate::redstone::sulfur::PROPERTY)
+                    .is_some_and(|v| *v == "dormant")
+                    && !data
+                        .block(x, y, z)
                         .and_then(|s| s.property(crate::redstone::sulfur::PROPERTY))
                         .is_some_and(|v| *v == "dormant" || *v == "erupting")
                 {
@@ -653,8 +662,12 @@ impl Simulation {
                 }
             }
             if *new.name() == crate::chunk::CRAFTER {
-                if loaded.copied { return Ok(()); }
-                let Ok(mut crafter) = data.crafter(pos, &self.registry) else { return Ok(()) };
+                if loaded.copied {
+                    return Ok(());
+                }
+                let Ok(mut crafter) = data.crafter(pos, &self.registry) else {
+                    return Ok(());
+                };
                 crafter.triggered = new.property("triggered").is_some_and(|v| *v == "true");
                 data.set_crafter(pos, &crafter, &self.registry)?;
             }
@@ -686,7 +699,10 @@ impl Simulation {
             return Ok(());
         };
         if old != Some(current)
-            && self.registry.block_state(current).is_some_and(|s| s.name == crate::redstone::sulfur::ID)
+            && self
+                .registry
+                .block_state(current)
+                .is_some_and(|s| s.name == crate::redstone::sulfur::ID)
         {
             self.sulfur_started(chunks, at, current);
         }
@@ -694,10 +710,18 @@ impl Simulation {
         if old != Some(current)
             && self.registry.block_state(current).is_some_and(|state| {
                 state.name == crate::hopper::compost::ID
-                    && state.pairs().any(|(key, value)| key == "level" && value == "7")
+                    && state
+                        .pairs()
+                        .any(|(key, value)| key == "level" && value == "7")
             })
         {
-            chunks.get_mut(&chunk(at)).unwrap().schedule(at, crate::hopper::compost::ID, 20, 0, self)?;
+            chunks.get_mut(&chunk(at)).unwrap().schedule(
+                at,
+                crate::hopper::compost::ID,
+                20,
+                0,
+                self,
+            )?;
         }
         let observer = |id: &u32| {
             self.registry
@@ -900,7 +924,13 @@ impl Simulation {
                     .is_some_and(|s| {
                         matches!(
                             kind(&s.name),
-                            Kind::Rail | Kind::Tripwire | Kind::Hook | Kind::Piston | Kind::Head | Kind::Crafter | Kind::WoodenShelf
+                            Kind::Rail
+                                | Kind::Tripwire
+                                | Kind::Hook
+                                | Kind::Piston
+                                | Kind::Head
+                                | Kind::Crafter
+                                | Kind::WoodenShelf
                         )
                     })
             {
@@ -1015,7 +1045,8 @@ impl Simulation {
                         )?);
                     }
                     self.write(chunks.get_mut(&chunk(pos)).unwrap(), pos, id)?;
-                    if old.name == crate::redstone::sulfur::ID && self.read(chunks, pos) == Some(id) {
+                    if old.name == crate::redstone::sulfur::ID && self.read(chunks, pos) == Some(id)
+                    {
                         self.sulfur_started(chunks, pos, id);
                     }
                     if kind(&old.name) == Kind::Trapdoor {
@@ -1123,7 +1154,14 @@ impl Simulation {
                 chunks.priming = Some(batch.tnt.into());
                 let result = (|| -> io::Result<()> {
                     while let Some(pos) = chunks.priming.as_mut().unwrap().pop_front() {
-                        sim.prime_tnt(chunks, ground, flow, pos, crate::play::TntAction::Redstone, None)?;
+                        sim.prime_tnt(
+                            chunks,
+                            ground,
+                            flow,
+                            pos,
+                            crate::play::TntAction::Redstone,
+                            None,
+                        )?;
                     }
                     Ok(())
                 })();
@@ -1235,11 +1273,21 @@ impl Simulation {
             }
         }
         for pos in shelves {
-            self.game_event(chunks, pos.map(|i| f64::from(i) + 0.5), "minecraft:block_activate", None);
+            self.game_event(
+                chunks,
+                pos.map(|i| f64::from(i) + 0.5),
+                "minecraft:block_activate",
+                None,
+            );
         }
         for pos in compost {
             self.notify(chunks, ground, pos, None)?;
-            self.game_event(chunks, pos.map(|i| f64::from(i) + 0.5), "minecraft:block_change", None);
+            self.game_event(
+                chunks,
+                pos.map(|i| f64::from(i) + 0.5),
+                "minecraft:block_change",
+                None,
+            );
         }
         if !lids.is_empty() {
             // Paper treats BlockRedstoneEvent here as a notification. Only
@@ -1538,7 +1586,10 @@ impl Simulation {
                 && let Some(sim) = sim.get()
                 && sim.button_arrow(chunks, pos, id).is_some()
             {
-                chunks.get_mut(&chunk(pos)).unwrap().schedule(pos, &tick.name, delay, 0, self)?;
+                chunks
+                    .get_mut(&chunk(pos))
+                    .unwrap()
+                    .schedule(pos, &tick.name, delay, 0, self)?;
                 continue;
             }
             if kind(&state.name) == Kind::Tripwire {

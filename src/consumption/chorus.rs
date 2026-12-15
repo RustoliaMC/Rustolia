@@ -128,7 +128,8 @@ impl Chorus {
             if origin.iter().any(|v| !v.is_finite()) {
                 return None;
             }
-            let [x, y, z] = origin.map(|n| n + (random.next_double() - 0.5) * f64::from(search.diameter));
+            let [x, y, z] =
+                origin.map(|n| n + (random.next_double() - 0.5) * f64::from(search.diameter));
             let mut y = y.clamp(f64::from(height.start), f64::from(ceiling));
             let x = search.horizontal(x, search.border.center_x);
             let z = search.horizontal(z, search.border.center_z);

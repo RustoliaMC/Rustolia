@@ -13,10 +13,10 @@ fn trig(x: f32, offset: f64) -> f32 {
 }
 
 macro_rules! easings {
-    ($($variant:ident => $name:ident($x:ident) $body:block)*) => {
-        #[derive(Clone, Copy, Debug, PartialEq)]
+    ($($(#[$attribute:meta])? $variant:ident => $name:ident($x:ident) $body:block)*) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq)]
         pub enum EasingType {
-            $($variant,)*
+            $($(#[$attribute])? $variant,)*
             CubicBezier(CubicBezier),
         }
 
@@ -49,6 +49,7 @@ macro_rules! easings {
 
 easings! {
     Constant => constant(_x) { 0.0 }
+    #[default]
     Linear => linear(x) { x }
     InBack => in_back(x) { square(x) * (2.70158 * x - 1.70158) }
     InBounce => in_bounce(x) { 1.0 - out_bounce(1.0 - x) }
@@ -125,12 +126,6 @@ easings! {
     OutQuart => out_quart(x) { 1.0 - square(square(1.0 - x)) }
     OutQuint => out_quint(x) { 1.0 - (1.0 - f64::from(x)).powi(5) as f32 }
     OutSine => out_sine(x) { trig(x * (PI / 2.0), 0.0) }
-}
-
-impl Default for EasingType {
-    fn default() -> Self {
-        Self::Linear
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

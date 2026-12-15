@@ -26,7 +26,11 @@ pub(super) fn command_damage(
         }
         data.extend(id.to_be_bytes());
         data.extend(uuid);
-        data.extend(live.registry.id("minecraft:entity_type", kind)?.to_be_bytes());
+        data.extend(
+            live.registry
+                .id("minecraft:entity_type", kind)?
+                .to_be_bytes(),
+        );
         for axis in pos {
             data.extend(axis.is_finite().then_some(axis)?.to_be_bytes());
         }
@@ -68,9 +72,13 @@ pub(super) fn fang_damage(
     data.push(u8::from(caster.is_some()) | (u8::from(cause == "spit") << 1));
     crate::live::entity_pose(data, fangs);
     if let Some((id, mob)) = caster {
-        if *id <= 0 || mob.health <= 0. || !matches!((cause, mob.kind),
-            ("indirect_magic", "minecraft:evoker")
-                | ("spit", "minecraft:llama" | "minecraft:trader_llama"))
+        if *id <= 0
+            || mob.health <= 0.
+            || !matches!(
+                (cause, mob.kind),
+                ("indirect_magic", "minecraft:evoker")
+                    | ("spit", "minecraft:llama" | "minecraft:trader_llama")
+            )
         {
             return None;
         }
@@ -510,7 +518,13 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
         PlayerControl::EditBook { slot, books } => {
             let live = crate::plugins::live_access()?;
             if !matches!(slot, 0..=8 | 40)
-                || live.players.details(id)?.inventory.get(slot as usize)?.as_ref()? != &books[0]
+                || live
+                    .players
+                    .details(id)?
+                    .inventory
+                    .get(slot as usize)?
+                    .as_ref()?
+                    != &books[0]
             {
                 return None;
             }
@@ -541,7 +555,12 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             rustolia::menu::write_stack(&mut payload, &live.registry, Some(&item)).ok()?;
             207
         }
-        PlayerControl::Spectate { previous, next, previous_mob, next_mob } => {
+        PlayerControl::Spectate {
+            previous,
+            next,
+            previous_mob,
+            next_mob,
+        } => {
             for (target, mob) in [(Some(previous), previous_mob), (next, next_mob)] {
                 let Some(target) = target else {
                     payload.push(0);
@@ -551,7 +570,14 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
                 payload.extend(target.to_be_bytes());
                 if let Some(mob) = mob {
                     let live = crate::plugins::live_access()?;
-                    crate::live::write_mob(&live, &mut payload, mob.uuid, mob.kind, mob.pose, mob.health)?;
+                    crate::live::write_mob(
+                        &live,
+                        &mut payload,
+                        mob.uuid,
+                        mob.kind,
+                        mob.pose,
+                        mob.health,
+                    )?;
                 }
             }
             222
@@ -732,16 +758,28 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
                 || falling.is_some() != (cause == "falling_stalactite")
                 || firework.is_some() != (cause == "fireworks")
                 || wind.is_some() != (cause == "wind_charge")
-                || fireball.as_ref().is_some_and(|h| !h.explosion && h.wither.is_none()) != matches!(cause, "fireball" | "unattributed_fireball")
-                || fireball.as_ref().is_some_and(|h| !h.explosion && h.wither.is_some()
-                    && cause != if h.owner > 0 { "wither_skull" } else { "magic" })
-                || fireball.as_ref().is_some_and(|h| h.explosion && !matches!(cause, "explosion" | "player_explosion"))
+                || fireball
+                    .as_ref()
+                    .is_some_and(|h| !h.explosion && h.wither.is_none())
+                    != matches!(cause, "fireball" | "unattributed_fireball")
+                || fireball.as_ref().is_some_and(|h| {
+                    !h.explosion
+                        && h.wither.is_some()
+                        && cause != if h.owner > 0 { "wither_skull" } else { "magic" }
+                })
+                || fireball.as_ref().is_some_and(|h| {
+                    h.explosion && !matches!(cause, "explosion" | "player_explosion")
+                })
             {
                 return None;
             }
             let kind = if tnt.is_some() {
-                if creeper.is_some() || crystal.is_some() || fangs.is_some() || pearl.is_some()
-                    || critical || sweep
+                if creeper.is_some()
+                    || crystal.is_some()
+                    || fangs.is_some()
+                    || pearl.is_some()
+                    || critical
+                    || sweep
                 {
                     return None;
                 }

@@ -154,16 +154,20 @@ impl Simulation {
             mob.eyes(),
             target,
             mob.kind,
-            (self.difficulty() as i32, self.reload.get(self.uncertainty, |s| s.ranged_attack_mob_uncertainty_base_value)),
+            (
+                self.difficulty() as i32,
+                self.reload.get(self.uncertainty, |s| {
+                    s.ranged_attack_mob_uncertainty_base_value
+                }),
+            ),
             &mut random,
         )?;
-        if let Projectile::Arrow(arrow) = &mut shot.kind {
-            if !arrow.trident
-                && (mob.trial_spawned || matches!(mob.kind, Kind::Pillager | Kind::Piglin))
-                && let Some(bow) = mob.main_hand()
-            {
-                arrow.fired_from_mob_bow(&bow);
-            }
+        if let Projectile::Arrow(arrow) = &mut shot.kind
+            && !arrow.trident
+            && (mob.trial_spawned || matches!(mob.kind, Kind::Pillager | Kind::Piglin))
+            && let Some(bow) = mob.main_hand()
+        {
+            arrow.fired_from_mob_bow(&bow);
         }
         if let Some(callback) = &self.arrow_events {
             let Some(owner) = self.owner.upgrade() else {
@@ -213,16 +217,23 @@ impl Simulation {
     ) -> Option<ArrowSource> {
         let bounds = self.targeting.as_ref()?.outline_bounds(pos, state)?;
         let live = self.owner.upgrade()?;
-        let candidates = ((z - 1) >> 4..=(z + 1) >> 4).flat_map(|cz| {
-            ((x - 1) >> 4..=(x + 1) >> 4).map(move |cx| ChunkPos::new(cx, cz))
-        });
-        let keys = candidates.filter(|k| chunks.contains_key(k) && live.owns(*k)).collect::<Vec<_>>();
+        let candidates = ((z - 1) >> 4..=(z + 1) >> 4)
+            .flat_map(|cz| ((x - 1) >> 4..=(x + 1) >> 4).map(move |cx| ChunkPos::new(cx, cz)));
+        let keys = candidates
+            .filter(|k| chunks.contains_key(k) && live.owns(*k))
+            .collect::<Vec<_>>();
         let (shot, shooter) = {
             let shots = self.shots.lock().unwrap();
-            let flight = keys.iter().filter_map(|k| shots.get(k)).flat_map(|group| group.iter())
-                .find(|f| !f.pending_launch && f.shot.hit.is_none()
-                    && matches!(f.shot.kind, Projectile::Arrow(_))
-                    && bounds.intersects_entity(&f.shot.body()))?;
+            let flight = keys
+                .iter()
+                .filter_map(|k| shots.get(k))
+                .flat_map(|group| group.iter())
+                .find(|f| {
+                    !f.pending_launch
+                        && f.shot.hit.is_none()
+                        && matches!(f.shot.kind, Projectile::Arrow(_))
+                        && bounds.intersects_entity(&f.shot.body())
+                })?;
             (flight.shot.clone(), flight.shooter)
         };
         self.arrow_source(&shot, shooter)
@@ -292,11 +303,19 @@ impl Simulation {
             self.players.arrow_hit(live, id, hit, reply);
             return Ok(Some(Waiting(status)));
         }
-        if let Some(accepted) = self.hit_decoration(chunks, live, ground, shot, shooter, hit.damage)? {
+        if let Some(accepted) =
+            self.hit_decoration(chunks, live, ground, shot, shooter, hit.damage)?
+        {
             self.resolve_arrow(shot, accepted);
             return Ok(None);
         }
-        if let Some(accepted) = self.hit_stand(chunks, live, ground, id, crate::play::StandCause::Arrow(&hit))? {
+        if let Some(accepted) = self.hit_stand(
+            chunks,
+            live,
+            ground,
+            id,
+            crate::play::StandCause::Arrow(&hit),
+        )? {
             self.resolve_arrow(shot, accepted);
             return Ok(None);
         }
@@ -326,8 +345,7 @@ impl Simulation {
             shot.arrow_drag();
             return Ok(None);
         }
-        if hit.ammo.id == "minecraft:trident" && (mob.kind.guardian() || mob.kind.aquatic())
-        {
+        if hit.ammo.id == "minecraft:trident" && (mob.kind.guardian() || mob.kind.aquatic()) {
             hit.damage += 2.5 * f32::from(hit.ammo.enchantment("impaling"));
         }
         let [x, _, z] = shot.pose.motion;

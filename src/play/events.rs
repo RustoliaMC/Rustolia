@@ -541,8 +541,7 @@ pub struct SmallFireballEvent {
     pub owner: Arc<TickWorld>,
 }
 pub type SmallFireballEvents = Arc<dyn Fn(SmallFireballEvent) -> bool + Send + Sync>;
-pub type FireballPrimeEvents =
-    Arc<dyn Fn(SmallFireballEvent) -> Option<(f32, bool)> + Send + Sync>;
+pub type FireballPrimeEvents = Arc<dyn Fn(SmallFireballEvent) -> Option<(f32, bool)> + Send + Sync>;
 
 /// EntitySpawnEvent applies independently to each grounded fang in a cast.
 pub type FangSpawnEvents = Arc<dyn Fn(FangSpawnEvent) -> bool + Send + Sync>;
@@ -1481,7 +1480,8 @@ pub struct FormEvent {
 
 /// The second, independent veto in Level.destroyBlock, after any actor
 /// permission check. The replacement is determined by the fluid state.
-pub type BlockDestroyEvents = Arc<dyn Fn(BlockDestroyEvent) -> Option<BlockDestroyReply> + Send + Sync>;
+pub type BlockDestroyEvents =
+    Arc<dyn Fn(BlockDestroyEvent) -> Option<BlockDestroyReply> + Send + Sync>;
 pub struct BlockDestroyEvent {
     pub pos: [i32; 3],
     pub old: BlockState,
@@ -2307,7 +2307,8 @@ pub struct CrystalPrimeEvent {
     pub owner: Arc<TickWorld>,
 }
 
-pub type CrafterEvents = Arc<dyn Fn(CrafterEvent) -> Option<crate::player_data::Item> + Send + Sync>;
+pub type CrafterEvents =
+    Arc<dyn Fn(CrafterEvent) -> Option<crate::player_data::Item> + Send + Sync>;
 pub struct CrafterEvent {
     pub pos: [i32; 3],
     pub recipe: String,
@@ -2329,7 +2330,11 @@ pub struct BeaconEvent {
 #[derive(Clone, Copy)]
 pub enum BeaconAction {
     Active(bool),
-    Effect { primary: bool, kind: crate::effects::Kind, details: crate::effects::Details },
+    Effect {
+        primary: bool,
+        kind: crate::effects::Kind,
+        details: crate::effects::Details,
+    },
     Change {
         primary: Option<crate::effects::Kind>,
         secondary: Option<crate::effects::Kind>,

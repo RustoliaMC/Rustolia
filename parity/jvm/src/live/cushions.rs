@@ -10,18 +10,28 @@ pub(super) fn provider(callback: Dispatch) -> CushionEvents {
         let attempt = || {
             let live = live_access()?;
             let frame = Frame::local(&live, &event.owner, event.chunk)?;
-            if !event.owner.owns(event.pose.chunk()) || !frame.captures(event.clicked)
-                || event.action > 6 || event.face > 5 || event.hand > 1
+            if !event.owner.owns(event.pose.chunk())
+                || !frame.captures(event.clicked)
+                || event.action > 6
+                || event.face > 5
+                || event.hand > 1
                 || (event.action < 4) != (event.player > 0)
             {
                 return None;
             }
-            if event.player > 0 && (!live.players.owns_entity(event.player)
-                || i32::from(dimensions::code(live.players.dimension(event.player)?)) != frame.dimension())
+            if event.player > 0
+                && (!live.players.owns_entity(event.player)
+                    || i32::from(dimensions::code(live.players.dimension(event.player)?))
+                        != frame.dimension())
             {
                 return None;
             }
-            let mut data = vec![event.action, event.face, event.hand, u8::from(event.cancellable)];
+            let mut data = vec![
+                event.action,
+                event.face,
+                event.hand,
+                u8::from(event.cancellable),
+            ];
             data.extend(event.passenger.unwrap_or(-1).to_be_bytes());
             for axis in event.clicked {
                 data.extend(axis.to_be_bytes());

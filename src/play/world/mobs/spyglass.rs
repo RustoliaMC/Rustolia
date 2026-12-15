@@ -39,7 +39,9 @@ impl World {
             .collect();
         let groups: Vec<_> = {
             let state = sim.state.lock().unwrap();
-            keys.iter().filter_map(|key| state.by_chunk.get(key).cloned()).collect()
+            keys.iter()
+                .filter_map(|key| state.by_chunk.get(key).cloned())
+                .collect()
         };
         let mut nearest = f64::INFINITY;
         let mut target = None;
@@ -55,8 +57,8 @@ impl World {
         for group in groups {
             for mob in group.iter() {
                 let id = mob.kind.id();
-                let subject = matches!(id, "minecraft:parrot" | "minecraft:ghast")
-                    .then(|| (id, mob.eyes()));
+                let subject =
+                    matches!(id, "minecraft:parrot" | "minecraft:ghast").then(|| (id, mob.eyes()));
                 visit(mob.body(mob.pose.pos), subject);
             }
         }
@@ -66,22 +68,29 @@ impl World {
                 min: [x - 8., y, z - 8.],
                 max: [x + 8., y + 8., z + 8.],
             };
-            visit(body, Some(("minecraft:ender_dragon", [x, y + f64::from(6.8f32), z])));
+            visit(
+                body,
+                Some(("minecraft:ender_dragon", [x, y + f64::from(6.8f32), z])),
+            );
             for i in 0..8 {
                 visit(dragon.part_box(i), None);
             }
         }
         let (id, eyes) = target?;
-        let nearer = |body| {
-            clip_entity(from, end, body).is_some_and(|hit| distance(from, hit) < nearest)
-        };
+        let nearer =
+            |body| clip_entity(from, end, body).is_some_and(|hit| distance(from, hit) < nearest);
         if players().into_iter().any(nearer)
             || any_group(&sim.stands, &keys, |g| g.iter().any(|e| nearer(e.body())))
             || any_group(&sim.boats, &keys, |g| g.iter().any(|e| nearer(e.body())))
-            || any_group(&sim.shots, &keys, |g| g.iter().any(|e| nearer(e.shot.body())))
+            || any_group(&sim.shots, &keys, |g| {
+                g.iter().any(|e| nearer(e.shot.body()))
+            })
             || any_group(&sim.falls, &keys, |g| g.iter().any(|e| nearer(e.body())))
             || any_group(&sim.tnt, &keys, |g| g.iter().any(|e| nearer(e.body())))
-            || self.ground.get().is_some_and(|ground| ground.obscures_view(&keys, nearer))
+            || self
+                .ground
+                .get()
+                .is_some_and(|ground| ground.obscures_view(&keys, nearer))
             || sim.all_crystals().iter().any(|e| nearer(e.bounds()))
             || self.item_frames(view).iter().any(|e| nearer(e.bounds()))
             || self.paintings(view).iter().any(|e| nearer(e.bounds()))
@@ -97,11 +106,15 @@ impl World {
             if !view.visible(key) {
                 return None;
             }
-            let column = columns.entry(key).or_insert_with(|| {
-                let snapshot = self.index.lock().unwrap().get(&key)?.upgrade()?;
-                Some(snapshot.read().unwrap().clone())
-            }).as_ref()?;
+            let column = columns
+                .entry(key)
+                .or_insert_with(|| {
+                    let snapshot = self.index.lock().unwrap().get(&key)?.upgrade()?;
+                    Some(snapshot.read().unwrap().clone())
+                })
+                .as_ref()?;
             sim.registry.block_id(column.block(x, y, z)?)
-        })?.then_some(id)
+        })?
+        .then_some(id)
     }
 }

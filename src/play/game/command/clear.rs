@@ -19,9 +19,15 @@ enum Predicate {
 impl Predicate {
     fn matches(&self, registry: &RegistrySnapshot, stack: &Item) -> bool {
         match self {
-            Self::Ids(ids) => registry.id(ITEMS, &stack.id).is_some_and(|id| ids.contains(&id)),
-            Self::Components(expected) => stack.id == expected.id && expected.components().iter()
-                .all(|(key, value)| stack.components().get(&key.to_string_lossy()) == Some(value)),
+            Self::Ids(ids) => registry
+                .id(ITEMS, &stack.id)
+                .is_some_and(|id| ids.contains(&id)),
+            Self::Components(expected) => {
+                stack.id == expected.id
+                    && expected.components().iter().all(|(key, value)| {
+                        stack.components().get(&key.to_string_lossy()) == Some(value)
+                    })
+            }
         }
     }
 }
@@ -33,9 +39,15 @@ fn members(registry: &RegistrySnapshot, item: &str) -> io::Result<Predicate> {
         return Ok(Predicate::Components(stack));
     }
     let ids = if let Some(tag) = item.strip_prefix('#') {
-        registry.tag_ids(ITEMS, tag)?.ok_or_else(|| invalid("unknown item tag"))?
+        registry
+            .tag_ids(ITEMS, tag)?
+            .ok_or_else(|| invalid("unknown item tag"))?
     } else {
-        vec![registry.id(ITEMS, item).ok_or_else(|| invalid("unknown item"))?]
+        vec![
+            registry
+                .id(ITEMS, item)
+                .ok_or_else(|| invalid("unknown item"))?,
+        ]
     };
     Ok(Predicate::Ids(ids))
 }

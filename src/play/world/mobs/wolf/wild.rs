@@ -119,8 +119,9 @@ impl Pack<'_> {
             let avoid = if panda {
                 worried && d < 16. && other.kind.hostile()
             } else {
-                d < 64. && (other.kind == Kind::PolarBear ||
-                    other.kind == Kind::Wolf && other.wolf.owner.is_none())
+                d < 64.
+                    && (other.kind == Kind::PolarBear
+                        || other.kind == Kind::Wolf && other.wolf.owner.is_none())
             };
             if rank == u8::MAX && !avoid {
                 continue;

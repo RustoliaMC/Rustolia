@@ -29,7 +29,7 @@ impl MinecartStep {
             self.movement.y,
             self.movement.z,
         ];
-        for (chunk, value) in bytes[..48].chunks_exact_mut(8).zip(values) {
+        for (chunk, value) in bytes[..48].as_chunks_mut::<8>().0.iter_mut().zip(values) {
             chunk.copy_from_slice(&value.to_be_bytes());
         }
         bytes[48] = ((self.yaw * 256. / 360.).floor() as i32) as u8;

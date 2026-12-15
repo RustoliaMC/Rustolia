@@ -461,10 +461,11 @@ impl ActiveEffects {
     pub fn supports(effects: &[Effect]) -> bool {
         effects.iter().all(|effect| {
             if effect.instant {
-                effect.effect == "minecraft:saturation" || matches!(
-                    effect.effect.as_str(),
-                    "minecraft:instant_health" | "minecraft:instant_damage"
-                ) && effect.amplifier <= 10
+                effect.effect == "minecraft:saturation"
+                    || matches!(
+                        effect.effect.as_str(),
+                        "minecraft:instant_health" | "minecraft:instant_damage"
+                    ) && effect.amplifier <= 10
             } else {
                 // SuspiciousStewEffects always calls addEffect, even for a
                 // type whose PotionContents delivery is instantaneous.
@@ -479,7 +480,11 @@ impl ActiveEffects {
         self.apply(effects, Delivery::Drink)
     }
 
-    pub(crate) fn apply(&mut self, effects: &[Effect], delivery: Delivery) -> io::Result<Vec<Event>> {
+    pub(crate) fn apply(
+        &mut self,
+        effects: &[Effect],
+        delivery: Delivery,
+    ) -> io::Result<Vec<Event>> {
         Self::apply_with(effects, delivery, |kind, dose| match dose {
             Application::Timed(next) => self.give(kind, next),
             Application::Instant { event, .. } => Ok(Some(event)),

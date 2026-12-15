@@ -299,13 +299,14 @@ impl<'a> Goals<'a> {
         };
         let prey = decisions.opponent(mob, previous, prey);
         if let Some(witch) = mob.brain.witch.as_deref_mut()
-            && witch.friendly != mob.brain.prey {
+            && witch.friendly != mob.brain.prey
+        {
             witch.friendly = None;
         }
-        if mob.brain.raid.is_some() {
-            if let Some(step) = self.raid_step(mob, chunks, village, prey.is_some()) {
-                return Ok(step);
-            }
+        if mob.brain.raid.is_some()
+            && let Some(step) = self.raid_step(mob, chunks, village, prey.is_some())
+        {
+            return Ok(step);
         }
         match mob.kind {
             Kind::Witch => self.witch_attack(mob, chunks, prey),

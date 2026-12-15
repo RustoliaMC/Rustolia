@@ -230,13 +230,12 @@ impl EnchantmentHelper {
     ) -> Option<(&'a EffectComponent, u8)> {
         let mut best = None;
         for (id, level) in levels.iter() {
-            if best.is_none_or(|(_, old)| old < level) {
-                if let Some(effect) = registry
+            if best.is_none_or(|(_, old)| old < level)
+                && let Some(effect) = registry
                     .get(id)
                     .and_then(|enchantment| enchantment.effects.get(effect_type))
-                {
-                    best = Some((effect, level));
-                }
+            {
+                best = Some((effect, level));
             }
         }
         best

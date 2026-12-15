@@ -26,8 +26,10 @@ fn regionbar_permission_tracks_grants_without_polling_the_player_owner() -> io::
     let settings = PlaySettings {
         player_permissions: Some(Arc::new(move |actor, node| {
             assert_eq!(actor, id);
-            assert_eq!(node, "canvas.command.regionbar");
             assert!(owner.owns(center));
+            if node != "canvas.command.regionbar" {
+                return None;
+            }
             match count.fetch_add(1, Ordering::Relaxed) {
                 0 | 1 | 3 => Some(true),
                 2 => Some(false),
@@ -44,7 +46,7 @@ fn regionbar_permission_tracks_grants_without_polling_the_player_owner() -> io::
     session.publish(&player);
     assert_eq!(slot.operator_level(), Some(0));
     session.refresh_permissions(false)?;
-    assert!(!session.sent_regionbar);
+    assert!(!session.sent_commands.contains(CommandKind::RegionBar));
     assert!(
         session
             .permitted(Some(3), true)?
@@ -53,7 +55,7 @@ fn regionbar_permission_tracks_grants_without_polling_the_player_owner() -> io::
     assert!(!available(&world, Some(2), false).contains(CommandKind::RegionBar));
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     session.send_plugin_commands()?;
-    assert!(session.sent_regionbar);
+    assert!(session.sent_commands.contains(CommandKind::RegionBar));
     for _ in 0..20 {
         session.refresh_permissions(true)?;
     }
@@ -67,11 +69,11 @@ fn regionbar_permission_tracks_grants_without_polling_the_player_owner() -> io::
     command(&mut player, &mut session, "regionbar tps_bar")?;
     assert!(player.bars.tps.enabled);
     command(&mut player, &mut session, "canvas:regionbar tps_bar")?;
-    assert!(player.bars.tps.enabled && !session.sent_regionbar);
+    assert!(player.bars.tps.enabled && !session.sent_commands.contains(CommandKind::RegionBar));
     session.suggest(1, "/canvas r", true)?;
-    assert!(session.sent_regionbar);
+    assert!(session.sent_commands.contains(CommandKind::RegionBar));
     command(&mut player, &mut session, "canvas regionbar tps_bar")?;
-    assert!(player.bars.tps.enabled && !session.sent_regionbar);
+    assert!(player.bars.tps.enabled && !session.sent_commands.contains(CommandKind::RegionBar));
     assert_eq!(calls.load(Ordering::Relaxed), 5);
     let transport::Transport::Memory(stream) = session.conn.stream() else {
         unreachable!()

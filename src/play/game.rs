@@ -16,11 +16,11 @@ mod books;
 pub(super) mod boost;
 mod buckets;
 mod camera;
-mod chat;
 mod channels;
-mod queries;
+mod chat;
 mod chorus;
 mod client_load;
+mod queries;
 mod shoulders;
 pub use chat::ChatEvents;
 pub(super) mod command;
@@ -29,9 +29,8 @@ mod containers;
 mod controls;
 pub use controls::{
     BedEnterResult, CommandDamageActor, CommandDamageSource, ControlReply, CreeperSource,
-    EffectCause, FireworkSource, LifeChange,
-    PlayerControl, PlayerControls, PlayerDeath, PlayerHands, RespawnSource, SpawnChangeCause,
-    TeleportCause,
+    EffectCause, FireworkSource, LifeChange, PlayerControl, PlayerControls, PlayerDeath,
+    PlayerHands, RespawnSource, SpawnChangeCause, TeleportCause,
 };
 mod eating;
 mod effects;
@@ -163,7 +162,10 @@ fn enter(session: &mut Session<'_>, player: &Player, profile: &Profile) -> io::R
     login.extend(spawn_info(player, world, registry)?);
     // Canvas PlayerList sets the login's enforcesSecureChat bit in no-report
     // mode even though status does not require a secure profile.
-    login.extend([online as u8, (session.chat.disable_reporting || session.chat.require_signatures) as u8]);
+    login.extend([
+        online as u8,
+        (session.chat.disable_reporting || session.chat.require_signatures) as u8,
+    ]);
     conn.send(50, &login)?;
 
     conn.send(10, &level_info::difficulty(session.difficulty))?;
@@ -358,7 +360,9 @@ impl<'a> Session<'a> {
         self.sync_tick_state()?;
         self.sync_spawn()?;
         let view = self.slot.presentation.atmosphere(
-            self.world.dimension(), self.level_time.game_time(), false,
+            self.world.dimension(),
+            self.level_time.game_time(),
+            false,
         );
         self.cursor.select_clock(view.clock, view.resync);
         let (time, weather) = self.level_time.poll(&mut self.cursor, self.slot.id);
@@ -374,7 +378,8 @@ impl<'a> Session<'a> {
                 self.world.dimension() == BuiltinDimension::Overworld
                     && self.level_time.climate().1.is_raining()
             });
-            self.conn.send(39, &[if raining { 2 } else { 1 }, 0, 0, 0, 0])?;
+            self.conn
+                .send(39, &[if raining { 2 } else { 1 }, 0, 0, 0, 0])?;
         }
         if let Some(rain) = view.rain {
             let [a, b, c, d] = rain.to_be_bytes();
@@ -426,9 +431,9 @@ impl<'a> Session<'a> {
             || (center != self.view.anchor() && self.slot.can_generate(self.world))
         {
             self.world.save_chunks()?;
-            let (next, chunks) =
-                self.world
-                    .watch_player(self.slot, center, Some(&self.view))?;
+            let (next, chunks) = self
+                .world
+                .watch_player(self.slot, center, Some(&self.view))?;
             self.install_view(next, chunks, center)?;
         }
         Ok(())
@@ -602,8 +607,10 @@ impl Player {
             pose.grounded = read::<1>(&mut data)?[0] & 1 != 0;
         }
         end(data)?;
-        if self.waiting || self.life.sleeping.is_some()
-            || (id != 0 && (!self.client_load.ready() || self.camera.is_some())) {
+        if self.waiting
+            || self.life.sleeping.is_some()
+            || (id != 0 && (!self.client_load.ready() || self.camera.is_some()))
+        {
             return Ok(false);
         }
         if id != 0 && self.ride.is_some() {
@@ -670,8 +677,7 @@ impl Player {
         let conn = &mut *session.conn;
         let registry = session.registry;
         let mut data = packet.payload.as_slice();
-        if self.life.sleeping.is_some()
-            && !matches!(packet.id, 0 | 5..=15 | 30..=33 | 38 | 42 | 44)
+        if self.life.sleeping.is_some() && !matches!(packet.id, 0 | 5..=15 | 30..=33 | 38 | 42 | 44)
         {
             return Ok(());
         }
@@ -809,7 +815,12 @@ impl Player {
                 let id = varint(&mut data, 5)? as i32;
                 let text = crate::protocol::read_string(&mut data, 256)?;
                 end(data)?;
-                if !self.waiting && text.strip_prefix('/').unwrap_or(text).starts_with("attribute ") {
+                if !self.waiting
+                    && text
+                        .strip_prefix('/')
+                        .unwrap_or(text)
+                        .starts_with("attribute ")
+                {
                     command::attribute::suggest(self, session, id, text)?;
                 } else {
                     session.suggest(id, text, !self.waiting)?;
@@ -838,7 +849,11 @@ impl Player {
                 self.movement(packet.id, data)?;
                 self.update_steering();
             }
-            30..=33 if self.life.sleeping.is_some() || self.camera.is_some() || !self.client_load.ready() => {
+            30..=33
+                if self.life.sleeping.is_some()
+                    || self.camera.is_some()
+                    || !self.client_load.ready() =>
+            {
                 // Decode and reject malformed movement even while loading.
                 self.movement(packet.id, data)?;
             }
@@ -849,7 +864,9 @@ impl Player {
                 } else if self.redirect_move(session, old)? {
                     return Ok(());
                 } else if self.blocked_spectator_move(session, old)? {
-                    session.conn.send(73, &position_packet(self.teleport, self.pose))?;
+                    session
+                        .conn
+                        .send(73, &position_packet(self.teleport, self.pose))?;
                 } else {
                     self.fall(session, old)?;
                     if !self.waiting {
@@ -924,8 +941,11 @@ impl Player {
             crate::protocol::sign::SIGN_UPDATE if !self.waiting && self.client_load.ready() => {
                 self.update_sign(session, data)?;
             }
-            63 | 64 if !self.waiting && self.client_load.ready()
-                && self.abilities.mode == GameMode::Spectator => {
+            63 | 64
+                if !self.waiting
+                    && self.client_load.ready()
+                    && self.abilities.mode == GameMode::Spectator =>
+            {
                 self.spectator_action(session, packet.id, data)?;
             }
             67 if !self.waiting => self.use_item(session, data)?,
@@ -1066,7 +1086,10 @@ pub(super) fn run(
         }
         let mut tracker = tracking::Tracker::new(
             &session.world.visual_settings(),
-            session.world.combat_settings().restore_old_attack_delay_mechanics,
+            session
+                .world
+                .combat_settings()
+                .restore_old_attack_delay_mechanics,
         );
         let fresh_trackers = |settings: &PlaySettings| {
             let ground = items::Tracker::new(
@@ -1144,7 +1167,8 @@ pub(super) fn run(
             if live_settings.is_some() {
                 session.filter_velocity_packet = settings.filter_velocity_packet;
                 session.flush_location_while_knockback = settings.flush_location_while_knockback;
-                session.transfer_screen = settings.display_world_load_screen_for_cross_region_transfers;
+                session.transfer_screen =
+                    settings.display_world_load_screen_for_cross_region_transfers;
             }
             if resume_ride
                 && player.confirmed.is_some()
@@ -1162,7 +1186,10 @@ pub(super) fn run(
             if session.player_details
                 && slot.receive_experience(&mut player.experience, &mut player.xp_delay)
             {
-                session.conn.send(crate::experience::SET_EXPERIENCE, &player.experience.packet())?;
+                session.conn.send(
+                    crate::experience::SET_EXPERIENCE,
+                    &player.experience.packet(),
+                )?;
             }
             checkpoints.poll(|| {
                 slot.receive_spawnpoint(&mut player.life.respawn, false);
@@ -1338,7 +1365,11 @@ pub(super) fn run(
                     session.level_time.rules().locator_bar,
                     slot.id,
                 );
-                tracker.sync_mob_waypoints(conn, session.world, player.ride.as_ref().map(riding::Ride::vehicle_id))?;
+                tracker.sync_mob_waypoints(
+                    conn,
+                    session.world,
+                    player.ride.as_ref().map(riding::Ride::vehicle_id),
+                )?;
                 tracker.sync(
                     conn,
                     registry,
@@ -1365,9 +1396,16 @@ pub(super) fn run(
                 cushions.sync(&mut session, &player, &tracker)?;
                 paintings.sync(&mut session, &player)?;
                 fishing.sync(&mut session, &player, &tracker)?;
-                player.pair_camera(&mut session, |id| tracker.shown(id) || mobs.shown(id)
-                    || stands.shown(id) || boats.shown(id) || thrown.shown(id)
-                    || ground.shown(id) || dragon.shown(id) || crystals.shown(id))?;
+                player.pair_camera(&mut session, |id| {
+                    tracker.shown(id)
+                        || mobs.shown(id)
+                        || stands.shown(id)
+                        || boats.shown(id)
+                        || thrown.shown(id)
+                        || ground.shown(id)
+                        || dragon.shown(id)
+                        || crystals.shown(id)
+                })?;
                 let conn = &mut *session.conn;
                 if let Some((id, motion)) = player.life.dismount_correction.take()
                     && player.waiting
@@ -1387,17 +1425,23 @@ pub(super) fn run(
                 conn.send(45, &id.to_be_bytes())?;
             }
             if poll.disconnect {
-                if session.disconnect_player("TIMEOUT", &chat::translated("disconnect.timeout", false)?)? {
+                if session
+                    .disconnect_player("TIMEOUT", &chat::translated("disconnect.timeout", false)?)?
+                {
                     return Ok(());
                 }
                 keepalive.handoff();
             }
             let idle_minutes = slot.roster.limits.idle_minutes();
-            if idle_minutes > 0 && !player.watching_credits()
+            if idle_minutes > 0
+                && !player.watching_credits()
                 && last_action.elapsed().as_millis() > idle_minutes as u128 * 60_000
             {
                 last_action = Instant::now();
-                if session.disconnect_player("IDLING", &chat::translated("multiplayer.disconnect.idling", false)?)? {
+                if session.disconnect_player(
+                    "IDLING",
+                    &chat::translated("multiplayer.disconnect.idling", false)?,
+                )? {
                     return Ok(());
                 }
             }
@@ -1438,7 +1482,10 @@ pub(super) fn run(
                     Reply::Accepted => slot.set_latency(keepalive.latency_ms()),
                     Reply::Ignored => {}
                     Reply::Unexpected | Reply::OutOfOrder => {
-                        if session.disconnect_player("TIMEOUT", &chat::translated("disconnect.timeout", false)?)? {
+                        if session.disconnect_player(
+                            "TIMEOUT",
+                            &chat::translated("disconnect.timeout", false)?,
+                        )? {
                             return Ok(());
                         }
                         keepalive.handoff();
@@ -1533,7 +1580,8 @@ impl<'a> Session<'a> {
         pose: Pose,
         view: View,
     ) -> io::Result<()> {
-        self.place_party(detached, destination, pose, view, None).map(drop)
+        self.place_party(detached, destination, pose, view, None)
+            .map(drop)
     }
 
     fn place_party(
@@ -1568,9 +1616,11 @@ impl<'a> Session<'a> {
             if let Some((landing, old)) = driver
                 && !landing.publish(destination, &self.slot.roster.checkpoints)
             {
-                let restored = detached.transfer(old.chunk())
+                let restored = detached
+                    .transfer(old.chunk())
                     .ok_or_else(|| invalid("driver rollback unavailable"))?
-                    .recv_timeout(Duration::from_secs(5)).map_err(io::Error::other)?;
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(io::Error::other)?;
                 if restored != old.chunk() {
                     return Err(invalid("driver rollback reached the wrong region"));
                 }

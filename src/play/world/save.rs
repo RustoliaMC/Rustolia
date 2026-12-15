@@ -13,10 +13,10 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU8;
 use std::time::{SystemTime, UNIX_EPOCH};
+mod activation;
+pub(super) mod canvas;
 #[cfg(all(test, target_os = "linux"))]
 mod checkpoints;
-pub(super) mod canvas;
-mod activation;
 mod copied;
 mod dimension;
 mod import;

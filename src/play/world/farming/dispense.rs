@@ -64,12 +64,26 @@ pub(in crate::play::world) fn supported(item: &Item, registry: &RegistrySnapshot
     item.is_shulker_box()
         || Boat::dispense_kind(item).is_some()
         || Thrown::dispense_sound(&item.id).is_some()
-        || item.id == STAND || item.id == SKULL || egg_kind(item).is_some()
+        || item.id == STAND
+        || item.id == SKULL
+        || egg_kind(item).is_some()
         || item.fish_kind().is_some()
         || equipment::can_dispense(item, registry)
         || matches!(
             item.id.as_str(),
-            WATER | LAVA | SNOW | EMPTY | MEAL | WAX | FUEL | GLASS | POTION | SHEARS | PUMPKIN | TNT | FLINT
+            WATER
+                | LAVA
+                | SNOW
+                | EMPTY
+                | MEAL
+                | WAX
+                | FUEL
+                | GLASS
+                | POTION
+                | SHEARS
+                | PUMPKIN
+                | TNT
+                | FLINT
         )
 }
 
@@ -121,15 +135,29 @@ enum Use {
 fn action(sim: &mobs::Simulation, old: &BlockState, stack: &Item) -> Option<Use> {
     // MobBucketItem contains the same flowing water as a normal bucket.
     // Keep the original stack for both BlockDispenseEvent and the spawn.
-    let item = if stack.fish_kind().is_some() { WATER } else { stack.id.as_str() };
+    let item = if stack.fish_kind().is_some() {
+        WATER
+    } else {
+        stack.id.as_str()
+    };
     if Item::shulker_box_id(item) {
         return Some(Use::PlaceBox);
     }
     match item {
         MEAL => return Some(Use::Fertilize),
-        TNT => return Some(if sim.clock.rules().tnt_explodes { Use::DispenseTnt } else { Use::Failed }),
+        TNT => {
+            return Some(if sim.clock.rules().tnt_explodes {
+                Use::DispenseTnt
+            } else {
+                Use::Failed
+            });
+        }
         FLINT if *old.name() == TNT => {
-            return Some(if sim.clock.rules().tnt_explodes { Use::IgniteTnt } else { Use::Failed });
+            return Some(if sim.clock.rules().tnt_explodes {
+                Use::IgniteTnt
+            } else {
+                Use::Failed
+            });
         }
         FLINT => return Some(Use::Light),
         PUMPKIN => {
@@ -182,9 +210,13 @@ fn action(sim: &mobs::Simulation, old: &BlockState, stack: &Item) -> Option<Use>
     let props = sim.targeting.as_ref()?.bucket_properties(id)?;
     let air = BlockState::new("minecraft:air");
     let logged = |wet| {
-        let state = old.expanded_state(&sim.registry).unwrap_or_else(|| old.clone())
+        let state = old
+            .expanded_state(&sim.registry)
+            .unwrap_or_else(|| old.clone())
             .with_property("waterlogged", if wet { "true" } else { "false" });
-        if wet && (cake::candle(&state.name().to_string_lossy()) || crate::chunk::Campfire::block(old)) {
+        if wet
+            && (cake::candle(&state.name().to_string_lossy()) || crate::chunk::Campfire::block(old))
+        {
             state.with_property("lit", "false")
         } else {
             state
@@ -278,7 +310,9 @@ impl Device<'_> {
     fn effects(&self, chunks: &Chunks, success: bool) {
         let effects = &chunks[&cell(self.pos)].effects;
         let event = if success {
-            self.slots[self.slot].as_ref().and_then(|item| Thrown::dispense_sound(&item.id))
+            self.slots[self.slot]
+                .as_ref()
+                .and_then(|item| Thrown::dispense_sound(&item.id))
                 .unwrap_or(1000)
         } else {
             1001
@@ -415,8 +449,14 @@ impl Device<'_> {
         } else if let Some(kind) = Boat::dispense_kind(stack) {
             let data = chunks[&cell(at)].chunk.read().unwrap();
             let Some(pose) = Boat::dispense_pose(
-                &sim.registry, kind, self.pos, self.face, &old, data.block(x, y - 1, z),
-            )? else {
+                &sim.registry,
+                kind,
+                self.pos,
+                self.face,
+                &old,
+                data.block(x, y - 1, z),
+            )?
+            else {
                 return Ok(Outcome::Fallback(2));
             };
             let Ok(name) = Boat::item_name(stack) else {
@@ -437,7 +477,8 @@ impl Device<'_> {
         }
         let light = if matches!(use_item, Use::Light) {
             let patch = Patch::new(sim, chunks, ground);
-            let Some(light) = fire::light::Light::from_dispenser(&patch, self.pos, self.face, live) else {
+            let Some(light) = fire::light::Light::from_dispenser(&patch, self.pos, self.face, live)
+            else {
                 self.effects(chunks, false);
                 return Ok(Outcome::Handled);
             };
@@ -454,8 +495,9 @@ impl Device<'_> {
                 self.effects(chunks, false);
                 return Ok(Outcome::Handled);
             }
-            let Some(blocks) = golem::find(&patch, at)
-                .filter(|b| b[if b.len() == 9 { 3 } else { 0 }] == at) else {
+            let Some(blocks) =
+                golem::find(&patch, at).filter(|b| b[if b.len() == 9 { 3 } else { 0 }] == at)
+            else {
                 return self.equip(sim, chunks, live);
             };
             if blocks.iter().any(|&p| !live.owns(cell(p))) {
@@ -482,9 +524,15 @@ impl Device<'_> {
                 chunk: self.source.clone(),
                 owner: live.clone(),
                 action: if let Use::Vehicle(_, pose, _) = &use_item {
-                    DispenseAction::PlaceVehicle { item: one.clone(), position: pose.pos }
+                    DispenseAction::PlaceVehicle {
+                        item: one.clone(),
+                        position: pose.pos,
+                    }
                 } else if let Use::Projectile(velocity) = &use_item {
-                    DispenseAction::Dispense { item: one.clone(), velocity: *velocity }
+                    DispenseAction::Dispense {
+                        item: one.clone(),
+                        velocity: *velocity,
+                    }
                 } else if one.id == SHEARS || matches!(use_item, Use::Spawn(_)) {
                     DispenseAction::Dispense {
                         item: one.clone(),
@@ -525,7 +573,10 @@ impl Device<'_> {
                         chunks,
                         matches!(stack.id.as_str(), WATER | LAVA | SNOW | EMPTY | POTION)
                             || stack.fish_kind().is_some()
-                            || matches!(use_item, Use::Projectile(_) | Use::Vehicle(..) | Use::Spawn(_)),
+                            || matches!(
+                                use_item,
+                                Use::Projectile(_) | Use::Vehicle(..) | Use::Spawn(_)
+                            ),
                     );
                     return Ok(Outcome::Handled);
                 }
@@ -551,9 +602,9 @@ impl Device<'_> {
                 if !tnt_origin.into_iter().all(f64::is_finite)
                     || !sim.dimension.build_range().contains(&target[1])
                     || !live.owns(cell(target))
-                    || chunks.get(&cell(target)).is_none_or(|l| {
-                        l.copied || !l.editable || l.writing.strong_count() != 0
-                    })
+                    || chunks
+                        .get(&cell(target))
+                        .is_none_or(|l| l.copied || !l.editable || l.writing.strong_count() != 0)
                 {
                     self.effects(chunks, false);
                     return Ok(Outcome::Handled);
@@ -561,20 +612,33 @@ impl Device<'_> {
                 batch.tnt.push(sim.dispensed_tnt(tnt_origin)?);
             }
             Use::Spawn(egg) => {
-                let approved = |action, chunk| sim.dispense_events.as_ref().is_none_or(|callback| {
-                    matches!(callback(DispenseEvent {
-                        pos: self.pos, chunk, owner: live.clone(), action,
-                    }), DispenseReply::Allow)
-                });
+                let approved = |action, chunk| {
+                    sim.dispense_events.as_ref().is_none_or(|callback| {
+                        matches!(
+                            callback(DispenseEvent {
+                                pos: self.pos,
+                                chunk,
+                                owner: live.clone(),
+                                action,
+                            }),
+                            DispenseReply::Allow
+                        )
+                    })
+                };
                 let target = chunks[&cell(at)].chunk.read().unwrap().clone();
-                if !approved(DispenseAction::PreSpawn {
-                    pos: at, kind: egg.map_or(STAND, crate::mobs::Kind::id),
-                }, target.clone()) {
+                if !approved(
+                    DispenseAction::PreSpawn {
+                        pos: at,
+                        kind: egg.map_or(STAND, crate::mobs::Kind::id),
+                    },
+                    target.clone(),
+                ) {
                     self.effects(chunks, true);
                     return Ok(Outcome::Handled);
                 }
                 let actor = if let Some(kind) = egg {
-                    let Some(mob) = sim.dispensed_egg(chunks, live, at, self.face, kind, stack)? else {
+                    let Some(mob) = sim.dispensed_egg(chunks, live, at, self.face, kind, stack)?
+                    else {
                         self.effects(chunks, true);
                         return Ok(Outcome::Handled);
                     };
@@ -584,10 +648,16 @@ impl Device<'_> {
                         self.effects(chunks, true);
                         return Ok(Outcome::Handled);
                     };
-                    if !approved(DispenseAction::ArmorStand {
-                        entity: stand.id, uuid: stand.uuid, pose: stand.pose,
-                        appearance: stand.appearance, name: stand.name.clone(),
-                    }, self.source.clone()) {
+                    if !approved(
+                        DispenseAction::ArmorStand {
+                            entity: stand.id,
+                            uuid: stand.uuid,
+                            pose: stand.pose,
+                            appearance: stand.appearance,
+                            name: stand.name.clone(),
+                        },
+                        self.source.clone(),
+                    ) {
                         self.effects(chunks, true);
                         return Ok(Outcome::Handled);
                     }
@@ -599,38 +669,50 @@ impl Device<'_> {
                 batch.dispensed = Some(actor);
             }
             Use::Projectile(direction) => {
-                let Some(shot) = sim.dispense_shot(self.pos, self.face, direction, stack.clone())? else {
+                let Some(shot) =
+                    sim.dispense_shot(self.pos, self.face, direction, stack.clone())?
+                else {
                     return Ok(Outcome::Handled);
                 };
                 let key = shot.pose.chunk();
-                if !live.owns(key) || chunks.get(&key).is_none_or(|l| {
-                    l.copied || !l.editable || l.writing.strong_count() != 0
-                }) {
+                if !live.owns(key)
+                    || chunks
+                        .get(&key)
+                        .is_none_or(|l| l.copied || !l.editable || l.writing.strong_count() != 0)
+                {
                     return Ok(Outcome::Retry);
                 }
                 // ProjectileDispenseBehavior shrinks the stack after the
                 // spawn attempt even if ProjectileLaunchEvent vetoes it.
-                if sim.dispense_events.as_ref().is_none_or(|callback| matches!(
-                    callback(DispenseEvent {
-                        pos: self.pos,
-                        chunk: self.source.clone(),
-                        owner: live.clone(),
-                        action: DispenseAction::Launch {
-                            item: shot.item.clone(), entity: shot.id, uuid: shot.uuid, pose: shot.pose,
-                        },
-                    }),
-                    DispenseReply::Allow
-                )) {
+                if sim.dispense_events.as_ref().is_none_or(|callback| {
+                    matches!(
+                        callback(DispenseEvent {
+                            pos: self.pos,
+                            chunk: self.source.clone(),
+                            owner: live.clone(),
+                            action: DispenseAction::Launch {
+                                item: shot.item.clone(),
+                                entity: shot.id,
+                                uuid: shot.uuid,
+                                pose: shot.pose,
+                            },
+                        }),
+                        DispenseReply::Allow
+                    )
+                }) {
                     batch.dispensed = Some(Actor::Projectile(Box::new(shot)));
                 }
             }
             Use::Vehicle(kind, pose, name) => {
                 if pose.validate().is_err()
-                    || !sim.dimension.build_range().contains(&(pose.pos[1].floor() as i32))
+                    || !sim
+                        .dimension
+                        .build_range()
+                        .contains(&(pose.pos[1].floor() as i32))
                     || !live.owns(pose.chunk())
-                    || chunks.get(&pose.chunk()).is_none_or(|l| {
-                        l.copied || !l.editable || l.writing.strong_count() != 0
-                    })
+                    || chunks
+                        .get(&pose.chunk())
+                        .is_none_or(|l| l.copied || !l.editable || l.writing.strong_count() != 0)
                 {
                     self.effects(chunks, true);
                     return Ok(Outcome::Handled);
@@ -643,7 +725,9 @@ impl Device<'_> {
                 let mut patch = Patch::new(sim, chunks, ground);
                 let data = &patch.terrain[&cell(at)];
                 if !data.bed_space(at)
-                    || sim.tnt_event(data, at, crate::play::TntAction::Dispenser(self.pos)).is_none()
+                    || sim
+                        .tnt_event(data, at, crate::play::TntAction::Dispenser(self.pos))
+                        .is_none()
                     || !patch.set(at, BlockState::new("minecraft:air"))?
                 {
                     self.effects(chunks, false);
@@ -831,8 +915,16 @@ impl Device<'_> {
         // block and entity effects without rewriting an unchanged inventory.
         let changed = slots != self.slots;
         if changed {
-            let data = batch.updated.entry(key).or_insert_with(|| self.source.clone());
-            if !StorageGrid::DISPENSER.write(Arc::make_mut(data), self.pos, &slots, &sim.registry)? {
+            let data = batch
+                .updated
+                .entry(key)
+                .or_insert_with(|| self.source.clone());
+            if !StorageGrid::DISPENSER.write(
+                Arc::make_mut(data),
+                self.pos,
+                &slots,
+                &sim.registry,
+            )? {
                 return Ok(Outcome::Handled);
             }
         }
@@ -859,12 +951,22 @@ impl Device<'_> {
             chunks.get_mut(&key).unwrap().container_changed(self.pos);
         }
         if stack.id == SKULL {
-            power.game_event(chunks, at.map(|v| f64::from(v) + 0.5), "minecraft:block_place", None);
+            power.game_event(
+                chunks,
+                at.map(|v| f64::from(v) + 0.5),
+                "minecraft:block_place",
+                None,
+            );
             golem::wither::construct(sim, chunks, ground, flow, at)?;
         } else if let Some(event) = light_event {
             power.game_event(chunks, at.map(|v| f64::from(v) + 0.5), event, None);
         } else if egg_kind(stack).is_some() {
-            power.game_event(chunks, self.pos.map(|v| f64::from(v) + 0.5), "minecraft:entity_place", None);
+            power.game_event(
+                chunks,
+                self.pos.map(|v| f64::from(v) + 0.5),
+                "minecraft:entity_place",
+                None,
+            );
         }
         if same_block && let Some(flow) = flow {
             // The general publication notifies on block type changes.
@@ -874,7 +976,12 @@ impl Device<'_> {
         let feedback = &chunks[&cell(at)].effects;
         if stack.id == TNT {
             sim.play_tnt(chunks, tnt_origin);
-            power.game_event(chunks, tnt_origin.map(|v| v.floor() + 0.5), "minecraft:entity_place", None);
+            power.game_event(
+                chunks,
+                tnt_origin.map(|v| v.floor() + 0.5),
+                "minecraft:entity_place",
+                None,
+            );
         } else if stack.is_shulker_box() {
             if let Some(id) = sim
                 .registry
@@ -900,7 +1007,8 @@ impl Device<'_> {
                     .broadcast(at.map(f64::from), 32., evaporation::smoke(id, at));
             }
         } else if stack.fish_kind().is_none()
-            && let Some(id) = sound.and_then(|s| sim.registry.id("minecraft:sound_event", s)) {
+            && let Some(id) = sound.and_then(|s| sim.registry.id("minecraft:sound_event", s))
+        {
             feedback.block_sound(at, id, 1., 1., None);
         }
         // checkExtraContent follows successful emptying even when water

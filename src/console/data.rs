@@ -4,11 +4,11 @@
 mod path;
 #[path = "data/selector.rs"]
 mod selector;
-pub(crate) use selector::{Candidate, CandidateSink, Selector};
+use super::fill::BlockPosition;
 use crate::nbt::{Compound, Tag, snbt};
 use crate::play::LocalServer;
-use super::fill::BlockPosition;
 use path::Path;
+pub(crate) use selector::{Candidate, CandidateSink, Selector};
 use std::io;
 
 pub const USAGE: &str = "data get <entity|block|storage> <target> [path] [scale] | data merge <entity|block|storage> <target> <compound> | data remove <entity|block|storage> <target> <path> | data modify <entity|block|storage> <target> <path> <set|merge|append|prepend|insert index> <value tag|from source [path]|string source [path] [start] [end]>";
@@ -171,7 +171,11 @@ impl TextRange {
             }
             s.parse::<i32>().map_err(|_| invalid(USAGE))
         };
-        let start = if rest.is_empty() { 0 } else { index(word(&mut rest))? };
+        let start = if rest.is_empty() {
+            0
+        } else {
+            index(word(&mut rest))?
+        };
         let end = (!rest.is_empty()).then(|| index(rest)).transpose()?;
         Ok(Self { start, end })
     }
@@ -179,8 +183,18 @@ impl TextRange {
     fn extract(self, value: Tag) -> io::Result<Tag> {
         let string = match value {
             Tag::String(value) => value,
-            Tag::Byte(_) | Tag::Short(_) | Tag::Int(_) | Tag::Long(_) | Tag::Float(_) | Tag::Double(_) => snbt::pretty(&value)?.into(),
-            _ => return Err(invalid(format!("Expected a value: got {}", snbt::pretty(&value)?))),
+            Tag::Byte(_)
+            | Tag::Short(_)
+            | Tag::Int(_)
+            | Tag::Long(_)
+            | Tag::Float(_)
+            | Tag::Double(_) => snbt::pretty(&value)?.into(),
+            _ => {
+                return Err(invalid(format!(
+                    "Expected a value: got {}",
+                    snbt::pretty(&value)?
+                )));
+            }
         };
         // String.substring counts Java char units, including isolated surrogates.
         let units = string.as_utf16();
@@ -188,7 +202,8 @@ impl TextRange {
         let offset = |i: i32| if i < 0 { length + i } else { i };
         let start = offset(self.start);
         let end = self.end.map_or(length, offset);
-        let part = units.get(start as usize..end as usize)
+        let part = units
+            .get(start as usize..end as usize)
             .ok_or_else(|| invalid(format!("Invalid substring indices: {start} to {end}")))?;
         Ok(Tag::String(crate::nbt::NbtString::from_utf16(part)))
     }
@@ -265,7 +280,8 @@ pub(crate) fn parse(mut rest: &str) -> io::Result<Request> {
                         let suffix = if rest.is_empty() {
                             ""
                         } else {
-                            let (source_path, tail) = Path::parse(rest).ok_or_else(|| invalid(USAGE))?;
+                            let (source_path, tail) =
+                                Path::parse(rest).ok_or_else(|| invalid(USAGE))?;
                             rest = source_path.name;
                             tail
                         };
@@ -324,7 +340,10 @@ impl Request {
                     Source::Snapshot(snapshot, raw) => select(snapshot, &raw)?,
                 };
                 if let Some(range) = slice {
-                    values = values.into_iter().map(|v| range.extract(v)).collect::<io::Result<_>>()?;
+                    values = values
+                        .into_iter()
+                        .map(|v| range.extract(v))
+                        .collect::<io::Result<_>>()?;
                 }
                 path(&raw)?.modify(target, op, values)?
             }
@@ -362,6 +381,9 @@ mod tests {
         assert_eq!(path("obj.'a.b'").get(&data)?, Tag::Byte(1));
         assert_eq!(path("obj.k").get(&data)?, Tag::Short(2));
         assert!(path("rows[].n").get(&data).is_err());
+        assert_eq!(path("obj{}.k").get(&data)?, Tag::Short(2));
+        assert_eq!(path("rows[{n:3}].n").get(&data)?, Tag::Int(3));
+        assert!(path("obj[{n:1}]").get(&data).is_err());
         assert_eq!(
             get("test:x", data.clone(), "rows[-2].n 0.5")?,
             "rows[-2].n in storage test:x after scale factor of 0.50 is -3"
@@ -378,8 +400,8 @@ mod tests {
             "",
             "obj..k",
             "obj.k.",
-            "obj{}",
-            "obj[{n:1}]",
+            "obj{",
+            "obj[{n:1}",
             "nums[+1]",
             "''",
             r#""\n""#,

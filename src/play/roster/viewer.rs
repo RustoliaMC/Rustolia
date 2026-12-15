@@ -5,18 +5,51 @@ use crate::protocol::{Packet, pack_position, put_varint, varint};
 use crate::registry::RegistrySnapshot;
 
 pub enum ViewerChange {
-    Block { pos: [i32; 3], state: u32 },
-    Section { section: [i32; 3], changes: Vec<(u16, u32)> },
-    Tile { pos: [i32; 3], kind: u32, tag: Vec<u8> },
-    Damage { pos: [i32; 3], source: i32, progress: f32 },
+    Block {
+        pos: [i32; 3],
+        state: u32,
+    },
+    Section {
+        section: [i32; 3],
+        changes: Vec<(u16, u32)>,
+    },
+    Tile {
+        pos: [i32; 3],
+        kind: u32,
+        tag: Vec<u8>,
+    },
+    Damage {
+        pos: [i32; 3],
+        source: i32,
+        progress: f32,
+    },
     /// Each optional stack is a copy from the pinned registry codec. It
     /// may carry components unsupported for persisted Rust inventories.
-    Equipment { entity: i32, slots: Vec<(u8, Vec<u8>)> },
-    Hurt { entity: i32, yaw: f32 },
-    EntityEffect { entity: i32, effect: u8 },
-    ElderGuardian { silent: bool },
-    LevelEvent { pos: [i32; 3], event: i32, value: i32 },
-    Potion { entity: i32, effect: u32, details: Option<crate::effects::Details> },
+    Equipment {
+        entity: i32,
+        slots: Vec<(u8, Vec<u8>)>,
+    },
+    Hurt {
+        entity: i32,
+        yaw: f32,
+    },
+    EntityEffect {
+        entity: i32,
+        effect: u8,
+    },
+    ElderGuardian {
+        silent: bool,
+    },
+    LevelEvent {
+        pos: [i32; 3],
+        event: i32,
+        value: i32,
+    },
+    Potion {
+        entity: i32,
+        effect: u32,
+        details: Option<crate::effects::Details>,
+    },
     Particle {
         options: Vec<u8>,
         center: [f64; 3],
@@ -25,8 +58,15 @@ pub enum ViewerChange {
         count: i32,
         randomization: u8,
     },
-    Message { component: Vec<u8>, overlay: bool },
-    BoundMessage { kind: u32, target: bool, components: Vec<u8> },
+    Message {
+        component: Vec<u8>,
+        overlay: bool,
+    },
+    BoundMessage {
+        kind: u32,
+        target: bool,
+        components: Vec<u8>,
+    },
 }
 
 fn component<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
@@ -43,7 +83,10 @@ impl ViewerChange {
     fn packet(self, registry: &RegistrySnapshot) -> Option<Packet> {
         let mut payload = Vec::new();
         let id = match self {
-            Self::Message { component: bytes, overlay } => {
+            Self::Message {
+                component: bytes,
+                overlay,
+            } => {
                 let mut input = bytes.as_slice();
                 payload.extend(component(&mut input)?);
                 if !input.is_empty() {
@@ -52,7 +95,11 @@ impl ViewerChange {
                 payload.push(u8::from(overlay));
                 124
             }
-            Self::BoundMessage { kind, target, components } => {
+            Self::BoundMessage {
+                kind,
+                target,
+                components,
+            } => {
                 let mut input = components.as_slice();
                 payload.extend(component(&mut input)?);
                 // Holder codec reserves zero for an inline, unregistered type.
@@ -89,27 +136,47 @@ impl ViewerChange {
                 payload.push(0);
                 47
             }
-            Self::Potion { entity, effect, details } => {
-                let kind = crate::effects::Kind::lookup(registry.name("minecraft:mob_effect", effect)?)?;
+            Self::Potion {
+                entity,
+                effect,
+                details,
+            } => {
+                let kind =
+                    crate::effects::Kind::lookup(registry.name("minecraft:mob_effect", effect)?)?;
                 payload = kind.remove_packet(entity, registry).ok()?;
                 if let Some(details) = details {
                     put_varint(&mut payload, details.amplifier as usize);
                     put_varint(&mut payload, details.duration as u32 as usize);
-                    payload.push(8 | u8::from(details.ambient)
-                        | (u8::from(details.visible) << 1) | (u8::from(details.icon) << 2));
+                    payload.push(
+                        8 | u8::from(details.ambient)
+                            | (u8::from(details.visible) << 1)
+                            | (u8::from(details.icon) << 2),
+                    );
                     crate::effects::UPDATE_MOB_EFFECT
                 } else {
                     crate::effects::REMOVE_MOB_EFFECT
                 }
             }
-            Self::Particle { options, center, motion, force, count, randomization } => {
+            Self::Particle {
+                options,
+                center,
+                motion,
+                force,
+                count,
+                randomization,
+            } => {
                 if options.len() > 1024 * 1024 - 64 || randomization > 2 {
                     return None;
                 }
                 let mut bytes = options.as_slice();
                 registry.name("minecraft:particle_type", varint(&mut bytes, 5).ok()?)?;
                 return Some(crate::protocol::particle::packet_with_randomization(
-                    options, force, center, motion, count as u32 as usize, randomization,
+                    options,
+                    force,
+                    center,
+                    motion,
+                    count as u32 as usize,
+                    randomization,
                 ));
             }
             Self::Block { pos, state } => {
@@ -118,7 +185,10 @@ impl ViewerChange {
                 put_varint(&mut payload, state as usize);
                 8
             }
-            Self::Section { section: [x, y, z], changes } => {
+            Self::Section {
+                section: [x, y, z],
+                changes,
+            } => {
                 if changes.is_empty() || changes.len() > 4096 {
                     return None;
                 }
@@ -149,13 +219,21 @@ impl ViewerChange {
                 payload.extend(tag);
                 6
             }
-            Self::Damage { pos, source, progress } => {
+            Self::Damage {
+                pos,
+                source,
+                progress,
+            } => {
                 if !(0.0..=1.0).contains(&progress) {
                     return None;
                 }
                 put_varint(&mut payload, source as u32 as usize);
                 payload.extend(pack_position(pos).to_be_bytes());
-                payload.push(if progress == 0. { 255 } else { (9. * progress) as u8 });
+                payload.push(if progress == 0. {
+                    255
+                } else {
+                    (9. * progress) as u8
+                });
                 5
             }
             Self::Equipment { entity, slots } => {
@@ -193,7 +271,12 @@ impl ViewerChange {
 }
 
 impl PlayerEntities {
-    pub fn send_view_change(&self, id: i32, registry: &RegistrySnapshot, change: ViewerChange) -> bool {
+    pub fn send_view_change(
+        &self,
+        id: i32,
+        registry: &RegistrySnapshot,
+        change: ViewerChange,
+    ) -> bool {
         let (Some(channels), Some(packet)) = (self.channels(id), change.packet(registry)) else {
             return false;
         };

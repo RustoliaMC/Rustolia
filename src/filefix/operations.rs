@@ -158,10 +158,12 @@ impl FileFixOperation for GroupMove {
     }
 }
 
+type FilenameReplacement = dyn Fn(&str) -> Option<PathBuf> + Send + Sync;
+
 /// A full filename match and replacement. The two Canvas expressions use
 /// ASCII captures, implemented directly to keep the dependency set fixed.
 pub struct RegexMove {
-    replace: Box<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>,
+    replace: Box<FilenameReplacement>,
 }
 
 impl RegexMove {

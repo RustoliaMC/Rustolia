@@ -149,10 +149,10 @@ impl ContainerComponentManipulator {
             if items.peek().is_none() {
                 break;
             }
-            if select(&slots[index]) {
-                if let Some(item) = items.next() {
-                    replaced += usize::from(self.replace_slot(&mut slots, index, item, world));
-                }
+            if select(&slots[index])
+                && let Some(item) = items.next()
+            {
+                replaced += usize::from(self.replace_slot(&mut slots, index, item, world));
             }
         }
         let empty = LootStack::new("minecraft:air", 0);
@@ -218,15 +218,14 @@ impl ContainerComponentManipulator {
         if self == Self::BundleContents {
             let mut merged: Vec<LootStack> = Vec::new();
             for item in slots.into_iter().rev().filter(|item| !item.is_empty()) {
-                if item.max_stack_size(&world.item_components(&item.id)) > 1 {
-                    if let Some(target) = merged
+                if item.max_stack_size(&world.item_components(&item.id)) > 1
+                    && let Some(target) = merged
                         .iter_mut()
                         .rev()
                         .find(|target| target.id == item.id && target.components == item.components)
-                    {
-                        target.count += item.count;
-                        continue;
-                    }
+                {
+                    target.count += item.count;
+                    continue;
                 }
                 merged.push(item);
             }
@@ -335,13 +334,12 @@ fn pack_bundle(slots: Vec<LootStack>, world: &dyn LootWorld) -> Vec<LootStack> {
             continue;
         }
         remaining -= weight * f64::from(item.count);
-        if item.max_stack_size(&world.item_components(&item.id)) > 1 {
-            if let Some(index) = result
+        if item.max_stack_size(&world.item_components(&item.id)) > 1
+            && let Some(index) = result
                 .iter()
                 .position(|stack| stack.id == item.id && stack.components == item.components)
-            {
-                item.count += result.remove(index).count;
-            }
+        {
+            item.count += result.remove(index).count;
         }
         result.insert(0, item);
     }
@@ -363,10 +361,10 @@ fn bundle_weight(item: &LootStack, world: &dyn LootWorld, depth: usize) -> Optio
         }
         return (weight <= 1.0).then_some(weight);
     }
-    if let Some(Tag::List(bees)) = item.component(&prototype, "minecraft:bees") {
-        if !bees.is_empty() {
-            return Some(1.0);
-        }
+    if let Some(Tag::List(bees)) = item.component(&prototype, "minecraft:bees")
+        && !bees.is_empty()
+    {
+        return Some(1.0);
     }
     Some(1.0 / f64::from(item.max_stack_size(&prototype)))
 }

@@ -8,7 +8,7 @@ pub(crate) enum Selector {
     SelfPlayer,
     Player(String),
     Uuid([u8; 16]),
-    Search(Filter),
+    Search(Box<Filter>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -115,9 +115,11 @@ impl Selector {
             }
             return Err(invalid(USAGE));
         }
-        let mut filter = Filter::default();
-        filter.players = matches!(raw, "@p" | "@a" | "@r");
-        filter.current = raw == "@s";
+        let mut filter = Filter {
+            players: matches!(raw, "@p" | "@a" | "@r"),
+            current: raw == "@s",
+            ..Filter::default()
+        };
         let nearest = matches!(raw, "@n" | "@p");
         if !nearest && !filter.current && !matches!(raw, "@e" | "@a" | "@r") {
             return Err(invalid(USAGE));
@@ -329,7 +331,7 @@ impl Selector {
         } else if raw == "@r" {
             filter.sort.get_or_insert(Order::Random);
         }
-        Ok(Self::Search(filter))
+        Ok(Self::Search(Box::new(filter)))
     }
 
     pub(crate) fn players_only(&self) -> bool {
@@ -365,9 +367,16 @@ impl Selector {
     }
 
     pub(crate) fn all_entities() -> Self {
-        Self::Search(Filter { limit: i32::MAX as usize, ..Filter::default() })
+        Self::Search(Box::new(Filter {
+            limit: i32::MAX as usize,
+            ..Filter::default()
+        }))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep independent operation inputs explicit in the existing interface"
+    )]
     pub(crate) fn consider(
         &self,
         best: &mut impl CandidateSink,

@@ -10,13 +10,13 @@ use std::io;
 pub(super) mod banner;
 mod bundle;
 mod container;
+mod fish;
 mod hive;
-mod resistance;
-pub(super) mod stand;
 mod maps;
 mod patrol;
 mod profile;
-mod fish;
+mod resistance;
+pub(super) mod stand;
 
 fn valid_identifier(namespace: &str, path: &str) -> bool {
     let valid =
@@ -82,13 +82,16 @@ impl Item {
         // A registry holder is resolved only when the book is used. Even a
         // missing key survives a save and reload and invalidates the whole list.
         let mut remaining = 4090usize - 6;
-        names.iter().map(|tag| {
-            let Tag::String(name) = tag else { return None };
-            remaining = remaining.checked_sub(name.as_utf16().len() + 2)?;
-            let name = String::from_utf16(name.as_utf16()).ok()?;
-            let (namespace, path) = name.split_once(':')?;
-            valid_identifier(namespace, path).then_some(name)
-        }).collect()
+        names
+            .iter()
+            .map(|tag| {
+                let Tag::String(name) = tag else { return None };
+                remaining = remaining.checked_sub(name.as_utf16().len() + 2)?;
+                let name = String::from_utf16(name.as_utf16()).ok()?;
+                let (namespace, path) = name.split_once(':')?;
+                valid_identifier(namespace, path).then_some(name)
+            })
+            .collect()
     }
 
     pub(crate) fn set_recipe_keys(&mut self, value: Tag) -> bool {
@@ -119,7 +122,9 @@ impl Item {
     ];
 
     pub(crate) fn horn_variant(&self) -> Option<usize> {
-        if self.id != Self::HORN { return None; }
+        if self.id != Self::HORN {
+            return None;
+        }
         match self.components.get(Self::INSTRUMENT) {
             None => Some(0),
             Some(Tag::String(name)) => Self::HORNS.iter().position(|&key| *name == key),
@@ -134,7 +139,8 @@ impl Item {
         if name == Self::HORNS[0] {
             self.components.remove(Self::INSTRUMENT);
         } else {
-            self.components.insert(Self::INSTRUMENT, Tag::String(name.into()));
+            self.components
+                .insert(Self::INSTRUMENT, Tag::String(name.into()));
         }
         Ok(())
     }
@@ -157,10 +163,15 @@ impl Item {
     }
 
     pub(crate) fn set_painting_variant(&mut self, key: &str) -> io::Result<()> {
-        if self.id != Self::PAINTING || !key.split_once(':').is_some_and(|(ns, path)| valid_identifier(ns, path)) {
+        if self.id != Self::PAINTING
+            || !key
+                .split_once(':')
+                .is_some_and(|(ns, path)| valid_identifier(ns, path))
+        {
             return Err(invalid("invalid painting variant"));
         }
-        self.components.insert(Self::PAINTING_VARIANT, Tag::String(key.into()));
+        self.components
+            .insert(Self::PAINTING_VARIANT, Tag::String(key.into()));
         Ok(())
     }
     pub(crate) const LORE: &str = "minecraft:lore";
@@ -214,7 +225,8 @@ impl Item {
     }
 
     pub(crate) fn set_unbreakable(&mut self) {
-        self.components.insert(Self::UNBREAKABLE, Tag::Compound(Compound::new()));
+        self.components
+            .insert(Self::UNBREAKABLE, Tag::Compound(Compound::new()));
     }
 
     pub(crate) fn durability(&self, default: u32) -> u32 {
@@ -252,7 +264,8 @@ impl Item {
             .wrapping_add(b.saturating_sub(second.damage()) as i32)
             .wrapping_add(limit.wrapping_mul(5) / 100);
         self.set_durability(limit as u32, default.max_damage).ok()?;
-        self.set_damage(limit.wrapping_sub(remaining).clamp(0, limit) as u32).ok()
+        self.set_damage(limit.wrapping_sub(remaining).clamp(0, limit) as u32)
+            .ok()
     }
 
     pub(crate) fn stack_size(&self, default: u8) -> Option<u8> {
@@ -297,7 +310,8 @@ impl Item {
         if size == default && !template {
             self.components.remove(Self::MAX_STACK_SIZE);
         } else {
-            self.components.insert(Self::MAX_STACK_SIZE, Tag::Int(i32::from(size)));
+            self.components
+                .insert(Self::MAX_STACK_SIZE, Tag::Int(i32::from(size)));
         }
     }
 
@@ -313,13 +327,18 @@ impl Item {
     }
 
     pub(crate) fn set_potion_scale(&mut self, value: f32) {
-        self.components.insert(crate::consumption::drink::SCALE, Tag::Float(value.to_bits()));
+        self.components.insert(
+            crate::consumption::drink::SCALE,
+            Tag::Float(value.to_bits()),
+        );
         self.normalize_use_component(crate::consumption::drink::SCALE);
     }
 
     fn normalize_use_component(&mut self, key: &str) {
         use crate::consumption::{custom, drink};
-        let Some(tag) = self.components.get(key) else { return };
+        let Some(tag) = self.components.get(key) else {
+            return;
+        };
         if key == drink::SCALE {
             if drink::scale(tag).is_some_and(|n| Some(n) == drink::default_scale(&self.id)) {
                 self.components.remove(key);
@@ -337,17 +356,23 @@ impl Item {
                     !sprint && vibrations && speed == 0.2
                 }
             }
-            Some(custom::Component::Cooldown(value)) if value.group.is_none() => match self.id.as_str() {
-                "minecraft:wind_charge" => value.seconds == 0.5,
-                "minecraft:ender_pearl" | "minecraft:chorus_fruit" => value.seconds == 1.,
-                _ => false,
-            },
-            Some(custom::Component::Remainder(item)) if item.count == 1 && !item.has_components() => {
+            Some(custom::Component::Cooldown(value)) if value.group.is_none() => {
+                match self.id.as_str() {
+                    "minecraft:wind_charge" => value.seconds == 0.5,
+                    "minecraft:ender_pearl" | "minecraft:chorus_fruit" => value.seconds == 1.,
+                    _ => false,
+                }
+            }
+            Some(custom::Component::Remainder(item))
+                if item.count == 1 && !item.has_components() =>
+            {
                 custom::default_remainder(&self.id) == Some(item.id.as_str())
             }
             _ => false,
         };
-        if default { self.components.remove(key); }
+        if default {
+            self.components.remove(key);
+        }
     }
 
     pub(crate) const OMINOUS_AMPLIFIER: &str = "minecraft:ominous_bottle_amplifier";
@@ -617,10 +642,6 @@ impl Item {
         Ok(())
     }
 
-    pub(crate) fn stew_effect(&self) -> Option<StewEffect> {
-        StewEffect::parse(self.components.get(stew::COMPONENT)?, None)
-    }
-
     pub(crate) fn set_stew_effect(&mut self, effect: StewEffect) -> io::Result<()> {
         if self.id != stew::ITEM || self.components.get(stew::COMPONENT).is_some() {
             return Err(invalid("invalid or duplicate stew effect"));
@@ -776,7 +797,11 @@ impl Item {
         let mut item = Self::new(&id, count)?;
         item.components = child(fields, "components")?.cloned().unwrap_or_default();
         for key in [Self::PROFILE, Self::NOTE_SOUND] {
-            if let Some(value) = item.components.get(key).and_then(|tag| Self::head_component(key, tag)) {
+            if let Some(value) = item
+                .components
+                .get(key)
+                .and_then(|tag| Self::head_component(key, tag))
+            {
                 item.components.insert(key, value);
             }
         }
@@ -788,7 +813,9 @@ impl Item {
         use crate::consumption::{custom, drink};
         let mut item = Self::parse_template(fields)?;
         for key in custom::removal::KEYS {
-            let Some(value) = item.components.get(key) else { continue };
+            let Some(value) = item.components.get(key) else {
+                continue;
+            };
             if !matches!(value, Tag::Compound(body) if body.is_empty())
                 || item.components.get(&key[1..]).is_some()
             {
@@ -798,8 +825,13 @@ impl Item {
                 item.components.remove(key);
             }
         }
-        for key in [custom::USE_EFFECTS, custom::COOLDOWN, custom::REMAINDER,
-            custom::DEATH_PROTECTION, drink::SCALE] {
+        for key in [
+            custom::USE_EFFECTS,
+            custom::COOLDOWN,
+            custom::REMAINDER,
+            custom::DEATH_PROTECTION,
+            drink::SCALE,
+        ] {
             item.normalize_use_component(key);
         }
         if item.horn_variant() == Some(0) {

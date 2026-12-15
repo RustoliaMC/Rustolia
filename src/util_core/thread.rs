@@ -570,7 +570,7 @@ where
     }
     let count = max_tasks.clamp(1, total);
     let length = total.div_ceil(count);
-    let full = if total % count == 0 {
+    let full = if total.is_multiple_of(count) {
         count
     } else {
         total % count

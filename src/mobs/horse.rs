@@ -52,7 +52,9 @@ impl Kind {
     }
 
     pub(crate) fn equine(self) -> bool {
-        self.undead_horse() || self.camel() || matches!(self, Self::Horse | Self::Donkey | Self::Mule)
+        self.undead_horse()
+            || self.camel()
+            || matches!(self, Self::Horse | Self::Donkey | Self::Mule)
     }
 
     pub(crate) fn undead_horse(self) -> bool {
@@ -73,7 +75,13 @@ impl Horse {
                 Kind::Camel | Kind::CamelHusk => f64::from(0.42f32),
                 _ => 0.5,
             },
-            max_health: if kind.undead_horse() { kind.max_health() } else if kind.camel() { 32. } else { 30. },
+            max_health: if kind.undead_horse() {
+                kind.max_health()
+            } else if kind.camel() {
+                32.
+            } else {
+                30.
+            },
             variant: 0,
             strength: u8::from(kind.llama()),
             trap: false,
@@ -117,8 +125,12 @@ impl Horse {
             Some("minecraft:copper_horse_armor" | "minecraft:copper_nautilus_armor") => (4, 0., 0.),
             Some("minecraft:iron_horse_armor" | "minecraft:iron_nautilus_armor") => (5, 0., 0.),
             Some("minecraft:golden_horse_armor" | "minecraft:golden_nautilus_armor") => (7, 0., 0.),
-            Some("minecraft:diamond_horse_armor" | "minecraft:diamond_nautilus_armor") => (11, 2., 0.),
-            Some("minecraft:netherite_horse_armor" | "minecraft:netherite_nautilus_armor") => (19, 3., 0.1),
+            Some("minecraft:diamond_horse_armor" | "minecraft:diamond_nautilus_armor") => {
+                (11, 2., 0.)
+            }
+            Some("minecraft:netherite_horse_armor" | "minecraft:netherite_nautilus_armor") => {
+                (19, 3., 0.1)
+            }
             _ => (0, 0., 0.),
         }
     }
@@ -159,13 +171,18 @@ impl Mob {
             self.horse.variant = i32::from(coat) | (random.next_bounded(5) << 8);
         }
         if self.kind == Kind::ZombieHorse {
-            self.horse.jump = 0.5 + random.next_double() / 15.
-                + random.next_double() / 15. + random.next_double() / 15.;
-            self.horse.speed = (9. + random.next_double() + random.next_double()
-                + random.next_double()) / f64::from(42.16f32);
+            self.horse.jump = 0.5
+                + random.next_double() / 15.
+                + random.next_double() / 15.
+                + random.next_double() / 15.;
+            self.horse.speed =
+                (9. + random.next_double() + random.next_double() + random.next_double())
+                    / f64::from(42.16f32);
         } else if self.kind == Kind::SkeletonHorse {
-            self.horse.jump = f64::from(0.4f32) + random.next_double() * 0.2
-                + random.next_double() * 0.2 + random.next_double() * 0.2;
+            self.horse.jump = f64::from(0.4f32)
+                + random.next_double() * 0.2
+                + random.next_double() * 0.2
+                + random.next_double() * 0.2;
         } else {
             self.horse.max_health = (15 + random.next_bounded(8) + random.next_bounded(9)) as f32;
         }
@@ -183,7 +200,14 @@ impl Mob {
         }
         // HorseGroupData(true) uses AgeableMob's 5%. AbstractHorse's
         // fallback for chested species uses AgeableMobGroupData(0.2).
-        if herd.is_some() && random.next_float() <= if normal || self.kind.llama() { 0.05 } else { 0.2 } {
+        if herd.is_some()
+            && random.next_float()
+                <= if normal || self.kind.llama() {
+                    0.05
+                } else {
+                    0.2
+                }
+        {
             self.age = -24000;
         }
         let _ = random.triangle(0., 0.11485000000000001);

@@ -7,7 +7,10 @@ use crate::play::{FireAction, FireEvent, FireReply};
 
 pub(super) fn can_light(shot: &Thrown, name: &str) -> bool {
     (matches!(shot.kind, ProjectileKind::Arrow(a) if a.fire > 0)
-        || matches!(shot.kind, ProjectileKind::SmallFireball { .. } | ProjectileKind::LargeFireball { .. }))
+        || matches!(
+            shot.kind,
+            ProjectileKind::SmallFireball { .. } | ProjectileKind::LargeFireball { .. }
+        ))
         && (Campfire::named(name) || name != cake::CAKE && cake::block(name))
 }
 

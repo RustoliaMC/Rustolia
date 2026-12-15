@@ -95,7 +95,9 @@ fn biome_sections(old: &[i32], overworld: bool) -> Vec<D> {
     let count = if overworld { 24 } else { 16 };
     match old.len() {
         1536 => old
-            .chunks_exact(64)
+            .as_chunks::<64>()
+            .0
+            .iter()
             .take(count)
             .map(|slice| biome_container(slice.iter().copied()))
             .collect(),
@@ -110,7 +112,9 @@ fn biome_sections(old: &[i32], overworld: bool) -> Vec<D> {
                 ]);
             }
             sections.extend(
-                old.chunks_exact(64)
+                old.as_chunks::<64>()
+                    .0
+                    .iter()
                     .map(|slice| biome_container(slice.iter().copied())),
             );
             if overworld {

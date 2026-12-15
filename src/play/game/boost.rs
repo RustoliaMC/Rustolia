@@ -229,7 +229,8 @@ impl Player {
             }
         }
         if placed.is_none() {
-            self.stats.increment(session, statistics::USED, &original.id, 1);
+            self.stats
+                .increment(session, statistics::USED, &original.id, 1);
             self.complete_item_action(session, slot, &original, None)?;
         } else {
             self.complete_block_action(session, slot, &original)?;

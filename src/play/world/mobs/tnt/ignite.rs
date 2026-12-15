@@ -32,8 +32,14 @@ impl Ignition {
 }
 
 impl Simulation {
-    pub(in crate::play::world) fn dispenser_portal_handler(&self) -> Option<crate::play::PortalCreateEvents> {
-        self.gateway_world.get()?.upgrade()?.portal_create_events.clone()
+    pub(in crate::play::world) fn dispenser_portal_handler(
+        &self,
+    ) -> Option<crate::play::PortalCreateEvents> {
+        self.gateway_world
+            .get()?
+            .upgrade()?
+            .portal_create_events
+            .clone()
     }
 
     pub(in crate::play::world) fn dispensed_tnt(&self, origin: [f64; 3]) -> io::Result<Primed> {
@@ -227,7 +233,10 @@ impl Simulation {
         };
         if !self.clock.rules().tnt_explodes
             || !(matches!(shot.kind, Kind::Arrow(a) if a.fire > 0)
-                || matches!(shot.kind, Kind::SmallFireball { .. } | Kind::LargeFireball { .. }))
+                || matches!(
+                    shot.kind,
+                    Kind::SmallFireball { .. } | Kind::LargeFireball { .. }
+                ))
         {
             return Ok(None);
         }

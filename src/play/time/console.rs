@@ -15,9 +15,17 @@ impl LocalServer {
         })?;
         let request = crate::commands::data::parse(args)?;
         let (dimension, source) = self.world.spawn_source();
-        let world = self.worlds.get(dimension)
+        let world = self
+            .worlds
+            .get(dimension)
             .ok_or_else(|| io::Error::other("spawn dimension is not mounted"))?;
-        data::console(&self.worlds, &world.world, &self.roster, source.pos.map(f64::floor), request)
+        data::console(
+            &self.worlds,
+            &world.world,
+            &self.roster,
+            source.pos.map(f64::floor),
+            request,
+        )
     }
 
     pub fn world_command(&self, input: &str) -> io::Result<String> {
@@ -29,11 +37,21 @@ impl LocalServer {
             CommandKind::DataPack,
             CommandKind::Tag,
             CommandKind::DefaultGameMode,
-            CommandKind::IdleTimeout, CommandKind::Version, CommandKind::SaveOn, CommandKind::SaveOff,
+            CommandKind::IdleTimeout,
+            CommandKind::Version,
+            CommandKind::SaveOn,
+            CommandKind::SaveOff,
             CommandKind::GameMode,
-            CommandKind::Op, CommandKind::Deop, CommandKind::Kick, CommandKind::Transfer,
-            CommandKind::BanIp, CommandKind::PardonIp,
-            CommandKind::Ban, CommandKind::BanList,CommandKind::Pardon, CommandKind::Whitelist,
+            CommandKind::Op,
+            CommandKind::Deop,
+            CommandKind::Kick,
+            CommandKind::Transfer,
+            CommandKind::BanIp,
+            CommandKind::PardonIp,
+            CommandKind::Ban,
+            CommandKind::BanList,
+            CommandKind::Pardon,
+            CommandKind::Whitelist,
             CommandKind::Particle,
             CommandKind::Random,
             CommandKind::RandomReset,
@@ -124,35 +142,105 @@ impl LocalServer {
             }
         };
         match command {
-            Command::GameMode(_) => Err(io::Error::new(io::ErrorKind::InvalidInput,"Only players may use this command without a target")),
-            Command::GameModeTargets(mode,selector) => crate::play::game::command::mailbox::mode::console(
-                &self.worlds,world,&self.roster,origin,mode,*selector,local.rules().send_command_feedback),
-            Command::DefaultGameMode(mode) => crate::play::game::command::mailbox::mode::set_default(
-                world,&self.roster,&self.time,mode).console(),
-            Command::Version => crate::play::game::command::server::version().into_iter()
-                .map(|reply| reply.console()).collect::<io::Result<Vec<_>>>().map(|lines| lines.join("\n")),
-            action @ (Command::AutoSave(_) | Command::IdleTimeout(_)) =>
-                crate::play::game::command::server::execute(world, &self.time, &self.roster, action).console(),
+            Command::GameMode(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Only players may use this command without a target",
+            )),
+            Command::GameModeTargets(mode, selector) => {
+                crate::play::game::command::mailbox::mode::console(
+                    &self.worlds,
+                    world,
+                    &self.roster,
+                    origin,
+                    mode,
+                    *selector,
+                    local.rules().send_command_feedback,
+                )
+            }
+            Command::DefaultGameMode(mode) => {
+                crate::play::game::command::mailbox::mode::set_default(
+                    world,
+                    &self.roster,
+                    &self.time,
+                    mode,
+                )
+                .console()
+            }
+            Command::Version => crate::play::game::command::server::version()
+                .into_iter()
+                .map(|reply| reply.console())
+                .collect::<io::Result<Vec<_>>>()
+                .map(|lines| lines.join("\n")),
+            action @ (Command::AutoSave(_) | Command::IdleTimeout(_)) => {
+                crate::play::game::command::server::execute(world, &self.time, &self.roster, action)
+                    .console()
+            }
             Command::Admin(request) => crate::play::game::command::admin::console(
-                &self.worlds,world,&self.roster,&self.time,origin,*request),
+                &self.worlds,
+                world,
+                &self.roster,
+                &self.time,
+                origin,
+                *request,
+            ),
             Command::Particle(request) => crate::play::game::command::particles::execute(
-                &self.worlds,world,&self.roster,None,origin,[0.;2],*request).console(),
-            Command::Random(request) => crate::play::game::command::random::execute(
-                world, &self.roster, None, request).console(),
-            Command::WorldBorder(request) => crate::play::game::command::border::execute(world, local, &self.world, request).console(),
+                &self.worlds,
+                world,
+                &self.roster,
+                None,
+                origin,
+                [0.; 2],
+                *request,
+            )
+            .console(),
+            Command::Random(request) => {
+                crate::play::game::command::random::execute(world, &self.roster, None, request)
+                    .console()
+            }
+            Command::WorldBorder(request) => {
+                crate::play::game::command::border::execute(world, local, &self.world, request)
+                    .console()
+            }
             Command::EntityTag(request) => crate::play::game::command::tags::run(
-                &self.worlds, world, &self.roster, None, origin, *request).console(),
+                &self.worlds,
+                world,
+                &self.roster,
+                None,
+                origin,
+                *request,
+            )
+            .console(),
             Command::Harm(request) => crate::play::game::command::mailbox::harm::console(
-                &self.worlds, world, &self.roster, origin, *request),
+                &self.worlds,
+                world,
+                &self.roster,
+                origin,
+                *request,
+            ),
             Command::View(request) => crate::play::game::command::mailbox::view::console(
-                &self.worlds, world, &self.roster, origin, *request),
-            Command::WaypointList => crate::play::game::command::mailbox::view::list_waypoints(
-                world, &self.roster, None).console(),
+                &self.worlds,
+                world,
+                &self.roster,
+                origin,
+                *request,
+            ),
+            Command::WaypointList => {
+                crate::play::game::command::mailbox::view::list_waypoints(world, &self.roster, None)
+                    .console()
+            }
             Command::CanvasHelp => Ok(crate::play::game::command::canvas::help::console(commands)),
-            Command::CanvasReload => crate::play::game::command::canvas::reload_console(&self.worlds, &self.time),
+            Command::CanvasReload => {
+                crate::play::game::command::canvas::reload_console(&self.worlds, &self.time)
+            }
             Command::Canvas(request) => crate::play::game::command::canvas::run(
-                Some(&self.worlds), world, &self.time, &self.roster.limits, None, request,
-            ).console(),
+                Some(&self.worlds),
+                world,
+                &self.time,
+                &self.roster.limits,
+                None,
+                request,
+            )
+            .console(),
             Command::Advancement {
                 target,
                 grant,
@@ -170,8 +258,12 @@ impl LocalServer {
                 ),
                 None => sounds::too_far().console(),
             },
-            Command::Emote(text) => message::console_emote(registry, &self.time, &self.roster, &text),
-            Command::TeamMessage(_) => Err(io::Error::other("An entity is required to run this command")),
+            Command::Emote(text) => {
+                message::console_emote(registry, &self.time, &self.roster, &text)
+            }
+            Command::TeamMessage(_) => Err(io::Error::other(
+                "An entity is required to run this command",
+            )),
             Command::Message { target, message } => {
                 message::console(registry, &self.time, &self.roster, &target, &message)
             }
@@ -199,15 +291,29 @@ impl LocalServer {
                 Err(reply) => reply.console(),
             },
             Command::DataPackList => datapack::list().console(),
-            Command::Data(request) => data::console(&self.worlds, world, &self.roster, origin, *request),
+            Command::Data(request) => {
+                data::console(&self.worlds, world, &self.roster, origin, *request)
+            }
             Command::Loot(request) => crate::play::game::command::item::loot::console(
-                &self.worlds, world, &self.roster, origin, *request,
+                &self.worlds,
+                world,
+                &self.roster,
+                origin,
+                *request,
             ),
             Command::Item(request) => crate::play::game::command::item::console(
-                &self.worlds, world, &self.roster, origin, *request,
+                &self.worlds,
+                world,
+                &self.roster,
+                origin,
+                *request,
             ),
             Command::Attribute(request) => crate::play::game::command::attribute::console(
-                &self.worlds, world, &self.roster, origin, *request,
+                &self.worlds,
+                world,
+                &self.roster,
+                origin,
+                *request,
             ),
             Command::Difficulty(requested) => self
                 .time
@@ -255,15 +361,16 @@ impl LocalServer {
                         fill::run(&mounted.world, request).console()
                     }
                     Ok(execute::Resolved::Place(level, request)) => {
-                        let mounted = self.worlds.get(level)
+                        let mounted = self
+                            .worlds
+                            .get(level)
                             .ok_or_else(|| io::Error::other("place dimension is not mounted"))?;
                         fill::place(&mounted.world, request).console()
                     }
                     Ok(execute::Resolved::FillBiome(level, request)) => {
-                        let mounted = self
-                            .worlds
-                            .get(level)
-                            .ok_or_else(|| io::Error::other("fillbiome dimension is not mounted"))?;
+                        let mounted = self.worlds.get(level).ok_or_else(|| {
+                            io::Error::other("fillbiome dimension is not mounted")
+                        })?;
                         fill::biome(&mounted.world, request).console()
                     }
                     Ok(execute::Resolved::ForceLoad(level, origin, request)) => {

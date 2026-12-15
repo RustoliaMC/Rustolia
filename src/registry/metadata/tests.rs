@@ -46,7 +46,7 @@ fn collision_geometry_is_bounded_and_nonempty() {
 fn block_metadata_rejects_truncation_and_invalid_references() {
     let blocks = single_state("minecraft:stone");
     let fluids = single_state("minecraft:empty");
-    let parse = |data: &[u8]| Reader(data).metadata(&blocks, &fluids, 1);
+    let parse = |data: &[u8]| Reader(data).metadata(&blocks, &fluids, 1, false);
     let mut bytes = unit_shape();
     bytes.extend(1u32.to_be_bytes());
     let matrix = bytes.len();

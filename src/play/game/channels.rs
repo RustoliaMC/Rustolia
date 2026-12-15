@@ -76,7 +76,11 @@ impl Session<'_> {
                         &chat::translated("multiplayer.requiredTexturePrompt.disconnect", false)?,
                     )?;
                 let previous = self.slot.set_pack_status(Some(status));
-                self.control(PlayerControl::ResourcePackStatus { uuid, status, previous })?;
+                self.control(PlayerControl::ResourcePackStatus {
+                    uuid,
+                    status,
+                    previous,
+                })?;
                 if rejected {
                     return Err(invalid("required resource pack declined"));
                 }

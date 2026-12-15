@@ -117,11 +117,15 @@ impl Fluids {
                     || crate::chunk::Campfire::named(&target.name))
                     && target.pairs().any(|pair| pair == ("lit", "true"))
                 {
-                    let pairs: Vec<_> = target.pairs().map(|(key, value)| {
-                        (key, if key == "lit" { "false" } else { value })
-                    }).collect();
-                    wet = Some(registry.block_state_id(&target.name, &pairs)
-                        .ok_or_else(|| invalid("unknown extinguished block state"))?);
+                    let pairs: Vec<_> = target
+                        .pairs()
+                        .map(|(key, value)| (key, if key == "lit" { "false" } else { value }))
+                        .collect();
+                    wet = Some(
+                        registry
+                            .block_state_id(&target.name, &pairs)
+                            .ok_or_else(|| invalid("unknown extinguished block state"))?,
+                    );
                 }
             }
             let liquid = matches!(block.name.as_str(), "minecraft:water" | "minecraft:lava");

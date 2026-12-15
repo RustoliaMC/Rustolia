@@ -154,7 +154,8 @@ impl Mob {
                 h.jump = jump;
             }
         }
-        self.attributes.inherit(Key::MaxHealth, f64::from(h.max_health));
+        self.attributes
+            .inherit(Key::MaxHealth, f64::from(h.max_health));
         self.attributes.inherit(Key::MovementSpeed, h.speed);
         self.attributes.inherit(Key::Jump, h.jump);
         if self.kind == Kind::SkeletonHorse {
@@ -191,7 +192,11 @@ impl Mob {
                 h.strength = strength as u8;
             }
             if h.chested {
-                let columns = if self.kind.llama() {usize::from(h.strength)} else {5};
+                let columns = if self.kind.llama() {
+                    usize::from(h.strength)
+                } else {
+                    5
+                };
                 h.slots = vec![None; columns * 3];
                 let Some(Tag::List(slots)) = tag.get("Items") else {
                     return Err(invalid("missing horse inventory"));
@@ -203,7 +208,9 @@ impl Mob {
                     let Some(&Tag::Byte(slot @ 0..=14)) = fields.get("Slot") else {
                         return Err(invalid("invalid horse slot"));
                     };
-                    let entry = h.slots.get_mut(slot as usize)
+                    let entry = h
+                        .slots
+                        .get_mut(slot as usize)
                         .ok_or_else(|| invalid("horse slot outside inventory"))?;
                     *entry = Some(Item::parse(fields)?);
                 }
@@ -229,7 +236,11 @@ impl Mob {
         let h = &mut self.horse;
         if let Some(Tag::Compound(chances)) = tag.get("drop_chances") {
             self.saddle_drop = chances.get("saddle").is_some();
-            h.armor_drop = (self.kind == Kind::Horse || self.kind.llama() || self.kind.nautilus() || self.kind.undead_horse()) && chances.get("body").is_some();
+            h.armor_drop = (self.kind == Kind::Horse
+                || self.kind.llama()
+                || self.kind.nautilus()
+                || self.kind.undead_horse())
+                && chances.get("body").is_some();
         }
         if let Some(Tag::Compound(equipment)) = tag.get("equipment") {
             for (i, slot) in ["saddle", "body"].into_iter().enumerate() {

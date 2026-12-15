@@ -144,15 +144,14 @@ impl Condition {
                     codecs.validate_holder("minecraft:predicate", &tag, true)?;
                     Self::GroupTag { all, tag }
                 } else if let Some(terms) = terms.as_array() {
-                    if let Some(first) = terms.first() {
-                        if terms
+                    if let Some(first) = terms.first()
+                        && terms
                             .iter()
                             .any(|term| term.is_string() != first.is_string())
-                        {
-                            return Err(codec::invalid(
-                                "mixed inline and referenced loot conditions",
-                            ));
-                        }
+                    {
+                        return Err(codec::invalid(
+                            "mixed inline and referenced loot conditions",
+                        ));
                     }
                     Self::Group {
                         all,

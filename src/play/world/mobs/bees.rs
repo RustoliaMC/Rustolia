@@ -6,8 +6,8 @@ use crate::nbt::Tag;
 use crate::random::{LegacyRandomSource, RandomSource};
 use std::cell::OnceCell;
 mod combat;
-mod path;
 mod parrot;
+mod path;
 
 type Point = [f64; 3];
 type Cell = [i32; 3];

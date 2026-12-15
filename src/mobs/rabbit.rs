@@ -23,11 +23,7 @@ impl Mob {
             "desert" => 4,
             "snowy_plains" | "ice_spikes" | "frozen_ocean" | "snowy_taiga" | "frozen_river"
             | "snowy_beach" | "frozen_peaks" | "jagged_peaks" | "snowy_slopes" | "grove" => {
-                if value < 80 {
-                    1
-                } else {
-                    3
-                }
+                if value < 80 { 1 } else { 3 }
             }
             _ => {
                 if value < 50 {

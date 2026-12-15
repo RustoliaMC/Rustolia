@@ -107,7 +107,8 @@ pub(super) fn animals(
                         // weighted list and consume the same group draws.
                         let kind = match dimension {
                             BuiltinDimension::Nether => Some(Kind::Strider),
-                            _ => Kind::from_id(species).filter(|kind| kind.farm_animal() || *kind == Kind::Parrot),
+                            _ => Kind::from_id(species)
+                                .filter(|kind| kind.farm_animal() || *kind == Kind::Parrot),
                         };
                         if let Some(kind) = kind {
                             let pose = EntityPose {

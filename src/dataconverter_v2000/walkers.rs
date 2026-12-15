@@ -457,10 +457,9 @@ pub(super) fn namespace(kind: DataTypeId, tag: &mut Tag) {
     };
     if let Some(value) = value
         && let Some(id) = value.as_str()
+        && let std::borrow::Cow::Owned(canonical) = namespaced(id)
     {
-        if let std::borrow::Cow::Owned(canonical) = namespaced(id) {
-            *value = canonical.into();
-        }
+        *value = canonical.into();
     }
 }
 

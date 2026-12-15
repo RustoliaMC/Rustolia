@@ -119,13 +119,27 @@ impl Player {
         self.close_for_transfer(session)?;
         session.world.save_chunks()?;
         let detached = session.slot.detach_for_respawn(&session.world.live)?;
-        let pose = Pose { pos: target.pos, rotation: target.rotation, ..self.pose };
-        if !self.complete_travel(session, detached, destination, pose, velocity, |_, _| Ok(()))? {
+        let pose = Pose {
+            pos: target.pos,
+            rotation: target.rotation,
+            ..self.pose
+        };
+        if !self.complete_travel(
+            session,
+            detached,
+            destination,
+            pose,
+            velocity,
+            |_, _| Ok(()),
+        )? {
             return Ok(false);
         }
         if let Some(adjusted) = adjusted {
             self.begin_teleport(adjusted);
-            session.conn.send(73, &position_with_motion(self.teleport, self.pose, velocity))?;
+            session.conn.send(
+                73,
+                &position_with_motion(self.teleport, self.pose, velocity),
+            )?;
             session.recenter(self.pose.chunk())?;
             self.confirm_pose(session.world);
             session.publish(self);

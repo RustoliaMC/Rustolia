@@ -127,8 +127,12 @@ impl Contact {
                         // inside shape, not a fluid level or waterlogging.
                         "minecraft:water" => out.water_block = true,
                         "minecraft:bubble_column" => out.columns.push([x, y, z]),
-                        "minecraft:end_gateway" => out.portals.push(([x, y, z], PortalBlock::Gateway)),
-                        "minecraft:nether_portal" => out.portals.push(([x, y, z], PortalBlock::Nether)),
+                        "minecraft:end_gateway" => {
+                            out.portals.push(([x, y, z], PortalBlock::Gateway))
+                        }
+                        "minecraft:nether_portal" => {
+                            out.portals.push(([x, y, z], PortalBlock::Nether))
+                        }
                         "minecraft:end_portal"
                             if life::end::intersects(body.min[1], body.max[1], y) =>
                         {
@@ -266,7 +270,10 @@ impl Player {
     fn apply_contacts(&mut self, session: &mut Session<'_>, mut c: Contact) -> io::Result<()> {
         if !c.columns.is_empty() {
             session.world.player_columns(
-                &session.view, session.slot, std::mem::take(&mut c.columns), self.abilities.flying,
+                &session.view,
+                session.slot,
+                std::mem::take(&mut c.columns),
+                self.abilities.flying,
             )?;
         }
         self.motion.liquid = if c.water {
@@ -314,7 +321,11 @@ impl Player {
         let y = self.pose.pos[1];
         if y < f64::from(dimension.build_range().start - 64)
             || self.vulnerable()
-                && session.world.portal_settings.ceiling(dimension).is_some_and(|limit| y >= f64::from(limit))
+                && session
+                    .world
+                    .portal_settings
+                    .ceiling(dimension)
+                    .is_some_and(|limit| y >= f64::from(limit))
         {
             self.hurt(session, "out_of_world", 4.)?;
         }
@@ -322,8 +333,12 @@ impl Player {
             self.hurt(session, "in_wall", 1.)?;
         } else if self.vulnerable() && !self.dead() {
             let border = session.world.border_at(session.level_time.game_time());
-            if let Some(damage) = border.damage(session.world.border.limit,self.pose.pos,self.geometry().body(self.pose.pos)) {
-                self.hurt(session,"outside_border",damage)?;
+            if let Some(damage) = border.damage(
+                session.world.border.limit,
+                self.pose.pos,
+                self.geometry().body(self.pose.pos),
+            ) {
+                self.hurt(session, "outside_border", damage)?;
             }
         }
         if self.dead() {
@@ -365,7 +380,11 @@ impl Player {
         if c.lava_cauldron {
             // Cauldron contents ignite and hurt without counting as a fluid
             // for swimming, falling or the base tick's isInLava check.
-            self.life.exposure.fire = self.life.exposure.fire.max(Attributes::ignite_ticks(burning_time, 300));
+            self.life.exposure.fire = self
+                .life
+                .exposure
+                .fire
+                .max(Attributes::ignite_ticks(burning_time, 300));
         }
         if c.lava || c.lava_cauldron {
             let before = self.life.cooldown;

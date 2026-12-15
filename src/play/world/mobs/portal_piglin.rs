@@ -89,7 +89,9 @@ impl Simulation {
             for at in copper {
                 self.play_sound("minecraft:entity.copper_golem.spawn", 6, at, 1., 1.);
             }
-            if !summons.is_empty() && let Some(owner) = self.owner.upgrade() {
+            if !summons.is_empty()
+                && let Some(owner) = self.owner.upgrade()
+            {
                 for (kind, bounds) in summons {
                     self.players.summoned(&owner, kind, Some(bounds));
                 }

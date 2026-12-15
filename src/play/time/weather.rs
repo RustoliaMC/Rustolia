@@ -42,7 +42,8 @@ impl GameRuleAccess {
             Weather::Rain => data.rain_time = ticks,
             Weather::Thunder => data.thunder_time = ticks,
             Weather::Clear => data.clear_weather_time = ticks,
-        }).is_some()
+        })
+        .is_some()
     }
 
     /// CraftWorld resets both duration counters even when the listener
@@ -61,7 +62,8 @@ impl GameRuleAccess {
                     data.raining = value;
                 }
             }
-        }).is_some()
+        })
+        .is_some()
     }
 }
 
@@ -83,7 +85,11 @@ impl State {
 }
 
 impl Time {
-    pub(in crate::play) fn configure_weather(&self, id: BuiltinDimension, events: Option<WeatherEvents>) {
+    pub(in crate::play) fn configure_weather(
+        &self,
+        id: BuiltinDimension,
+        events: Option<WeatherEvents>,
+    ) {
         if let Some(callback) = events {
             let mut state = self.0.lock().unwrap();
             state.events.get_or_insert_with(Default::default).weather = Some((id, callback));
@@ -96,11 +102,18 @@ impl Time {
         let listener = {
             let state = self.0.lock().unwrap();
             let data = state.weather.clock.data;
-            let old = if thunder { data.thundering } else { data.raining };
+            let old = if thunder {
+                data.thundering
+            } else {
+                data.raining
+            };
             if old == enabled {
                 return;
             }
-            state.events.as_ref().and_then(|events| events.weather.clone())
+            state
+                .events
+                .as_ref()
+                .and_then(|events| events.weather.clone())
         };
         if let Some((id, callback)) = listener
             && !callback(id, cause, thunder, enabled)
@@ -119,7 +132,11 @@ impl Time {
         self.change_weather_flag(WeatherCause::Natural, true, thunder);
         self.change_weather_flag(WeatherCause::Natural, false, rain);
         let mut state = self.0.lock().unwrap();
-        let State { weather, weather_rng, .. } = &mut *state;
+        let State {
+            weather,
+            weather_rng,
+            ..
+        } = &mut *state;
         // Timers and random samples were resolved before the callbacks.
         weather.clock.tick(false, weather_rng);
         state.tick_sleep()

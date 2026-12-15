@@ -166,9 +166,12 @@ impl ChunkData {
             return Err(invalid("duplicate decorated pot"));
         }
         let sides = if let Some(stack) = item {
-            if stack.id != ID || stack.components().iter().any(|(k, _)| {
-                *k != pot::COMPONENT && *k != Item::CONTAINER
-            }) {
+            if stack.id != ID
+                || stack
+                    .components()
+                    .iter()
+                    .any(|(k, _)| *k != pot::COMPONENT && *k != Item::CONTAINER)
+            {
                 return Err(invalid("unsupported pot components"));
             }
             chest::validate(stack, registry)?;

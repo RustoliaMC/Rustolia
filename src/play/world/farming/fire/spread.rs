@@ -114,13 +114,24 @@ fn burn_out<const LIVE: bool>(
     };
     let tnt = *old.name() == mobs::tnt::ID;
     if roll >= rules::burn(old)
-        || (tnt && (!LIVE || patch.writing.contains(&cell(pos)) || !patch.terrain[&cell(pos)].bed_space(pos)))
+        || (tnt
+            && (!LIVE
+                || patch.writing.contains(&cell(pos))
+                || !patch.terrain[&cell(pos)].bed_space(pos)))
         || patch
             .registry
             .chunk_metadata(old)
             .is_none_or(|m| m.has_block_entity)
         || !allow_burn(patch, source, pos)
-        || (tnt && patch.sim.tnt_event(&patch.terrain[&cell(pos)], pos, crate::play::TntAction::Fire(source)).is_none())
+        || (tnt
+            && patch
+                .sim
+                .tnt_event(
+                    &patch.terrain[&cell(pos)],
+                    pos,
+                    crate::play::TntAction::Fire(source),
+                )
+                .is_none())
     {
         return Ok(());
     }

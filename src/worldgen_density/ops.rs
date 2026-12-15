@@ -361,14 +361,12 @@ impl DensityOp {
                 xz_factor,
                 y_factor,
                 smear_scale_multiplier,
-            } => {
-                if ![xz_scale, y_scale, xz_factor, y_factor]
-                    .into_iter()
-                    .all(|value| (0.001..=1000.).contains(value))
-                    || !(1.0..=8.).contains(smear_scale_multiplier)
-                {
-                    return Err("invalid legacy blended noise scales");
-                }
+            } if (![xz_scale, y_scale, xz_factor, y_factor]
+                .into_iter()
+                .all(|value| (0.001..=1000.).contains(value))
+                || !(1.0..=8.).contains(smear_scale_multiplier)) =>
+            {
+                return Err("invalid legacy blended noise scales");
             }
             _ => {}
         }
@@ -387,9 +385,9 @@ impl DensityOp {
                 shift_z,
                 ..
             } => {
-                *shift_x = Box::new(f(shift_x)?);
-                *shift_y = Box::new(f(shift_y)?);
-                *shift_z = Box::new(f(shift_z)?);
+                **shift_x = f(shift_x)?;
+                **shift_y = f(shift_y)?;
+                **shift_z = f(shift_z)?;
             }
             Self::Add { left, right, .. }
             | Self::Sub { left, right, .. }
@@ -397,8 +395,8 @@ impl DensityOp {
             | Self::Div { left, right, .. }
             | Self::Min { left, right, .. }
             | Self::Max { left, right, .. } => {
-                *left = Box::new(f(left)?);
-                *right = Box::new(f(right)?);
+                **left = f(left)?;
+                **right = f(right)?;
             }
             Self::Abs { input, .. }
             | Self::Square { input, .. }
@@ -416,7 +414,7 @@ impl DensityOp {
             | Self::Clamp { input, .. }
             | Self::Interpolated { input, .. }
             | Self::Slice { input, .. } => {
-                *input = Box::new(f(input)?);
+                **input = f(input)?;
             }
             Self::Floor {
                 input, multiple, ..
@@ -430,16 +428,16 @@ impl DensityOp {
             | Self::Truncate {
                 input, multiple, ..
             } => {
-                *input = Box::new(f(input)?);
-                *multiple = Box::new(f(multiple)?);
+                **input = f(input)?;
+                **multiple = f(multiple)?;
             }
             Self::FindTopSurface {
                 density,
                 upper_bound,
                 ..
             } => {
-                *density = Box::new(f(density)?);
-                *upper_bound = Box::new(f(upper_bound)?);
+                **density = f(density)?;
+                **upper_bound = f(upper_bound)?;
             }
             Self::Lerp {
                 alpha,
@@ -447,13 +445,13 @@ impl DensityOp {
                 second,
                 ..
             } => {
-                *alpha = Box::new(f(alpha)?);
-                *first = Box::new(f(first)?);
-                *second = Box::new(f(second)?);
+                **alpha = f(alpha)?;
+                **first = f(first)?;
+                **second = f(second)?;
             }
             Self::Pow { base, exponent, .. } => {
-                *base = Box::new(f(base)?);
-                *exponent = Box::new(f(exponent)?);
+                **base = f(base)?;
+                **exponent = f(exponent)?;
             }
             Self::RangeChoice {
                 input,
@@ -461,14 +459,14 @@ impl DensityOp {
                 when_out_of_range,
                 ..
             } => {
-                *input = Box::new(f(input)?);
-                *when_in_range = Box::new(f(when_in_range)?);
-                *when_out_of_range = Box::new(f(when_out_of_range)?);
+                **input = f(input)?;
+                **when_in_range = f(when_in_range)?;
+                **when_out_of_range = f(when_out_of_range)?;
             }
             Self::IntervalSelect {
                 input, functions, ..
             } => {
-                *input = Box::new(f(input)?);
+                **input = f(input)?;
                 *functions = functions.iter().map(f).collect::<Result<_, _>>()?;
             }
             Self::Spline { spline } => spline.rewrite_coordinates(f)?,

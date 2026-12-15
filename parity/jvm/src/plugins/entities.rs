@@ -36,7 +36,9 @@ pub extern "C" fn rustolia_plugin_owns_entity(entity: i32) -> i32 {
             };
             (access.players.clone(), handle)
         };
-        Some(i32::from(handle.owns_retirement() || players.owns_entity(entity)))
+        Some(i32::from(
+            handle.owns_retirement() || players.owns_entity(entity),
+        ))
     })
 }
 

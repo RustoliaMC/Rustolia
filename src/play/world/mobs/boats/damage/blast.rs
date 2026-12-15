@@ -135,7 +135,8 @@ impl Simulation {
                 }
             }
             results.push(VehicleHit {
-                feedback: damage.map(|_| Feedback::hit(&vehicle, player, !creative && removal.is_some())),
+                feedback: damage
+                    .map(|_| Feedback::hit(&vehicle, player, !creative && removal.is_some())),
                 vehicle,
                 activations,
                 damage,
@@ -166,12 +167,9 @@ impl VehicleHit {
         let key = vehicle.pose.chunk();
         let mut groups = sim.boats.lock().unwrap();
         let group = groups.get_mut(&key)?;
-        let Some(index) = group
+        let index = group
             .iter()
-            .position(|b| b.activations == activations && vehicle.matches_damage_target(b))
-        else {
-            return None;
-        };
+            .position(|b| b.activations == activations && vehicle.matches_damage_target(b))?;
         if let Some(removal) = removal {
             group.remove(index);
             if group.is_empty() {

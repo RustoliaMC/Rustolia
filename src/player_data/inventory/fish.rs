@@ -87,7 +87,11 @@ impl Item {
                         health > 0. && health <= kind.max_health()
                     }
                     (
-                        "NoAI" | "Silent" | "NoGravity" | "Glowing" | "Invulnerable"
+                        "NoAI"
+                        | "Silent"
+                        | "NoGravity"
+                        | "Glowing"
+                        | "Invulnerable"
                         | "PersistenceRequired",
                         Tag::Byte(0 | 1),
                     ) => true,

@@ -11,11 +11,11 @@ use std::sync::{Weak, mpsc};
 use std::time::{Duration, Instant};
 pub(super) mod anchor;
 mod barrels;
-pub(super) mod border;
 mod block_data;
 mod bookshelf;
-mod wooden_shelf;
+pub(super) mod border;
 mod pot;
+mod wooden_shelf;
 pub(super) use bookshelf::ShelfAction;
 mod bed_pair;
 pub(super) use barrels::BarrelViewer;
@@ -23,29 +23,29 @@ mod brewing;
 mod circuit;
 pub(in crate::play) use circuit::PistonSweep;
 pub(super) use circuit::SwitchUse;
-mod cooking;
+mod archaeology;
+mod campfire;
 mod composter;
+mod cooking;
 mod copied_storage;
 mod dirty;
 pub(in crate::play) mod distances;
 pub(super) mod farming;
-mod jukebox;
-mod campfire;
-mod archaeology;
 pub(in crate::play) mod flower_pot;
 pub(in crate::play) mod gateway;
 pub(super) mod hanging;
 mod hive;
 mod hoppers;
 mod interact_block;
+mod jukebox;
 pub(super) use farming::{FarmResult, Ignition};
 mod double_chest;
 mod dragon;
 pub(in crate::play) use dragon::{Dragon, DragonTicket};
 mod evaporation;
 mod feedback;
-mod reload;
 mod fill;
+mod reload;
 pub(in crate::play) use fill::FillError;
 mod forced;
 pub(in crate::play) use forced::{Force, MAX_AREA as FORCELOAD_MAX_AREA};
@@ -61,17 +61,17 @@ mod level_ticks;
 mod liquid;
 mod locate;
 pub(in crate::play) use mobs::BulletHit;
+pub(in crate::play) use mobs::pick;
+pub(in crate::play) use mobs::portal::DriverLanding;
 pub(in crate::play) use mobs::{ArmorStand, StandAction, StandReply};
 pub(in crate::play) use mobs::{Boat, Falling, Frame, FrameAction, FrameResult, Gust, Parked};
-pub(in crate::play) use mobs::portal::DriverLanding;
 pub(in crate::play) use mobs::{Cushion, CushionPlacement};
-pub(in crate::play) use mobs::pick;
 pub(in crate::play) use mobs::{KnotAction, LeadUse};
 mod mobs;
-pub(crate) use mobs::can_summon;
 pub(in crate::play) use mobs::ArrowReply;
-pub(super) use mobs::{CloudPulse, CloudSnapshot};
+pub(crate) use mobs::can_summon;
 pub use mobs::{ArrowSource, FireballHit};
+pub(super) use mobs::{CloudPulse, CloudSnapshot};
 pub(super) mod spawner_egg;
 pub(super) use mobs::{AnimalAction, AnimalUse, Hit, HitOutcome, PetReply, Sweep};
 mod openers;
@@ -87,8 +87,8 @@ pub(super) use signs::{SignAction, SignEditor};
 mod sleep;
 pub(in crate::play) mod streaming;
 pub(in crate::play) use streaming::TrackingView;
-mod treasure;
 mod stations;
+mod treasure;
 mod watchers;
 use save::Save;
 pub use save::import_player;
@@ -206,7 +206,10 @@ impl WorldAccess {
     }
 
     pub fn set_spawn_interval(&self, category: &str, ticks: i32) -> bool {
-        self.spawn_limits.as_ref().and_then(|s| s.category(category, true, Some(ticks))).is_some()
+        self.spawn_limits
+            .as_ref()
+            .and_then(|s| s.category(category, true, Some(ticks)))
+            .is_some()
     }
 
     pub fn spawn_limit(&self, category: &str) -> Option<i32> {
@@ -214,7 +217,10 @@ impl WorldAccess {
     }
 
     pub fn set_spawn_limit(&self, category: &str, count: i32) -> bool {
-        self.spawn_limits.as_ref().and_then(|s| s.category(category, false, Some(count))).is_some()
+        self.spawn_limits
+            .as_ref()
+            .and_then(|s| s.category(category, false, Some(count)))
+            .is_some()
     }
 
     pub fn scheduler(&self) -> Arc<TickWorld> {
@@ -322,7 +328,9 @@ pub(super) const SHRIEKER: &str = "minecraft:sculk_shrieker";
 // SimpleWaterloggedBlock changes only the palette. Preserve the exact
 // entity, including inventory, deferred loot, sign text and timers.
 pub(super) fn waterlogged_entity(state: &BlockState) -> bool {
-    *state.name() == SHRIEKER || circuit::sensor(state) || *state.name() == crate::chunk::CONDUIT
+    *state.name() == SHRIEKER
+        || circuit::sensor(state)
+        || *state.name() == crate::chunk::CONDUIT
         || crate::chunk::statue::named(&state.name().to_string_lossy())
         || crate::chunk::Campfire::block(state)
         || crate::chunk::ChestPair::material(state).is_some()
@@ -352,7 +360,7 @@ struct PreparedEdit {
     bee_release: Option<hive::Release>,
     removed_beacon: Option<Arc<ChunkData>>,
     shrieker_warning: Option<i32>,
-    protector: Option<([u8;16], bool)>,
+    protector: Option<([u8; 16], bool)>,
     drops: Vec<crate::drops::GroundItem>,
     points: Vec<i32>,
     origin: crate::experience::OrbOrigin,
@@ -480,7 +488,10 @@ pub(super) struct View {
 impl Drop for View {
     fn drop(&mut self) {
         if let Some((id, level)) = self.simulation {
-            let _ = self.window.live.remove_ticket(self.window.center, id, level);
+            let _ = self
+                .window
+                .live
+                .remove_ticket(self.window.center, id, level);
         }
     }
 }
@@ -908,7 +919,9 @@ impl World {
                             Some(power) => power
                                 .pressure_plates(chunks, live, mobs, ground)
                                 .and_then(|()| power.tick_sensors(chunks, live, mobs, ground))
-                                .and_then(|()| power.tick_conduits(chunks, live, mobs, ground, redstone_time)),
+                                .and_then(|()| {
+                                    power.tick_conduits(chunks, live, mobs, ground, redstone_time)
+                                }),
                             None => Ok(()),
                         })
                         .and_then(|()| battle.tick(chunks, live, mobs, ground, flows.get()))
@@ -1318,9 +1331,10 @@ impl World {
                     }
                     let job = {
                         let mut pending = queue.lock().unwrap();
-                        let Some(i) = pending.iter().position(|job| {
-                            job.mode == mode && job.center == center
-                        }) else {
+                        let Some(i) = pending
+                            .iter()
+                            .position(|job| job.mode == mode && job.center == center)
+                        else {
                             return;
                         };
                         pending.remove(i).unwrap()
@@ -1393,7 +1407,8 @@ impl World {
             Activation::View { generate },
             None,
             || false,
-        )? else {
+        )?
+        else {
             return Ok(None);
         };
         // A concurrent first subscriber may have finished while we waited
@@ -1499,13 +1514,9 @@ impl World {
             Some(sim) => sim.frame_plan(&prepared)?,
             None => Vec::new(),
         };
-        let promotion = self.fluid_post_processing.map(|_| {
-            (
-                self.liquid.clone(),
-                self.ground.clone(),
-                self.live.clone(),
-            )
-        });
+        let promotion = self
+            .fluid_post_processing
+            .map(|_| (self.liquid.clone(), self.ground.clone(), self.live.clone()));
         let mode = match activation {
             Activation::View { .. } | Activation::Forced => RequestMode::View,
             Activation::Tile { .. } => RequestMode::FullTile,
@@ -1563,7 +1574,10 @@ impl World {
                     .ok_or_else(|| invalid("missing activated column"))?;
                 index.insert(pos, Arc::downgrade(&value.chunk));
                 value.watchers.push(Arc::downgrade(&subscribers));
-                if matches!(activation, Activation::View { .. } | Activation::Tile { .. }) {
+                if matches!(
+                    activation,
+                    Activation::View { .. } | Activation::Tile { .. }
+                ) {
                     visible.insert(pos, value.chunk.clone());
                 }
             }
@@ -1717,10 +1731,19 @@ impl World {
             let mut edited = (*current).clone();
             let mut awards = crate::furnace::ResultAwards::default();
             if contents.len() == 9
-                && expected.block(x, y, z).is_some_and(|s| *s.name() == crate::chunk::CRAFTER)
+                && expected
+                    .block(x, y, z)
+                    .is_some_and(|s| *s.name() == crate::chunk::CRAFTER)
             {
                 if loaded.copied
-                    || !circuit::edit_crafter(&mut edited, &expected, [x, y, z], contents, edit, &registry)?
+                    || !circuit::edit_crafter(
+                        &mut edited,
+                        &expected,
+                        [x, y, z],
+                        contents,
+                        edit,
+                        &registry,
+                    )?
                 {
                     return Ok(None);
                 }
@@ -1742,7 +1765,7 @@ impl World {
                 hopper.slots = contents
                     .try_into()
                     .map_err(|_| invalid("invalid hopper slots"))?;
-                edited.update_hopper([x,y,z], &hopper, &registry)?;
+                edited.update_hopper([x, y, z], &hopper, &registry)?;
             } else if contents.len() == 5 {
                 let Some(tables) = brewing else {
                     return Ok(None);
@@ -1845,8 +1868,14 @@ impl World {
         bucket: events::BucketEdit,
     ) -> io::Result<BucketReply> {
         let fish = bucket.item.fish_kind().is_some();
-        if fish && (self.copied() || self.mobs.get().is_none() || bucket.cauldron.is_some()
-            || self.registry.as_ref().is_none_or(|r| crate::drops::stack_limit(&bucket.item, r).is_err()))
+        if fish
+            && (self.copied()
+                || self.mobs.get().is_none()
+                || bucket.cauldron.is_some()
+                || self
+                    .registry
+                    .as_ref()
+                    .is_none_or(|r| crate::drops::stack_limit(&bucket.item, r).is_err()))
         {
             return Ok(BucketReply::Cancel);
         }
@@ -1949,7 +1978,9 @@ impl World {
         // UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS to BlockInput.place.
         let side_effects = !replace || edit.is_some() || expected.is_some();
         let fish = edit.as_ref().and_then(|actor| match &actor.action {
-            events::Action::Bucket(b) if b.item.fish_kind().is_some() => Some((actor.uuid, b.item.clone())),
+            events::Action::Bucket(b) if b.item.fish_kind().is_some() => {
+                Some((actor.uuid, b.item.clone()))
+            }
             _ => None,
         });
         let (block, updated) = self.call(center, move |chunks| -> io::Result<_> {
@@ -3354,13 +3385,19 @@ impl World {
                 loaded.forget_barrel([x, y, z]);
                 loaded.forget_lid([x, y, z]);
                 loaded.replace(Arc::new(value));
-                if *state.name() == farming::turtle::EGGS && state.name() != previous.name()
-                    && loaded.chunk.read().unwrap().block(x, y - 1, z)
+                if *state.name() == farming::turtle::EGGS
+                    && state.name() != previous.name()
+                    && loaded
+                        .chunk
+                        .read()
+                        .unwrap()
+                        .block(x, y - 1, z)
                         .is_some_and(|b| crate::mobs::Kind::turtle_sand(b.name()))
                 {
                     loaded.effects.level_event_data([x, y, z], 2012, 15);
                 }
-                if harvesting && *previous.name() == farming::turtle::EGGS
+                if harvesting
+                    && *previous.name() == farming::turtle::EGGS
                     && let Some(sim) = mobs.get()
                 {
                     farming::turtle::break_sound(sim, [x, y, z]);
@@ -3377,7 +3414,9 @@ impl World {
                 let mut updated_pair = None;
                 match partner {
                     Some(Partner::Chest(edit)) => edit.publish(chunks),
-                    Some(Partner::Door(edit) | Partner::Plant(edit)) => updated_pair = Some((edit.pos, edit.previous)),
+                    Some(Partner::Door(edit) | Partner::Plant(edit)) => {
+                        updated_pair = Some((edit.pos, edit.previous))
+                    }
                     Some(Partner::Bed(edit) | Partner::Piston(edit)) => {
                         updated_pair = Some((edit.pos, edit.previous.clone()));
                         edit.publish(chunks);
@@ -3389,7 +3428,9 @@ impl World {
                 // player-broken block counts, even for a two-part container.
                 if let Some((uuid, "minecraft:block_destroy")) = vibration
                     && let Some(sim) = mobs.get()
-                    && sim.registry.id("minecraft:block", &previous.name().to_string_lossy())
+                    && sim
+                        .registry
+                        .id("minecraft:block", &previous.name().to_string_lossy())
                         .is_some_and(|id| sim.piglin_guarded.contains(&id))
                     && let Some(actor) = sim.players.current_id(uuid)
                 {
@@ -3400,9 +3441,17 @@ impl World {
                     sim.tnt_sound(chunks, [x, y, z], None);
                 }
                 if let (Some((uuid, bucket)), Some(sim)) = (fish, mobs.get()) {
-                    sim.release_fish(chunks, &live, [x, y, z], &bucket, sim.players.current_id(uuid), false)?;
+                    sim.release_fish(
+                        chunks,
+                        &live,
+                        [x, y, z],
+                        &bucket,
+                        sim.players.current_id(uuid),
+                        false,
+                    )?;
                 }
-                if *previous.name() == crate::chunk::JUKEBOX && previous.name() != state.name()
+                if *previous.name() == crate::chunk::JUKEBOX
+                    && previous.name() != state.name()
                     && let Some(sim) = mobs.get()
                 {
                     jukebox::stop(sim, chunks, &live, circuit.get(), [x, y, z]);
@@ -3411,7 +3460,7 @@ impl World {
                     sim.beacon_removed([x, y, z], snapshot);
                 }
                 if let (Some((id, destroyed)), Some(sim)) = (protector, mobs.get()) {
-                    sim.remove_protector(&live, [x,y,z], id, destroyed);
+                    sim.remove_protector(&live, [x, y, z], id, destroyed);
                 }
                 if let (Some(level), Some(sim)) = (shrieker_warning, mobs.get()) {
                     sim.shrieker_response(chunks, &live, [x, y, z], level)?;
@@ -3444,7 +3493,13 @@ impl World {
                     if matches!(vibration, Some((_, "minecraft:fluid_place")))
                         && let Some(cue) = liquid::waterlogging_sound(&previous, &state)
                     {
-                        liquid::waterlogging_feedback(chunks, power, &ground.registry, [x, y, z], cue);
+                        liquid::waterlogging_feedback(
+                            chunks,
+                            power,
+                            &ground.registry,
+                            [x, y, z],
+                            cue,
+                        );
                     }
                     // TripWireBlock.playerWillDestroy changes the state's
                     // DISARMED flag with UPDATE_NONE, after the break veto.
@@ -3484,11 +3539,18 @@ impl World {
                 }
                 // ItemStack.useOn checks the placed skull after the
                 // placement listener and neighbor updates have run.
-                if placing && previous.name() != state.name()
+                if placing
+                    && previous.name() != state.name()
                     && farming::golem::wither::head(&state)
                     && let (Some(sim), Some(ground)) = (mobs.get(), ground.get())
                 {
-                    farming::golem::wither::construct(sim, chunks, ground, liquid.get(), [x, y, z])?;
+                    farming::golem::wither::construct(
+                        sim,
+                        chunks,
+                        ground,
+                        liquid.get(),
+                        [x, y, z],
+                    )?;
                 }
                 if !drops.is_empty() {
                     ground.get().unwrap().publish(drops);

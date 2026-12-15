@@ -95,7 +95,14 @@ impl Player {
         velocity: [f64; 3],
         after: impl FnOnce(&mut Player, &mut Session<'a>) -> io::Result<()>,
     ) -> io::Result<bool> {
-        self.place_traveler(session, detached, destination, (pose, velocity), None, after)
+        self.place_traveler(
+            session,
+            detached,
+            destination,
+            (pose, velocity),
+            None,
+            after,
+        )
     }
 
     pub(in crate::play::game) fn place_traveler<'a>(
@@ -111,7 +118,13 @@ impl Player {
         let to = destination.dimension();
         let (view, chunks) = destination.watch_player(session.slot, pose.chunk(), None)?;
         let old = session.view.center;
-        if !session.place_party(&detached, destination, pose, view, driver.map(|d| (d, self.pose)))? {
+        if !session.place_party(
+            &detached,
+            destination,
+            pose,
+            view,
+            driver.map(|d| (d, self.pose)),
+        )? {
             return Ok(false);
         }
         self.pose = pose;
@@ -179,7 +192,10 @@ impl Player {
         self.send_post_effects(session)
     }
 
-    pub(in crate::play::game) fn send_post_effects(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+    pub(in crate::play::game) fn send_post_effects(
+        &mut self,
+        session: &mut Session<'_>,
+    ) -> io::Result<()> {
         session.conn.send(83, &self.post_effects.packet())?;
         self.post_effects.dirty = false;
         Ok(())

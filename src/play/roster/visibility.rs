@@ -84,7 +84,13 @@ impl PlayerEntities {
         };
         let peers = peers.lock().unwrap();
         peers.get(&viewer).is_some_and(|peer| {
-            !peer.quitting && peer.visibility.tracked.lock().unwrap().contains(&(id, uuid))
+            !peer.quitting
+                && peer
+                    .visibility
+                    .tracked
+                    .lock()
+                    .unwrap()
+                    .contains(&(id, uuid))
         })
     }
 
@@ -97,7 +103,9 @@ impl PlayerEntities {
             .map(|p| p.visibility.clone())
     }
     pub fn set_mob_visibility(&self, viewer: i32, target: [u8; 16], visible: bool) -> bool {
-        let Some(state) = self.presentation_for(viewer) else { return false };
+        let Some(state) = self.presentation_for(viewer) else {
+            return false;
+        };
         let mut hidden = state.hidden_mobs.lock().unwrap();
         if visible {
             Arc::make_mut(&mut hidden).remove(&target);

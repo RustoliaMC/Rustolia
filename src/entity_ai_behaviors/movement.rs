@@ -101,14 +101,14 @@ impl MoveSink {
         } else if !c.memory.has(CANT_REACH) {
             c.memory.set(CANT_REACH, c.world.game_time());
         }
-        if self.path.is_none() {
-            if let Some(step) = c.random_position(RandomPosition::Towards {
+        if self.path.is_none()
+            && let Some(step) = c.random_position(RandomPosition::Towards {
                 horizontal: 10,
                 vertical: 7,
                 target: pos.bottom_center(),
-            }) {
-                self.path = c.world.create_path(c.actor, step.block(), 0, None);
-            }
+            })
+        {
+            self.path = c.world.create_path(c.actor, step.block(), 0, None);
         }
         self.path.is_some()
     }
@@ -156,16 +156,15 @@ impl BehaviorHooks for MoveSink {
             self.path = path;
             c.memory.set_or_erase(PATH, path);
         }
-        if let (Some(_), Some(last), Some(&walk)) = (path, self.last, c.memory.get(WALK)) {
-            if walk
+        if let (Some(_), Some(last), Some(&walk)) = (path, self.last, c.memory.get(WALK))
+            && walk
                 .target
                 .current_block_position(c.world)
                 .is_some_and(|pos| pos.distance_squared(last) > 4.)
-                && self.compute(c, walk)
-            {
-                self.last = walk.target.current_block_position(c.world);
-                self.start(c);
-            }
+            && self.compute(c, walk)
+        {
+            self.last = walk.target.current_block_position(c.world);
+            self.start(c);
         }
     }
     fn stop(&mut self, c: &mut Context<'_>) {
@@ -690,11 +689,11 @@ where
         }
     }
     fn tick(&mut self, c: &mut Context<'_>) {
-        if let Some(pos) = (self.target)(c).and_then(|target| target.current_position(c.world)) {
-            if pos.distance_squared(c.entity().eye()) < 9. {
-                (self.thrower)(c, pos);
-                c.memory.set(self.cooldown, self.cooldown_duration);
-            }
+        if let Some(pos) = (self.target)(c).and_then(|target| target.current_position(c.world))
+            && pos.distance_squared(c.entity().eye()) < 9.
+        {
+            (self.thrower)(c, pos);
+            c.memory.set(self.cooldown, self.cooldown_duration);
         }
     }
 }

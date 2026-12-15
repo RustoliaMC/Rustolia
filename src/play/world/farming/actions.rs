@@ -69,35 +69,63 @@ impl Patch<'_> {
                 return Ok(FarmResult::Bonemeal);
             }
             let at = offset(pos, face);
-            if self.registry.chunk_metadata(expected).is_some_and(|m| m.sturdy_faces & (1 << face) != 0)
+            if self
+                .registry
+                .chunk_metadata(expected)
+                .is_some_and(|m| m.sturdy_faces & (1 << face) != 0)
                 && aquatic::spread(self, at, Some(face))?
             {
                 return Ok(FarmResult::WaterPlant(at));
             }
-        } else if garden::sound(&place.item.id).is_some() || aquatic::coral::sound(&place.item.id).is_some() {
+        } else if garden::sound(&place.item.id).is_some()
+            || aquatic::coral::sound(&place.item.id).is_some()
+        {
             if crate::menu::metadata(self.registry, &place.item).is_err() {
                 return Ok(FarmResult::Denied);
             }
-            let Some(player) = self.sim.players.current_id(actor).and_then(|id| self.sim.players.state(id)) else {
+            let Some(player) = self
+                .sim
+                .players
+                .current_id(actor)
+                .and_then(|id| self.sim.players.state(id))
+            else {
                 return Ok(FarmResult::Denied);
             };
             let placed = if garden::sound(&place.item.id).is_some() {
-                garden::place(self, pos, face, &place.item.id, player.location.rotation, player.flags & 2 != 0)?
+                garden::place(
+                    self,
+                    pos,
+                    face,
+                    &place.item.id,
+                    player.location.rotation,
+                    player.flags & 2 != 0,
+                )?
             } else {
                 aquatic::coral::place(self, &place.item.id, pos, face, player.location.rotation)?
             };
             if let Some(at) = placed {
-                return Ok(if self.blocked(at) { FarmResult::Denied } else { FarmResult::Plant(at) });
+                return Ok(if self.blocked(at) {
+                    FarmResult::Denied
+                } else {
+                    FarmResult::Plant(at)
+                });
             }
         } else if place.item.id == aquatic::PICKLE {
             if crate::menu::metadata(self.registry, &place.item).is_err() {
                 return Ok(FarmResult::Denied);
             }
-            let secondary = self.sim.players.current_id(actor)
+            let secondary = self
+                .sim
+                .players
+                .current_id(actor)
                 .and_then(|id| self.sim.players.state(id))
                 .is_some_and(|p| p.flags & 2 != 0);
             if let Some(at) = aquatic::place_pickle(self, pos, face, secondary)? {
-                return Ok(if self.blocked(at) { FarmResult::Denied } else { FarmResult::Plant(at) });
+                return Ok(if self.blocked(at) {
+                    FarmResult::Denied
+                } else {
+                    FarmResult::Plant(at)
+                });
             }
         } else if place.item.id == "minecraft:shears" {
             if let Some(next) = vines::trim(expected)
@@ -235,9 +263,11 @@ impl World {
                 FarmResult::Plant(pos) => pos,
                 FarmResult::WaterPlant(pos) => pos,
                 FarmResult::Copper(_) => clicked,
-                FarmResult::Till | FarmResult::Trim | FarmResult::Mud | FarmResult::Bonemeal | FarmResult::Harvest => {
-                    clicked
-                }
+                FarmResult::Till
+                | FarmResult::Trim
+                | FarmResult::Mud
+                | FarmResult::Bonemeal
+                | FarmResult::Harvest => clicked,
                 _ => return Ok(Decision::Return(result)),
             };
             let key = cell(pos);
@@ -270,7 +300,11 @@ impl World {
             }
             if matches!(
                 result,
-                FarmResult::Till | FarmResult::Trim | FarmResult::Mud | FarmResult::Plant(_) | FarmResult::Copper(_)
+                FarmResult::Till
+                    | FarmResult::Trim
+                    | FarmResult::Mud
+                    | FarmResult::Plant(_)
+                    | FarmResult::Copper(_)
             ) && let Some(handler) = handler
                 && let FarmAction::Use(placement) = action
             {

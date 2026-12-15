@@ -11,26 +11,38 @@ pub(crate) const POSE: &str = "copper_golem_pose";
 pub(crate) const POSES: [&str; 4] = ["standing", "sitting", "running", "star"];
 
 pub(crate) fn named(name: &str) -> bool {
-    matches!(name, ID | OXIDIZED
-        | "minecraft:exposed_copper_golem_statue"
-        | "minecraft:weathered_copper_golem_statue"
-        | "minecraft:waxed_copper_golem_statue"
-        | "minecraft:waxed_exposed_copper_golem_statue"
-        | "minecraft:waxed_weathered_copper_golem_statue"
-        | "minecraft:waxed_oxidized_copper_golem_statue")
+    matches!(
+        name,
+        ID | OXIDIZED
+            | "minecraft:exposed_copper_golem_statue"
+            | "minecraft:weathered_copper_golem_statue"
+            | "minecraft:waxed_copper_golem_statue"
+            | "minecraft:waxed_exposed_copper_golem_statue"
+            | "minecraft:waxed_weathered_copper_golem_statue"
+            | "minecraft:waxed_oxidized_copper_golem_statue"
+    )
 }
 
 pub(crate) fn pose(state: &BlockState) -> io::Result<usize> {
-    let Some(value) = state.property(POSE) else { return Ok(0) };
-    POSES.iter().position(|&p| *value == p)
+    let Some(value) = state.property(POSE) else {
+        return Ok(0);
+    };
+    POSES
+        .iter()
+        .position(|&p| *value == p)
         .ok_or_else(|| invalid("unknown copper golem pose"))
 }
 
 impl ChunkData {
     pub(crate) fn place_statue(
-        &mut self, pos @ [x, y, z]: [i32; 3], name: Option<&str>,
+        &mut self,
+        pos @ [x, y, z]: [i32; 3],
+        name: Option<&str>,
     ) -> io::Result<()> {
-        if self.block(x, y, z).is_none_or(|s| !named(&s.name().to_string_lossy())) {
+        if self
+            .block(x, y, z)
+            .is_none_or(|s| !named(&s.name().to_string_lossy()))
+        {
             return Err(invalid("not a copper golem statue"));
         }
         let mut components = Compound::new();
@@ -41,17 +53,25 @@ impl ChunkData {
             }
             components.insert(crate::anvil::CUSTOM_NAME, Tag::String(text));
         }
-        self.install_template_record(pos, [
-            ("components", Tag::Compound(components)),
-            ("id", Tag::String(ID.into())),
-            ("keepPacked", Tag::Byte(0)),
-        ].into_iter().collect())
+        self.install_template_record(
+            pos,
+            [
+                ("components", Tag::Compound(components)),
+                ("id", Tag::String(ID.into())),
+                ("keepPacked", Tag::Byte(0)),
+            ]
+            .into_iter()
+            .collect(),
+        )
     }
 
     fn statue_data(&self, pos @ [x, y, z]: [i32; 3]) -> io::Result<(usize, Item)> {
-        let state = self.block(x, y, z).filter(|s| named(&s.name().to_string_lossy()))
+        let state = self
+            .block(x, y, z)
+            .filter(|s| named(&s.name().to_string_lossy()))
             .ok_or_else(|| invalid("missing statue block"))?;
-        let (index, data) = self.find_block_entity_id(pos, ID)?
+        let (index, data) = self
+            .find_block_entity_id(pos, ID)?
             .ok_or_else(|| invalid("missing statue block entity"))?;
         let mut item = Item::new(&state.name().to_string_lossy(), 1)?;
         item.set_statue_pose(POSES[pose(state)?])?;
@@ -87,7 +107,9 @@ impl ChunkData {
 
     pub(crate) fn remove_statue(&mut self, pos: [i32; 3]) -> io::Result<Item> {
         let (index, item) = self.statue_data(pos)?;
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else { unreachable!() };
+        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+            unreachable!()
+        };
         entities.remove(index);
         Ok(item)
     }

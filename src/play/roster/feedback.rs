@@ -21,7 +21,9 @@ pub enum ClientFeedback {
     Subtitle(Vec<u8>),
     ActionBar(Vec<u8>),
     TitleTimes([i32; 3]),
-    ClearTitle { reset: bool },
+    ClearTitle {
+        reset: bool,
+    },
     Sound {
         key: String,
         registered: Option<u32>,
@@ -71,21 +73,34 @@ fn component(bytes: Vec<u8>) -> Option<Vec<u8>> {
 impl ClientFeedback {
     fn packet(self) -> Option<Packet> {
         let (id, payload) = match self {
-            Self::Compass { dimension, pos, rotation } => {
-                (99, compass_packet(dimension, pos, rotation))
-            }
-            Self::Experience { progress, level, total } => {
+            Self::Compass {
+                dimension,
+                pos,
+                rotation,
+            } => (99, compass_packet(dimension, pos, rotation)),
+            Self::Experience {
+                progress,
+                level,
+                total,
+            } => {
                 if !(0.0..=1.0).contains(&progress) || level < 0 || total < 0 {
                     return None;
                 }
-                let xp = Experience { progress, level, total, ..Default::default() };
+                let xp = Experience {
+                    progress,
+                    level,
+                    total,
+                    ..Default::default()
+                };
                 (SET_EXPERIENCE, xp.packet())
             }
             Self::DemoScreen => (39, vec![5, 0, 0, 0, 0]),
             Self::Title(bytes) => (116, component(bytes)?),
             Self::Subtitle(bytes) => (114, component(bytes)?),
             Self::ActionBar(bytes) => (89, component(bytes)?),
-            Self::TitleTimes(ticks) => (117, ticks.into_iter().flat_map(i32::to_be_bytes).collect()),
+            Self::TitleTimes(ticks) => {
+                (117, ticks.into_iter().flat_map(i32::to_be_bytes).collect())
+            }
             Self::ClearTitle { reset } => (14, vec![u8::from(reset)]),
             Self::StopSound { key, category } => {
                 if category.is_some_and(|value| value > 10) {
@@ -93,7 +108,16 @@ impl ClientFeedback {
                 }
                 (sound::STOP_SOUND, sound::stop(key.as_deref(), category))
             }
-            Self::Sound { key, registered, category, pos, entity, volume, pitch, seed } => {
+            Self::Sound {
+                key,
+                registered,
+                category,
+                pos,
+                entity,
+                volume,
+                pitch,
+                seed,
+            } => {
                 if category > 10 || key.is_empty() || key.len() > 32767 || !key.is_ascii() {
                     return None;
                 }

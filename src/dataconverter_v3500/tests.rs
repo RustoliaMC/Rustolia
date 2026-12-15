@@ -85,10 +85,9 @@ fn assembled_canvas_nbt_goldens() {
             if matches!(
                 kind,
                 Particle | TextComponent | Recipe | ItemName | BlockName | FlatBlockState
-            ) {
-                if let Some(value) = tag.remove("__value") {
-                    return value;
-                }
+            ) && let Some(value) = tag.remove("__value")
+            {
+                return value;
             }
             NbtValue::from(tag)
         };

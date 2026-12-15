@@ -28,7 +28,8 @@ pub struct StorageGrid {
 }
 
 pub(super) fn validate(item: &Item, registry: &RegistrySnapshot) -> io::Result<()> {
-    let meta = item.metadata(registry)
+    let meta = item
+        .metadata(registry)
         .ok_or_else(|| invalid("unknown container item"))?;
     if !meta.enabled
         || item.id == "minecraft:air"
@@ -499,7 +500,10 @@ impl StorageGrid {
         held: Option<&Item>,
         registry: &RegistrySnapshot,
     ) -> io::Result<()> {
-        if (self.kind != CHEST && !self.is_trapped() && !self.is_dispenser_menu() && !self.is_barrel())
+        if (self.kind != CHEST
+            && !self.is_trapped()
+            && !self.is_dispenser_menu()
+            && !self.is_barrel())
             || self.locate(chunk, pos)?.is_some()
         {
             return Err(invalid("unexpected or occupied storage block"));
@@ -514,11 +518,9 @@ impl StorageGrid {
                         && super::ChestPair::copper(&state.name().to_string_lossy())
             });
             if !matches
-                || item
-                    .components()
-                    .iter()
-                    .any(|(key, _)| *key != Item::CONTAINER
-                        && (*key != crate::anvil::CUSTOM_NAME || name.is_none()))
+                || item.components().iter().any(|(key, _)| {
+                    *key != Item::CONTAINER && (*key != crate::anvil::CUSTOM_NAME || name.is_none())
+                })
             {
                 return Err(invalid("unsupported storage item"));
             }
@@ -537,7 +539,11 @@ impl StorageGrid {
         pos: [i32; 3],
         registry: &RegistrySnapshot,
     ) -> io::Result<(Vec<Option<Item>>, Option<String>)> {
-        if self.kind != CHEST && !self.is_trapped() && !self.is_dispenser_menu() && !self.is_barrel() {
+        if self.kind != CHEST
+            && !self.is_trapped()
+            && !self.is_dispenser_menu()
+            && !self.is_barrel()
+        {
             return Err(invalid("expected a nameable storage block"));
         }
         let name = self.menu_name(chunk, pos)?;

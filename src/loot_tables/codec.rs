@@ -88,10 +88,10 @@ impl<T> RegistrySet<T> {
             return Ok(Self::Tag(tag));
         }
         if let Some(list) = value.as_array() {
-            if let Some(first) = list.first() {
-                if list.iter().any(|v| v.is_string() != first.is_string()) {
-                    return Err(invalid("mixed inline and referenced holders"));
-                }
+            if let Some(first) = list.first()
+                && list.iter().any(|v| v.is_string() != first.is_string())
+            {
+                return Err(invalid("mixed inline and referenced holders"));
             }
             return list
                 .iter()

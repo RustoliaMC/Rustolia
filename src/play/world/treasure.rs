@@ -81,9 +81,10 @@ impl Treasure {
     pub(super) fn trial_equipment(&self, mob: &mut crate::mobs::Mob) -> io::Result<()> {
         let ranged = match mob.kind {
             crate::mobs::Kind::Zombie | crate::mobs::Kind::Husk => false,
-            crate::mobs::Kind::Skeleton | crate::mobs::Kind::Stray | crate::mobs::Kind::Bogged | crate::mobs::Kind::Parched => {
-                true
-            }
+            crate::mobs::Kind::Skeleton
+            | crate::mobs::Kind::Stray
+            | crate::mobs::Kind::Bogged
+            | crate::mobs::Kind::Parched => true,
             _ => return Ok(()),
         };
         self.0.trial(TRIAL_EQUIPMENT[usize::from(ranged)], |rng| {
@@ -285,24 +286,41 @@ impl std::ops::Deref for OpenedChest {
 }
 
 impl World {
-    pub(in crate::play) fn share_random_sequences(&self,primary:&Self){
+    pub(in crate::play) fn share_random_sequences(&self, primary: &Self) {
         self.treasure.0.share(&primary.treasure.0);
     }
 
-    pub(in crate::play) fn sequence_names(&self)->Vec<String>{
+    pub(in crate::play) fn sequence_names(&self) -> Vec<String> {
         self.treasure.0.names()
     }
 
-    pub(in crate::play) fn random_draw(&self,id:Option<&str>,min:i32,max:i32)->io::Result<i32>{
+    pub(in crate::play) fn random_draw(
+        &self,
+        id: Option<&str>,
+        min: i32,
+        max: i32,
+    ) -> io::Result<i32> {
         use crate::random::RandomSource;
-        match id{
-            Some(id)=>self.treasure.0.draw(id,min,max),
-            None=>Ok(self.treasure.0.anonymous.lock().unwrap().next_int_inclusive(min,max)),
+        match id {
+            Some(id) => self.treasure.0.draw(id, min, max),
+            None => Ok(self
+                .treasure
+                .0
+                .anonymous
+                .lock()
+                .unwrap()
+                .next_int_inclusive(min, max)),
         }
     }
 
-    pub(in crate::play) fn random_reset(&self,id:Option<&str>,options:Option<crate::commands::random::SeedOptions>)->io::Result<i32>{
-        self.treasure.0.reset(self.seed().unwrap_or_default(),id,options)
+    pub(in crate::play) fn random_reset(
+        &self,
+        id: Option<&str>,
+        options: Option<crate::commands::random::SeedOptions>,
+    ) -> io::Result<i32> {
+        self.treasure
+            .0
+            .reset(self.seed().unwrap_or_default(), id, options)
     }
 
     // Compile the extra on_random_loot choices once, before owner ticks.

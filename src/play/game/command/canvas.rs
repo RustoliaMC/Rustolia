@@ -171,8 +171,8 @@ fn apply_reload(worlds: &dimensions::Worlds, clock: &time::Time) -> io::Result<(
         s @ 1..60 => format!("{s}s"),
         s => {
             let (n, unit) = match s {
-                ..3600 => (s / 60, "minute"),
-                ..86400 => (s / 3600, "hour"),
+                60..3600 => (s / 60, "minute"),
+                3600..86400 => (s / 3600, "hour"),
                 _ => (s / 86400, "day"),
             };
             format!("{n} {unit}{}", if n == 1 { "" } else { "s" })

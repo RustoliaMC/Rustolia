@@ -461,7 +461,12 @@ impl Ground {
                 }
             }
         }
-        self.publish_orbs(changed, all, transitions, climate.map(|sim| (sim, departures)));
+        self.publish_orbs(
+            changed,
+            all,
+            transitions,
+            climate.map(|sim| (sim, departures)),
+        );
         Ok(())
     }
 

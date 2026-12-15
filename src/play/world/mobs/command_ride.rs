@@ -306,9 +306,9 @@ impl Simulation {
         replace(&mut state, from, rider);
         if let Some((id, mount)) = promoted
             && let Some(group) = state.by_chunk.get_mut(&key)
-            && let Some(passenger) = Arc::make_mut(group).iter_mut().find(|m| {
-                m.id == id && m.brain.mob_mount == Some(mount.id)
-            })
+            && let Some(passenger) = Arc::make_mut(group)
+                .iter_mut()
+                .find(|m| m.id == id && m.brain.mob_mount == Some(mount.id))
         {
             passenger.ride_jockey(&mount);
         }

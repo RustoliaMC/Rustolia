@@ -27,7 +27,6 @@ pub(crate) struct CopperGolem {
     pub expires: i32,
     // Cloning a snapshot must not create additional chest viewers.
     pub lids: Option<Arc<[Arc<AtomicBool>]>>,
-    pub last_lightning: Option<[u8; 16]>,
 }
 
 impl CopperGolem {
@@ -35,7 +34,11 @@ impl CopperGolem {
         let mut random = brain.rng();
         let cooldown = 60 + random.next_bounded(40);
         brain.random = random.state().seed;
-        Self { next_weather_age: -1, cooldown, ..Self::default() }
+        Self {
+            next_weather_age: -1,
+            cooldown,
+            ..Self::default()
+        }
     }
 
     /// Returns true when canTurnToStatue must run. It checks for air
@@ -43,11 +46,16 @@ impl CopperGolem {
     pub(crate) fn weather_tick(&mut self, now: i64, random: &mut impl RandomSource) -> bool {
         match self.next_weather_age {
             -2 => (),
-            -1 => self.next_weather_age = now.wrapping_add(i64::from(random.next_int_inclusive(504_000, 552_000))),
+            -1 => {
+                self.next_weather_age =
+                    now.wrapping_add(i64::from(random.next_int_inclusive(504_000, 552_000)))
+            }
             _ if self.weather == 3 => return true,
             at if now >= at => {
                 self.weather += 1;
-                self.next_weather_age = if self.weather == 3 {0} else {
+                self.next_weather_age = if self.weather == 3 {
+                    0
+                } else {
                     at.wrapping_add(i64::from(random.next_int_inclusive(504_000, 552_000)))
                 };
             }
@@ -76,11 +84,17 @@ impl CopperGolem {
 impl Mob {
     pub(super) fn save_copper(&self, tag: &mut Compound) {
         let Some(state) = &self.copper else { return };
-        tag.insert("weather_state", Tag::String(WEATHER[state.weather as usize].into()));
+        tag.insert(
+            "weather_state",
+            Tag::String(WEATHER[state.weather as usize].into()),
+        );
         tag.insert("next_weather_age", Tag::Long(state.next_weather_age));
         let mut equipment = Compound::new();
         let mut chances = Compound::new();
-        for (name, item) in [("mainhand", state.held.as_ref()), ("saddle", self.saddle.as_ref())] {
+        for (name, item) in [
+            ("mainhand", state.held.as_ref()),
+            ("saddle", self.saddle.as_ref()),
+        ] {
             if let Some(stack) = item {
                 equipment.insert(name, stack.compound(None));
                 chances.insert(name, Tag::Float(2f32.to_bits()));
@@ -93,11 +107,17 @@ impl Mob {
     }
 
     pub(super) fn load_copper(&mut self, tag: &Compound) -> io::Result<()> {
-        let state = self.copper.as_mut().ok_or_else(|| invalid("missing copper golem"))?;
+        let state = self
+            .copper
+            .as_mut()
+            .ok_or_else(|| invalid("missing copper golem"))?;
         state.weather = match tag.get("weather_state") {
             None => 0,
-            Some(Tag::String(stage)) => WEATHER.iter().position(|&v| *stage == v)
-                .ok_or_else(|| invalid("invalid weather state"))? as u8,
+            Some(Tag::String(stage)) => WEATHER
+                .iter()
+                .position(|&v| *stage == v)
+                .ok_or_else(|| invalid("invalid weather state"))?
+                as u8,
             _ => return Err(invalid("invalid weather state")),
         };
         state.next_weather_age = match tag.get("next_weather_age") {
@@ -107,7 +127,9 @@ impl Mob {
         };
         if let Some(Tag::Compound(slots)) = tag.get("equipment") {
             for (slot, stack) in slots.iter() {
-                let Tag::Compound(stack) = stack else { return Err(invalid("invalid copper golem item")) };
+                let Tag::Compound(stack) = stack else {
+                    return Err(invalid("invalid copper golem item"));
+                };
                 let item = Item::parse(stack)?;
                 match slot.to_string_lossy().as_str() {
                     "mainhand" if item.count <= 16 => state.held = Some(item),

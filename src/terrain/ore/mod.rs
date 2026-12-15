@@ -16,8 +16,8 @@ use common::{Disk, Predicate, Spring};
 mod end;
 pub use end::{GeneratedCrystal, GeneratedGateway, VANILLA_END_FEATURES};
 pub(crate) use end::{SPIKE_CENTERS, island_cells, spike_blocks};
-mod feature;
 mod command;
+mod feature;
 mod flat;
 mod frost;
 pub(in crate::terrain) mod liquids;
@@ -28,8 +28,8 @@ pub use nether::{VANILLA_NETHER_FEATURES, VANILLA_NETHER_PATCHES};
 mod surface;
 mod template_feature;
 mod vegetation;
-pub(crate) use vegetation::Flowers;
 pub(in crate::terrain) use vegetation::CampFeature;
+pub(crate) use vegetation::Flowers;
 pub use vegetation::{GeneratedNest, VANILLA_STALKS, VANILLA_VEGETATION, VANILLA_WOODLANDS};
 use vegetation::{Patch, PlantMap, PlantState};
 #[cfg(test)]
@@ -679,7 +679,13 @@ impl Grid<'_, '_> {
         Ok(())
     }
 
-    fn invoke(&mut self,feature:&Placed,random:&mut Random,pos:[i32;3],biomes:&[bool])->io::Result<bool>{
+    fn invoke(
+        &mut self,
+        feature: &Placed,
+        random: &mut Random,
+        pos: [i32; 3],
+        biomes: &[bool],
+    ) -> io::Result<bool> {
         Ok(match &feature.kind {
             Feature::Flat(layer) => layer.place(self, pos),
             Feature::SculkVein(sculk) => sculk.vein(self, random, pos)?,
@@ -693,26 +699,14 @@ impl Grid<'_, '_> {
             Feature::Spring(spring) => spring.place(self, pos),
             Feature::Surface(feature) => feature.place(self, random, pos)?,
             Feature::Fossil(fossil) => fossil.place(self, random, pos)?,
-            Feature::Speleothem(spikes) => {
-                spikes.place(self, random, pos, biomes)
-            }
-            Feature::SulfurPool(pool) => {
-                pool.place(self, random, pos, biomes)
-            }
-            Feature::Threshold(deposit) => {
-                deposit.place(self, random, pos, biomes)
-            }
-            Feature::Aquatic(plant) => {
-                plant.place(self, random, pos, biomes)
-            }
+            Feature::Speleothem(spikes) => spikes.place(self, random, pos, biomes),
+            Feature::SulfurPool(pool) => pool.place(self, random, pos, biomes),
+            Feature::Threshold(deposit) => deposit.place(self, random, pos, biomes),
+            Feature::Aquatic(plant) => plant.place(self, random, pos, biomes),
             Feature::Stalk(stalk) => stalk.place(self, random, pos),
             Feature::Patch(patch) => patch.place(self, random, pos),
-            Feature::Lush(planting) => {
-                planting.place(self, random, pos, biomes)?
-            }
-            Feature::Flowers(flowers) => {
-                flowers.place(self, random, pos, biomes)
-            }
+            Feature::Lush(planting) => planting.place(self, random, pos, biomes)?,
+            Feature::Flowers(flowers) => flowers.place(self, random, pos, biomes),
             Feature::Lake(lake) => lake.place(self, random, pos),
             Feature::Geode(geode) => geode.place(self, random, pos),
             Feature::Frost(frost) => frost.place(self, random, pos),

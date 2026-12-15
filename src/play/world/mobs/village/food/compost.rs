@@ -6,7 +6,13 @@ use crate::play::world::composter::{self, Actor};
 
 pub(super) fn work(ctx: &mut Context<'_>, mob: &mut Mob, job @ [x, y, z]: Pos) -> io::Result<()> {
     let cell = key(job);
-    let Some(mut current) = ctx.chunks[&cell].chunk.read().unwrap().block(x, y, z).and_then(level) else {
+    let Some(mut current) = ctx.chunks[&cell]
+        .chunk
+        .read()
+        .unwrap()
+        .block(x, y, z)
+        .and_then(level)
+    else {
         return Ok(());
     };
     if current == 8 {
@@ -22,7 +28,9 @@ pub(super) fn work(ctx: &mut Context<'_>, mob: &mut Mob, job @ [x, y, z]: Pos) -
         if current >= 7 || budget == 0 {
             break;
         }
-        let Some(stack) = &mob.villager.inventory[slot] else { continue };
+        let Some(stack) = &mob.villager.inventory[slot] else {
+            continue;
+        };
         let crop = match stack.id.as_str() {
             "minecraft:wheat_seeds" => 0,
             "minecraft:beetroot_seeds" => 1,
@@ -42,7 +50,9 @@ pub(super) fn work(ctx: &mut Context<'_>, mob: &mut Mob, job @ [x, y, z]: Pos) -
             }
         }
     }
-    ctx.chunks[&cell].effects.level_event_data(job, 1500, u32::from(initial != current));
+    ctx.chunks[&cell]
+        .effects
+        .level_event_data(job, 1500, u32::from(initial != current));
     Ok(())
 }
 
@@ -84,7 +94,9 @@ fn transfer(
     };
     let mut data = snapshot.clone();
     if old != next {
-        Arc::make_mut(&mut data).set_block(x, y, z, state(next)).map_err(io::Error::other)?;
+        Arc::make_mut(&mut data)
+            .set_block(x, y, z, state(next))
+            .map_err(io::Error::other)?;
     }
     let loaded = ctx.chunks.get_mut(&cell).unwrap();
     if !commit(sim, mob, inventory.clone(), || {
@@ -106,7 +118,12 @@ fn transfer(
         let before = state(old);
         loaded.broadcast(pos, &before, &state(next), false);
         if old == 8 {
-            composter::sound(loaded, &sim.registry, pos, "minecraft:block.composter.empty");
+            composter::sound(
+                loaded,
+                &sim.registry,
+                pos,
+                "minecraft:block.composter.empty",
+            );
         }
         if let Some(circuit) = sim.circuit.upgrade()
             && let Some(power) = circuit.get()

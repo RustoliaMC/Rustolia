@@ -28,7 +28,7 @@ pub struct GlobalTestReporter {
 impl Default for GlobalTestReporter {
     fn default() -> Self {
         Self {
-            delegate: Box::new(LogTestReporter::default()),
+            delegate: Box::new(LogTestReporter),
         }
     }
 }

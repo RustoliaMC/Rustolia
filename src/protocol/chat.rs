@@ -143,9 +143,6 @@ impl Decoder {
         Ok(KeyUpdate::Publish(key))
     }
 
-    pub(crate) fn active(&self) -> bool {
-        self.chain.is_some()
-    }
     pub(crate) fn break_chain(&mut self) {
         if let Some(chain) = &mut self.chain {
             chain.next = None;
@@ -298,9 +295,14 @@ pub(crate) struct Delivery {
 impl Delivery {
     pub(crate) fn decorated(&self) -> crate::nbt::Tag {
         use crate::nbt::{Compound, Tag};
-        let content = self.unsigned.as_deref().cloned()
+        let content = self
+            .unsigned
+            .as_deref()
+            .cloned()
             .unwrap_or_else(|| Tag::String(self.message.text.clone().into()));
-        let Some(key) = self.bound.translation else { return content; };
+        let Some(key) = self.bound.translation else {
+            return content;
+        };
         let mut args = self.bound.prefix.clone();
         args.push(content);
         let mut result = Compound::new();
@@ -313,10 +315,13 @@ impl Delivery {
         Tag::Compound(result)
     }
 
-    pub(crate) fn disguised_packet(&self)->io::Result<Vec<u8>>{
-        let content=self.unsigned.as_deref().cloned()
-            .unwrap_or_else(||crate::nbt::Tag::String(self.message.text.clone().into()));
-        let mut data=crate::nbt::write_network(&content).map_err(io::Error::other)?;
+    pub(crate) fn disguised_packet(&self) -> io::Result<Vec<u8>> {
+        let content = self
+            .unsigned
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| crate::nbt::Tag::String(self.message.text.clone().into()));
+        let mut data = crate::nbt::write_network(&content).map_err(io::Error::other)?;
         data.extend_from_slice(&self.bound.wire);
         Ok(data)
     }

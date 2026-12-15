@@ -76,7 +76,8 @@ impl World {
         if TickWorld::is_worker()
             || search.destination() != self.dimension()
             || !(0..=Search::MAX_SEARCH_RADIUS).contains(&search.radius)
-            || create && !(0..=Search::MAX_CREATE_RADIUS).contains(&self.portal_settings.create_radius)
+            || create
+                && !(0..=Search::MAX_CREATE_RADIUS).contains(&self.portal_settings.create_radius)
             || [x, z].iter().any(|p| p.unsigned_abs() > 30_000_000)
         {
             return Err(invalid("invalid portal destination request"));
@@ -94,7 +95,8 @@ impl World {
         let mut columns = Vec::new();
         for cz in axis(z, radius) {
             for cx in axis(x, radius) {
-                let full = create && axis(x, create_radius).contains(&cx)
+                let full = create
+                    && axis(x, create_radius).contains(&cx)
                     && axis(z, create_radius).contains(&cz);
                 columns.push((
                     ChunkPos::new(cx, cz),

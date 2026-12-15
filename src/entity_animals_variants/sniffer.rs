@@ -535,10 +535,10 @@ impl SnifferAi {
                         break;
                     }
                 }
-                IdleBehavior::LookAtPlayer => {
-                    if world.try_idle_behavior(choice, 0.0, 6, &mut self.walk_target) {
-                        break;
-                    }
+                IdleBehavior::LookAtPlayer
+                    if world.try_idle_behavior(choice, 0.0, 6, &mut self.walk_target) =>
+                {
+                    break;
                 }
                 _ => {}
             }

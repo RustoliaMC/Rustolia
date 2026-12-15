@@ -5,7 +5,7 @@ use super::*;
 
 fn fingerprint(lines: impl IntoIterator<Item = String>) -> u64 {
     lines.into_iter().fold(0xcbf29ce484222325, |hash, line| {
-        line.bytes().chain([b'\n']).fold(hash, |hash, byte| {
+        line.bytes().chain(*b"\n").fold(hash, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
         })
     })

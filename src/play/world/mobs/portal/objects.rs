@@ -99,7 +99,7 @@ impl Subject<'_> {
             Self::Vehicle(v) => PortalActor::Vehicle(v.snapshot()),
             Self::Stand(v) => PortalActor::Stand {
                 fire: v.fire_ticks,
-                appearance: v.appearance.clone(),
+                appearance: v.appearance,
                 equipment: v.equipment.clone(),
             },
         }
@@ -244,7 +244,9 @@ impl Simulation {
         // links and follow the normal HOLDER_GONE path on their next tick.
         let mut staged = Vec::new();
         let accepted = self.detach(request, group, |value, passenger| {
-            let Object::Vehicle(boat) = value else { return false };
+            let Object::Vehicle(boat) = value else {
+                return false;
+            };
             let mut release = |pos| {
                 let Ok(item) = crate::player_data::Item::new("minecraft:lead", 1) else {
                     return false;

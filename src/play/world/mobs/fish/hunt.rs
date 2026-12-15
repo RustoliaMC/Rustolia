@@ -69,7 +69,10 @@ impl Schools<'_> {
                     )?;
                 }
                 if !self.attacks.is_empty()
-                    && (charges || mob.kind.aquatic() || mob.kind.guardian() || mob.kind == Kind::Drowned)
+                    && (charges
+                        || mob.kind.aquatic()
+                        || mob.kind.guardian()
+                        || mob.kind == Kind::Drowned)
                 {
                     locations.insert(mob.id, (key, index));
                 }

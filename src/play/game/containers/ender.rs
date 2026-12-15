@@ -47,7 +47,10 @@ impl Player {
             || !exists(session, pos)
             || (!session.world.supports_chests()
                 && (!session.world.copied()
-                    || session.world.storage_snapshot(&session.view, pos)?.is_none()))
+                    || session
+                        .world
+                        .storage_snapshot(&session.view, pos)?
+                        .is_none()))
         {
             return Ok(false);
         }

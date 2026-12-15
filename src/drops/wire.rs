@@ -160,7 +160,10 @@ impl GroundItem {
     }
 
     pub(crate) fn item_flags(&self) -> ItemFlags {
-        ItemFlags { fire: self.on_fire, no_gravity: self.no_gravity }
+        ItemFlags {
+            fire: self.on_fire,
+            no_gravity: self.no_gravity,
+        }
     }
 
     pub(crate) fn metadata_changes(

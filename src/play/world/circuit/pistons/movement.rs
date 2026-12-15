@@ -135,7 +135,14 @@ impl Move {
             match rewards.stage(ctx, chunks, &mut staged, pos, at, &state) {
                 Ok(true) => (),
                 Ok(false) => return Ok(()),
-                Err(error) if matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::NotFound) => return Ok(()),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::InvalidData | io::ErrorKind::NotFound
+                    ) =>
+                {
+                    return Ok(());
+                }
                 Err(error) => return Err(error),
             }
             broken.push((at, before));
@@ -186,7 +193,14 @@ impl Move {
         let drops = match rewards.finish(ctx, chunks) {
             Ok(Some(drops)) => drops,
             Ok(None) => return Ok(()),
-            Err(error) if matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::NotFound) => return Ok(()),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::NotFound
+                ) =>
+            {
+                return Ok(());
+            }
             Err(error) => return Err(error),
         };
         // All block entities and ground reservations are ready to publish.
@@ -254,7 +268,11 @@ impl Move {
             ));
         }
         power.apply(chunks, ctx.ground, &actions, None)?;
-        let event = if extending { "minecraft:block_activate" } else { "minecraft:block_deactivate" };
+        let event = if extending {
+            "minecraft:block_activate"
+        } else {
+            "minecraft:block_deactivate"
+        };
         power.game_event(chunks, pos.map(|v| f64::from(v) + 0.5), event, None);
         let liquid = power.liquid.upgrade();
         for (edit, _, before, _) in updates {

@@ -430,10 +430,12 @@ impl PaperHooks {
             if into.len() >= max_count {
                 break;
             }
-            if Some(part.id()) != except && bounds.intersects(part.bounds()) && owns(part) {
-                if let Some(value) = matches(part) {
-                    into.push(value);
-                }
+            if Some(part.id()) != except
+                && bounds.intersects(part.bounds())
+                && owns(part)
+                && let Some(value) = matches(part)
+            {
+                into.push(value);
             }
         }
     }

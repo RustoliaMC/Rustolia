@@ -8,18 +8,28 @@ pub(super) fn traps(callback: Dispatch) -> rustolia::play::SkeletonTrapEvents {
         let attempt = || {
             let live = live_access()?;
             let horse = event.horse;
-            if horse.kind != "minecraft:skeleton_horse" || event.chunk.pos() != horse.pose.chunk()
-                || event.players.is_empty() || event.players.len() > 65535
+            if horse.kind != "minecraft:skeleton_horse"
+                || event.chunk.pos() != horse.pose.chunk()
+                || event.players.is_empty()
+                || event.players.len() > 65535
             {
                 return None;
             }
             let frame = Frame::local(&live, &event.owner, event.chunk)?;
             let mut data = event.trap_time.to_be_bytes().to_vec();
             data.extend(event.entity.to_be_bytes());
-            write_mob(&live, &mut data, horse.uuid, horse.kind, horse.pose, horse.health)?;
+            write_mob(
+                &live,
+                &mut data,
+                horse.uuid,
+                horse.kind,
+                horse.pose,
+                horse.health,
+            )?;
             for player in event.players {
                 if !live.players.owns_entity(player)
-                    || i32::from(super::dimensions::code(live.players.dimension(player)?)) != frame.dimension()
+                    || i32::from(super::dimensions::code(live.players.dimension(player)?))
+                        != frame.dimension()
                 {
                     return None;
                 }
@@ -35,8 +45,10 @@ pub(super) fn provider(callback: Dispatch) -> LightningEvents {
     Arc::new(move |event| {
         let live = live_access()?;
         let anchor = match &event.action {
-            LightningAction::Command | LightningAction::Weather
-            | LightningAction::Trap | LightningAction::WeatherTrap => event.bolt.2.chunk(),
+            LightningAction::Command
+            | LightningAction::Weather
+            | LightningAction::Trap
+            | LightningAction::WeatherTrap => event.bolt.2.chunk(),
             LightningAction::Combust(_, target) => target.pose.chunk(),
             LightningAction::Item(item) => item.chunk(),
             LightningAction::PigZap { pig, .. } => pig.pose.chunk(),

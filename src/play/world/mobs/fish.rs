@@ -200,7 +200,11 @@ impl<'a> Schools<'a> {
             mob.fish.in_water = water > 0.;
             if mob.fish.in_water {
                 mob.pose.motion[1] += 0.005;
-                let pace = if mob.brain.tempted.is_some() { 1.25 } else { 0.5 };
+                let pace = if mob.brain.tempted.is_some() {
+                    1.25
+                } else {
+                    0.5
+                };
                 let waypoint = self.waypoint(mob, goal.map(|g| g.0), select);
                 return (mob.swim_axolotl(waypoint, pace), false, None);
             }

@@ -200,10 +200,10 @@ pub struct MaterialDensity {
 }
 impl MaterialDensity {
     pub fn get(&self, context: &mut MaterialRuleContext<'_>) -> f32 {
-        if let Some((volume, buffer)) = &self.buffer {
-            if let Some(index) = volume.index_of_block(context.pos) {
-                return buffer.get(index);
-            }
+        if let Some((volume, buffer)) = &self.buffer
+            && let Some(index) = volume.index_of_block(context.pos)
+        {
+            return buffer.get(index);
         }
         self.sampler
             .sample_value(&mut context.samplers, context.pos)
@@ -374,6 +374,10 @@ mod anchor {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Preserve the public variant payloads and match patterns"
+)]
 pub enum MaterialRule {
     Reference(String),
     Direct(Rule),
@@ -381,6 +385,10 @@ pub enum MaterialRule {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Preserve the public variant payloads and match patterns"
+)]
 pub enum Rule {
     #[serde(rename = "minecraft:block", alias = "block")]
     Block { result_state: Value },
@@ -461,10 +469,10 @@ fn lazy(mut evaluator: Box<dyn ConditionEvaluator>, column: bool) -> Box<dyn Con
         } else {
             cx.block_update
         };
-        if let Some((key, value)) = cached {
-            if key == epoch {
-                return value;
-            }
+        if let Some((key, value)) = cached
+            && key == epoch
+        {
+            return value;
         }
         let value = evaluator.test(cx);
         cached = Some((epoch, value));

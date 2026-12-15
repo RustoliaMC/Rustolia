@@ -17,7 +17,11 @@ impl Kind {
                 Self::Arrow(arrow)
             }
             "minecraft:small_fireball" => Self::SmallFireball { incendiary: true },
-            "minecraft:fireball" => Self::LargeFireball { incendiary: true, power: 1, reflected: false },
+            "minecraft:fireball" => Self::LargeFireball {
+                incendiary: true,
+                power: 1,
+                reflected: false,
+            },
             "minecraft:dragon_fireball" => Self::DragonFireball,
             "minecraft:wither_skull" => Self::WitherSkull { dangerous: false },
             "minecraft:breeze_wind_charge" => Self::BreezeWindCharge,
@@ -80,7 +84,9 @@ impl Thrown {
         {
             *power = match tag {
                 Tag::Byte(value) => value,
-                Tag::Int(value) => i8::try_from(value).map_err(|_| invalid("invalid fireball power"))?,
+                Tag::Int(value) => {
+                    i8::try_from(value).map_err(|_| invalid("invalid fireball power"))?
+                }
                 _ => return Err(invalid("invalid fireball power")),
             };
         }

@@ -69,7 +69,10 @@ impl Simulation {
         };
         if let Some(vehicle) = vehicle {
             let key = vehicle.pose.chunk();
-            event.chunks.entry(key).or_insert_with(|| chunks[&key].chunk.read().unwrap().clone());
+            event
+                .chunks
+                .entry(key)
+                .or_insert_with(|| chunks[&key].chunk.read().unwrap().clone());
             event.vehicle = Some(vehicle.snapshot());
         }
         let mob = match event.hit {
@@ -83,19 +86,21 @@ impl Simulation {
                     pose: mob.pose,
                     health: mob.health,
                 })
-                .or_else(|| self.stand(shot.pose.chunk(), id).map(|stand| {
-                    event.stand = Some(crate::play::StandTarget {
-                        appearance: stand.appearance,
-                        equipment: stand.equipment,
-                        fire_ticks: stand.fire_ticks,
-                    });
-                    HitMob {
-                    uuid: stand.uuid,
-                    kind: armor_stands::ID,
-                    pose: stand.pose,
-                    health: stand.health,
-                    }
-                })),
+                .or_else(|| {
+                    self.stand(shot.pose.chunk(), id).map(|stand| {
+                        event.stand = Some(crate::play::StandTarget {
+                            appearance: stand.appearance,
+                            equipment: stand.equipment,
+                            fire_ticks: stand.fire_ticks,
+                        });
+                        HitMob {
+                            uuid: stand.uuid,
+                            kind: armor_stands::ID,
+                            pose: stand.pose,
+                            health: stand.health,
+                        }
+                    })
+                }),
             _ => None,
         };
         if let Some(target) = &mob {
@@ -207,7 +212,8 @@ impl Simulation {
                 .iter()
                 .flat_map(|g| g.iter())
                 .find(|m| {
-                    ((shot.witch && m.kind == Kind::Witch) || (shot.snow_golem && m.kind == Kind::SnowGolem)
+                    ((shot.witch && m.kind == Kind::Witch)
+                        || (shot.snow_golem && m.kind == Kind::SnowGolem)
                         || (spit && m.kind.llama()))
                         && m.id == shot.owner
                         && m.uuid == shooter

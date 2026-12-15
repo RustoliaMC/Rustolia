@@ -234,7 +234,8 @@ impl RegistrySnapshot {
             input.blast_properties(&mut metadata)?;
         }
         if format >= 10 {
-            let sounds = tables.get("minecraft:sound_event")
+            let sounds = tables
+                .get("minecraft:sound_event")
                 .ok_or_else(|| invalid("missing sound registry"))?;
             input.sound_properties(&mut metadata, sounds.entries.len())?;
         }

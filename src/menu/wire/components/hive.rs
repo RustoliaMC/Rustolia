@@ -26,7 +26,7 @@ pub(super) fn read(
         if varint(data, 5)? != 1 || read_string(data, 32767)? != crate::chunk::statue::POSE {
             return Ok(false);
         }
-        return Ok(item.set_statue_pose(&read_string(data, 32767)?).is_ok());
+        return Ok(item.set_statue_pose(read_string(data, 32767)?).is_ok());
     }
     if !item.is_hive() {
         return Ok(false);

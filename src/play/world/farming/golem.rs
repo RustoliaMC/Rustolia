@@ -3,8 +3,8 @@
 use super::*;
 use crate::redstone::DIRECTIONS;
 
-pub(in crate::play::world) mod wither;
 mod chest;
+pub(in crate::play::world) mod wither;
 
 pub(in crate::play::world) fn head(state: &BlockState) -> bool {
     *state.name() == "minecraft:carved_pumpkin" || *state.name() == "minecraft:jack_o_lantern"
@@ -25,18 +25,30 @@ pub(in crate::play::world) fn trail(
     let mut placed = Vec::new();
     for (actor, source) in golems {
         let [x, y, z] = source.pose.pos;
-        if !live.owns(source.pose.chunk()) { continue; }
+        if !live.owns(source.pose.chunk()) {
+            continue;
+        }
         for dz in [-0.25, 0.25] {
             for dx in [-0.25, 0.25] {
                 let pos = [x + dx, y, z + dz].map(|v| v.floor() as i32);
-                if !live.owns(cell(pos)) { continue; }
-                let Some(old) = patch.block(pos) else { continue };
+                if !live.owns(cell(pos)) {
+                    continue;
+                }
+                let Some(old) = patch.block(pos) else {
+                    continue;
+                };
                 if !patch.registry.is_air(&old) || !snow::survives(&patch, pos) {
                     continue;
                 }
                 let before = patch.batch.edits.len();
-                if frost::form_from(&mut patch, pos, old, snow::layer(1), None, Some((actor, source.clone())))?
-                    && patch.batch.edits.len() > before
+                if frost::form_from(
+                    &mut patch,
+                    pos,
+                    old,
+                    snow::layer(1),
+                    None,
+                    Some((actor, source.clone())),
+                )? && patch.batch.edits.len() > before
                 {
                     patch.batch.notify_neighbors.push(before);
                     placed.push((pos, actor));
@@ -45,10 +57,19 @@ pub(in crate::play::world) fn trail(
         }
     }
     if !placed.is_empty() {
-        patch.finish(chunks)?.publish(sim, chunks, ground, flow, None)?;
-        if let Some(circuit) = sim.circuit.upgrade() && let Some(power) = circuit.get() {
+        patch
+            .finish(chunks)?
+            .publish(sim, chunks, ground, flow, None)?;
+        if let Some(circuit) = sim.circuit.upgrade()
+            && let Some(power) = circuit.get()
+        {
             for (pos, actor) in placed {
-                power.game_event(chunks, pos.map(|v| v as f64 + 0.5), "minecraft:block_place", Some(actor));
+                power.game_event(
+                    chunks,
+                    pos.map(|v| v as f64 + 0.5),
+                    "minecraft:block_place",
+                    Some(actor),
+                );
             }
         }
     }
@@ -77,10 +98,15 @@ pub(super) fn find(patch: &Patch<'_>, pos: Pos) -> Option<Vec<Pos>> {
         // one-column pattern every nonparallel forward gives the same cells.
         for forward in DIRECTIONS {
             for up in DIRECTIONS {
-                if up == forward || up.map(|n| -n) == forward { continue; }
+                if up == forward || up.map(|n| -n) == forward {
+                    continue;
+                }
                 let snow = [at(origin, [0; 3], up, 1), at(origin, [0; 3], up, 2)];
-                if snow.iter().all(|&p| patch.block(p)
-                    .is_some_and(|b| *b.name() == "minecraft:snow_block")) {
+                if snow.iter().all(|&p| {
+                    patch
+                        .block(p)
+                        .is_some_and(|b| *b.name() == "minecraft:snow_block")
+                }) {
                     return Some(vec![origin, snow[0], snow[1]]);
                 }
             }

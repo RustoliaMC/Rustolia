@@ -74,7 +74,10 @@ impl Thrown {
                 || matches!(
                     self.kind,
                     ProjectileKind::SmallFireball { .. }
-                        | ProjectileKind::LargeFireball { reflected: false, .. }
+                        | ProjectileKind::LargeFireball {
+                            reflected: false,
+                            ..
+                        }
                         | ProjectileKind::WitherSkull { .. }
                         | ProjectileKind::Arrow(_)
                 ))
@@ -140,10 +143,9 @@ impl World {
             // this region ticks the charge until this owner action returns.
             let (shot, shooter) = {
                 let groups = sim.shots.lock().unwrap();
-                let f = groups
-                    .get(&key)?
-                    .iter()
-                    .find(|f| f.shot.id == entity && f.shot.kind.redirectable() && f.can_push(|_| true))?;
+                let f = groups.get(&key)?.iter().find(|f| {
+                    f.shot.id == entity && f.shot.kind.redirectable() && f.can_push(|_| true)
+                })?;
                 (f.shot.clone(), f.shooter)
             };
             let at = shot.pose.pos;

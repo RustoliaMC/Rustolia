@@ -115,7 +115,13 @@ pub(super) fn provider(callback: Dispatch) -> TntEvents {
                 }
                 data[0] = 6;
                 super::creepers::actor(
-                    &mut data, mob.id, mob.uuid, mob.pose, mob.health, mob.powered, false,
+                    &mut data,
+                    mob.id,
+                    mob.uuid,
+                    mob.pose,
+                    mob.health,
+                    mob.powered,
+                    false,
                 );
             }
             TntAction::Explosion(TntCause::Fireball(shot)) => {

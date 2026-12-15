@@ -34,8 +34,10 @@ impl Mob {
                 return Err(invalid("missing harness"));
             };
             let item = Item::parse(stack)?;
-            if self.baby() || !Horse::harness(&item)
-                || item.count != 1 || body(item.compound(None)) != *gear
+            if self.baby()
+                || !Horse::harness(&item)
+                || item.count != 1
+                || body(item.compound(None)) != *gear
             {
                 return Err(invalid("unsupported happy ghast equipment"));
             }

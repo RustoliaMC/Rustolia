@@ -139,7 +139,9 @@ impl Simulation {
             mob.spawn_origin = Some(crate::mobs::SpawnOrigin::ChunkGen);
             if let Some(random) = &mut region {
                 if kind.wild_group() {
-                    let cell @ [x, y, z] = self.biomes.zoomed_cell(mob.pose.pos.map(|v| v.floor() as i32));
+                    let cell @ [x, y, z] = self
+                        .biomes
+                        .zoomed_cell(mob.pose.pos.map(|v| v.floor() as i32));
                     let previous = if first { None } else { coat };
                     coat = Some(if let Some(biome) = chunk.biome(x, y, z) {
                         mob.finalize_wild(&biome.to_string_lossy(), previous, random)
@@ -188,7 +190,8 @@ impl Simulation {
                 }
                 // AgeableMob and Mob finalizeSpawn consume age, follow range
                 // and handedness draws before a later sheep picks its color.
-                if !matches!(kind, Kind::Wolf | Kind::Frog) && !first && random.next_float() <= 0.05 {
+                if !matches!(kind, Kind::Wolf | Kind::Frog) && !first && random.next_float() <= 0.05
+                {
                     mob.age = -24_000;
                 }
                 random.triangle(0., 0.11485000000000001);

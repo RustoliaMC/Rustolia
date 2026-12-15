@@ -19,7 +19,7 @@ fn decode(fields: &Compound) -> io::Result<Option<[u8; 16]>> {
         return Err(invalid("invalid conduit UUID"));
     }
     let mut uuid = [0; 16];
-    for (bytes, word) in uuid.chunks_exact_mut(4).zip(words) {
+    for (bytes, word) in uuid.as_chunks_mut::<4>().0.iter_mut().zip(words) {
         bytes.copy_from_slice(&word.to_be_bytes());
     }
     Ok(Some(uuid))
@@ -27,8 +27,10 @@ fn decode(fields: &Compound) -> io::Result<Option<[u8; 16]>> {
 
 fn encode(uuid: [u8; 16]) -> Tag {
     Tag::IntArray(
-        uuid.chunks_exact(4)
-            .map(|word| i32::from_be_bytes(word.try_into().unwrap()))
+        uuid.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&word| i32::from_be_bytes(word))
             .collect(),
     )
 }

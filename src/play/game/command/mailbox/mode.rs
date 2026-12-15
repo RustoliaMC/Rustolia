@@ -85,6 +85,10 @@ impl Change {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep independent operation inputs explicit in the existing interface"
+)]
 fn recipients(
     worlds: &Worlds,
     world: &World,
@@ -111,7 +115,7 @@ fn recipients(
         .collect()
 }
 
-pub(in crate::play) fn player(
+pub(in crate::play::game) fn player(
     player: &mut Player,
     session: &mut Session<'_>,
     mode: GameMode,

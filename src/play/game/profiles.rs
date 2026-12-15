@@ -119,7 +119,9 @@ impl Player {
             stats: statistics::Statistics::load(&world.players, profile, settings, registry),
             random,
             experience,
-            scoreboard_tags: Arc::new(std::sync::Mutex::new(crate::auxiliary::EntityTags::read(data.as_nbt()))),
+            scoreboard_tags: Arc::new(std::sync::Mutex::new(crate::auxiliary::EntityTags::read(
+                data.as_nbt(),
+            ))),
             waypoint: data.waypoint(),
             post_effects: data.post_effects(),
             bars: data.region_bars()?,
@@ -200,7 +202,12 @@ impl Player {
         Ok(())
     }
 
-    fn write_profile(&self, data: &mut PlayerData, pose: Pose, dimension: crate::level::BuiltinDimension) -> io::Result<()> {
+    fn write_profile(
+        &self,
+        data: &mut PlayerData,
+        pose: Pose,
+        dimension: crate::level::BuiltinDimension,
+    ) -> io::Result<()> {
         data.set_pose(pose.into())?;
         data.set_dimension(dimension);
         if !data.is_imported() {
@@ -245,7 +252,11 @@ impl Player {
     /// NbtPredicate reads the live player. It must not settle the cursor
     /// or write their save file as a side effect of an operator query.
     pub(super) fn data_snapshot(&self, session: &Session<'_>) -> io::Result<crate::nbt::Compound> {
-        let mut data = PlayerData::new_creative(&session.slot.name, session.slot.profile_id, self.pose.into())?;
+        let mut data = PlayerData::new_creative(
+            &session.slot.name,
+            session.slot.profile_id,
+            self.pose.into(),
+        )?;
         self.write_profile(&mut data, self.pose, session.world.dimension())?;
         for (i, slot) in self.inventory.iter().cloned().enumerate() {
             data.set_stack(i, slot)?;

@@ -3,11 +3,26 @@ use rustolia::commands::{CommandKind, CommandSet, ScoreSuggestions};
 #[test]
 fn travel_alias_redirects_to_teleport_and_root_is_last() {
     let travel = CommandSet::only(&[CommandKind::Spawn, CommandKind::Teleport]);
-    // Exact payload from the pinned ClientboundCommandsPacket codec.
-    assert_eq!(travel.tree(), b"\x05\x00\x03\x01\x02\x03\x05\x00\x05spawn\x21\x01\x04\x08teleport\x29\x00\x02\x02tp\x06\x00\x08location\x0a\x00");
+    // The restricted alias redirects to node 2. Teleport has direct and
+    // target-prefixed coordinate and entity destinations. The root index
+    // follows all nine breadth-first node records.
+    assert_eq!(
+        travel.tree(),
+        b"\x09\x00\x03\x01\x02\x03\x05\x00\x05spawn\
+          \x21\x03\x04\x05\x06\x08teleport\x29\x00\x02\x02tp\
+          \x06\x00\x08location\x0a\x06\x00\x0bdestination\x06\x01\
+          \x02\x02\x07\x08\x07targets\x06\x00\
+          \x06\x00\x08location\x0a\x06\x00\x0bdestination\x06\x01\x00"
+    );
     assert_eq!(
         travel.usage(),
-        ["/spawn", "/teleport <x> <y> <z>", "/tp <x> <y> <z>"]
+        [
+            "/spawn",
+            "/teleport [player] <x> <y> <z>",
+            "/teleport [player] <destination>",
+            "/tp [player] <x> <y> <z>",
+            "/tp [player] <destination>",
+        ]
     );
     let none = travel
         .without(CommandKind::Teleport)
@@ -28,16 +43,25 @@ fn time_query_and_mutation_can_be_filtered_separately() {
     assert!(!set.tree().windows(5).any(|s| s == b"query"));
     assert!(set.tree().windows(20).any(|s| s == b"minecraft:ask_server"));
     let usages = CommandSet::default().usage();
-    assert_eq!(usages.len(), 29);
+    assert_eq!(usages.len(), 90);
     assert!(usages.contains(&"/regionbar <tps_bar|ram_bar> [players] [action_bar|boss_bar]"));
     assert!(usages.contains(&"/enchant <@s|player> <enchantment> [level]"));
     assert!(usages.contains(&"/setworldspawn [<x> <y> <z> [<yaw> <pitch>]]"));
-    assert_eq!(usages[0], "/bossbar <add|remove|list|set|get> ...");
-    assert_eq!(usages[1], "/clear [@s|player] [item|#tag|*] [maxCount]");
-    assert_eq!(usages[2], "/difficulty [peaceful|easy|normal|hard]");
     assert_eq!(
-        usages[3],
-        "/effect <clear|give> [targets] [effect] [seconds|infinite] [amplifier] [hideParticles]"
+        &usages[..4],
+        [
+            "/advancement <grant|revoke> <@s|@a|player> <only|from|until|through|everything> [advancement] [criterion]",
+            "/attribute <target> <attribute> <get|base|modifier> ...",
+            "/bossbar <add|remove|list|set|get> ...",
+            "/clear [@s|player] [item|#tag|*] [maxCount]",
+        ]
+    );
+    assert_eq!(
+        &usages[7..9],
+        [
+            "/difficulty [peaceful|easy|normal|hard]",
+            "/effect <clear|give> [targets] [effect] [seconds|infinite] [amplifier] [hideParticles]",
+        ]
     );
 }
 

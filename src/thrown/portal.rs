@@ -30,8 +30,10 @@ pub(super) fn crossed(
             result = None;
             return;
         };
-        if matches!(state.name.as_str(), "minecraft:nether_portal" | "minecraft:end_gateway")
-            || end && state.name == "minecraft:end_portal"
+        if matches!(
+            state.name.as_str(),
+            "minecraft:nether_portal" | "minecraft:end_gateway"
+        ) || end && state.name == "minecraft:end_portal"
         {
             if let Some(found) = contacts.as_deref_mut() {
                 if !found.portals.contains(&cell) {

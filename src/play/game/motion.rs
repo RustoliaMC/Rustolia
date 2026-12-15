@@ -86,7 +86,9 @@ impl Player {
             session
                 .world
                 .shulker_obstacles(session.view.center, query, &mut shapes);
-            session.world.border_obstacles(self.pose.pos,query,&mut shapes);
+            session
+                .world
+                .border_obstacles(self.pose.pos, query, &mut shapes);
             let shift = move_with_step(body, delta, &shapes, self.pose.grounded, step);
             let next = std::array::from_fn(|i| self.pose.pos[i] + shift[i]);
             if next != self.pose.pos && allowed(next) {
@@ -123,7 +125,9 @@ impl Player {
                 session
                     .world
                     .shulker_obstacles(session.view.center, query, &mut shapes);
-                session.world.border_obstacles(self.pose.pos,query,&mut shapes);
+                session
+                    .world
+                    .border_obstacles(self.pose.pos, query, &mut shapes);
                 let shift = move_with_step(bounds, delta, &shapes, self.pose.grounded, step);
                 let next = std::array::from_fn(|i| self.pose.pos[i] + shift[i]);
                 if !allowed(next) {
@@ -196,7 +200,7 @@ impl Player {
         let mut shapes = obstacles(view, registry, query)?;
         world.hull_obstacles(view.center, query, &mut shapes);
         world.shulker_obstacles(view.center, query, &mut shapes);
-        world.border_obstacles(old.pos,query,&mut shapes);
+        world.border_obstacles(old.pos, query, &mut shapes);
         let moved = move_with_step(body, delta, &shapes, old.grounded, step);
         let final_box = body.translated(delta);
         if (0..3).any(|i| (moved[i] - delta[i]).abs() > EPSILON)
@@ -226,6 +230,7 @@ impl Stance {
         })
     }
 
+    #[cfg(test)]
     pub(in crate::play) fn body(self, [x, y, z]: [f64; 3]) -> CollisionBox {
         self.scaled(1.).body([x, y, z])
     }
@@ -397,7 +402,11 @@ impl Player {
         let obstacles = if self.abilities.mode == GameMode::Spectator {
             Vec::new()
         } else {
-            obstacles(&session.view, session.registry, Stance::Standing.scaled(scale).body(pos))?
+            obstacles(
+                &session.view,
+                session.registry,
+                Stance::Standing.scaled(scale).body(pos),
+            )?
         };
         self.motion.stance = self.motion.choose(self.abilities.flying, |stance| {
             // Player.updatePlayerPose retains the swimming clearance gate,

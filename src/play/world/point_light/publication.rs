@@ -35,9 +35,7 @@ pub(in crate::play::world) struct PublishedLight {
 }
 
 fn neighbors(center: ChunkPos) -> impl Iterator<Item = ChunkPos> {
-    (-1..=1).flat_map(move |dz| {
-        (-1..=1).map(move |dx| ChunkPos::new(center.x + dx, center.z + dz))
-    })
+    (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| ChunkPos::new(center.x + dx, center.z + dz)))
 }
 
 impl World {
@@ -69,7 +67,9 @@ impl World {
                 continue;
             }
             let result = PublishedLight {
-                inputs: neighbors(center).map(|p| Arc::downgrade(inputs[&p])).collect(),
+                inputs: neighbors(center)
+                    .map(|p| Arc::downgrade(inputs[&p]))
+                    .collect(),
                 bottom: snapshot.min_section_y() - 1,
                 sections: light
                     .layers()
@@ -86,7 +86,13 @@ impl Light {
     // reject a result after a local copy-on-write edit in a farming batch.
     pub(super) fn published(&self, terrain: &Terrain, [x, y, z]: Point) -> Option<(u8, u8)> {
         let center = ChunkPos::new(x >> 4, z >> 4);
-        let holder = self.holders.as_ref()?.try_lock().ok()?.get(&center)?.upgrade()?;
+        let holder = self
+            .holders
+            .as_ref()?
+            .try_lock()
+            .ok()?
+            .get(&center)?
+            .upgrade()?;
         let guard = holder.light_data.try_lock().ok()?;
         let light = guard.as_ref()?;
         for (p, source) in neighbors(center).zip(&light.inputs) {

@@ -208,7 +208,10 @@ impl Tracker {
 #[ignore = "requires a vanilla registry snapshot"]
 fn cloud_pairs_once_updates_wait_radius_and_particle_then_leaves_range() -> io::Result<()> {
     let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
-    let mut tracker = Tracker::new(100);
+    let mut tracker = Tracker::new(crate::config::TrackingRange {
+        horizontal: 100,
+        vertical: None,
+    });
     let mut cloud = CloudSnapshot {
         id: 42,
         uuid: [7; 16],

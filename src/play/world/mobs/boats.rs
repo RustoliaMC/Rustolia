@@ -350,13 +350,21 @@ impl Simulation {
         let mut exposure = environment::Exposure::new(self, chunks, &terrain, ground);
         let (mut shapes, pushes) = chunks.moving_lids();
         self.vehicle_shulkers(&terrain, &mut shapes);
-        let obstacles = moving::Hulls { groups: &groups, shapes: &shapes };
+        let obstacles = moving::Hulls {
+            groups: &groups,
+            shapes: &shapes,
+        };
         let mut leads = Vec::new();
         for boat in &mut active {
             if boat.leash.is_some() {
-                let wet = matches!(boat.status, Some(
-                    motion::Status::Flowing | motion::Status::Surface(_) | motion::Status::Under
-                ));
+                let wet = matches!(
+                    boat.status,
+                    Some(
+                        motion::Status::Flowing
+                            | motion::Status::Surface(_)
+                            | motion::Status::Under
+                    )
+                );
                 self.boat_lead(chunks, ground, boat, &mut leads, knots, wet)?;
             }
             for &(strip, delta) in &pushes {
@@ -366,7 +374,12 @@ impl Simulation {
             }
         }
         let starts = self.tick_vehicles(
-            live, &terrain, &obstacles, &mut active, &mut riders, &mut exposure,
+            live,
+            &terrain,
+            &obstacles,
+            &mut active,
+            &mut riders,
+            &mut exposure,
         )?;
         let mut explosions = Vec::new();
         for (mut vehicle, start) in active.into_iter().zip(starts) {
@@ -442,13 +455,20 @@ impl World {
         }
     }
 
-    pub(in crate::play) fn boat_knots(&self, view: TrackingView<'_>) -> Vec<crate::play::LeashKnot> {
-        let Some(sim) = self.mobs.get() else { return Vec::new() };
+    pub(in crate::play) fn boat_knots(
+        &self,
+        view: TrackingView<'_>,
+    ) -> Vec<crate::play::LeashKnot> {
+        let Some(sim) = self.mobs.get() else {
+            return Vec::new();
+        };
         let groups = sim.boats.lock().unwrap();
         if groups.is_empty() {
             return Vec::new();
         }
-        view.grid().filter_map(|key| groups.get(&key)).flatten()
+        view.grid()
+            .filter_map(|key| groups.get(&key))
+            .flatten()
             .filter_map(|b| b.leash.and_then(crate::mobs::Leash::knot))
             .collect()
     }
@@ -483,7 +503,9 @@ impl World {
         let pos = pose.chunk();
         if self.copied()
             || self.ground.get().is_none()
-            || !item.stack_size(1).is_some_and(|max| (1..=max).contains(&item.count))
+            || !item
+                .stack_size(1)
+                .is_some_and(|max| (1..=max).contains(&item.count))
             || !game::allowed(pose.pos)
             || !visible(view.center, pos)
             || !self
@@ -541,7 +563,13 @@ impl World {
 }
 
 impl Simulation {
-    pub(super) fn vehicle_event(&self, chunks: &mut Chunks, at: [f64; 3], name: &'static str, player: i32) {
+    pub(super) fn vehicle_event(
+        &self,
+        chunks: &mut Chunks,
+        at: [f64; 3],
+        name: &'static str,
+        player: i32,
+    ) {
         if let Some(circuit) = self.circuit.upgrade()
             && let Some(power) = circuit.get()
         {

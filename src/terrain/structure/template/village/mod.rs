@@ -1,7 +1,7 @@
 //! Village pools are shared across seeds. The surface, choice of town
 //! center and each projected street are resolved against the destination world.
-mod layout;
 mod command;
+mod layout;
 mod place;
 mod read;
 mod trail;
@@ -420,8 +420,15 @@ impl<'a> StructurePlan<'a> {
             if catalog.family == Family::Trial && (root.bb[1] < -54 || root.bb[4] > 309) {
                 continue;
             }
-            let pieces =
-                layout::grow(catalog, root, [cx, cy, cz], random, &mut heights, self.seed, None)?;
+            let pieces = layout::grow(
+                catalog,
+                root,
+                [cx, cy, cz],
+                random,
+                &mut heights,
+                self.seed,
+                None,
+            )?;
             let (mut lo, mut hi) = (source, source);
             for piece in &pieces {
                 // StructureStart.adjustBoundingBox expands terrain-adapting

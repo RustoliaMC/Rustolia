@@ -82,7 +82,9 @@ impl Simulation {
         terrain: &Terrain,
         chunks: &Chunks,
     ) -> Option<Departure> {
-        if mob.creaking_home.is_some() { return None }
+        if mob.creaking_home.is_some() {
+            return None;
+        }
         let mut cooldown = mob.portal_cooldown;
         // AI teleports do not sweep their intervening terrain.
         let from = if mob.brain.enderman.teleports != source.brain.enderman.teleports
@@ -93,7 +95,12 @@ impl Simulation {
         } else {
             source.pose.pos
         };
-        let result = self.contact(Actor::Mob(mob), from, &mut cooldown, Columns::Mobs(terrain, chunks));
+        let result = self.contact(
+            Actor::Mob(mob),
+            from,
+            &mut cooldown,
+            Columns::Mobs(terrain, chunks),
+        );
         mob.portal_cooldown = cooldown;
         result
     }
@@ -105,7 +112,12 @@ impl Simulation {
         chunks: &Chunks,
     ) -> Option<Departure> {
         let mut cooldown = item.portal_cooldown;
-        let result = self.contact(Actor::Item(item), from, &mut cooldown, Columns::Loaded(chunks));
+        let result = self.contact(
+            Actor::Item(item),
+            from,
+            &mut cooldown,
+            Columns::Loaded(chunks),
+        );
         item.portal_cooldown = cooldown;
         result
     }
@@ -117,7 +129,12 @@ impl Simulation {
         chunks: &Chunks,
     ) -> Option<Departure> {
         let mut cooldown = orb.portal_cooldown;
-        let result = self.contact(Actor::Orb(orb), from, &mut cooldown, Columns::Loaded(chunks));
+        let result = self.contact(
+            Actor::Orb(orb),
+            from,
+            &mut cooldown,
+            Columns::Loaded(chunks),
+        );
         orb.portal_cooldown = cooldown;
         result
     }
@@ -177,7 +194,12 @@ impl Simulation {
                         s.blacklist_non_player_entities_from_entering_gateway_portals
                     }) && Columns::Loaded(chunks).gateway(entry.pos).is_some();
                 let pos = callback(GatewayEvent {
-                    impact: self.projectile_snapshot(chunks, shot, shooter, Hit::Block(entry.pos, 1))?,
+                    impact: self.projectile_snapshot(
+                        chunks,
+                        shot,
+                        shooter,
+                        Hit::Block(entry.pos, 1),
+                    )?,
                     pos: entry.pos,
                     destination: transfer.then_some(hop.target.pos),
                     can_enter,
@@ -187,7 +209,10 @@ impl Simulation {
                     destination: transfer.then_some(PlayerLocation { pos, ..hop.target }),
                 });
             }
-            return Some(MobPortalDecision { to: entry.to, destination: None });
+            return Some(MobPortalDecision {
+                to: entry.to,
+                destination: None,
+            });
         };
         let owner = self.owner.upgrade()?;
         if !owner.owns(chunk.pos()) || !owner.owns(actor.pose().chunk()) {
@@ -263,7 +288,8 @@ impl Simulation {
         // ShulkerBullet advances in a single diagonal segment. Living
         // movement and gravity are resolved one axis at a time.
         let diagonal = matches!(actor, Actor::Object(objects::Subject::Bullet(_)))
-            && from != pos && (0..3).all(|i| (from[i] - pos[i]).abs() <= 16.);
+            && from != pos
+            && (0..3).all(|i| (from[i] - pos[i]).abs() <= 16.);
         let mut contact: Option<(Entry, Arc<ChunkData>)> = None;
         let mut visited = Vec::new();
         let mut visit = |[x, y, z]: [i32; 3], touches_end: bool| {
@@ -305,12 +331,17 @@ impl Simulation {
                 } else {
                     target
                 },
-                origin: PlayerLocation { pos, rotation: actor.pose().rotation },
+                origin: PlayerLocation {
+                    pos,
+                    rotation: actor.pose().rotation,
+                },
                 gateway: gateway.then(|| GatewayHop {
                     target: PlayerLocation {
                         pos: [x, y, z].map(|v| f64::from(v) + 0.5),
                         rotation: match actor {
-                            Actor::Projectile(shot, ..) if shot.kind == ProjectileKind::Pearl => [0.; 2],
+                            Actor::Projectile(shot, ..) if shot.kind == ProjectileKind::Pearl => {
+                                [0.; 2]
+                            }
                             _ => actor.pose().rotation,
                         },
                     },
@@ -318,49 +349,68 @@ impl Simulation {
                     linked: false,
                 }),
             };
-            if self.portal_event(actor, entry, MobPortalAction::Inside, &chunk).is_none()
+            if self
+                .portal_event(actor, entry, MobPortalAction::Inside, &chunk)
+                .is_none()
                 || blocked
                 || !match actor {
-                    Actor::Mob(mob) => mob.brain.mob_mount.is_none() && transferable(mob)
-                        && [mob.brain.rider.upgrade(), mob.camel.rear.upgrade()].into_iter().flatten().all(|seat| {
-                            self.owner.upgrade().is_some_and(|live| {
-                                self.players.shot_player(seat.player, &live) == Some(seat.uuid)
-                            })
-                        }),
+                    Actor::Mob(mob) => {
+                        mob.brain.mob_mount.is_none()
+                            && transferable(mob)
+                            && [mob.brain.rider.upgrade(), mob.camel.rear.upgrade()]
+                                .into_iter()
+                                .flatten()
+                                .all(|seat| {
+                                    self.owner.upgrade().is_some_and(|live| {
+                                        self.players.shot_player(seat.player, &live)
+                                            == Some(seat.uuid)
+                                    })
+                                })
+                    }
                     Actor::Item(item) => !item.is_removed(),
                     Actor::Orb(orb) => !orb.is_removed(),
                     Actor::Projectile(..) => true,
                     Actor::Object(subject @ objects::Subject::Vehicle(boat)) => {
-                        subject.allowed() && boat.driver_seats().all(|seat| {
-                            self.owner.upgrade().is_some_and(|live| {
-                                self.players.shot_player(seat.player, &live) == Some(seat.uuid)
+                        subject.allowed()
+                            && boat.driver_seats().all(|seat| {
+                                self.owner.upgrade().is_some_and(|live| {
+                                    self.players.shot_player(seat.player, &live) == Some(seat.uuid)
+                                })
                             })
-                        })
                     }
                     Actor::Object(subject) => subject.allowed(),
-                } {
+                }
+            {
                 return;
             }
             let available = if gateway {
-                let Some(available) = terrain.gateway(entry.pos) else { return };
+                let Some(available) = terrain.gateway(entry.pos) else {
+                    return;
+                };
                 Some(available)
             } else {
                 None
             };
-            if self.portal_event(actor, entry, MobPortalAction::Enter, &chunk).is_none() {
+            if self
+                .portal_event(actor, entry, MobPortalAction::Enter, &chunk)
+                .is_none()
+            {
                 return;
             }
             if let Some((cell, gate)) = available {
                 cell.enter_gateway(entry.pos, &self.dirty);
-                if let Some((exit, exact)) = gate.exit && let Some(hop) = &mut entry.gateway {
+                if let Some((exit, exact)) = gate.exit
+                    && let Some(hop) = &mut entry.gateway
+                {
                     hop.target.pos = exit.map(|v| f64::from(v) + 0.5);
                     hop.exact = exact;
                     hop.linked = true;
                 }
             }
-            if contact.as_ref().is_none_or(|(first, _)| {
-                first.end != end || first.gateway.is_some() != gateway
-            }) {
+            if contact
+                .as_ref()
+                .is_none_or(|(first, _)| first.end != end || first.gateway.is_some() != gateway)
+            {
                 contact = Some((entry, chunk.into_owned()));
             }
         };
@@ -391,7 +441,11 @@ impl Simulation {
         // passenger. The rider's own contact never transfers it separately.
         let delay = match actor {
             Actor::Mob(mob) if mob.passenger().is_some() => 10,
-            Actor::Object(objects::Subject::Vehicle(boat)) if boat.driver_seats().next().is_some() => 10,
+            Actor::Object(objects::Subject::Vehicle(boat))
+                if boat.driver_seats().next().is_some() =>
+            {
+                10
+            }
             _ => i32::from(DELAY),
         };
         // setAsInsidePortal refreshes a positive cooldown. handlePortal
@@ -406,7 +460,9 @@ impl Simulation {
         let (mut entry, chunk) = contact?;
         // The final fuse tick still processes entityInside and gateway
         // activation, but removes the actor before handlePortal.
-        if let Actor::Object(objects::Subject::Tnt(tnt)) = actor && tnt.fuse <= 1 {
+        if let Actor::Object(objects::Subject::Tnt(tnt)) = actor
+            && tnt.fuse <= 1
+        {
             return None;
         }
         // AbstractArrow.stepMoveAndHit handles the portal before the
@@ -445,7 +501,8 @@ impl Simulation {
         let gateway = entry.gateway.is_some();
         let permitted = |to| {
             queue.mounted(to)
-                && (gateway || to != Dimension::Nether
+                && (gateway
+                    || to != Dimension::Nether
                     || self.clock.rules().allow_entering_nether_using_portals)
         };
         if !permitted(entry.to) {
@@ -475,9 +532,10 @@ impl Simulation {
             .map(|frame| {
                 let pos = actor.pose().pos;
                 let entry_pos = match actor {
-                    Actor::Mob(_) | Actor::Object(
-                        objects::Subject::Stand(_) | objects::Subject::Vehicle(_),
-                    ) => frame.centered_source(pos),
+                    Actor::Mob(_)
+                    | Actor::Object(objects::Subject::Stand(_) | objects::Subject::Vehicle(_)) => {
+                        frame.centered_source(pos)
+                    }
                     _ => pos,
                 };
                 (frame, entry_pos)

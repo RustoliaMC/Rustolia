@@ -10,31 +10,54 @@ impl Player {
     ) -> io::Result<()> {
         if hit.wither.is_some() {
             let (cause, damage) = if hit.owner > 0 {
-                ("wither_skull", strikes::scaled_damage(session.difficulty.0, 8.))
+                (
+                    "wither_skull",
+                    strikes::scaled_damage(session.difficulty.0, 8.),
+                )
             } else {
                 ("magic", 5.)
             };
-            if damage <= 0. || !self.hurt_from(session, cause, damage, Some(Impact::Fireball(&hit)))? {
+            if damage <= 0.
+                || !self.hurt_from(session, cause, damage, Some(Impact::Fireball(&hit)))?
+            {
                 return Ok(());
             }
             if self.dead() {
                 session.world.heal_skull_owner(&hit)?;
                 return Ok(());
             }
-            let source = hit.shooter_mob.as_ref().map_or(crate::play::EffectCause::Unknown, |mob|
-                crate::play::EffectCause::Attack {
-                    uuid: mob.uuid, kind: mob.kind, pose: mob.pose, health: mob.health,
-                });
+            let source =
+                hit.shooter_mob
+                    .as_ref()
+                    .map_or(crate::play::EffectCause::Unknown, |mob| {
+                        crate::play::EffectCause::Attack {
+                            uuid: mob.uuid,
+                            kind: mob.kind,
+                            pose: mob.pose,
+                            health: mob.health,
+                        }
+                    });
             if let Some(effect) = world::FireballHit::wither_effect(session.difficulty.0)
-                && let Some(change) = self.allow_effect(session, crate::effects::Kind::Wither,
-                    Some(effect), Some(if hit.owner > 0 {hit.owner} else {hit.id}), false, source)?
-                && let Some(event) = change.apply(&mut self.life.effects)? {
+                && let Some(change) = self.allow_effect(
+                    session,
+                    crate::effects::Kind::Wither,
+                    Some(effect),
+                    Some(if hit.owner > 0 { hit.owner } else { hit.id }),
+                    false,
+                    source,
+                )?
+                && let Some(event) = change.apply(&mut self.life.effects)?
+            {
                 self.effect_events(session, vec![event])?;
             }
             return Ok(());
         }
         if hit.power.is_some() {
-            if let Some(name) = hit.player_name.as_deref().filter(|_| hit.owner != session.slot.id) {
+            if let Some(name) = hit
+                .player_name
+                .as_deref()
+                .filter(|_| hit.owner != session.slot.id)
+            {
                 let teams = session.time.teams();
                 let team = teams.by_member(name);
                 if !players::allowed_by_team(
@@ -51,7 +74,11 @@ impl Player {
                 6.
             };
             if damage > 0. {
-                let cause = if hit.owner > 0 { "fireball" } else { "unattributed_fireball" };
+                let cause = if hit.owner > 0 {
+                    "fireball"
+                } else {
+                    "unattributed_fireball"
+                };
                 self.hurt_from(session, cause, damage, Some(Impact::Fireball(&hit)))?;
             }
             return Ok(());

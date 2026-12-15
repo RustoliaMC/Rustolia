@@ -23,10 +23,14 @@ pub(crate) fn valid(ammo: &Item, brewing: Option<&Brewing>) -> bool {
     // Limit the projectile payload to its supported coating components.
     !ammo.has_components()
         || (matches!(ammo.id.as_str(), TIPPED | ARROW)
-            && ammo.components().iter().all(|(key, _)|
-                matches!(key.to_string_lossy().as_str(), CONTENTS | SCALE))
+            && ammo
+                .components()
+                .iter()
+                .all(|(key, _)| matches!(key.to_string_lossy().as_str(), CONTENTS | SCALE))
             && crate::menu::supported(ammo)
-            && Bottle::from_item(ammo).and_then(|b| b.raw_effects(brewing)).is_some())
+            && Bottle::from_item(ammo)
+                .and_then(|b| b.raw_effects(brewing))
+                .is_some())
 }
 
 pub(crate) fn color(
@@ -50,7 +54,9 @@ pub(crate) fn color(
     }
     let bottle = Bottle::from_item(ammo)?;
     Some(bottle.color.unwrap_or_else(|| {
-        bottle.raw_effects(brewing).and_then(|effects| potion_color(&effects))
+        bottle
+            .raw_effects(brewing)
+            .and_then(|effects| potion_color(&effects))
             .unwrap_or(0xff385dc6) as i32
     }))
 }
@@ -98,7 +104,8 @@ pub(crate) fn effects(
     // Arrow.doPostHurtEffects uses addEffect even for instant effects.
     // MobEffectInstance.withScaledDuration keeps infinite durations intact.
     let scale = Bottle::duration_scale(ammo);
-    Bottle::from_item(ammo)?.raw_effects(brewing)?
+    Bottle::from_item(ammo)?
+        .raw_effects(brewing)?
         .iter()
         .map(|effect| {
             let duration = match effect.duration {

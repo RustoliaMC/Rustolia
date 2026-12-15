@@ -126,7 +126,10 @@ impl Simulation {
             (drops, "minecraft:entity.bogged.shear")
         } else if mob.kind == Kind::SnowGolem {
             pos[1] = mob.eyes()[1];
-            (vec![Item::new("minecraft:carved_pumpkin", 1)?], "minecraft:entity.snow_golem.shear")
+            (
+                vec![Item::new("minecraft:carved_pumpkin", 1)?],
+                "minecraft:entity.snow_golem.shear",
+            )
         } else {
             pos[1] += 1.;
             let count = reward_random()?.next_bounded(3) + 1;
@@ -140,14 +143,31 @@ impl Simulation {
             };
             let chunk = chunks[&key].chunk.read().unwrap().clone();
             let Some(approved) = hook(events::ShearEntityEvent {
-                player, hand, tool, entity: mob.id,
+                player,
+                hand,
+                tool,
+                entity: mob.id,
                 mob: events::HitMob {
-                    uuid: mob.uuid, kind: mob.kind.id(), pose: mob.pose, health: mob.health,
+                    uuid: mob.uuid,
+                    kind: mob.kind.id(),
+                    pose: mob.pose,
+                    health: mob.health,
                 },
-                wool_color: if mob.kind == Kind::Sheep { mob.wool_color } else { 0 },
-                drops: stacks, chunk, owner,
-            }) else { return Ok(false) };
-            if approved.iter().any(|item| crate::drops::stack_limit(item, &self.registry).is_err()) {
+                wool_color: if mob.kind == Kind::Sheep {
+                    mob.wool_color
+                } else {
+                    0
+                },
+                drops: stacks,
+                chunk,
+                owner,
+            }) else {
+                return Ok(false);
+            };
+            if approved
+                .iter()
+                .any(|item| crate::drops::stack_limit(item, &self.registry).is_err())
+            {
                 return Ok(false);
             }
             approved
@@ -172,14 +192,20 @@ impl Simulation {
 
 impl World {
     pub(in crate::play) fn persist_zombie_horse(
-        &self, view: &View, entity: i32, eye: [f64; 3], reach: f64,
+        &self,
+        view: &View,
+        entity: i32,
+        eye: [f64; 3],
+        reach: f64,
     ) -> io::Result<()> {
         let simulation = self.mobs.clone();
         let center = view.center;
         self.call(center, move |chunks| {
             if let Some(sim) = simulation.get()
                 && let Some((pos, index, mob)) = sim.target(chunks, center, entity, eye, reach)
-                && matches!(mob.kind, Kind::ZombieHorse | Kind::CamelHusk) && !mob.persistent && !chunks[&pos].copied
+                && matches!(mob.kind, Kind::ZombieHorse | Kind::CamelHusk)
+                && !mob.persistent
+                && !chunks[&pos].copied
             {
                 let mut state = sim.state.lock().unwrap();
                 if let Some(group) = state.by_chunk.get_mut(&pos) {
@@ -215,17 +241,23 @@ impl World {
                     || (mob.kind.nautilus() && mob.horse.tamed)
                     || (mob.kind == Kind::HappyGhast && mob.horse.armor.is_some())
                     || matches!(mob.kind, Kind::Strider | Kind::Pig) && mob.saddle.is_some())
-                || (rear && match mob.kind {
-                    Kind::Camel | Kind::CamelHusk => mob.camel.rear.strong_count() > 0,
-                    Kind::HappyGhast => mob.ghast_seats().count() >= 4,
-                    _ => true,
-                })
+                || (rear
+                    && match mob.kind {
+                        Kind::Camel | Kind::CamelHusk => mob.camel.rear.strong_count() > 0,
+                        Kind::HappyGhast => mob.ghast_seats().count() >= 4,
+                        _ => true,
+                    })
                 || mob.brain.mob_mount.is_some()
                 || mob.mob_passenger().is_some()
                 || mob.brain.cart.is_some()
-                || mob.kind != Kind::HappyGhast && item.as_ref().is_some_and(|id| {
-                    if mob.kind.nautilus() { mob.nautilus_food(id) } else { mob.kind.is_food(id) }
-                })
+                || mob.kind != Kind::HappyGhast
+                    && item.as_ref().is_some_and(|id| {
+                        if mob.kind.nautilus() {
+                            mob.nautilus_food(id)
+                        } else {
+                            mob.kind.is_food(id)
+                        }
+                    })
             {
                 return None;
             }
@@ -261,7 +293,11 @@ impl World {
                     return None;
                 }
                 if !rear && !mob.silent {
-                    sim.interaction_sound("minecraft:entity.happy_ghast.harness_goggles_down", mob.pose.pos, None);
+                    sim.interaction_sound(
+                        "minecraft:entity.happy_ghast.harness_goggles_down",
+                        mob.pose.pos,
+                        None,
+                    );
                 }
             } else if rear {
                 mob.camel.rear = rider;
@@ -333,7 +369,8 @@ impl World {
         let center = view.center;
         let simulation = self.mobs.clone();
         let ground = self.ground.clone();
-        let actor = Some(request.actor.id);
+        let actor_id = request.actor.id;
+        let actor = Some(actor_id);
         let shears = matches!(request.action, AnimalAction::Shear(_))
             .then(|| (request.actor.id, request.stack.clone()));
         let uuid = request.actor.profile_id;
@@ -387,12 +424,19 @@ impl World {
             let mut guard = None;
             let mut predicted = true;
             let mut child = None;
-            if mob.in_shell() && !matches!(request.action, AnimalAction::Brush | AnimalAction::SpawnEgg(_)) {
+            if mob.in_shell()
+                && !matches!(
+                    request.action,
+                    AnimalAction::Brush | AnimalAction::SpawnEgg(_)
+                )
+            {
                 return Ok(None);
             }
             match (mob.kind, request.action) {
                 (Kind::Armadillo, AnimalAction::Brush) if !mob.baby() && !chunks[&pos].copied => {
-                    let ground = ground.get().ok_or_else(|| invalid("missing ground store"))?;
+                    let ground = ground
+                        .get()
+                        .ok_or_else(|| invalid("missing ground store"))?;
                     // EntityDropItemEvent may suppress the scute. The brush
                     // use, sound and durability loss still succeed.
                     let drops = sim.shed_scute(chunks, ground, &mob)?;
@@ -403,7 +447,7 @@ impl World {
                     }
                 }
                 (Kind::Piglin, AnimalAction::Barter) if !chunks[&pos].copied => {
-                    let Some(stack) = barter else {return Ok(None)};
+                    let Some(stack) = barter else { return Ok(None) };
                     if !mob.admire_ingot(stack) {
                         return Ok(None);
                     }
@@ -412,7 +456,9 @@ impl World {
                 // targets an entity, sneaking and block protection do not
                 // affect it. Both adults and young animals can be targeted.
                 (kind, AnimalAction::SpawnEgg(egg))
-                    if kind == egg && !matches!(kind, Kind::Frog | Kind::CamelHusk) && !chunks[&pos].copied =>
+                    if kind == egg
+                        && !matches!(kind, Kind::Frog | Kind::CamelHusk)
+                        && !chunks[&pos].copied =>
                 {
                     let chunk = chunks[&pos].chunk.read().unwrap().clone();
                     let mut baby = match sim.egg_offspring(&mut mob, &chunk) {
@@ -477,7 +523,8 @@ impl World {
                 }
                 // Mounted horses fall through to Animal.mobInteract.
                 (kind, AnimalAction::Feed)
-                    if kind.horse_family() && (kind != Kind::SkeletonHorse || mob.horse.tamed)
+                    if kind.horse_family()
+                        && (kind != Kind::SkeletonHorse || mob.horse.tamed)
                         && (kind.camel() || mob.passenger().is_none()) =>
                 {
                     predicted = false;
@@ -519,13 +566,15 @@ impl World {
                             dolphin.got_fish = true;
                             dolphin.treasure = treasure;
                             if treasure.is_some() {
-                                dolphin.treasure_sequence = dolphin.treasure_sequence.wrapping_add(1);
+                                dolphin.treasure_sequence =
+                                    dolphin.treasure_sequence.wrapping_add(1);
                             }
                         }
                     }
                 }
                 (Kind::Tadpole, AnimalAction::Feed)
-                    if !mob.age_locked && food.as_deref().is_some_and(|id| mob.kind.is_food(id)) =>
+                    if !mob.age_locked
+                        && food.as_deref().is_some_and(|id| mob.kind.is_food(id)) =>
                 {
                     predicted = true;
                     let left = (24_000 - mob.age) / 20;
@@ -542,12 +591,18 @@ impl World {
                     }
                     if let Some(goat) = &mob.goat {
                         let pitch = crate::play::world::farming::precipitation::with_level_random(
-                            |random| Ok(0.8 + (1.2 - 0.8) * random.next_float())
+                            |random| Ok(0.8 + (1.2 - 0.8) * random.next_float()),
                         )?;
-                        let sound = if goat.screaming { "minecraft:entity.goat.screaming.eat" }
-                            else { "minecraft:entity.goat.eat" };
+                        let sound = if goat.screaming {
+                            "minecraft:entity.goat.screaming.eat"
+                        } else {
+                            "minecraft:entity.goat.eat"
+                        };
                         sim.play_sound(sound, 6, mob.pose.pos, 1., pitch);
-                    } else if matches!(mob.kind, Kind::Pig | Kind::Strider | Kind::Hoglin | Kind::Armadillo) {
+                    } else if matches!(
+                        mob.kind,
+                        Kind::Pig | Kind::Strider | Kind::Hoglin | Kind::Armadillo
+                    ) {
                         sim.voice(&mut mob, "eat");
                     } else if mob.kind == Kind::Frog {
                         sim.play_sound("minecraft:entity.frog.eat", 6, mob.pose.pos, 2., 1.);
@@ -556,7 +611,7 @@ impl World {
                 (Kind::Creeper, AnimalAction::Ignite(charge)) if !chunks[&pos].copied => {
                     // Creeper.mobInteract succeeds (including tool use) even
                     // if CreeperIgniteEvent leaves the flag unchanged.
-                    sim.ignite_creeper(chunks, &mut mob, actor.unwrap(), charge)?;
+                    sim.ignite_creeper(chunks, &mut mob, actor_id, charge)?;
                 }
                 (Kind::IronGolem, AnimalAction::RepairGolem) if !chunks[&pos].copied => {
                     // IronGolem.mobInteract calls heal even at full health, and
@@ -650,15 +705,21 @@ impl World {
                     // As with death drops, keep a checkpoint from saving both
                     // the old coat and its new items.
                     guard = Some(sim.rewards.read().unwrap());
-                    let Some((player, tool)) = shears else { return Ok(None) };
+                    let Some((player, tool)) = shears else {
+                        return Ok(None);
+                    };
                     if !sim.shear(
                         chunks,
                         ground
                             .get()
                             .ok_or_else(|| invalid("missing ground store"))?,
                         &mut mob,
-                        player, request.offhand.into(), tool,
-                    )? { return Ok(None); }
+                        player,
+                        request.offhand.into(),
+                        tool,
+                    )? {
+                        return Ok(None);
+                    }
                 }
                 (Kind::Sheep, AnimalAction::Dye(color))
                     if !mob.sheared && color < 16 && mob.wool_color != color =>
@@ -673,8 +734,10 @@ impl World {
             let source = mob.pose.pos;
             let shear = matches!(request.action, AnimalAction::Shear(_))
                 && matches!(mob.kind, Kind::SnowGolem | Kind::Sheep | Kind::Bogged);
-            let interact = matches!(request.action, AnimalAction::SpawnEgg(_) | AnimalAction::Brush)
-                || (mob.kind.camel() && matches!(request.action, AnimalAction::Feed));
+            let interact = matches!(
+                request.action,
+                AnimalAction::SpawnEgg(_) | AnimalAction::Brush
+            ) || (mob.kind.camel() && matches!(request.action, AnimalAction::Feed));
             group[index] = mob;
             if let Some(child) = child {
                 group.push(child);
@@ -685,7 +748,11 @@ impl World {
                 && let Some(circuit) = sim.circuit.upgrade()
                 && let Some(power) = circuit.get()
             {
-                let event = if shear { "minecraft:shear" } else { "minecraft:entity_interact" };
+                let event = if shear {
+                    "minecraft:shear"
+                } else {
+                    "minecraft:entity_interact"
+                };
                 power.game_event(chunks, source, event, actor);
             }
             Ok(Some((BucketReply::Allow, predicted)))

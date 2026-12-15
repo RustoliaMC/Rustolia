@@ -9,7 +9,7 @@ mod stronghold;
 mod templates;
 pub(super) use templates::stew_effect;
 
-pub(crate) use city::{city_with_random, city_items};
+pub(crate) use city::{city_items, city_with_random};
 pub(crate) use dungeon::{dungeon, dungeon_items, dungeon_with_random};
 pub(crate) use stronghold::{stronghold_items, stronghold_with_random};
 pub(crate) use templates::{MapLoot, MapReward, Template, TemplateEnchantments, camp_names};

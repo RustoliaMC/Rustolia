@@ -10,7 +10,7 @@ pub(in crate::play::game) struct Tracker {
 }
 
 impl Tracker {
-    pub(in crate::play::game) fn shown(&self, id:i32)->bool {
+    pub(in crate::play::game) fn shown(&self, id: i32) -> bool {
         self.seen.contains_key(&id)
     }
 
@@ -44,9 +44,11 @@ impl Tracker {
             let old = self.seen.get(&id).filter(|s| s.uuid == stand.uuid);
             let conn = &mut *session.conn;
             if let Some(old) = old {
-                if old.pose.pos != stand.pose.pos || old.pose.grounded != stand.pose.grounded
+                if old.pose.pos != stand.pose.pos
+                    || old.pose.grounded != stand.pose.grounded
                     || old.pose.motion != stand.pose.motion
-                    || old.pose.rotation != stand.pose.rotation {
+                    || old.pose.rotation != stand.pose.rotation
+                {
                     conn.send(wire::ENTITY_POSITION_SYNC, &wire::position(id, stand.pose))?;
                 }
                 if old.command_swing.sequence != stand.command_swing.sequence

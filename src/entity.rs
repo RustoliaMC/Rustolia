@@ -96,10 +96,7 @@ impl Queue {
         }
         let at = self.tick.wrapping_add(delay);
         self.order.add(at);
-        self.delayed
-            .entry(at)
-            .or_default()
-            .push_back(task);
+        self.delayed.entry(at).or_default().push_back(task);
     }
 
     fn drain(&mut self) -> VecDeque<Task> {
@@ -203,7 +200,9 @@ impl EntityHandle {
     /// Called on the source owner between entity dispatches.
     pub(crate) fn detach(&self) -> Option<DetachedEntity> {
         let mut queue = self.queue.lock().unwrap();
-        if queue.detached || queue.action != EntityAction::Stay || queue.executing.is_some()
+        if queue.detached
+            || queue.action != EntityAction::Stay
+            || queue.executing.is_some()
             || queue.arrival.is_some()
         {
             return None;
@@ -383,7 +382,11 @@ impl EntityQueue {
 
     pub(crate) fn register_to(&self, list: &EntityTickList) {
         let mut queue = self.handle.queue.lock().unwrap();
-        if queue.registration.as_ref().is_some_and(|(_, active)| active.same(list)) {
+        if queue
+            .registration
+            .as_ref()
+            .is_some_and(|(_, active)| active.same(list))
+        {
             return;
         }
         queue.unregister();
@@ -409,7 +412,9 @@ impl EntityQueue {
             queue.refresh();
             // A detached dispatcher cannot run tasks until the connection
             // accepts this placement and restores the player.
-            if queue.detached && let Some(send) = queue.arrival.take() {
+            if queue.detached
+                && let Some(send) = queue.arrival.take()
+            {
                 let _ = send.send(chunk);
             }
         }
@@ -456,7 +461,9 @@ impl EntityQueue {
                         self.handle.queue.lock().unwrap().executing = None;
                     } else {
                         queue.executing = None;
-                        if action == EntityAction::Stay && let Some(send) = queue.arrival.take() {
+                        if action == EntityAction::Stay
+                            && let Some(send) = queue.arrival.take()
+                        {
                             let _ = send.send(tick.chunk);
                         }
                     }

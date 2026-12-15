@@ -79,10 +79,6 @@ pub(crate) struct Dolphin {
     pub can_pick_up: bool,
     pub chasing: bool,
     pub next_play: i32,
-    pub driver: Option<i32>,
-    pub swim_ahead: bool,
-    pub route_ticks: u8,
-    pub escort: Option<[f64; 3]>,
     pub treasure: Option<[i32; 3]>,
     pub swimmer: Option<i32>,
     pub treasure_sequence: u32,
@@ -92,10 +88,18 @@ pub(crate) struct Dolphin {
 
 impl Default for Dolphin {
     fn default() -> Self {
-        Self { moistness: 2400, got_fish: false, treasure: None, swimmer: None,
-            can_pick_up: true, chasing: false, next_play: 0,
-            driver: None, swim_ahead: false, route_ticks: 0, escort: None,
-            treasure_sequence: 0, jumping: false, attack_time: 0 }
+        Self {
+            moistness: 2400,
+            got_fish: false,
+            treasure: None,
+            swimmer: None,
+            can_pick_up: true,
+            chasing: false,
+            next_play: 0,
+            treasure_sequence: 0,
+            jumping: false,
+            attack_time: 0,
+        }
     }
 }
 
@@ -113,7 +117,11 @@ impl Kind {
     }
 
     pub fn air_supply(self) -> i16 {
-        match self { Self::Axolotl => 6000, Self::Dolphin => 4800, _ => 300 }
+        match self {
+            Self::Axolotl => 6000,
+            Self::Dolphin => 4800,
+            _ => 300,
+        }
     }
 
     pub fn fish(self) -> bool {
@@ -223,7 +231,6 @@ impl Fish {
             _ => &["FromBucket"],
         }
     }
-
 
     pub(super) fn load(&mut self, kind: Kind, fields: &Compound) -> io::Result<()> {
         self.from_bucket = match fields.get("FromBucket") {
@@ -372,11 +379,24 @@ impl super::Mob {
         let gentle = matches!(self.kind, Kind::Tadpole | Kind::Dolphin);
         if !self.fish.in_water {
             let turn = turn_delta(yaw, facing, 180.).abs();
-            let factor = if self.kind.nautilus() { 0. } else if gentle { 0.1 } else { 0.5 };
+            let factor = if self.kind.nautilus() {
+                0.
+            } else if gentle {
+                0.1
+            } else {
+                0.5
+            };
             self.fish.speed = speed * factor * (1. - ((turn - 10.) / 50.).clamp(0., 1.));
             return [0., self.fish.speed];
         }
-        self.fish.speed = speed * if self.kind.nautilus() { 0.011 } else if gentle { 0.02 } else { 0.1 };
+        self.fish.speed = speed
+            * if self.kind.nautilus() {
+                0.011
+            } else if gentle {
+                0.02
+            } else {
+                0.1
+            };
         let pitch = (-super::aim_degrees(y, (x * x + z * z).sqrt())).clamp(-85., 85.);
         self.pose.rotation[1] += turn_delta(self.pose.rotation[1], pitch, 5.);
         let (sin, cos) = crate::physics::sin_cos_degrees(self.pose.rotation[1]);

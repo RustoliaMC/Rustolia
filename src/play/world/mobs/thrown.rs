@@ -3,12 +3,12 @@
 //! Keeping the final sample for a few ticks lets a viewer see a short throw
 //! even if its first poll happens after collision.
 use super::*;
-use crate::random::XoroshiroRandomSource;
 use crate::play::world::farming::dripleaf;
+use crate::random::XoroshiroRandomSource;
 use crate::thrown::{Hit as Contact, Kind as ProjectileKind, Thrown};
 
-mod loading;
 mod ignite;
+mod loading;
 mod pot;
 mod wind;
 pub(super) use loading::Loading;
@@ -228,8 +228,12 @@ impl World {
                                 && !shot.breeze_owner())
                             || matches!(
                                 shot.kind,
-                                ProjectileKind::Firework { .. } | ProjectileKind::WindCharge
-                                    | ProjectileKind::LargeFireball { reflected: true, .. }
+                                ProjectileKind::Firework { .. }
+                                    | ProjectileKind::WindCharge
+                                    | ProjectileKind::LargeFireball {
+                                        reflected: true,
+                                        ..
+                                    }
                             )
                         {
                             shot.owner = owners
@@ -259,24 +263,35 @@ impl Simulation {
         chunks: &mut Chunks,
         ground: &ground::Ground,
         shot: &Thrown,
-        shooter: [u8;16],
+        shooter: [u8; 16],
         contact: Contact,
     ) -> io::Result<Option<crate::chunk::BlockState>> {
-        let Contact::Block(pos @ [x,y,z], _) = contact else { return Ok(None); };
-        let Some(circuit) = self.circuit.upgrade() else { return Ok(None); };
-        let Some(power) = circuit.get() else { return Ok(None); };
+        let Contact::Block(pos @ [x, y, z], _) = contact else {
+            return Ok(None);
+        };
+        let Some(circuit) = self.circuit.upgrade() else {
+            return Ok(None);
+        };
+        let Some(power) = circuit.get() else {
+            return Ok(None);
+        };
         let key = ChunkPos::new(x >> 4, z >> 4);
-        let Some(loaded) = chunks.get(&key)
-            .filter(|c| c.editable && !c.copied && c.writing.strong_count()==0)
-        else { return Ok(None); };
-        let old = loaded.chunk.read().unwrap().block(x,y,z).cloned();
+        let Some(loaded) = chunks
+            .get(&key)
+            .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+        else {
+            return Ok(None);
+        };
+        let old = loaded.chunk.read().unwrap().block(x, y, z).cloned();
         let source = if self.entity_change_block_events.is_some() {
-            let Some(hit) = self.projectile_snapshot(chunks,shot,shooter,contact) else {
+            let Some(hit) = self.projectile_snapshot(chunks, shot, shooter, contact) else {
                 return Ok(None);
             };
             Some(crate::play::EntityChangeSource::Projectile(Box::new(hit)))
-        } else { None };
-        if dripleaf::press(chunks,ground,self,power,pos,source,true)? {
+        } else {
+            None
+        };
+        if dripleaf::press(chunks, ground, self, power, pos, source, true)? {
             Ok(old)
         } else {
             Ok(None)
@@ -284,9 +299,16 @@ impl Simulation {
     }
 
     pub(in crate::play::world) fn dispense_shot(
-        &self, pos: [i32; 3], face: usize, direction: [f64; 3], mut item: crate::player_data::Item,
+        &self,
+        pos: [i32; 3],
+        face: usize,
+        direction: [f64; 3],
+        mut item: crate::player_data::Item,
     ) -> io::Result<Option<Thrown>> {
-        if direction.into_iter().any(|d| !d.is_finite() || d.abs() > 16.) {
+        if direction
+            .into_iter()
+            .any(|d| !d.is_finite() || d.abs() > 16.)
+        {
             return Ok(None);
         }
         item.count = 1;
@@ -295,9 +317,15 @@ impl Simulation {
             Thrown::dispense(id, pos, face, direction, item, level)
         })?;
         Ok((shot.kind.supports(&shot.item, self.potions.as_deref())
-            && self.registry.id("minecraft:entity_type", shot.kind.id()).is_some()
-            && self.dimension.build_range().contains(&(shot.pose.pos[1].floor() as i32)))
-            .then_some(shot))
+            && self
+                .registry
+                .id("minecraft:entity_type", shot.kind.id())
+                .is_some()
+            && self
+                .dimension
+                .build_range()
+                .contains(&(shot.pose.pos[1].floor() as i32)))
+        .then_some(shot))
     }
 
     pub(in crate::play::world) fn publish_dispensed_shot(&self, shot: Thrown) {
@@ -549,7 +577,8 @@ impl Simulation {
                         fixtures = self.stationary_targets(chunks, live, pos);
                         refresh_fixtures = false;
                     }
-                    let carts = if matches!(shot.kind, ProjectileKind::Arrow(a) if a.fire > 0 && !a.embedded) {
+                    let carts = if matches!(shot.kind, ProjectileKind::Arrow(a) if a.fire > 0 && !a.embedded)
+                    {
                         self.charge_targets(chunks, live, pos)
                     } else {
                         Vec::new()
@@ -558,7 +587,10 @@ impl Simulation {
                         &self.registry,
                         fluids,
                         &mut read,
-                        targets.iter().chain(&fixtures).copied()
+                        targets
+                            .iter()
+                            .chain(&fixtures)
+                            .copied()
                             .chain(carts.iter().map(|cart| (cart.id, cart.body()))),
                         |p| unavailable = Some(p),
                         Some(&mut touches),
@@ -609,12 +641,14 @@ impl Simulation {
                         continue;
                     }
                     let rocket = matches!(shot.kind, ProjectileKind::Firework { .. });
-                    let deferred_drag = touches.arrow_motion.map(|motion| {
-                        std::mem::replace(&mut shot.pose.motion, motion)
-                    });
-                    if !rocket && live.owns(to)
+                    let deferred_drag = touches
+                        .arrow_motion
+                        .map(|motion| std::mem::replace(&mut shot.pose.motion, motion));
+                    if !rocket
+                        && live.owns(to)
                         && flight.approved_pearl.is_none()
-                        && let Some(request) = self.shot_portal(shot, flight.shooter, chunks, &touches.portals)
+                        && let Some(request) =
+                            self.shot_portal(shot, flight.shooter, chunks, &touches.portals)
                     {
                         // AbstractArrow handles the portal before it dispatches
                         // a block/entity hit in the very same step.
@@ -683,9 +717,9 @@ impl Simulation {
                                     );
                                     false
                                 }
-                                dripleaf::BIG => self.strike_dripleaf(
-                                    chunks, ground, shot, flight.shooter, contact,
-                                )?.is_some(),
+                                dripleaf::BIG => self
+                                    .strike_dripleaf(chunks, ground, shot, flight.shooter, contact)?
+                                    .is_some(),
                                 crate::chunk::pot::ID | "minecraft:chorus_flower" => self
                                     .shatter_block(
                                         chunks,
@@ -709,7 +743,9 @@ impl Simulation {
                                 terrain.clear();
                             }
                         }
-                        if let Some(request) = self.shot_portal(shot, flight.shooter, chunks, &touches.portals) {
+                        if let Some(request) =
+                            self.shot_portal(shot, flight.shooter, chunks, &touches.portals)
+                        {
                             departures.push((request, flight, None));
                         } else {
                             next.entry(to).or_default().push(flight);
@@ -803,13 +839,15 @@ impl Simulation {
                                 && let Some(name) = read(at)
                                     .and_then(|id| self.registry.block_state(id))
                                     .map(|s| s.name.as_str())
-                                && (matches!(name, "minecraft:bell"
-                                    | "minecraft:target"
-                                    | "minecraft:tnt"
-                                    | dripleaf::BIG
-                                    | "minecraft:chorus_flower"
-                                    | crate::chunk::pot::ID)
-                                    || ignite::can_light(shot, name))
+                                && (matches!(
+                                    name,
+                                    "minecraft:bell"
+                                        | "minecraft:target"
+                                        | "minecraft:tnt"
+                                        | dripleaf::BIG
+                                        | "minecraft:chorus_flower"
+                                        | crate::chunk::pot::ID
+                                ) || ignite::can_light(shot, name))
                             {
                                 let key = ChunkPos::new(at[0] >> 4, at[2] >> 4);
                                 // Defer the whole sample before either event if
@@ -822,9 +860,15 @@ impl Simulation {
                             } else {
                                 None
                             };
-                            let cart = carts.into_iter().find(|cart| contact == Contact::Entity(cart.id));
+                            let cart = carts
+                                .into_iter()
+                                .find(|cart| contact == Contact::Entity(cart.id));
                             let approved = self.pre_hit_with_vehicle(
-                                chunks, shot, flight.shooter, &residents, cart.as_ref(),
+                                chunks,
+                                shot,
+                                flight.shooter,
+                                &residents,
+                                cart.as_ref(),
                             );
                             if approved {
                                 self.try_deflect(shot, &residents)?;
@@ -859,13 +903,39 @@ impl Simulation {
                                     self.ring_bell(chunks, at, face, Some(height), player);
                                 } else if name != "minecraft:target" {
                                     let changed = if name == dripleaf::BIG {
-                                        self.strike_dripleaf(chunks, ground, shot, flight.shooter, contact)?
+                                        self.strike_dripleaf(
+                                            chunks,
+                                            ground,
+                                            shot,
+                                            flight.shooter,
+                                            contact,
+                                        )?
                                     } else if name == "minecraft:tnt" {
-                                        self.ignite_projectile(chunks, ground, flow, shot, flight.shooter, contact)?
+                                        self.ignite_projectile(
+                                            chunks,
+                                            ground,
+                                            flow,
+                                            shot,
+                                            flight.shooter,
+                                            contact,
+                                        )?
                                     } else if ignite::can_light(shot, name) {
-                                        self.light_projectile(chunks, ground, shot, flight.shooter, contact)?
+                                        self.light_projectile(
+                                            chunks,
+                                            ground,
+                                            shot,
+                                            flight.shooter,
+                                            contact,
+                                        )?
                                     } else {
-                                        self.shatter_block(chunks, ground, flow, shot, flight.shooter, contact)?
+                                        self.shatter_block(
+                                            chunks,
+                                            ground,
+                                            flow,
+                                            shot,
+                                            flight.shooter,
+                                            contact,
+                                        )?
                                     };
                                     if let Some(old) = changed {
                                         terrain.clear();
@@ -890,14 +960,25 @@ impl Simulation {
                                 }
                             }
                             if shot.kind == ProjectileKind::Spit {
-                                if approved && let Some(Contact::Entity(id)) = shot.hit
-                                    && let Some(llama) = residents.iter().flat_map(|g| g.iter()).find(|m| {
-                                        m.id == shot.owner && m.uuid == flight.shooter
-                                            && m.kind.llama() && live.owns(m.pose.chunk())
-                                    })
+                                if approved
+                                    && let Some(Contact::Entity(id)) = shot.hit
+                                    && let Some(llama) =
+                                        residents.iter().flat_map(|g| g.iter()).find(|m| {
+                                            m.id == shot.owner
+                                                && m.uuid == flight.shooter
+                                                && m.kind.llama()
+                                                && live.owns(m.pose.chunk())
+                                        })
                                 {
                                     if refresh_fixtures {
-                                        self.hit_decoration(chunks, live, ground, shot, flight.shooter, 1.)?;
+                                        self.hit_decoration(
+                                            chunks,
+                                            live,
+                                            ground,
+                                            shot,
+                                            flight.shooter,
+                                            1.,
+                                        )?;
                                     } else {
                                         self.spit_hit(chunks, live, ground, shot, llama, id)?;
                                     }
@@ -911,11 +992,23 @@ impl Simulation {
                             if matches!(shot.kind, ProjectileKind::Arrow(_)) {
                                 if approved && let Some(cart) = cart {
                                     let accepted = matches!(shot.kind, ProjectileKind::Arrow(a) if a.fire > 0)
-                                        && self.shot_cart(chunks, live, cart, flight.shooter, shot.pose.motion, &mut cart_blasts)?;
+                                        && self.shot_cart(
+                                            chunks,
+                                            live,
+                                            cart,
+                                            flight.shooter,
+                                            shot.pose.motion,
+                                            &mut cart_blasts,
+                                        )?;
                                     self.resolve_arrow(shot, accepted);
                                 } else {
-                                    flight.arrow_reply =
-                                        self.finish_arrow(chunks, live, ground, shot, flight.shooter)?;
+                                    flight.arrow_reply = self.finish_arrow(
+                                        chunks,
+                                        live,
+                                        ground,
+                                        shot,
+                                        flight.shooter,
+                                    )?;
                                 }
                                 next.entry(shot.pose.chunk()).or_default().push(flight);
                                 continue;
@@ -933,18 +1026,32 @@ impl Simulation {
                             ProjectileKind::SmallFireball { .. } => Some(5.),
                             ProjectileKind::LargeFireball { .. } => Some(6.),
                             ProjectileKind::WitherSkull { .. } => Some(
-                                if fireball.as_ref().is_some_and(|hit| hit.shooter_mob.is_some()) {
+                                if fireball
+                                    .as_ref()
+                                    .is_some_and(|hit| hit.shooter_mob.is_some())
+                                {
                                     8.
                                 } else {
                                     5.
                                 },
                             ),
-                            ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge => Some(1.),
-                            ProjectileKind::Egg | ProjectileKind::Snowball | ProjectileKind::Pearl => Some(0.),
+                            ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge => {
+                                Some(1.)
+                            }
+                            ProjectileKind::Egg
+                            | ProjectileKind::Snowball
+                            | ProjectileKind::Pearl => Some(0.),
                             _ => None,
                         };
                         if refresh_fixtures && let Some(damage) = direct_damage {
-                            self.hit_decoration(chunks, live, ground, shot, flight.shooter, damage)?;
+                            self.hit_decoration(
+                                chunks,
+                                live,
+                                ground,
+                                shot,
+                                flight.shooter,
+                                damage,
+                            )?;
                         }
                         if shot.kind.wind() {
                             if let Some(burst) =
@@ -986,7 +1093,8 @@ impl Simulation {
                             let bottle = crate::consumption::drink::Bottle::from_item(&shot.item)
                                 .ok_or_else(|| invalid("invalid potion impact"))?;
                             let water = bottle.water();
-                            let contents = bottle.raw_effects(self.potions.as_deref())
+                            let contents = bottle
+                                .raw_effects(self.potions.as_deref())
                                 .ok_or_else(|| invalid("unsupported potion impact"))?;
                             let effects = contents.as_slice();
                             // An entity hit centers the cloud on the target's feet,

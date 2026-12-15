@@ -334,7 +334,9 @@ impl<'a> Terrain<'a> {
     fn clear(&self, pos @ [x, y, z]: Cell) -> bool {
         if let Some((home, start)) = self.home_limit {
             let next = distance_sq(pos.map(f64::from), home.map(f64::from));
-            if next > 1024. && next >= start { return false }
+            if next > 1024. && next >= start {
+                return false;
+            }
         }
         let body = super::motion::body(self.dimensions, self.waypoint(pos));
         let [x1, y1, z1] = body.max.map(|v| v.ceil() as i32);
@@ -632,29 +634,64 @@ impl Mob {
         }
         match (self.kind, self.brain.panic > 0) {
             (Kind::ZombieHorse, _) if self.mob_passenger().is_some() => 1.4,
-            (Kind::Creaking, _) => if self.brain.prey.is_some() { 1. } else { 0.3 },
+            (Kind::Creaking, _) => {
+                if self.brain.prey.is_some() {
+                    1.
+                } else {
+                    0.3
+                }
+            }
             (Kind::Rabbit, _) => self.rabbit_pace(),
             (Kind::Fox, panic) => {
-                if panic { 2.2 }
-                else if self.brain.avoiding { 1.6 }
-                else if self.brain.pursuing || self.fox.as_ref().is_some_and(|f| f.bush.is_some()) { 1.2 }
-                else if self.brain.parent.is_some() { 1.25 } else { 1. }
+                if panic {
+                    2.2
+                } else if self.brain.avoiding {
+                    1.6
+                } else if self.brain.pursuing || self.fox.as_ref().is_some_and(|f| f.bush.is_some())
+                {
+                    1.2
+                } else if self.brain.parent.is_some() {
+                    1.25
+                } else {
+                    1.
+                }
             }
             (Kind::Panda, panic) => {
-                if panic || self.brain.avoiding { 2. }
-                else if self.brain.pursuing { 1.2 }
-                else if self.brain.parent.is_some() { 1.25 } else { 1. }
+                if panic || self.brain.avoiding {
+                    2.
+                } else if self.brain.pursuing {
+                    1.2
+                } else if self.brain.parent.is_some() {
+                    1.25
+                } else {
+                    1.
+                }
             }
             (kind, _) if kind.nether() => {
-                if self.brain.pursuing || self.nether.as_ref().is_some_and(|n| n.flee.is_some() || n.repellent.is_some()) {
+                if self.brain.pursuing
+                    || self
+                        .nether
+                        .as_ref()
+                        .is_some_and(|n| n.flee.is_some() || n.repellent.is_some())
+                {
                     1.
-                } else if kind == Kind::Hoglin && self.brain.mate.is_none() && self.brain.parent.is_none() {
+                } else if kind == Kind::Hoglin
+                    && self.brain.mate.is_none()
+                    && self.brain.parent.is_none()
+                {
                     f64::from(0.4f32)
                 } else {
                     f64::from(0.6f32)
                 }
             }
-            (Kind::Axolotl | Kind::Tadpole | Kind::Dolphin | Kind::Nautilus | Kind::ZombieNautilus, _) => 1.,
+            (
+                Kind::Axolotl
+                | Kind::Tadpole
+                | Kind::Dolphin
+                | Kind::Nautilus
+                | Kind::ZombieNautilus,
+                _,
+            ) => 1.,
             (Kind::Turtle, _) if self.brain.tempted.is_some() => 1.1,
             (Kind::Turtle, _) => 1.,
             (Kind::Frog, _) => self.frog.as_ref().map_or(1., |f| f.pace),
@@ -667,14 +704,26 @@ impl Mob {
             (Kind::CamelHusk, _) if self.mob_passenger().is_some() => 4.,
             (Kind::Camel | Kind::CamelHusk, true) => 4.,
             (Kind::Camel, false) if self.brain.mate.is_some() => 1.,
-            (Kind::Camel | Kind::CamelHusk, false) if self.brain.tempted.is_some() || self.brain.parent.is_some() => 2.5,
+            (Kind::Camel | Kind::CamelHusk, false)
+                if self.brain.tempted.is_some() || self.brain.parent.is_some() =>
+            {
+                2.5
+            }
             (Kind::Camel | Kind::CamelHusk, false) => 2.,
-            (kind, false) if kind.horse_family() && !self.horse.tamed && self.passenger().is_some() => 1.2,
+            (kind, false)
+                if kind.horse_family() && !self.horse.tamed && self.passenger().is_some() =>
+            {
+                1.2
+            }
             (kind, _) if kind.llama() && self.brain.caravan.is_some() => self.brain.caravan_speed,
             (Kind::TraderLlama, true) => 2.,
             (Kind::Llama, true) => 1.2,
             (kind, false) if kind.llama() && self.has_leash() => 2.,
-            (kind, false) if kind.llama() && (self.brain.tempted.is_some() || self.brain.prey.is_some()) => 1.25,
+            (kind, false)
+                if kind.llama() && (self.brain.tempted.is_some() || self.brain.prey.is_some()) =>
+            {
+                1.25
+            }
             (Kind::TraderLlama | Kind::Llama, false)
                 if self.brain.parent.is_some() || self.brain.mate.is_some() =>
             {
@@ -720,9 +769,18 @@ impl Mob {
             (Kind::Armadillo, true) => 2.,
             (Kind::Goat, true) => 2.,
             (Kind::Goat, false) if self.goat.as_ref().is_some_and(|g| g.charging()) => 3.,
-            (Kind::Goat, false) if self.brain.parent.is_some() || self.brain.tempted.is_some()
-                || self.goat.as_ref().is_some_and(|g| g.ram.is_some()) => 1.25,
-            (Kind::Armadillo, false) if self.brain.tempted.is_some() || self.brain.parent.is_some() => 1.25,
+            (Kind::Goat, false)
+                if self.brain.parent.is_some()
+                    || self.brain.tempted.is_some()
+                    || self.goat.as_ref().is_some_and(|g| g.ram.is_some()) =>
+            {
+                1.25
+            }
+            (Kind::Armadillo, false)
+                if self.brain.tempted.is_some() || self.brain.parent.is_some() =>
+            {
+                1.25
+            }
             (Kind::PolarBear, false) if self.brain.pursuing || self.brain.parent.is_some() => 1.25,
             (Kind::Ocelot, _) if self.brain.tempted.is_some() || self.cat.stalking => 0.6,
             (Kind::Ocelot, _) if self.cat.running => 1.33,
@@ -746,18 +804,19 @@ impl Mob {
             (Kind::Strider, false) if self.brain.tempted.is_some() => 1.4,
             (_, false) if self.brain.parent.is_some() => 1.1,
             (Kind::Spider | Kind::CaveSpider, _) if !self.brain.pursuing => 0.8,
-            (Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched, _) if self.armed_archer() => {
+            (Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched, _)
+                if self.armed_archer() =>
+            {
                 if self.brain.bow.strafing > 0 {
                     0.25
                 } else {
                     1.
                 }
             }
-            (Kind::Skeleton | Kind::WitherSkeleton | Kind::Stray | Kind::Bogged | Kind::Parched, _)
-                if self.brain.pursuing =>
-            {
-                1.2
-            }
+            (
+                Kind::Skeleton | Kind::WitherSkeleton | Kind::Stray | Kind::Bogged | Kind::Parched,
+                _,
+            ) if self.brain.pursuing => 1.2,
             _ => 1.,
         }
     }
@@ -771,7 +830,11 @@ impl Mob {
     pub(super) fn eye_height(&self) -> f64 {
         let eye = self.default_eye_height();
         let scale = self.body_scale();
-        if scale == 1. { eye } else { f64::from(eye as f32 * scale) }
+        if scale == 1. {
+            eye
+        } else {
+            f64::from(eye as f32 * scale)
+        }
     }
 
     fn default_eye_height(&self) -> f64 {
@@ -792,11 +855,15 @@ impl Mob {
             Kind::Panda if self.baby() => 0.28125,
             Kind::Panda => f64::from(1.25f32 * 0.85),
             Kind::Strider if self.baby() => 0.4375,
-            Kind::TraderLlama | Kind::Llama => f64::from(1.7765f32 * if self.baby() { 0.5 } else { 1. }),
+            Kind::TraderLlama | Kind::Llama => {
+                f64::from(1.7765f32 * if self.baby() { 0.5 } else { 1. })
+            }
             Kind::Camel | Kind::CamelHusk => self.camel.eye_height(self.baby()),
             Kind::Ravager => f64::from(2.2f32 * 0.85),
             Kind::Warden => f64::from(2.9f32 * 0.85),
-            Kind::Horse | Kind::SkeletonHorse | Kind::ZombieHorse => f64::from(1.52f32 * if self.baby() { 0.7 } else { 1. }),
+            Kind::Horse | Kind::SkeletonHorse | Kind::ZombieHorse => {
+                f64::from(1.52f32 * if self.baby() { 0.7 } else { 1. })
+            }
             Kind::Donkey => f64::from(1.425f32 * if self.baby() { 0.5 } else { 1. }),
             Kind::Mule => f64::from(1.52f32 * if self.baby() { 0.5 } else { 1. }),
             Kind::Cow => f64::from(1.3f32),
@@ -810,8 +877,17 @@ impl Mob {
             Kind::PolarBear => f64::from(1.4f32 * 0.85),
             Kind::Armadillo if self.baby() => 0.21875,
             Kind::Armadillo => f64::from(0.26f32),
-            Kind::Goat => f64::from((if self.baby() { 0.59375f32 } else { 1.3f32 * 0.85 })
-                * if self.goat.as_ref().is_some_and(|g| g.airborne) { 0.7 } else { 1. }),
+            Kind::Goat => f64::from(
+                (if self.baby() {
+                    0.59375f32
+                } else {
+                    1.3f32 * 0.85
+                }) * if self.goat.as_ref().is_some_and(|g| g.airborne) {
+                    0.7
+                } else {
+                    1.
+                },
+            ),
             Kind::Wolf => f64::from(0.68f32),
             Kind::Cat => 0.35,
             Kind::Villager if self.villager.ai.sleeping.is_some() => f64::from(0.2f32),
@@ -839,7 +915,8 @@ impl Mob {
             | Kind::ZombifiedPiglin
             | Kind::Skeleton
             | Kind::Stray
-            | Kind::Bogged | Kind::Parched => f64::from(1.74f32),
+            | Kind::Bogged
+            | Kind::Parched => f64::from(1.74f32),
             Kind::Spider => f64::from(0.65f32),
             Kind::CaveSpider => f64::from(0.45f32),
             Kind::Shulker if self.brain.shulker_face == 0 => {
@@ -853,9 +930,15 @@ impl Mob {
             Kind::Cod => f64::from(0.195f32),
             Kind::Tadpole => f64::from(0.19500001f32),
             Kind::Dolphin => f64::from(if self.baby() { 0.09375f32 } else { 0.3 }),
-            Kind::Nautilus | Kind::ZombieNautilus => f64::from(0.2751f32 * if self.baby() { 0.5 } else { 1. }),
+            Kind::Nautilus | Kind::ZombieNautilus => {
+                f64::from(0.2751f32 * if self.baby() { 0.5 } else { 1. })
+            }
             Kind::Frog => f64::from(0.425f32),
-            Kind::Turtle => f64::from(if self.baby() { 0.4f32 * 0.85 * 0.3 } else { 0.4 * 0.85 }),
+            Kind::Turtle => f64::from(if self.baby() {
+                0.4f32 * 0.85 * 0.3
+            } else {
+                0.4 * 0.85
+            }),
             Kind::Squid | Kind::GlowSquid => f64::from(if self.baby() { 0.37f32 } else { 0.4 }),
             Kind::Axolotl => f64::from(if self.baby() { 0.09375f32 } else { 0.2751 }),
             Kind::Salmon | Kind::TropicalFish => f64::from(0.26f32 * self.fish.scale(self.kind)),
@@ -1041,7 +1124,10 @@ impl Mob {
             None => {
                 self.brain.prey = old;
                 (self.brain.retaliating, self.brain.unseen_ticks) = memory;
-                players.iter().find(|p| Some(p.id) == old && p.vulnerable).copied()
+                players
+                    .iter()
+                    .find(|p| Some(p.id) == old && p.vulnerable)
+                    .copied()
             }
             Some(next) => {
                 if next.map(|p| p.id) == self.brain.prey {
@@ -1136,7 +1222,9 @@ impl Mob {
             .iter()
             .copied()
             .filter(eligible)
-            .filter(|player| self.kind != Kind::Ghast || (player.pos[1] - self.pose.pos[1]).abs() <= 4.)
+            .filter(|player| {
+                self.kind != Kind::Ghast || (player.pos[1] - self.pose.pos[1]).abs() <= 4.
+            })
             .filter(|&p| visible(p))
             .min_by(|a, b| distance_sq(eyes, a.pos).total_cmp(&distance_sq(eyes, b.pos)))?;
         brain.prey = Some(player.id);
@@ -1204,8 +1292,14 @@ impl Mob {
         let persistent = spider
             || matches!(
                 self.kind,
-                Kind::Wolf | Kind::Fox | Kind::Panda | Kind::PolarBear | Kind::Ocelot
-                    | Kind::IronGolem | Kind::Ravager | Kind::Warden
+                Kind::Wolf
+                    | Kind::Fox
+                    | Kind::Panda
+                    | Kind::PolarBear
+                    | Kind::Ocelot
+                    | Kind::IronGolem
+                    | Kind::Ravager
+                    | Kind::Warden
             );
         brain.melee_check_delay = (brain.melee_check_delay - 1).max(0);
         if brain.pursuing && (selected.is_none() || !persistent && select && brain.path.is_empty())
@@ -1235,7 +1329,11 @@ impl Mob {
                     dx = dx / length_sq.sqrt() * 0.4 + vx * 0.2;
                     dz = dz / length_sq.sqrt() * 0.4 + vz * 0.2;
                 }
-                let rise = if self.kind == Kind::Ocelot {0.3f32} else {0.4f32};
+                let rise = if self.kind == Kind::Ocelot {
+                    0.3f32
+                } else {
+                    0.4f32
+                };
                 self.pose.motion = [dx, f64::from(rise), dz];
                 brain.leaping = true;
                 brain.pursuing = false;
@@ -1257,7 +1355,9 @@ impl Mob {
             damage: if let Some(amount) = overridden {
                 if self.kind == Kind::Vindicator && brain.raid_enchant > 0 {
                     amount + 0.5 + 0.5 * f32::from(brain.raid_enchant)
-                } else { amount }
+                } else {
+                    amount
+                }
             } else if self.kind == Kind::Rabbit && self.rabbit.variant == 99 {
                 (8. + self.effects.attack_damage_modifier()).max(0.) as f32
             } else if self.kind == Kind::ZombifiedPiglin && brain.piglin.spear {
@@ -1524,11 +1624,20 @@ impl Mob {
             None
         } else if matches!(
             self.kind,
-            Kind::Wolf | Kind::Fox | Kind::Panda | Kind::Ocelot | Kind::PolarBear
-                | Kind::IronGolem | Kind::Ravager | Kind::Warden
+            Kind::Wolf
+                | Kind::Fox
+                | Kind::Panda
+                | Kind::Ocelot
+                | Kind::PolarBear
+                | Kind::IronGolem
+                | Kind::Ravager
+                | Kind::Warden
         ) && self.brain.prey.is_some()
             || self.kind == Kind::Rabbit && self.rabbit.variant == 99
-            || (self.kind.undead() && !self.kind.equine() && self.kind != Kind::Zoglin && !self.armed_archer())
+            || (self.kind.undead()
+                && !self.kind.equine()
+                && self.kind != Kind::Zoglin
+                && !self.armed_archer())
             || matches!(
                 self.kind,
                 Kind::Vindicator
@@ -1582,7 +1691,7 @@ impl Mob {
         let tempt_stop = if self.kind.camel() && !self.baby() {
             3.5 * 3.5
         } else if self.kind == Kind::Armadillo {
-            if self.baby() {1.} else {4.}
+            if self.baby() { 1. } else { 4. }
         } else {
             2.5 * 2.5
         };
@@ -1591,7 +1700,10 @@ impl Mob {
         // LivingEntity retains the most recent damage source for 40 ticks.
         let running_panic = brain.panic > 0 && !brain.path.is_empty();
         if self.hurt_ticks == 9
-            && !matches!(self.kind, Kind::IronGolem | Kind::Ocelot | Kind::Armadillo | Kind::SnowGolem)
+            && !matches!(
+                self.kind,
+                Kind::IronGolem | Kind::Ocelot | Kind::Armadillo | Kind::SnowGolem
+            )
             && (self.kind != Kind::PolarBear || self.age < 0 || self.fire_ticks > 0)
             && (self.kind != Kind::Panda || self.fire_ticks > 0)
             && (self.kind != Kind::Llama || (brain.prey.is_none() && brain.caravan.is_none()))
@@ -1632,7 +1744,11 @@ impl Mob {
             && !(brain.egg_goal.as_ref().is_some_and(|e| e.target.is_some()) && brain.pursuing)
         {
             brain.graze_ticks = 0;
-            if brain.mate.is_some() || brain.tempted.is_some() || self.wolf.following || self.kind == Kind::CopperGolem {
+            if brain.mate.is_some()
+                || brain.tempted.is_some()
+                || self.wolf.following
+                || self.kind == Kind::CopperGolem
+            {
                 brain.look_target = Some(eyes);
                 brain.looking_around = false;
                 brain.look_ticks = 2;
@@ -1656,13 +1772,19 @@ impl Mob {
             if brain.path.is_empty() || brain.panic > 0 || family_goal.is_some() {
                 brain.avoiding = false;
             }
-            if !brain.avoiding && brain.panic <= 0 && family_goal.is_none()
+            if !brain.avoiding
+                && brain.panic <= 0
+                && family_goal.is_none()
                 && let Some(threat) = brain.avoid_target
             {
                 brain.avoiding = terrain.flee(brain, pos, threat, &mut random);
             }
         }
-        if matches!(self.kind, Kind::Cat | Kind::Ocelot) && select && brain.panic <= 0 && family_goal.is_none() {
+        if matches!(self.kind, Kind::Cat | Kind::Ocelot)
+            && select
+            && brain.panic <= 0
+            && family_goal.is_none()
+        {
             if brain.path.is_empty() {
                 self.cat.fleeing = false;
             }

@@ -12,15 +12,17 @@ fn uuid(tag: &Tag) -> Option<Uuid> {
         return None;
     }
     let mut value = [0; 16];
-    for (bytes, n) in value.chunks_exact_mut(4).zip(words) {
+    for (bytes, n) in value.as_chunks_mut::<4>().0.iter_mut().zip(words) {
         bytes.copy_from_slice(&n.to_be_bytes());
     }
     Some(value)
 }
 fn uuid_tag(id: Uuid) -> Tag {
     Tag::IntArray(
-        id.chunks_exact(4)
-            .map(|b| i32::from_be_bytes(b.try_into().unwrap()))
+        id.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| i32::from_be_bytes(b))
             .collect(),
     )
 }
@@ -101,7 +103,7 @@ pub(in crate::play::world::circuit) struct Station {
     pub range: i32,
     pub frequency: u8,
     candidate: Option<Box<Vibration>>,
-    pub current: Option<Box<Vibration>>,
+    pub(super) current: Option<Box<Vibration>>,
     tick: i64,
     pub remaining: i32,
     pub particle: bool,
@@ -196,7 +198,7 @@ impl Station {
         Some(result)
     }
 
-    pub fn propose(&mut self, now: i64, value: Vibration) -> bool {
+    pub(super) fn propose(&mut self, now: i64, value: Vibration) -> bool {
         if let Some(old) = self.candidate.as_ref()
             && (self.tick != now
                 || old.distance < value.distance

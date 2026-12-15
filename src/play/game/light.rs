@@ -115,7 +115,14 @@ fn compute_packets(
     for upper in [false, true] {
         let band = inputs
             .iter()
-            .filter(|c| !split || if upper { c.pos().z >= mid } else { c.pos().z <= mid + 1 })
+            .filter(|c| {
+                !split
+                    || if upper {
+                        c.pos().z >= mid
+                    } else {
+                        c.pos().z <= mid + 1
+                    }
+            })
             .collect::<Vec<_>>();
         let lights = lighting::compute(
             band.iter().copied().map(AsRef::as_ref),
@@ -160,10 +167,10 @@ impl Session<'_> {
     /// A newly loaded neighbor or an edited light source can affect the
     /// edge without sending any local block change to this connection.
     pub(super) fn refresh_fringe(&mut self) -> io::Result<()> {
-        let changed = self
-            .stream
-            .fringe
-            .sample(self.world, self.view.anchor(), self.slot.tick(), false);
+        let changed =
+            self.stream
+                .fringe
+                .sample(self.world, self.view.anchor(), self.slot.tick(), false);
         if changed.is_empty() {
             return Ok(());
         }

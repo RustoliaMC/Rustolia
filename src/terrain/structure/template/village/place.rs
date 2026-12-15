@@ -303,7 +303,11 @@ impl VillageStart<'_> {
             source: self.source,
             chunk,
             kind: self.kind,
-            start: if self.direct { Compound::new() } else { self.nbt() },
+            start: if self.direct {
+                Compound::new()
+            } else {
+                self.nbt()
+            },
             random_draws: rng.count(),
             blocks: blocks.into_iter().collect(),
             block_entities: containers.into_values().collect(),

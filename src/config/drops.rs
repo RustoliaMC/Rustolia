@@ -34,15 +34,36 @@ pub(crate) const DEFAULT_SPAWN_TICKS: [i32; 7] = [1, 400, 1, 1, 1, 1, 1];
 
 pub(crate) fn spawn_caps(root: &Path) -> io::Result<([i32; 7], [i32; 7])> {
     let config = document(&root.join("bukkit.yml"))?;
-    let keys = ["monsters", "animals", "axolotls", "water-underground-creature",
-        "water-animals", "water-ambient", "ambient"];
-    let periods = ["monster-spawns", "animal-spawns", "axolotl-spawns", "water-underground-creature-spawns",
-        "water-spawns", "water-ambient-spawns", "ambient-spawns"];
+    let keys = [
+        "monsters",
+        "animals",
+        "axolotls",
+        "water-underground-creature",
+        "water-animals",
+        "water-ambient",
+        "ambient",
+    ];
+    let periods = [
+        "monster-spawns",
+        "animal-spawns",
+        "axolotl-spawns",
+        "water-underground-creature-spawns",
+        "water-spawns",
+        "water-ambient-spawns",
+        "ambient-spawns",
+    ];
     let array = |section: &str, fields: [&str; 7], defaults: [i32; 7]| {
-        std::array::from_fn(|i| config[section][fields[i]].as_i64()
-            .and_then(|v| i32::try_from(v).ok()).unwrap_or(defaults[i]))
+        std::array::from_fn(|i| {
+            config[section][fields[i]]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .unwrap_or(defaults[i])
+        })
     };
-    Ok((array("spawn-limits", keys, DEFAULT_SPAWN_CAPS), array("ticks-per", periods, DEFAULT_SPAWN_TICKS)))
+    Ok((
+        array("spawn-limits", keys, DEFAULT_SPAWN_CAPS),
+        array("ticks-per", periods, DEFAULT_SPAWN_TICKS),
+    ))
 }
 
 /// GlobalConfiguration.ChunkLoadingBasic/Advanced defaults.
@@ -88,7 +109,9 @@ impl ChunkDelivery {
             ("generate", &mut result.generate_rate),
         ] {
             let key = format!("/chunk-loading-basic/player-max-chunk-{name}-rate");
-            let Some(v) = paper.pointer(&key) else { continue };
+            let Some(v) = paper.pointer(&key) else {
+                continue;
+            };
             let rate = v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| invalid(format!(
                 "{}: expected a finite number at chunk-loading-basic.player-max-chunk-{name}-rate", path.display()
             )))?;
@@ -103,7 +126,9 @@ impl ChunkDelivery {
             ("generates", &mut result.concurrent_generates),
         ] {
             let key = format!("/chunk-loading-advanced/player-max-concurrent-chunk-{name}");
-            let Some(v) = paper.pointer(&key) else { continue };
+            let Some(v) = paper.pointer(&key) else {
+                continue;
+            };
             *field = v.as_i64().and_then(|n| n.try_into().ok()).ok_or_else(|| invalid(format!(
                 "{}: expected an integer at chunk-loading-advanced.player-max-concurrent-chunk-{name}", path.display()
             )))?;
@@ -321,10 +346,19 @@ impl Default for PortalSettings {
 
 impl PortalSettings {
     fn apply(&mut self, paper: &Value, path: &Path) -> io::Result<()> {
-        let Some(env) = paper.get("environment") else { return Ok(()) };
+        let Some(env) = paper.get("environment") else {
+            return Ok(());
+        };
         let number = |key: &str, value: &Value| {
-            value.as_i64().and_then(|n| i32::try_from(n).ok())
-                .ok_or_else(|| invalid(format!("{}: expected integer at environment.{key}", path.display())))
+            value
+                .as_i64()
+                .and_then(|n| i32::try_from(n).ok())
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "{}: expected integer at environment.{key}",
+                        path.display()
+                    ))
+                })
         };
         for (key, field) in [
             ("portal-search-radius", &mut self.search_radius),
@@ -337,12 +371,18 @@ impl PortalSettings {
         let key = "portal-search-vanilla-dimension-scaling";
         if let Some(value) = env.get(key) {
             self.scale_search = value.as_bool().ok_or_else(|| {
-                invalid(format!("{}: expected boolean at environment.{key}", path.display()))
+                invalid(format!(
+                    "{}: expected boolean at environment.{key}",
+                    path.display()
+                ))
             })?;
         }
         let key = "nether-ceiling-void-damage-height";
         if let Some(value) = env.get(key) {
-            self.nether_ceiling = if value.as_str().is_some_and(|v| v.eq_ignore_ascii_case("disabled")) {
+            self.nether_ceiling = if value
+                .as_str()
+                .is_some_and(|v| v.eq_ignore_ascii_case("disabled"))
+            {
                 None
             } else {
                 Some(number(key, value)?)
@@ -352,7 +392,8 @@ impl PortalSettings {
     }
 
     pub(crate) fn ceiling(self, dimension: crate::level::BuiltinDimension) -> Option<i32> {
-        self.nether_ceiling.filter(|_| dimension == crate::level::BuiltinDimension::Nether)
+        self.nether_ceiling
+            .filter(|_| dimension == crate::level::BuiltinDimension::Nether)
     }
 }
 
@@ -388,8 +429,12 @@ impl Phantoms {
             ("phantoms-spawn-attempt-max-seconds", &mut self.max_seconds),
         ] {
             if let Some(value) = settings.get(name) {
-                *field = value.as_i64().and_then(|n| i32::try_from(n).ok())
-                    .ok_or_else(|| invalid(format!("{}: expected integer at {name}", path.display())))?;
+                *field = value
+                    .as_i64()
+                    .and_then(|n| i32::try_from(n).ok())
+                    .ok_or_else(|| {
+                        invalid(format!("{}: expected integer at {name}", path.display()))
+                    })?;
             }
         }
         Ok(())
@@ -406,7 +451,11 @@ pub struct TntSettings {
 
 impl Default for TntSettings {
     fn default() -> Self {
-        Self { max_per_tick: 100, prevent_moving_in_water: false, height_limit: None }
+        Self {
+            max_per_tick: 100,
+            prevent_moving_in_water: false,
+            height_limit: None,
+        }
     }
 }
 
@@ -542,7 +591,10 @@ impl DropSettings {
             phantoms.apply(&paper, &path)?;
             tracking.paper(&paper, &path)?;
             if let Some(value) = paper.pointer("/fixes/tnt-entity-height-nerf") {
-                tnt.height_limit = if value.as_str().is_some_and(|s| s.eq_ignore_ascii_case("disabled")) {
+                tnt.height_limit = if value
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("disabled"))
+                {
                     None
                 } else {
                     Some(value.as_i64().and_then(|n| i32::try_from(n).ok()).ok_or_else(|| {
@@ -575,11 +627,17 @@ impl DropSettings {
             }
             let trap = "/entities/spawning/skeleton-horse-thunder-spawn-chance";
             if let Some(value) = paper.pointer(trap) {
-                skeleton_horse_chance = if value.as_str().is_some_and(|s| s.eq_ignore_ascii_case("default")) {
+                skeleton_horse_chance = if value
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("default"))
+                {
                     0.01
                 } else {
                     value.as_f64().filter(|v| v.is_finite()).ok_or_else(|| {
-                        invalid(format!("{}: expected a finite chance or default at {trap}", path.display()))
+                        invalid(format!(
+                            "{}: expected a finite chance or default at {trap}",
+                            path.display()
+                        ))
                     })?
                 };
             }
@@ -647,10 +705,22 @@ impl DropSettings {
                     "/entities/behavior/disable-chest-cat-detection",
                     &mut disable_chest_cat_detection,
                 ),
-                ("/hopper/cooldown-when-full", &mut hoppers.cooldown_when_full),
-                ("/fixes/prevent-tnt-from-moving-in-water", &mut tnt.prevent_moving_in_water),
-                ("/hopper/disable-move-event", &mut hoppers.disable_move_event),
-                ("/hopper/ignore-occluding-blocks", &mut hoppers.ignore_occluding_blocks),
+                (
+                    "/hopper/cooldown-when-full",
+                    &mut hoppers.cooldown_when_full,
+                ),
+                (
+                    "/fixes/prevent-tnt-from-moving-in-water",
+                    &mut tnt.prevent_moving_in_water,
+                ),
+                (
+                    "/hopper/disable-move-event",
+                    &mut hoppers.disable_move_event,
+                ),
+                (
+                    "/hopper/ignore-occluding-blocks",
+                    &mut hoppers.ignore_occluding_blocks,
+                ),
                 (
                     "/entities/behavior/disable-creeper-lingering-effect",
                     &mut disable_creeper_lingering_effect,

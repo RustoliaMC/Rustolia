@@ -21,21 +21,29 @@ impl Drop for DragonTicket {
 }
 
 impl World {
-    pub(in crate::play::world) fn dragon_waypoint(&self) -> Option<(Dragon, crate::protocol::waypoint::Icon)> {
+    pub(in crate::play::world) fn dragon_waypoint(
+        &self,
+    ) -> Option<(Dragon, crate::protocol::waypoint::Icon)> {
         let guard = self.dragon.actor.lock().unwrap();
-        let actor = guard.as_ref().filter(|a| a.body.health > 0. && a.waypoint.revision != 0)?;
+        let actor = guard
+            .as_ref()
+            .filter(|a| a.body.health > 0. && a.waypoint.revision != 0)?;
         Some((actor.body, actor.waypoint.clone()))
     }
 
     pub(in crate::play::world) fn edit_dragon_waypoint(
-        &self, target: crate::commands::data::Candidate, edit: crate::commands::view::IconEdit,
+        &self,
+        target: crate::commands::data::Candidate,
+        edit: crate::commands::view::IconEdit,
     ) -> io::Result<bool> {
         let runtime = self.dragon.clone();
         self.call(CENTER, move |_| {
             let mut guard = runtime.actor.lock().unwrap();
-            let Some(actor) = guard.as_mut().filter(|a|
-                a.body.id == target.id && a.body.uuid == target.uuid && a.body.health > 0.)
-            else { return false };
+            let Some(actor) = guard.as_mut().filter(|a| {
+                a.body.id == target.id && a.body.uuid == target.uuid && a.body.health > 0.
+            }) else {
+                return false;
+            };
             actor.waypoint.apply(&edit);
             true
         })
@@ -116,30 +124,45 @@ impl World {
     }
 
     pub(in crate::play::world) fn animate_dragon(
-        &self, target:crate::commands::data::Candidate, action:crate::commands::view::Animation,
-    )->io::Result<bool>{
+        &self,
+        target: crate::commands::data::Candidate,
+        action: crate::commands::view::Animation,
+    ) -> io::Result<bool> {
         use crate::commands::view::Animation;
-        let runtime=self.dragon.clone();
-        self.call(CENTER,move |_|{
-            let mut guard=runtime.actor.lock().unwrap();
-            let Some(actor)=guard.as_mut().filter(|a|a.body.id==target.id&&a.body.uuid==target.uuid&&a.body.health>0.) else{return false};
-            let dragon=&mut actor.body;
-            match action{
-                Animation::Rotate(turn)=>dragon.pose.rotation=turn.rotation(dragon.pose.pos,dragon.pose.rotation),
-                Animation::Swing(swing)=>dragon.command_swing.start(dragon.ticks,swing,swing.duration)
+        let runtime = self.dragon.clone();
+        self.call(CENTER, move |_| {
+            let mut guard = runtime.actor.lock().unwrap();
+            let Some(actor) = guard.as_mut().filter(|a| {
+                a.body.id == target.id && a.body.uuid == target.uuid && a.body.health > 0.
+            }) else {
+                return false;
+            };
+            let dragon = &mut actor.body;
+            match action {
+                Animation::Rotate(turn) => {
+                    dragon.pose.rotation = turn.rotation(dragon.pose.pos, dragon.pose.rotation)
+                }
+                Animation::Swing(swing) => {
+                    dragon
+                        .command_swing
+                        .start(dragon.ticks, swing, swing.duration)
+                }
             }
             true
         })
     }
 
     pub(in crate::play::world) fn command_dragon(
-        &self, target: crate::commands::data::Candidate,
+        &self,
+        target: crate::commands::data::Candidate,
         source: Arc<crate::play::game::command::mailbox::harm::Hit>,
     ) -> io::Result<Option<bool>> {
         let runtime = self.dragon.clone();
         let result = self.call(CENTER, move |_| {
             let mut guard = runtime.actor.lock().unwrap();
-            let dragon = guard.as_mut().filter(|a| a.body.id == target.id && a.body.uuid == target.uuid && a.body.health > 0.)?;
+            let dragon = guard.as_mut().filter(|a| {
+                a.body.id == target.id && a.body.uuid == target.uuid && a.body.health > 0.
+            })?;
             if source.kill {
                 // The command skips the normal death sequence and XP pulses.
                 dragon.body.health = 0.;
@@ -151,11 +174,18 @@ impl World {
             }
             let player = source.cause_player();
             if player.is_some() || crate::armor::tags::is_explosion(source.kind) {
-                dragon.hurt(target.id, source.amount, player.map_or(0, |t| t.actor.id), player.map(|t| t.actor.uuid));
+                dragon.hurt(
+                    target.id,
+                    source.amount,
+                    player.map_or(0, |t| t.actor.id),
+                    player.map(|t| t.actor.uuid),
+                );
             }
             Some((true, false))
         })?;
-        if matches!(result, Some((_, true))) { self.finish_end_fight()?; }
+        if matches!(result, Some((_, true))) {
+            self.finish_end_fight()?;
+        }
         Ok(result.map(|(accepted, _)| accepted))
     }
 

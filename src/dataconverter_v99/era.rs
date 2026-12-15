@@ -442,11 +442,11 @@ fn add_beds(data: &mut MapTag) {
             }
         }
     }
-    if let Some(tiles) = level.list_mut("TileEntities") {
-        if tiles.iter().all(|tag| tag.as_map().is_some()) {
-            tiles.extend(beds);
-            return;
-        }
+    if let Some(tiles) = level.list_mut("TileEntities")
+        && tiles.iter().all(|tag| tag.as_map().is_some())
+    {
+        tiles.extend(beds);
+        return;
     }
     level.set("TileEntities", beds);
 }

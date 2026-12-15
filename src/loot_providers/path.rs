@@ -139,20 +139,19 @@ impl Node {
     fn expand<'a>(&self, hit: Hit<'a>, mut output: impl FnMut(Hit<'a>)) {
         match self {
             Self::Key(name, test) => {
-                if let Hit::Root(compound) | Hit::Borrowed(Tag::Compound(compound)) = hit {
-                    if let Some(value) = compound
+                if let Hit::Root(compound) | Hit::Borrowed(Tag::Compound(compound)) = hit
+                    && let Some(value) = compound
                         .get(name)
                         .filter(|value| test.as_ref().is_none_or(|test| test.matches(Some(value))))
-                    {
-                        output(Hit::Borrowed(value));
-                    }
+                {
+                    output(Hit::Borrowed(value));
                 }
             }
             Self::MatchRoot(test) => {
-                if let Hit::Root(compound) = hit {
-                    if test.matches_compound(compound) {
-                        output(hit);
-                    }
+                if let Hit::Root(compound) = hit
+                    && test.matches_compound(compound)
+                {
+                    output(hit);
                 }
             }
             Self::MatchElement(test) => {

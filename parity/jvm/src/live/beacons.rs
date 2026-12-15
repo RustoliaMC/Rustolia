@@ -36,7 +36,11 @@ pub(super) fn provider(callback: Dispatch) -> BeaconEvents {
             (BeaconAction::Active(_), None) => -1,
             (BeaconAction::Change { .. } | BeaconAction::Effect { .. }, Some(id))
                 if live.players.owns_entity(id)
-                    && i32::from(dimensions::code(live.players.dimension(id)?)) == frame.dimension() => id,
+                    && i32::from(dimensions::code(live.players.dimension(id)?))
+                        == frame.dimension() =>
+            {
+                id
+            }
             _ => return None,
         };
         let mut input = Vec::with_capacity(44);
@@ -46,19 +50,31 @@ pub(super) fn provider(callback: Dispatch) -> BeaconEvents {
         encode_snapshot(&live, &mut input, &beacon)?;
         match event.action {
             BeaconAction::Active(active) => input.push(u8::from(active)),
-            BeaconAction::Change { primary, secondary, consume } => {
+            BeaconAction::Change {
+                primary,
+                secondary,
+                consume,
+            } => {
                 input.push(2);
                 input.extend(effect(&live, primary)?.to_be_bytes());
                 input.extend(effect(&live, secondary)?.to_be_bytes());
                 input.push(u8::from(consume));
             }
-            BeaconAction::Effect { primary, kind, details } => {
+            BeaconAction::Effect {
+                primary,
+                kind,
+                details,
+            } => {
                 input.push(3);
                 input.push(u8::from(primary));
                 input.extend(effect(&live, Some(kind))?.to_be_bytes());
                 input.extend(details.duration.to_be_bytes());
                 input.push(details.amplifier);
-                input.push(u8::from(details.ambient) | u8::from(details.visible) << 1 | u8::from(details.icon) << 2);
+                input.push(
+                    u8::from(details.ambient)
+                        | u8::from(details.visible) << 1
+                        | u8::from(details.icon) << 2,
+                );
             }
         }
         let reply = frame.event_reply(&live.players, callback, actor, 182, input)?;
@@ -85,13 +101,17 @@ pub(super) fn provider(callback: Dispatch) -> BeaconEvents {
                 if duration < -1 || flags > 7 {
                     return None;
                 }
-                BeaconAction::Effect { primary, kind, details: Details {
-                    duration,
-                    amplifier,
-                    ambient: flags & 1 != 0,
-                    visible: flags & 2 != 0,
-                    icon: flags & 4 != 0,
-                }}
+                BeaconAction::Effect {
+                    primary,
+                    kind,
+                    details: Details {
+                        duration,
+                        amplifier,
+                        ambient: flags & 1 != 0,
+                        visible: flags & 2 != 0,
+                        icon: flags & 4 != 0,
+                    },
+                }
             }
         };
         fields.next().is_none().then_some(result)

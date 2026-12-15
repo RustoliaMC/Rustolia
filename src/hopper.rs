@@ -304,7 +304,10 @@ fn insert_batch(
     transfer: i32,
 ) -> io::Result<(u8, bool)> {
     let mut limit = metadata(registry, item)?.max_stack_size;
-    if matches!(into, Endpoint::Composter(..) | Endpoint::Shelf(..) | Endpoint::Jukebox(_)) {
+    if matches!(
+        into,
+        Endpoint::Composter(..) | Endpoint::Shelf(..) | Endpoint::Jukebox(_)
+    ) {
         limit = 1;
     }
     let mut offered = item.clone();
@@ -317,7 +320,9 @@ fn insert_batch(
         if !into.accepts(slot, &offered, registry) {
             continue;
         }
-        let moved = offered.count.min(space(&into.slots()[slot], &offered, limit));
+        let moved = offered
+            .count
+            .min(space(&into.slots()[slot], &offered, limit));
         if moved == 0 {
             continue;
         }
@@ -344,7 +349,8 @@ pub(crate) fn insert_stack(
     registry: &RegistrySnapshot,
     transfer: i32,
 ) -> io::Result<()> {
-    while stack.count != 0 && insert_batch(into, stack, 1, face, registry, false, transfer)?.0 != 0 {
+    while stack.count != 0 && insert_batch(into, stack, 1, face, registry, false, transfer)?.0 != 0
+    {
         stack.count -= 1;
     }
     Ok(())

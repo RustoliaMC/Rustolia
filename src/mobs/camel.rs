@@ -94,7 +94,9 @@ impl Camel {
 
 impl Mob {
     pub(crate) fn front_rider(&self) -> Option<Arc<Seat>> {
-        self.ghast_seats().next().or_else(|| self.camel.rear.upgrade())
+        self.ghast_seats()
+            .next()
+            .or_else(|| self.camel.rear.upgrade())
     }
 
     pub(crate) fn sole_rider(&self) -> Option<Arc<Seat>> {
@@ -113,7 +115,8 @@ impl Mob {
         self.passenger().is_some()
             && (self.brain.rider.as_ptr() == Arc::as_ptr(seat)
                 || self.camel.rear.as_ptr() == Arc::as_ptr(seat)
-                || self.kind == Kind::HappyGhast && self.ghast_seats().any(|s| Arc::ptr_eq(&s, seat)))
+                || self.kind == Kind::HappyGhast
+                    && self.ghast_seats().any(|s| Arc::ptr_eq(&s, seat)))
     }
 
     pub(crate) fn rider_ids(&self) -> [Option<i32>; 4] {

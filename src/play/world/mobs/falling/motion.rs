@@ -3,7 +3,6 @@
 use super::*;
 use crate::registry::CollisionBox;
 
-
 fn resets(registry: &RegistrySnapshot, block: &BlockState, y: i32, end: f64) -> io::Result<bool> {
     let Some(meta) = registry.chunk_metadata(block) else {
         return Err(invalid("missing falling block metadata"));
@@ -39,10 +38,15 @@ impl Falling {
             return None;
         }
         let water = |id| {
-            registry.block_metadata(id)
+            registry
+                .block_metadata(id)
                 .and_then(|meta| registry.fluid_state(meta.fluid_state))
-                .is_some_and(|fluid| matches!(fluid.name.as_str(),
-                    "minecraft:water" | "minecraft:flowing_water"))
+                .is_some_and(|fluid| {
+                    matches!(
+                        fluid.name.as_str(),
+                        "minecraft:water" | "minecraft:flowing_water"
+                    )
+                })
         };
         if self.pose.motion.iter().map(|v| v * v).sum::<f64>() > 1.
             && let Some(Some(hit)) =
@@ -88,9 +92,10 @@ impl Falling {
             for cx in first[0]..=last[0] {
                 let key = ChunkPos::new(cx, cz);
                 if key != chunk.pos()
-                    && (!live.owns(key) || !chunks.get(&key).is_some_and(|c| {
-                        c.editable && !c.copied && c.writing.strong_count() == 0
-                    }))
+                    && (!live.owns(key)
+                        || !chunks.get(&key).is_some_and(|c| {
+                            c.editable && !c.copied && c.writing.strong_count() == 0
+                        }))
                 {
                     return Ok(None);
                 }
@@ -106,13 +111,21 @@ impl Falling {
         };
         let mut blocks = crate::drops::motion::Blocks { registry, block };
         let mut shapes = blocks.obstacles(sweep)?;
-        shapes.extend(lids.iter().copied().filter(|shape| shape.intersects(&sweep)));
+        shapes.extend(
+            lids.iter()
+                .copied()
+                .filter(|shape| shape.intersects(&sweep)),
+        );
         let movement = crate::physics::collide(body, speed, &shapes);
         let dy = movement[1];
         self.ticks += 1;
         self.precise = movement != speed;
         self.pose.motion = std::array::from_fn(|i| {
-            if movement[i] == speed[i] { speed[i] } else { 0. }
+            if movement[i] == speed[i] {
+                speed[i]
+            } else {
+                0.
+            }
         });
         self.pose.grounded = dy != speed[1] && speed[1] < 0.;
         // Entity.move clips fast drops against water and fall-resetting blocks.
@@ -135,7 +148,9 @@ impl Falling {
         self.distance -= f64::from(dy.min(0.) as f32);
         let delta = std::array::from_fn(|i| self.pose.pos[i] - start[i]);
         for column in crate::drops::contact::Column::crossed(&mut blocks, body, delta)? {
-            let Some(actor) = self.contact_actor(registry) else { continue };
+            let Some(actor) = self.contact_actor(registry) else {
+                continue;
+            };
             if farming::bubble::inside(sim, chunks, column, || actor)? {
                 column.apply(&mut self.pose.motion);
                 if !column.open {
@@ -143,7 +158,7 @@ impl Falling {
                 }
             }
         }
-        let water = self.wet_cell(registry, start, |[x,y,z]| block(x,y,z));
+        let water = self.wet_cell(registry, start, |[x, y, z]| block(x, y, z));
         Ok(Some(water))
     }
 

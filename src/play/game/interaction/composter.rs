@@ -20,7 +20,10 @@ impl Player {
             }
             None
         } else {
-            let Some(item) = self.inventory[held].as_ref().filter(|i| compost::chance(&i.id).is_some()) else {
+            let Some(item) = self.inventory[held]
+                .as_ref()
+                .filter(|i| compost::chance(&i.id).is_some())
+            else {
                 return Ok(false);
             };
             if level == 7 {
@@ -32,7 +35,9 @@ impl Player {
             || self.has_transient_items()
             || self.menus.active.id() != 0
             || session.world.copied()
-            || !session.world.use_composter(&session.view, session.slot, pos, level, item)?
+            || !session
+                .world
+                .use_composter(&session.view, session.slot, pos, level, item)?
         {
             self.force_held_slot(session, held)?;
             return Ok(false);

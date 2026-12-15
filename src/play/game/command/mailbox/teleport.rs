@@ -27,8 +27,10 @@ impl Teleport {
         };
         match sender.try_send(Request::Teleport(request)) {
             Ok(()) => true,
-            Err(mpsc::TrySendError::Full(Request::Teleport(mut request))
-                | mpsc::TrySendError::Disconnected(Request::Teleport(mut request))) => {
+            Err(
+                mpsc::TrySendError::Full(Request::Teleport(mut request))
+                | mpsc::TrySendError::Disconnected(Request::Teleport(mut request)),
+            ) => {
                 // The launcher still owns the future when enqueue fails.
                 drop(request.completion.take());
                 false
@@ -37,7 +39,11 @@ impl Teleport {
         }
     }
 
-    pub(super) fn apply(mut self, player: &mut Player, session: &mut Session<'_>) -> io::Result<()> {
+    pub(super) fn apply(
+        mut self,
+        player: &mut Player,
+        session: &mut Session<'_>,
+    ) -> io::Result<()> {
         let origin = session.world.dimension();
         let from = player.pose.into();
         let cause = self.cause;

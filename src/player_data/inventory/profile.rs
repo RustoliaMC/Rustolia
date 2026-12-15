@@ -124,8 +124,10 @@ impl Item {
             profile.insert(
                 "id",
                 Tag::IntArray(
-                    uuid.chunks_exact(4)
-                        .map(|word| i32::from_be_bytes(word.try_into().unwrap()))
+                    uuid.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|&word| i32::from_be_bytes(word))
                         .collect(),
                 ),
             );

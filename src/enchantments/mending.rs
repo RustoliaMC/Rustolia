@@ -61,7 +61,8 @@ pub(crate) fn mend_with(
         if item.unbreakable() || item.damage() == 0 || item.enchantment("minecraft:mending") == 0 {
             continue;
         }
-        let meta = item.metadata(registry)
+        let meta = item
+            .metadata(registry)
             .ok_or_else(|| invalid("missing Mending item metadata"))?;
         if !meta.enabled
             || item.count != 1

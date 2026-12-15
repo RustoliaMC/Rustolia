@@ -83,7 +83,10 @@ impl Simulation {
             cell: Arc::downgrade(&loaded.chunk),
             life: 2,
             flashes: random.next_bounded(3) + 1,
-            visual_only: matches!(&action, LightningAction::Trap | LightningAction::WeatherTrap),
+            visual_only: matches!(
+                &action,
+                LightningAction::Trap | LightningAction::WeatherTrap
+            ),
             random,
         };
         if self.bolt_event(&live, loaded, source, action).is_some() {
@@ -173,7 +176,8 @@ impl Simulation {
                     first,
                     &mut bolt.random,
                 )?;
-                if first && let Some(circuit) = self.circuit.upgrade()
+                if first
+                    && let Some(circuit) = self.circuit.upgrade()
                     && let Some(power) = circuit.get()
                 {
                     power.lightning_event(chunks, self, bolt.source);

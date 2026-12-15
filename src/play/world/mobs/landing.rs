@@ -25,9 +25,17 @@ impl Simulation {
         // Travel has already cleared pre-existing fall distance for Slow Falling.
         let prior = mob.fall_distance;
         let can_trample = prior + drop > 0.5
-            && !self.reload.get(self.farming.disable_farmland_trampling, |s| s.farming.disable_farmland_trampling)
+            && !self
+                .reload
+                .get(self.farming.disable_farmland_trampling, |s| {
+                    s.farming.disable_farmland_trampling
+                })
             && trample::large_enough(body);
-        let dust = !self.reload.get(self.visuals.particles.disable_fall_particles, |s| s.visuals.particles.disable_fall_particles)
+        let dust = !self
+            .reload
+            .get(self.visuals.particles.disable_fall_particles, |s| {
+                s.visuals.particles.disable_fall_particles
+            })
             && !(self.reload.get(self.mc30391, |s| s.mc30391) && mob.kind == Kind::Chicken)
             && prior + 1e-6 >= mob.safe_fall_distance() + 1.;
         if !dust && !can_trample {

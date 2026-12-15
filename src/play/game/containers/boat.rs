@@ -29,8 +29,10 @@ fn title(boat: &world::Boat) -> Tag {
     hover.insert("id", Tag::String(boat.kind.into()));
     let words = boat
         .uuid
-        .chunks_exact(4)
-        .map(|bytes| i32::from_be_bytes(bytes.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&bytes| i32::from_be_bytes(bytes))
         .collect();
     hover.insert("uuid", Tag::IntArray(words));
     hover.insert("name", display);
@@ -168,7 +170,13 @@ impl Player {
         });
         self.menus.active = menu;
         self.sync_contents(session)?;
-        session.world.chest_vehicle_event(&session.view, session.slot.id, boat.id, boat.uuid, true)?;
+        session.world.chest_vehicle_event(
+            &session.view,
+            session.slot.id,
+            boat.id,
+            boat.uuid,
+            true,
+        )?;
         Ok(true)
     }
 

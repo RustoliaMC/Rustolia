@@ -1,11 +1,10 @@
 use super::*;
 use crate::commands::{Command, CommandKind, CommandSet, DispatchError, ScoreSuggestions};
-pub(in crate::play) mod advancement;
 pub(in crate::play) mod admin;
-pub(in crate::play) mod server;
+pub(in crate::play) mod advancement;
 pub(in crate::play) mod attribute;
-pub(in crate::play) mod bossbar;
 pub(in crate::play) mod border;
+pub(in crate::play) mod bossbar;
 pub(in crate::play) mod canvas;
 mod clear;
 pub(in crate::play) mod data;
@@ -21,20 +20,21 @@ pub(in crate::play) mod item;
 pub(in crate::play) mod locate;
 pub(in crate::play) mod mailbox;
 pub(in crate::play) mod message;
+pub(in crate::play) mod particles;
 #[cfg(test)]
 mod permission_tests;
 mod permissions;
 pub(in crate::play) mod raid;
 pub(in crate::play) mod random;
-pub(in crate::play) mod particles;
 pub(in crate::play) mod recipe;
 mod regionbar;
 pub(in crate::play) mod scoreboard;
+pub(in crate::play) mod server;
 pub(in crate::play) mod sounds;
 pub(in crate::play) mod spawnpoint;
 pub(in crate::play) mod spread;
-pub(in crate::play) mod targets;
 pub(in crate::play) mod tags;
+pub(in crate::play) mod targets;
 pub(in crate::play) mod team;
 mod title;
 
@@ -88,9 +88,16 @@ pub(super) fn available(world: &World, level: Option<u8>, regionbar: bool) -> Co
     use CommandKind::*;
     if level.is_some_and(|level| level < 2) {
         let mut commands = CommandSet::only(&[Spawn, Help, Message, Emote, TeamMessage, Trigger]);
-        if regionbar { commands=commands.with(RegionBar); }
-        if level==Some(1) {
-            commands=commands.with(List).with(Random).with(RandomValue).with(RandomRoll).with(RandomReset);
+        if regionbar {
+            commands = commands.with(RegionBar);
+        }
+        if level == Some(1) {
+            commands = commands
+                .with(List)
+                .with(Random)
+                .with(RandomValue)
+                .with(RandomRoll)
+                .with(RandomReset);
         }
         return commands;
     }
@@ -164,10 +171,25 @@ pub(super) fn available(world: &World, level: Option<u8>, regionbar: bool) -> Co
         RegionBar,
     ]);
     if level.is_none_or(|n| n >= 3) {
-        commands = commands.with(Op).with(Deop).with(Kick).with(Transfer).with(IdleTimeout)
-            .with(Ban).with(BanList).with(Pardon).with(Whitelist).with(BanIp).with(PardonIp);
-        commands = commands.with(MobCaps).with(SetMaxPlayers).with(WorldDistance).with(RegionTick)
-            .with(CanvasHelp).with(CanvasReload);
+        commands = commands
+            .with(Op)
+            .with(Deop)
+            .with(Kick)
+            .with(Transfer)
+            .with(IdleTimeout)
+            .with(Ban)
+            .with(BanList)
+            .with(Pardon)
+            .with(Whitelist)
+            .with(BanIp)
+            .with(PardonIp);
+        commands = commands
+            .with(MobCaps)
+            .with(SetMaxPlayers)
+            .with(WorldDistance)
+            .with(RegionTick)
+            .with(CanvasHelp)
+            .with(CanvasReload);
     }
     if level.is_none_or(|n| n >= 4) {
         commands = commands.with(SaveOn).with(SaveOff);
@@ -312,24 +334,34 @@ impl Session<'_> {
             None
         };
         let profiles = if extra.is_none() {
-            admin::suggestions(commands,&self.slot.roster,body)
-        } else {None};
+            admin::suggestions(commands, &self.slot.roster, body)
+        } else {
+            None
+        };
         let packet = match extra {
             Some(values) => commands.suggestions_with_plugins(id, input, self.registry, &values),
             None if profiles.is_some() => {
                 let prefix = body.rsplit(' ').next().unwrap_or_default();
-                commands.entity_tag_suggestions(id, input, prefix, profiles.as_deref().unwrap_or_default())
+                commands.entity_tag_suggestions(
+                    id,
+                    input,
+                    prefix,
+                    profiles.as_deref().unwrap_or_default(),
+                )
             }
-            None if commands.contains(CommandKind::Random) && match body.split(' ').collect::<Vec<_>>().as_slice() {
-                ["random","reset",_]=>commands.contains(CommandKind::RandomReset),
-                ["random","value",_,_]=>commands.contains(CommandKind::RandomValue),
-                ["random","roll",_,_]=>commands.contains(CommandKind::RandomRoll),
-                _=>false
-            } =>
+            None if commands.contains(CommandKind::Random)
+                && match body.split(' ').collect::<Vec<_>>().as_slice() {
+                    ["random", "reset", _] => commands.contains(CommandKind::RandomReset),
+                    ["random", "value", _, _] => commands.contains(CommandKind::RandomValue),
+                    ["random", "roll", _, _] => commands.contains(CommandKind::RandomRoll),
+                    _ => false,
+                } =>
             {
                 let prefix = body.rsplit(' ').next().unwrap_or_default();
                 let mut names = self.world.sequence_names();
-                if body.starts_with("random reset ") { names.push("*".to_owned()); }
+                if body.starts_with("random reset ") {
+                    names.push("*".to_owned());
+                }
                 commands.entity_tag_suggestions(id, input, prefix, &names)
             }
             None if commands.contains(CommandKind::Advancement)
@@ -354,10 +386,13 @@ impl Session<'_> {
                     recipe::names(self.world),
                 )
             }
-            None if commands.contains(CommandKind::Tag) && body.starts_with("tag ") && body.contains(" remove ") => {
+            None if commands.contains(CommandKind::Tag)
+                && body.starts_with("tag ")
+                && body.contains(" remove ") =>
+            {
                 let mut rest = &body[4..];
                 let names = tags::suggest(self, &mut rest);
-                commands.entity_tag_suggestions(id,input,rest,&names)
+                commands.entity_tag_suggestions(id, input, rest, &names)
             }
             None if commands.contains(CommandKind::Data) && body.starts_with("data ") => {
                 let ids = self
@@ -518,13 +553,19 @@ impl Player {
         session: &mut Session<'_>,
         switcher: bool,
     ) -> io::Result<()> {
-        let reply = self.apply_game_mode(mode,session,switcher,false)?
-            .unwrap_or_else(||mailbox::mode::own(mode));
+        let reply = self
+            .apply_game_mode(mode, session, switcher, false)?
+            .unwrap_or_else(|| mailbox::mode::own(mode));
         session.command_reply(reply)
     }
 
-    fn apply_game_mode(&mut self, mode:GameMode,session:&mut Session<'_>,switcher:bool,forced:bool)
-        ->io::Result<Option<team::Reply>> {
+    fn apply_game_mode(
+        &mut self,
+        mode: GameMode,
+        session: &mut Session<'_>,
+        switcher: bool,
+        forced: bool,
+    ) -> io::Result<Option<team::Reply>> {
         if mode == self.abilities.mode {
             return Ok(Some(team::Reply::plain(String::new())));
         }
@@ -532,7 +573,10 @@ impl Player {
             && mode == GameMode::Creative
             && self.near_ground(&session.view, session.registry)?;
         let event = session.control(PlayerControl::GameMode {
-            from:self.abilities.mode, to:mode, switcher, forced,
+            from: self.abilities.mode,
+            to: mode,
+            switcher,
+            forced,
         })?;
         if event.cancelled || !self.abilities.change_mode(mode, near_ground) {
             return Ok(Some(team::Reply::plain(event.command.unwrap_or_default())));
@@ -569,7 +613,9 @@ impl Player {
         session: &mut Session<'_>,
         input: &str,
     ) -> io::Result<()> {
-        if !session.validate_chat_text(input)? { return Ok(()); }
+        if !session.validate_chat_text(input)? {
+            return Ok(());
+        }
         let reply = if session.controls.is_some() {
             session.control(PlayerControl::Command(format!("/{input}")))?
         } else {
@@ -586,7 +632,9 @@ impl Player {
                 if body.encode_utf16().count() > 256 || body.contains(['\n', '\r', '\0']) {
                     return Ok(());
                 }
-                if body != input { session.chat.rewritten(); }
+                if body != input {
+                    session.chat.rewritten();
+                }
                 body
             }
             None => input,
@@ -624,7 +672,9 @@ impl Player {
         };
         if command.uses_selector(input) && !message::selectors(session)? {
             return session.command_reply(team::argument_error(
-                "argument.entity.selector.not_allowed", Vec::new(), "Selector not allowed".into(),
+                "argument.entity.selector.not_allowed",
+                Vec::new(),
+                "Selector not allowed".into(),
             ));
         }
         match command {
@@ -635,10 +685,11 @@ impl Player {
                 Ok(())
             }
             action @ (Command::AutoSave(_) | Command::IdleTimeout(_)) => {
-                let reply = server::execute(session.world, session.time, &session.slot.roster, action);
+                let reply =
+                    server::execute(session.world, session.time, &session.slot.roster, action);
                 session.command_reply(reply)
             }
-            Command::Admin(request) => admin::player(session,self.pose.pos,*request),
+            Command::Admin(request) => admin::player(session, self.pose.pos, *request),
             Command::DataPackList => session.command_reply(datapack::list()),
             Command::Data(request) => data::player(self, session, *request),
             Command::Loot(request) => item::loot::player(self, session, *request),
@@ -648,8 +699,12 @@ impl Player {
                 fill::clone_player(session.world.dimension(), *request, session)
             }
             Command::Fill(request) => fill::player(session.world.dimension(), request, session),
-            Command::Place(request) => fill::player_place(session.world.dimension(), request, session),
-            Command::FillBiome(request) => fill::player_biome(session.world.dimension(), request, session),
+            Command::Place(request) => {
+                fill::player_place(session.world.dimension(), request, session)
+            }
+            Command::FillBiome(request) => {
+                fill::player_biome(session.world.dimension(), request, session)
+            }
             Command::ForceLoad(request) => {
                 forceload::player(session.world.dimension(), self.pose.pos, request, session)
             }
@@ -669,7 +724,9 @@ impl Player {
                     Ok(execute::Resolved::Fill(level, request)) => {
                         fill::player(level, request, session)
                     }
-                    Ok(execute::Resolved::Place(level, request)) => fill::player_place(level, request, session),
+                    Ok(execute::Resolved::Place(level, request)) => {
+                        fill::player_place(level, request, session)
+                    }
                     Ok(execute::Resolved::FillBiome(level, request)) => {
                         fill::player_biome(level, request, session)
                     }
@@ -776,7 +833,14 @@ impl Player {
             Command::CanvasHelp => canvas::help::show(session, commands),
             Command::CanvasReload => canvas::reload(session),
             Command::Canvas(request) => {
-                let reply = canvas::run(session.worlds, session.world, session.time, &session.slot.roster.limits, Some(self.pose.pos), request);
+                let reply = canvas::run(
+                    session.worlds,
+                    session.world,
+                    session.time,
+                    &session.slot.roster.limits,
+                    Some(self.pose.pos),
+                    request,
+                );
                 session.command_reply(reply)
             }
             Command::RegionBar {
@@ -861,38 +925,62 @@ impl Player {
                 mailbox::Action::Give(Box::new(item), count),
             ),
             Command::Particle(request) => {
-                let Some(worlds)=session.worlds else{return session.command_reply(mailbox::missing_player())};
-                let reply=particles::execute(worlds,session.world,&session.slot.roster,
-                    Some(session.slot.id),self.pose.pos,self.pose.rotation,*request);
+                let Some(worlds) = session.worlds else {
+                    return session.command_reply(mailbox::missing_player());
+                };
+                let reply = particles::execute(
+                    worlds,
+                    session.world,
+                    &session.slot.roster,
+                    Some(session.slot.id),
+                    self.pose.pos,
+                    self.pose.rotation,
+                    *request,
+                );
                 session.command_reply(reply)
             }
             Command::Random(request) => {
                 let name = &session.slot.name;
                 let source = team::member(name, true, session.time.teams().by_member(name));
-                let reply = random::execute(session.world, &session.slot.roster, Some(source), request);
+                let reply =
+                    random::execute(session.world, &session.slot.roster, Some(source), request);
                 session.command_reply(reply)
             }
             Command::WorldBorder(request) => {
                 let reply = border::execute(
-                    session.world, session.level_time,
-                    session.resolve_world(OVERWORLD).unwrap_or(session.world), request,
+                    session.world,
+                    session.level_time,
+                    session.resolve_world(OVERWORLD).unwrap_or(session.world),
+                    request,
                 );
                 session.command_reply(reply)
             }
             Command::EntityTag(request) => {
-                let Some(worlds) = session.worlds else { return session.command_reply(mailbox::missing_entity()) };
-                let reply = tags::run(worlds,session.world,&session.slot.roster,Some(session.slot.id),self.pose.pos,*request);
+                let Some(worlds) = session.worlds else {
+                    return session.command_reply(mailbox::missing_entity());
+                };
+                let reply = tags::run(
+                    worlds,
+                    session.world,
+                    &session.slot.roster,
+                    Some(session.slot.id),
+                    self.pose.pos,
+                    *request,
+                );
                 session.command_reply(reply)
             }
             Command::Harm(request) => mailbox::harm::player(self, session, *request),
             Command::View(request) => mailbox::view::player(self, session, *request),
             Command::WaypointList => session.command_reply(mailbox::view::list_waypoints(
-                session.world, &session.slot.roster, Some(session.slot.id))),
+                session.world,
+                &session.slot.roster,
+                Some(session.slot.id),
+            )),
             Command::Say(text) => message::broadcast(session, "minecraft:say_command", &text),
             Command::Emote(text) => message::broadcast(session, "minecraft:emote_command", &text),
             Command::TeamMessage(text) => message::to_team(session, &text),
             Command::List | Command::ListUuids => {
-                let reply=admin::list(session,matches!(command,Command::ListUuids));
+                let reply = admin::list(session, matches!(command, Command::ListUuids));
                 session.command_reply(reply)
             }
             Command::Help => {
@@ -953,10 +1041,11 @@ impl Player {
                 }
             }
             Command::Weather(weather, duration) => {
-                if let Err(error) = session
-                    .level_time
-                    .set_weather(session.resolve_world(OVERWORLD).unwrap_or(session.world), weather, duration)
-                {
+                if let Err(error) = session.level_time.set_weather(
+                    session.resolve_world(OVERWORLD).unwrap_or(session.world),
+                    weather,
+                    duration,
+                ) {
                     return session.message(&error.to_string());
                 }
                 session.sync_time()?;
@@ -986,10 +1075,16 @@ impl Player {
                 session.success(&format!("Changed the block at {x}, {y}, {z}"))
             }
             Command::GameRule(rule, value) => session.game_rule_command(rule, value),
-            Command::GameModeTargets(mode,selector) =>
-                mailbox::mode::player(self,session,mode,*selector),
+            Command::GameModeTargets(mode, selector) => {
+                mailbox::mode::player(self, session, mode, *selector)
+            }
             Command::DefaultGameMode(mode) => {
-                let reply = mailbox::mode::set_default(session.world,&session.slot.roster,session.time,mode);
+                let reply = mailbox::mode::set_default(
+                    session.world,
+                    &session.slot.roster,
+                    session.time,
+                    mode,
+                );
                 session.command_reply(reply)
             }
             Command::GameMode(mode) => self.change_mode(mode, session, false),

@@ -101,7 +101,7 @@ impl ChunkData {
 
     fn inside_spawn_bounds(&self, key: &str, [x, y, z]: [i32; 3]) -> bool {
         if let Some(Tag::IntArray(bounds)) = self.fields.get(key) {
-            bounds.chunks_exact(6).any(|b| {
+            bounds.as_chunks::<6>().0.iter().any(|b| {
                 (b[0]..=b[3]).contains(&x)
                     && (b[1]..=b[4]).contains(&y)
                     && (b[2]..=b[5]).contains(&z)

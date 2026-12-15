@@ -55,14 +55,17 @@ impl Player {
             // Recheck geometry at receipt, but keep the approved dose. Cloud
             // contact uses its original radius before any recipient shrank it.
             let delivery = match hit.dose {
-                Some(roster::PotionDose::Splash { ticks, intensity, duration_scale })
-                    if splash_intensity(hit.point, ticks, body).is_some() =>
-                {
+                Some(roster::PotionDose::Splash {
+                    ticks,
+                    intensity,
+                    duration_scale,
+                }) if splash_intensity(hit.point, ticks, body).is_some() => {
                     Delivery::Splash(intensity, duration_scale)
                 }
-                Some(roster::PotionDose::Cloud { radius, duration_scale })
-                    if crate::effects::cloud::contact(hit.point, radius, body, self.pose.pos) =>
-                {
+                Some(roster::PotionDose::Cloud {
+                    radius,
+                    duration_scale,
+                }) if crate::effects::cloud::contact(hit.point, radius, body, self.pose.pos) => {
                     Delivery::Cloud(duration_scale)
                 }
                 _ => continue,

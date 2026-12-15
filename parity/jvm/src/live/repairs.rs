@@ -9,7 +9,8 @@ pub(super) fn anvil(callback: Dispatch) -> AnvilDamageEvents {
         let frame = Frame::local(&live, &event.owner, event.chunk)?;
         if !frame.captures(event.pos)
             || !live.players.owns_entity(event.player)
-            || i32::from(dimensions::code(live.players.dimension(event.player)?)) != frame.dimension()
+            || i32::from(dimensions::code(live.players.dimension(event.player)?))
+                != frame.dimension()
         {
             return None;
         }

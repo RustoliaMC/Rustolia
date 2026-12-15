@@ -81,7 +81,8 @@ impl Player {
         if held.count == 1 && self.abilities.mode != GameMode::Creative {
             let original = held.clone();
             self.inventory[slot] = Some(map);
-            self.stats.increment(session, statistics::USED, &original.id, 1);
+            self.stats
+                .increment(session, statistics::USED, &original.id, 1);
             self.complete_item_action(session, slot, &original, None)?;
             session.flush()?;
             self.force_held_slot(session, slot)?;

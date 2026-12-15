@@ -5,7 +5,12 @@ use std::sync::Arc;
 
 fn player(live: &LiveAccess, frame: &Frame, id: i32) -> bool {
     live.players.owns_entity(id)
-        && live.players.dimension(id).map(dimensions::code).map(i32::from) == Some(frame.dimension())
+        && live
+            .players
+            .dimension(id)
+            .map(dimensions::code)
+            .map(i32::from)
+            == Some(frame.dimension())
 }
 
 pub(super) fn compost(callback: Dispatch) -> CompostEvents {
@@ -29,10 +34,14 @@ pub(super) fn compost(callback: Dispatch) -> CompostEvents {
                 input.push(1);
                 id
             }
-            Some((id, Some(mob))) if mob.kind == "minecraft:villager" && event.owner.owns(mob.pose.chunk()) => {
+            Some((id, Some(mob)))
+                if mob.kind == "minecraft:villager" && event.owner.owns(mob.pose.chunk()) =>
+            {
                 input.push(2);
                 input.extend(id.to_be_bytes());
-                super::animals::write_mob(&live, &mut input, mob.uuid, mob.kind, mob.pose, mob.health)?;
+                super::animals::write_mob(
+                    &live, &mut input, mob.uuid, mob.kind, mob.pose, mob.health,
+                )?;
                 -1
             }
             _ => return None,
@@ -45,8 +54,12 @@ pub(super) fn compost(callback: Dispatch) -> CompostEvents {
 
 pub(super) fn pot(callback: Dispatch) -> FlowerPotEvents {
     Arc::new(move |event| {
-        let Some(live) = live_access() else { return false };
-        let Some(frame) = Frame::local(&live, &event.owner, event.chunk) else { return false };
+        let Some(live) = live_access() else {
+            return false;
+        };
+        let Some(frame) = Frame::local(&live, &event.owner, event.chunk) else {
+            return false;
+        };
         if !frame.captures(event.pos) || !player(&live, &frame, event.player) {
             return false;
         }
@@ -58,7 +71,10 @@ pub(super) fn pot(callback: Dispatch) -> FlowerPotEvents {
         if rustolia::menu::write_stack(&mut input, &live.registry, Some(&event.stack)).is_err() {
             return false;
         }
-        frame.event_reply(&live.players, callback, event.player, 184, input).as_deref() == Some("allow")
+        frame
+            .event_reply(&live.players, callback, event.player, 184, input)
+            .as_deref()
+            == Some("allow")
     })
 }
 

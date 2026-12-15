@@ -8,7 +8,10 @@ impl Player {
     }
 
     pub(super) fn random_consumable_teleport(
-        &mut self, session: &mut Session<'_>, diameter: f32, directional: bool,
+        &mut self,
+        session: &mut Session<'_>,
+        diameter: f32,
+        directional: bool,
     ) -> io::Result<()> {
         let rules = session
             .consumables
@@ -94,11 +97,19 @@ impl Player {
             // Canvas suppresses the cancellable pre-event for random
             // teleports within a region. The completion hook still runs.
             const CONSUMABLE_EFFECT: u8 = 7;
-            self.post_teleport(session, dimension, from, self.pose.into(), TeleportCause::Api(CONSUMABLE_EFFECT))?;
+            self.post_teleport(
+                session,
+                dimension,
+                from,
+                self.pose.into(),
+                TeleportCause::Api(CONSUMABLE_EFFECT),
+            )?;
             let mut body = session.slot.id.to_be_bytes().to_vec();
             body.push(TELEPORT);
             session.entity_event(34, &body)?;
-            session.world.player_game_event(session.slot.id, origin, "minecraft:teleport")?;
+            session
+                .world
+                .player_game_event(session.slot.id, origin, "minecraft:teleport")?;
             let mut seed = [0; 8];
             getrandom::fill(&mut seed).map_err(io::Error::other)?;
             session.entity_event(SOUND, &rules.sound_packet(target, i64::from_le_bytes(seed)))?;

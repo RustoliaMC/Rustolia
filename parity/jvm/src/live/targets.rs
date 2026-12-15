@@ -7,7 +7,12 @@ use std::sync::Arc;
 
 fn player(live: &LiveAccess, dimension: i32, id: i32) -> bool {
     live.players.owns_entity(id)
-        && live.players.dimension(id).map(dimensions::code).map(i32::from) == Some(dimension)
+        && live
+            .players
+            .dimension(id)
+            .map(dimensions::code)
+            .map(i32::from)
+            == Some(dimension)
 }
 
 fn traits(data: &mut Vec<u8>, creaking: Option<(Option<[i32; 3]>, bool)>) {
@@ -50,9 +55,15 @@ pub(super) fn provider(callback: Dispatch) -> TargetEvents {
         ];
         for (index, (id, mob)) in targets.into_iter().enumerate() {
             match (id, mob) {
-                (Some(id), Some(HitMob { uuid, kind, pose, health }))
-                    if id > 0 && event.owner.owns(pose.chunk()) && health > 0.0 =>
-                {
+                (
+                    Some(id),
+                    Some(HitMob {
+                        uuid,
+                        kind,
+                        pose,
+                        health,
+                    }),
+                ) if id > 0 && event.owner.owns(pose.chunk()) && health > 0.0 => {
                     data.push(2);
                     traits(&mut data, event.creaking[index + 1]);
                     data.extend(id.to_be_bytes());
@@ -71,7 +82,14 @@ pub(super) fn provider(callback: Dispatch) -> TargetEvents {
         let source = event.source;
         traits(&mut data, event.creaking[0]);
         data.extend(event.source_id.to_be_bytes());
-        write_mob(&live, &mut data, source.uuid, source.kind, source.pose, source.health)?;
+        write_mob(
+            &live,
+            &mut data,
+            source.uuid,
+            source.kind,
+            source.pose,
+            source.health,
+        )?;
         let reply = frame.event_reply(&live.players, callback, -1, 193, data)?;
         if reply == "clear" {
             return Some(None);

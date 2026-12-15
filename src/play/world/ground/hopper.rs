@@ -85,9 +85,11 @@ impl Ground {
         let positions = active.iter().copied().collect::<HashSet<_>>();
         let mut contacts = Vec::new();
         for (key, list) in cells {
-            if !live.owns(key) || !live.tick_readiness(key).is_some_and(|s| {
-                s.status == FullChunkStatus::EntityTicking
-            }) {
+            if !live.owns(key)
+                || !live
+                    .tick_readiness(key)
+                    .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
+            {
                 continue;
             }
             for item in list.iter().filter(|item| !item.is_removed()) {
@@ -108,7 +110,10 @@ impl Ground {
             }
         }
         contacts.sort_by_key(|&(id, _, _)| id);
-        contacts.into_iter().map(|(id, key, pos)| (key, id, pos)).collect()
+        contacts
+            .into_iter()
+            .map(|(id, key, pos)| (key, id, pos))
+            .collect()
     }
 
     pub(in crate::play::world) fn inside_hopper(
@@ -124,21 +129,28 @@ impl Ground {
         let item = {
             let state = self.state.lock().unwrap();
             let Some(item) = state.items.get(&key).and_then(|list| {
-                list.iter().find(|item| item.id() == id && !item.is_removed())
+                list.iter()
+                    .find(|item| item.id() == id && !item.is_removed())
             }) else {
                 return false;
             };
             item.clone()
         };
         let mouth = item.bounds().max[1] > f64::from(y) + 11. / 16.;
-        if let Some(sim) = sim && let Some(callback) = &sim.plate_events {
-            let Some(owner) = sim.owner.upgrade() else { return false };
+        if let Some(sim) = sim
+            && let Some(callback) = &sim.plate_events
+        {
+            let Some(owner) = sim.owner.upgrade() else {
+                return false;
+            };
             let cell = ChunkPos::new(x >> 4, z >> 4);
             if !owner.owns(cell) || !owner.owns(key) {
                 return false;
             }
             let chunk = chunks[&cell].chunk.read().unwrap().clone();
-            if !chunk.block(x, y, z).is_some_and(|s| *s.name() == crate::chunk::HOPPER)
+            if !chunk
+                .block(x, y, z)
+                .is_some_and(|s| *s.name() == crate::chunk::HOPPER)
                 || !callback(crate::play::PlateEvent {
                     entity: crate::play::PlateEntity::Item(Box::new(item)),
                     inside: true,
@@ -266,7 +278,9 @@ impl Ground {
         for (cell, (_, list, _)) in cells.iter().enumerate() {
             for (index, item) in list.iter().enumerate() {
                 // Player pickup delays and target UUIDs do not apply here.
-                if item.is_removed() || matches!(source, Pickup::Contact(_, id, _) if item.id() != id) {
+                if item.is_removed()
+                    || matches!(source, Pickup::Contact(_, id, _) if item.id() != id)
+                {
                     continue;
                 }
                 for (phase, area) in [above, body].into_iter().enumerate() {

@@ -29,8 +29,12 @@ impl TickWorld {
 
         {
             let mut batch = self.lock();
-            if !batch.stopped || batch.shutdown_region.is_some()
-                || !batch.shutdown_ticks.as_ref().is_some_and(|ticks| ticks.contains_key(&region))
+            if !batch.stopped
+                || batch.shutdown_region.is_some()
+                || !batch
+                    .shutdown_ticks
+                    .as_ref()
+                    .is_some_and(|ticks| ticks.contains_key(&region))
             {
                 return false;
             }
@@ -64,9 +68,11 @@ impl TickWorld {
         if batch.shutdown_ticks.is_some() {
             return batch.shutdown_owner();
         }
-        batch.world.in_flight.iter().find_map(|(&id, claim)| {
-            (claim.thread == thread).then_some(id)
-        })
+        batch
+            .world
+            .in_flight
+            .iter()
+            .find_map(|(&id, claim)| (claim.thread == thread).then_some(id))
     }
 
     /// Explicit region data lookups may originate on any thread. Check the
@@ -93,7 +99,9 @@ impl TickWorld {
             return None;
         }
         let entry = batch.world.save_tickets.entry(id);
-        let std::collections::hash_map::Entry::Vacant(entry) = entry else { return None };
+        let std::collections::hash_map::Entry::Vacant(entry) = entry else {
+            return None;
+        };
         let (sender, receiver) = std::sync::mpsc::channel();
         entry.insert(sender);
         Some(receiver)
@@ -110,7 +118,10 @@ impl TickWorld {
     pub fn section_dimensions(&self) -> (u32, i32) {
         let batch = self.lock();
         let regions = &batch.world.regions;
-        (regions.section_shift(), regions.empty_section_create_radius())
+        (
+            regions.section_shift(),
+            regions.empty_section_create_radius(),
+        )
     }
 
     pub fn dead_section_fraction(&self, id: RegionId) -> Option<f64> {
@@ -200,7 +211,11 @@ impl TickWorld {
             }
         };
         timings.lock().ok()?.window_report(
-            nanos(self.epoch), rate, players, sprinting, i64::from(seconds) * 1_000_000_000,
+            nanos(self.epoch),
+            rate,
+            players,
+            sprinting,
+            i64::from(seconds) * 1_000_000_000,
         )
     }
 }

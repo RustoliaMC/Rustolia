@@ -26,11 +26,16 @@ impl Receiver {
         if queue.len() > CAPACITY {
             return Err(invalid("client fell behind mob projectile hits"));
         }
-        Ok(queue.extract_if(.., |e| matches!(&e.hit, RangedHit::Fireball(h) if h.power.is_some()))
+        Ok(queue
+            .extract_if(
+                ..,
+                |e| matches!(&e.hit, RangedHit::Fireball(h) if h.power.is_some()),
+            )
             .filter_map(|e| match e.hit {
                 RangedHit::Fireball(hit) if e.epoch == e.life.load(Ordering::Acquire) => Some(hit),
                 _ => None,
-            }).collect())
+            })
+            .collect())
     }
 
     pub(in crate::play) fn ranged_hits(
@@ -49,7 +54,11 @@ impl Receiver {
 
 impl PlayerEntities {
     pub(in crate::play) fn reeled_by(
-        &self, live: &TickWorld, victim: i32, chunk: ChunkPos, owner: [u8; 16],
+        &self,
+        live: &TickWorld,
+        victim: i32,
+        chunk: ChunkPos,
+        owner: [u8; 16],
     ) {
         self.deliver_ranged(live, victim, RangedHit::Reeled(chunk, owner));
     }

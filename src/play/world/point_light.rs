@@ -1,12 +1,12 @@
 //! Sample light from the immutable chunks currently owned by a
 //! region. A missing horizontal neighbor supplies no light.
 mod publication;
-pub(super) use publication::PublishedLight;
 use crate::chunk::ChunkData;
 use crate::chunk_wire::ChunkIds;
 use crate::protocol::invalid;
 use crate::region::ChunkPos;
 use crate::registry::{BlockMetadata, RegistrySnapshot};
+pub(super) use publication::PublishedLight;
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Weak};

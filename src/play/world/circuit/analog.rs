@@ -74,7 +74,9 @@ impl Simulation {
             crate::redstone::rail::DETECTOR if !loaded.copied => {
                 Some(self.mobs.upgrade()?.get()?.rail_signal(pos))
             }
-            crate::chunk::CRAFTER if !loaded.copied => Some(data.crafter(pos, &self.registry).ok()?.signal()),
+            crate::chunk::CRAFTER if !loaded.copied => {
+                Some(data.crafter(pos, &self.registry).ok()?.signal())
+            }
             name if !loaded.copied && crate::chunk::WoodenShelf::named(name) => {
                 Some(data.wooden_shelf(pos, &self.registry).ok()?.signal())
             }
@@ -122,11 +124,12 @@ impl Simulation {
                         && self.mobs.upgrade().is_some_and(|mobs| {
                             mobs.get().is_some_and(|sim| sim.sitting_cat([x, y, z]))
                         })
-                        || !self.reload.get(self.allow_blocked_chests, |s| s.chests_can_open_with_full_block_above)
-                            && self
-                                .read(chunks, [x, y + 1, z])
-                                .and_then(|id| self.registry.block_metadata(id))
-                                .is_some_and(|m| m.redstone_conductor)
+                        || !self.reload.get(self.allow_blocked_chests, |s| {
+                            s.chests_can_open_with_full_block_above
+                        }) && self
+                            .read(chunks, [x, y + 1, z])
+                            .and_then(|id| self.registry.block_metadata(id))
+                            .is_some_and(|m| m.redstone_conductor)
                 };
                 if !grid.is_barrel()
                     && !grid.is_shulker()

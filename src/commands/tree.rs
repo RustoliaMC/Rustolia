@@ -149,25 +149,47 @@ fn place_child(nodes: &mut Vec<Node<'_>>, index: usize, parent: &str) {
                 add(nodes, index, branch, 0, None);
             }
         }
-        ("place", "feature") => { add(nodes, index, "feature", EXEC, Some(59)); }
-        ("place", "jigsaw") => { add(nodes, index, "pool", 0, Some(47)); }
-        ("place", "structure") => { add(nodes, index, "structure", EXEC, Some(47)); }
-        ("place", "template") => { add(nodes, index, "template", EXEC | CUSTOM, Some(36)); }
-        (_, "pool") => { add(nodes, index, "target", 0, Some(36)); }
+        ("place", "feature") => {
+            add(nodes, index, "feature", EXEC, Some(59));
+        }
+        ("place", "jigsaw") => {
+            add(nodes, index, "pool", 0, Some(47));
+        }
+        ("place", "structure") => {
+            add(nodes, index, "structure", EXEC, Some(47));
+        }
+        ("place", "template") => {
+            add(nodes, index, "template", EXEC | CUSTOM, Some(36));
+        }
+        (_, "pool") => {
+            add(nodes, index, "target", 0, Some(36));
+        }
         (_, "target") => {
             let child = add(nodes, index, "max_depth", EXEC, Some(3));
             nodes[child].bounds = Some((1, 20));
         }
-        (_, "max_depth") => { add(nodes, index, "position", EXEC, Some(8)); }
-        (_, "feature" | "structure" | "template") => { add(nodes, index, "pos", EXEC, Some(8)); }
-        ("template", "pos") => { add(nodes, index, "rotation", EXEC, Some(50)); }
-        (_, "rotation") => { add(nodes, index, "mirror", EXEC, Some(49)); }
-        (_, "mirror") => { add(nodes, index, "integrity", EXEC, Some(1)); }
+        (_, "max_depth") => {
+            add(nodes, index, "position", EXEC, Some(8));
+        }
+        (_, "feature" | "structure" | "template") => {
+            add(nodes, index, "pos", EXEC, Some(8));
+        }
+        ("template", "pos") => {
+            add(nodes, index, "rotation", EXEC, Some(50));
+        }
+        (_, "rotation") => {
+            add(nodes, index, "mirror", EXEC, Some(49));
+        }
+        (_, "mirror") => {
+            add(nodes, index, "integrity", EXEC, Some(1));
+        }
         (_, "integrity") => {
             let child = add(nodes, index, "seed", EXEC, Some(3));
             nodes[child].bounds = Some((i32::MIN, i32::MAX));
         }
-        (_, "seed") => { add(nodes, index, "strict", EXEC, None); }
+        (_, "seed") => {
+            add(nodes, index, "strict", EXEC, None);
+        }
         _ => {}
     }
 }
@@ -481,8 +503,12 @@ fn scoreboard_child(nodes: &mut Vec<Node<'_>>, index: usize) {
 fn attribute_child(nodes: &mut Vec<Node<'_>>, index: usize) {
     let parent = nodes[nodes[index].parent].name;
     match (nodes[index].name, parent) {
-        ("attribute", "") => { add(nodes, index, "target", 0, Some(6)); }
-        ("target", _) => { add(nodes, index, "attribute", 0, Some(46)); }
+        ("attribute", "") => {
+            add(nodes, index, "target", 0, Some(6));
+        }
+        ("target", _) => {
+            add(nodes, index, "attribute", 0, Some(46));
+        }
         ("attribute", "target") => {
             add(nodes, index, "get", EXEC, None);
             add(nodes, index, "base", 0, None);
@@ -493,24 +519,34 @@ fn attribute_child(nodes: &mut Vec<Node<'_>>, index: usize) {
             add(nodes, index, "get", EXEC, None);
             add(nodes, index, "reset", EXEC, None);
         }
-        ("set", _) => { add(nodes, index, "value", EXEC, Some(2)); }
+        ("set", _) => {
+            add(nodes, index, "value", EXEC, Some(2));
+        }
         ("modifier", _) => {
             for name in ["add", "remove", "value"] {
                 add(nodes, index, name, 0, None);
             }
         }
-        ("value", "modifier") => { add(nodes, index, "get", 0, None); }
-        ("add", _) => { add(nodes, index, "id", 0, Some(36)); }
+        ("value", "modifier") => {
+            add(nodes, index, "get", 0, None);
+        }
+        ("add", _) => {
+            add(nodes, index, "id", 0, Some(36));
+        }
         ("remove", _) | ("get", "value") => {
             add(nodes, index, "id", EXEC | CUSTOM, Some(36));
         }
-        ("id", "add") => { add(nodes, index, "value", 0, Some(2)); }
+        ("id", "add") => {
+            add(nodes, index, "value", 0, Some(2));
+        }
         ("value", "id") => {
             for name in crate::attributes::OPERATIONS {
                 add(nodes, index, name, EXEC, None);
             }
         }
-        ("id", "get") | ("get", _) => { add(nodes, index, "scale", EXEC, Some(2)); }
+        ("id", "get") | ("get", _) => {
+            add(nodes, index, "scale", EXEC, Some(2));
+        }
         _ => {}
     }
 }
@@ -528,12 +564,24 @@ fn loot_child(nodes: &mut Vec<Node<'_>>, index: usize) {
             add(nodes, index, "entity", 0, None);
             add(nodes, index, "block", 0, None);
         }
-        ("entity", _) => { add(nodes, index, "entities", 0, Some(6)); }
-        ("block" | "insert" | "spawn", _) => {
-            add(nodes, index, "targetPos", 0, Some(if name == "spawn" { 10 } else { 8 }));
+        ("entity", _) => {
+            add(nodes, index, "entities", 0, Some(6));
         }
-        ("give", _) => { add(nodes, index, "players", 0, Some(6)); }
-        ("entities", _) | ("targetPos", "block") => { add(nodes, index, "slot", 0, Some(34)); }
+        ("block" | "insert" | "spawn", _) => {
+            add(
+                nodes,
+                index,
+                "targetPos",
+                0,
+                Some(if name == "spawn" { 10 } else { 8 }),
+            );
+        }
+        ("give", _) => {
+            add(nodes, index, "players", 0, Some(6));
+        }
+        ("entities", _) | ("targetPos", "block") => {
+            add(nodes, index, "slot", 0, Some(34));
+        }
         ("players" | "targetPos" | "slot" | "count", _) => {
             for kind in super::loot::SOURCES {
                 add(nodes, index, kind, 0, None);
@@ -543,11 +591,21 @@ fn loot_child(nodes: &mut Vec<Node<'_>>, index: usize) {
                 nodes[n].bounds = Some((0, i32::MAX));
             }
         }
-        ("kill", _) => { add(nodes, index, "target", EXEC, Some(6)); }
-        ("fish" | "loot", _) => {
-            add(nodes, index, "loot_table", if name == "loot" { EXEC } else { 0 }, Some(52));
+        ("kill", _) => {
+            add(nodes, index, "target", EXEC, Some(6));
         }
-        ("loot_table", "fish") | ("mine", _) => { add(nodes, index, "pos", EXEC, Some(8)); }
+        ("fish" | "loot", _) => {
+            add(
+                nodes,
+                index,
+                "loot_table",
+                if name == "loot" { EXEC } else { 0 },
+                Some(52),
+            );
+        }
+        ("loot_table", "fish") | ("mine", _) => {
+            add(nodes, index, "pos", EXEC, Some(8));
+        }
         ("pos", _) => {
             add(nodes, index, "tool", EXEC, Some(14));
             add(nodes, index, "mainhand", EXEC, None);
@@ -571,7 +629,13 @@ fn item_child(nodes: &mut Vec<Node<'_>>, index: usize) {
         }
         (access @ ("entity" | "block"), action) => {
             let name = if action == "from" { "source" } else { "target" };
-            add(nodes, index, name, 0, Some(if access == "entity" { 6 } else { 8 }));
+            add(
+                nodes,
+                index,
+                name,
+                0,
+                Some(if access == "entity" { 6 } else { 8 }),
+            );
         }
         ("target", _) => {
             add(nodes, index, "slots", 0, Some(57));
@@ -741,9 +805,8 @@ impl CommandSet {
                 "list" | "help" | "spawn" => EXEC,
                 "msg" | "me" | "teammsg" | "trigger" => 0,
                 "tell" | "w" | "tm" => REDIRECT,
-                "banlist" | "kill" | "spectate" | "swing" | "clear" | "difficulty" | "seed" | "spawnpoint" | "setworldspawn" => {
-                    EXEC | RESTRICTED
-                }
+                "banlist" | "kill" | "spectate" | "swing" | "clear" | "difficulty" | "seed"
+                | "spawnpoint" | "setworldspawn" => EXEC | RESTRICTED,
                 "save-on" | "save-off" | "version" => EXEC | RESTRICTED,
                 "tp" | "xp" => REDIRECT | RESTRICTED,
                 _ => RESTRICTED,
@@ -780,58 +843,109 @@ impl CommandSet {
                     let arg = add(&mut nodes, index, "minutes", EXEC, Some(3));
                     nodes[arg].bounds = Some((0, i32::MAX));
                 }
-                _ if matches!(nodes[nodes[index].root].name,"op"|"deop"|"kick"|"ban"|"banlist"|"ban-ip"|"pardon-ip"|"pardon"|"transfer"|"whitelist") => {
+                _ if matches!(
+                    nodes[nodes[index].root].name,
+                    "op" | "deop"
+                        | "kick"
+                        | "ban"
+                        | "banlist"
+                        | "ban-ip"
+                        | "pardon-ip"
+                        | "pardon"
+                        | "transfer"
+                        | "whitelist"
+                ) =>
+                {
                     match nodes[index].name {
-                        "op"|"deop"|"ban"|"pardon"|"add"|"remove" => {
-                            add(&mut nodes,index,"targets",EXEC|CUSTOM,Some(7));
+                        "op" | "deop" | "ban" | "pardon" | "add" | "remove" => {
+                            add(&mut nodes, index, "targets", EXEC | CUSTOM, Some(7));
                         }
-                        "kick" => {add(&mut nodes,index,"targets",EXEC|CUSTOM,Some(6));}
-                        "targets" if matches!(parent,"kick"|"ban") => {add(&mut nodes,index,"reason",EXEC,Some(20));}
-                        "banlist" => {add(&mut nodes,index,"players",EXEC,None);add(&mut nodes,index,"ips",EXEC,None);}
-                        "ban-ip"|"pardon-ip"=>{add(&mut nodes,index,"target",EXEC|CUSTOM,Some(5));}
-                        "target" if parent=="ban-ip"=>{add(&mut nodes,index,"reason",EXEC,Some(20));}
+                        "kick" => {
+                            add(&mut nodes, index, "targets", EXEC | CUSTOM, Some(6));
+                        }
+                        "targets" if matches!(parent, "kick" | "ban") => {
+                            add(&mut nodes, index, "reason", EXEC, Some(20));
+                        }
+                        "banlist" => {
+                            add(&mut nodes, index, "players", EXEC, None);
+                            add(&mut nodes, index, "ips", EXEC, None);
+                        }
+                        "ban-ip" | "pardon-ip" => {
+                            add(&mut nodes, index, "target", EXEC | CUSTOM, Some(5));
+                        }
+                        "target" if parent == "ban-ip" => {
+                            add(&mut nodes, index, "reason", EXEC, Some(20));
+                        }
                         "whitelist" => {
-                            for verb in ["on","off","list","reload"] {add(&mut nodes,index,verb,EXEC,None);}
-                            for verb in ["add","remove"] {add(&mut nodes,index,verb,0,None);}
+                            for verb in ["on", "off", "list", "reload"] {
+                                add(&mut nodes, index, verb, EXEC, None);
+                            }
+                            for verb in ["add", "remove"] {
+                                add(&mut nodes, index, verb, 0, None);
+                            }
                         }
-                        "transfer" => {add(&mut nodes,index,"hostname",EXEC,Some(5));}
+                        "transfer" => {
+                            add(&mut nodes, index, "hostname", EXEC, Some(5));
+                        }
                         "hostname" => {
-                            let child=add(&mut nodes,index,"port",EXEC,Some(3));
-                            nodes[child].bounds=Some((1,65535));
+                            let child = add(&mut nodes, index, "port", EXEC, Some(3));
+                            nodes[child].bounds = Some((1, 65535));
                         }
-                        "port" => {add(&mut nodes,index,"players",EXEC|CUSTOM,Some(6));}
-                        _=>{}
-                    }
-                }
-                _ if nodes[nodes[index].root].name == "place" => place_child(&mut nodes, index, parent),
-                _ if nodes[nodes[index].root].name == "particle" => {
-                    match nodes[index].name {
-                        "particle" => { add(&mut nodes,index,"name",EXEC|CUSTOM,Some(27)); }
-                        "name" => { add(&mut nodes,index,"pos",EXEC,Some(10)); }
-                        "pos" => { add(&mut nodes,index,"delta",0,Some(10)); }
-                        "delta" => { add(&mut nodes,index,"speed",0,Some(1)); }
-                        "speed" => {
-                            let child=add(&mut nodes,index,"count",EXEC,Some(3));
-                            nodes[child].bounds=Some((0,i32::MAX));
+                        "port" => {
+                            add(&mut nodes, index, "players", EXEC | CUSTOM, Some(6));
                         }
-                        "count" => {
-                            add(&mut nodes,index,"force",EXEC,None);
-                            add(&mut nodes,index,"normal",EXEC,None);
-                        }
-                        "force" | "normal" => { add(&mut nodes,index,"viewers",EXEC,Some(6)); }
                         _ => {}
                     }
                 }
+                _ if nodes[nodes[index].root].name == "place" => {
+                    place_child(&mut nodes, index, parent)
+                }
+                _ if nodes[nodes[index].root].name == "particle" => match nodes[index].name {
+                    "particle" => {
+                        add(&mut nodes, index, "name", EXEC | CUSTOM, Some(27));
+                    }
+                    "name" => {
+                        add(&mut nodes, index, "pos", EXEC, Some(10));
+                    }
+                    "pos" => {
+                        add(&mut nodes, index, "delta", 0, Some(10));
+                    }
+                    "delta" => {
+                        add(&mut nodes, index, "speed", 0, Some(1));
+                    }
+                    "speed" => {
+                        let child = add(&mut nodes, index, "count", EXEC, Some(3));
+                        nodes[child].bounds = Some((0, i32::MAX));
+                    }
+                    "count" => {
+                        add(&mut nodes, index, "force", EXEC, None);
+                        add(&mut nodes, index, "normal", EXEC, None);
+                    }
+                    "force" | "normal" => {
+                        add(&mut nodes, index, "viewers", EXEC, Some(6));
+                    }
+                    _ => {}
+                },
                 _ if nodes[nodes[index].root].name == "random" => {
-                    let named = self.contains(if parent=="roll" { CommandKind::RandomRoll } else { CommandKind::RandomValue });
+                    let named = self.contains(if parent == "roll" {
+                        CommandKind::RandomRoll
+                    } else {
+                        CommandKind::RandomValue
+                    });
                     match nodes[index].name {
                         "random" => {
                             add(&mut nodes, index, "value", 0, None);
                             add(&mut nodes, index, "roll", 0, None);
-                            if self.contains(CommandKind::RandomReset) { add(&mut nodes, index, "reset", 0, None); }
+                            if self.contains(CommandKind::RandomReset) {
+                                add(&mut nodes, index, "reset", 0, None);
+                            }
                         }
-                        "value" | "roll" => { add(&mut nodes, index, "range", EXEC, Some(39)); }
-                        "range" if named => { add(&mut nodes, index, "sequence", EXEC | CUSTOM, Some(36)); }
+                        "value" | "roll" => {
+                            add(&mut nodes, index, "range", EXEC, Some(39));
+                        }
+                        "range" if named => {
+                            add(&mut nodes, index, "sequence", EXEC | CUSTOM, Some(36));
+                        }
                         "reset" => {
                             add(&mut nodes, index, "*", EXEC, None);
                             add(&mut nodes, index, "sequence", EXEC | CUSTOM, Some(36));
@@ -840,167 +954,242 @@ impl CommandSet {
                             let seed = add(&mut nodes, index, "seed", EXEC, Some(3));
                             nodes[seed].bounds = Some((i32::MIN, i32::MAX));
                         }
-                        "seed" => { add(&mut nodes, index, "includeWorldSeed", EXEC, Some(0)); }
-                        "includeWorldSeed" => { add(&mut nodes, index, "includeSequenceId", EXEC, Some(0)); }
+                        "seed" => {
+                            add(&mut nodes, index, "includeWorldSeed", EXEC, Some(0));
+                        }
+                        "includeWorldSeed" => {
+                            add(&mut nodes, index, "includeSequenceId", EXEC, Some(0));
+                        }
                         _ => {}
                     }
                 }
-                _ if nodes[nodes[index].root].name == "worldborder" => {
-                    match nodes[index].name {
-                        "worldborder" => {
-                            for name in ["add","set","center","damage","get","warning"] {
-                                add(&mut nodes,index,name,if name=="get"{EXEC}else{0},None);
-                            }
+                _ if nodes[nodes[index].root].name == "worldborder" => match nodes[index].name {
+                    "worldborder" => {
+                        for name in ["add", "set", "center", "damage", "get", "warning"] {
+                            add(
+                                &mut nodes,
+                                index,
+                                name,
+                                if name == "get" { EXEC } else { 0 },
+                                None,
+                            );
                         }
-                        "set"|"add"=>{add(&mut nodes,index,"distance",EXEC,Some(2));}
-                        "distance" if matches!(parent,"set"|"add")=>{add(&mut nodes,index,"time",EXEC,Some(43));}
-                        "center"=>{add(&mut nodes,index,"pos",EXEC,Some(11));}
-                        "damage"=>{add(&mut nodes,index,"amount",0,None);add(&mut nodes,index,"buffer",0,None);}
-                        "amount"=>{add(&mut nodes,index,"damagePerBlock",EXEC,Some(1));}
-                        "buffer"=>{add(&mut nodes,index,"distance",EXEC,Some(1));}
-                        "warning"=>{add(&mut nodes,index,"distance",0,None);add(&mut nodes,index,"time",0,None);}
-                        "distance" if parent=="warning"=>{
-                            let child = add(&mut nodes,index,"distance",EXEC,Some(3));
-                            nodes[child].bounds=Some((0,i32::MAX));
-                        }
-                        "time" if parent=="warning"=>{add(&mut nodes,index,"time",EXEC,Some(43));}
-                        _=>{}
                     }
-                }
-                _ if nodes[nodes[index].root].name == "tag" => {
-                    match nodes[index].name {
-                        "tag" => { add(&mut nodes, index, "targets", 0, Some(6)); }
-                        "targets" => {
-                            add(&mut nodes,index,"add",0,None);
-                            add(&mut nodes,index,"remove",0,None);
-                            add(&mut nodes,index,"list",EXEC,None);
-                        }
-                        "add" => { add(&mut nodes,index,"name",EXEC,Some(5)); }
-                        "remove" => { add(&mut nodes,index,"name",EXEC|CUSTOM,Some(5)); }
-                        _ => {}
+                    "set" | "add" => {
+                        add(&mut nodes, index, "distance", EXEC, Some(2));
                     }
-                }
+                    "distance" if matches!(parent, "set" | "add") => {
+                        add(&mut nodes, index, "time", EXEC, Some(43));
+                    }
+                    "center" => {
+                        add(&mut nodes, index, "pos", EXEC, Some(11));
+                    }
+                    "damage" => {
+                        add(&mut nodes, index, "amount", 0, None);
+                        add(&mut nodes, index, "buffer", 0, None);
+                    }
+                    "amount" => {
+                        add(&mut nodes, index, "damagePerBlock", EXEC, Some(1));
+                    }
+                    "buffer" => {
+                        add(&mut nodes, index, "distance", EXEC, Some(1));
+                    }
+                    "warning" => {
+                        add(&mut nodes, index, "distance", 0, None);
+                        add(&mut nodes, index, "time", 0, None);
+                    }
+                    "distance" if parent == "warning" => {
+                        let child = add(&mut nodes, index, "distance", EXEC, Some(3));
+                        nodes[child].bounds = Some((0, i32::MAX));
+                    }
+                    "time" if parent == "warning" => {
+                        add(&mut nodes, index, "time", EXEC, Some(43));
+                    }
+                    _ => {}
+                },
+                _ if nodes[nodes[index].root].name == "tag" => match nodes[index].name {
+                    "tag" => {
+                        add(&mut nodes, index, "targets", 0, Some(6));
+                    }
+                    "targets" => {
+                        add(&mut nodes, index, "add", 0, None);
+                        add(&mut nodes, index, "remove", 0, None);
+                        add(&mut nodes, index, "list", EXEC, None);
+                    }
+                    "add" => {
+                        add(&mut nodes, index, "name", EXEC, Some(5));
+                    }
+                    "remove" => {
+                        add(&mut nodes, index, "name", EXEC | CUSTOM, Some(5));
+                    }
+                    _ => {}
+                },
                 _ if nodes[nodes[index].root].name == "kill" => {
-                    if nodes[index].name == "kill" { add(&mut nodes, index, "targets", EXEC, Some(6)); }
-                }
-                _ if nodes[nodes[index].root].name == "posteffect" => {
-                    match nodes[index].name {
-                        "posteffect" if index == nodes[index].root => {
-                            for name in ["add", "clear", "list", "remove"] {
-                                add(&mut nodes, index, name, 0, None);
-                            }
-                        }
-                        "add" | "remove" => { add(&mut nodes, index, "targets", 0, Some(6)); }
-                        "clear" => { add(&mut nodes, index, "targets", EXEC, Some(6)); }
-                        "list" => { add(&mut nodes, index, "target", EXEC, Some(6)); }
-                        "targets" if parent != "clear" => {
-                            add(&mut nodes, index, "posteffect", EXEC | CUSTOM, Some(36));
-                        }
-                        _ => {}
+                    if nodes[index].name == "kill" {
+                        add(&mut nodes, index, "targets", EXEC, Some(6));
                     }
                 }
-                _ if nodes[nodes[index].root].name == "waypoint" => {
-                    match nodes[index].name {
-                        "waypoint" if index == nodes[index].root => {
-                            add(&mut nodes, index, "list", EXEC, None);
-                            add(&mut nodes, index, "modify", 0, None);
+                _ if nodes[nodes[index].root].name == "posteffect" => match nodes[index].name {
+                    "posteffect" if index == nodes[index].root => {
+                        for name in ["add", "clear", "list", "remove"] {
+                            add(&mut nodes, index, name, 0, None);
                         }
-                        "modify" => { add(&mut nodes, index, "waypoint", 0, Some(6)); }
-                        "waypoint" => {
-                            add(&mut nodes, index, "color", 0, None);
-                            add(&mut nodes, index, "style", 0, None);
-                        }
-                        "color" if parent == "waypoint" => {
-                            add(&mut nodes, index, "color", EXEC, Some(16));
-                            add(&mut nodes, index, "hex", 0, None);
-                            add(&mut nodes, index, "reset", EXEC, None);
-                        }
-                        "hex" => { add(&mut nodes, index, "color", EXEC, Some(17)); }
-                        "style" if parent == "waypoint" => {
-                            add(&mut nodes, index, "reset", EXEC, None);
-                            add(&mut nodes, index, "set", 0, None);
-                        }
-                        "set" => { add(&mut nodes, index, "style", EXEC, Some(36)); }
-                        _ => {}
                     }
-                }
-                _ if nodes[nodes[index].root].name == "ride" => {
-                    match nodes[index].name {
-                        "ride" => { add(&mut nodes, index, "target", 0, Some(6)); }
-                        "target" => {
-                            add(&mut nodes, index, "mount", 0, None);
-                            add(&mut nodes, index, "dismount", EXEC, None);
-                        }
-                        "mount" => { add(&mut nodes, index, "vehicle", EXEC, Some(6)); }
-                        _ => {}
+                    "add" | "remove" => {
+                        add(&mut nodes, index, "targets", 0, Some(6));
                     }
-                }
-                _ if nodes[nodes[index].root].name == "rotate" => {
-                    match nodes[index].name {
-                        "rotate" => { add(&mut nodes, index, "target", 0, Some(6)); }
-                        "target" => {
-                            add(&mut nodes, index, "rotation", EXEC, Some(29));
-                            add(&mut nodes, index, "facing", 0, None);
-                        }
-                        "facing" => {
-                            add(&mut nodes, index, "entity", 0, None);
-                            add(&mut nodes, index, "facingLocation", EXEC, Some(10));
-                        }
-                        "entity" => { add(&mut nodes, index, "facingEntity", EXEC, Some(6)); }
-                        "facingEntity" => { add(&mut nodes, index, "facingAnchor", EXEC, Some(38)); }
-                        _ => {}
+                    "clear" => {
+                        add(&mut nodes, index, "targets", EXEC, Some(6));
                     }
-                }
-                _ if nodes[nodes[index].root].name == "spectate" => {
-                    match nodes[index].name {
-                        "spectate" => { add(&mut nodes, index, "target", EXEC, Some(6)); }
-                        "target" => { add(&mut nodes, index, "player", EXEC, Some(6)); }
-                        _ => {}
+                    "list" => {
+                        add(&mut nodes, index, "target", EXEC, Some(6));
                     }
-                }
-                _ if nodes[nodes[index].root].name == "swing" => {
-                    match nodes[index].name {
-                        "swing" => { add(&mut nodes, index, "targets", EXEC, Some(6)); }
-                        "targets" => {
-                            add(&mut nodes, index, "mainhand", EXEC, None);
-                            add(&mut nodes, index, "offhand", EXEC, None);
-                        }
-                        "mainhand" | "offhand" => { add(&mut nodes, index, "animation", EXEC, Some(60)); }
-                        "animation" => {
-                            let ticks = add(&mut nodes, index, "duration", EXEC, Some(43));
-                            nodes[ticks].bounds = Some((1, i32::MAX));
-                        }
-                        _ => {}
+                    "targets" if parent != "clear" => {
+                        add(&mut nodes, index, "posteffect", EXEC | CUSTOM, Some(36));
                     }
-                }
-                _ if nodes[nodes[index].root].name == "damage" => {
-                    match nodes[index].name {
-                        "damage" => { add(&mut nodes, index, "target", 0, Some(6)); }
-                        "target" => { add(&mut nodes, index, "amount", EXEC, Some(1)); }
-                        "amount" => { add(&mut nodes, index, "damageType", EXEC, Some(46)); }
-                        "damageType" => {
-                            add(&mut nodes, index, "at", 0, None);
-                            add(&mut nodes, index, "by", 0, None);
-                        }
-                        "at" => { add(&mut nodes, index, "location", EXEC, Some(10)); }
-                        "by" => { add(&mut nodes, index, "entity", EXEC, Some(6)); }
-                        "entity" => { add(&mut nodes, index, "from", 0, None); }
-                        "from" => { add(&mut nodes, index, "cause", EXEC, Some(6)); }
-                        _ => {}
+                    _ => {}
+                },
+                _ if nodes[nodes[index].root].name == "waypoint" => match nodes[index].name {
+                    "waypoint" if index == nodes[index].root => {
+                        add(&mut nodes, index, "list", EXEC, None);
+                        add(&mut nodes, index, "modify", 0, None);
                     }
-                }
+                    "modify" => {
+                        add(&mut nodes, index, "waypoint", 0, Some(6));
+                    }
+                    "waypoint" => {
+                        add(&mut nodes, index, "color", 0, None);
+                        add(&mut nodes, index, "style", 0, None);
+                    }
+                    "color" if parent == "waypoint" => {
+                        add(&mut nodes, index, "color", EXEC, Some(16));
+                        add(&mut nodes, index, "hex", 0, None);
+                        add(&mut nodes, index, "reset", EXEC, None);
+                    }
+                    "hex" => {
+                        add(&mut nodes, index, "color", EXEC, Some(17));
+                    }
+                    "style" if parent == "waypoint" => {
+                        add(&mut nodes, index, "reset", EXEC, None);
+                        add(&mut nodes, index, "set", 0, None);
+                    }
+                    "set" => {
+                        add(&mut nodes, index, "style", EXEC, Some(36));
+                    }
+                    _ => {}
+                },
+                _ if nodes[nodes[index].root].name == "ride" => match nodes[index].name {
+                    "ride" => {
+                        add(&mut nodes, index, "target", 0, Some(6));
+                    }
+                    "target" => {
+                        add(&mut nodes, index, "mount", 0, None);
+                        add(&mut nodes, index, "dismount", EXEC, None);
+                    }
+                    "mount" => {
+                        add(&mut nodes, index, "vehicle", EXEC, Some(6));
+                    }
+                    _ => {}
+                },
+                _ if nodes[nodes[index].root].name == "rotate" => match nodes[index].name {
+                    "rotate" => {
+                        add(&mut nodes, index, "target", 0, Some(6));
+                    }
+                    "target" => {
+                        add(&mut nodes, index, "rotation", EXEC, Some(29));
+                        add(&mut nodes, index, "facing", 0, None);
+                    }
+                    "facing" => {
+                        add(&mut nodes, index, "entity", 0, None);
+                        add(&mut nodes, index, "facingLocation", EXEC, Some(10));
+                    }
+                    "entity" => {
+                        add(&mut nodes, index, "facingEntity", EXEC, Some(6));
+                    }
+                    "facingEntity" => {
+                        add(&mut nodes, index, "facingAnchor", EXEC, Some(38));
+                    }
+                    _ => {}
+                },
+                _ if nodes[nodes[index].root].name == "spectate" => match nodes[index].name {
+                    "spectate" => {
+                        add(&mut nodes, index, "target", EXEC, Some(6));
+                    }
+                    "target" => {
+                        add(&mut nodes, index, "player", EXEC, Some(6));
+                    }
+                    _ => {}
+                },
+                _ if nodes[nodes[index].root].name == "swing" => match nodes[index].name {
+                    "swing" => {
+                        add(&mut nodes, index, "targets", EXEC, Some(6));
+                    }
+                    "targets" => {
+                        add(&mut nodes, index, "mainhand", EXEC, None);
+                        add(&mut nodes, index, "offhand", EXEC, None);
+                    }
+                    "mainhand" | "offhand" => {
+                        add(&mut nodes, index, "animation", EXEC, Some(60));
+                    }
+                    "animation" => {
+                        let ticks = add(&mut nodes, index, "duration", EXEC, Some(43));
+                        nodes[ticks].bounds = Some((1, i32::MAX));
+                    }
+                    _ => {}
+                },
+                _ if nodes[nodes[index].root].name == "damage" => match nodes[index].name {
+                    "damage" => {
+                        add(&mut nodes, index, "target", 0, Some(6));
+                    }
+                    "target" => {
+                        add(&mut nodes, index, "amount", EXEC, Some(1));
+                    }
+                    "amount" => {
+                        add(&mut nodes, index, "damageType", EXEC, Some(46));
+                    }
+                    "damageType" => {
+                        add(&mut nodes, index, "at", 0, None);
+                        add(&mut nodes, index, "by", 0, None);
+                    }
+                    "at" => {
+                        add(&mut nodes, index, "location", EXEC, Some(10));
+                    }
+                    "by" => {
+                        add(&mut nodes, index, "entity", EXEC, Some(6));
+                    }
+                    "entity" => {
+                        add(&mut nodes, index, "from", 0, None);
+                    }
+                    "from" => {
+                        add(&mut nodes, index, "cause", EXEC, Some(6));
+                    }
+                    _ => {}
+                },
                 // CanvasCommands.build constructs all three branches independently.
                 _ if matches!(
                     nodes[nodes[index].root].name,
-                    "canvas" | "canvas:regionbar" | "regionbar" | "mobcaps" | "canvas:mobcaps"
-                    | "setmaxplayers" | "canvas:setmaxplayers" | "worlddistance" | "canvas:worlddistance" | "canvas:tick" | "tick"
+                    "canvas"
+                        | "canvas:regionbar"
+                        | "regionbar"
+                        | "mobcaps"
+                        | "canvas:mobcaps"
+                        | "setmaxplayers"
+                        | "canvas:setmaxplayers"
+                        | "worlddistance"
+                        | "canvas:worlddistance"
+                        | "canvas:tick"
+                        | "tick"
                 ) =>
                 {
                     match nodes[index].name {
                         "canvas" => {
                             for (name, kind, _) in super::canvas::ROOTS {
                                 if self.contains(kind) {
-                                    let flags = if matches!(name, "reload" | "help") { EXEC } else { 0 };
+                                    let flags = if matches!(name, "reload" | "help") {
+                                        EXEC
+                                    } else {
+                                        0
+                                    };
                                     add(&mut nodes, index, name, RESTRICTED | flags, None);
                                 }
                             }
@@ -1013,7 +1202,9 @@ impl CommandSet {
                         "rate" if matches!(parent, "tick" | "canvas:tick") => {
                             add(&mut nodes, index, "rate", EXEC, Some(1));
                         }
-                        "sprint" => { add(&mut nodes, index, "ticks", 0, Some(4)); }
+                        "sprint" => {
+                            add(&mut nodes, index, "ticks", 0, Some(4));
+                        }
                         "ticks" | "walk" | "pause" | "play" => {
                             add(&mut nodes, index, "handle", EXEC | CUSTOM, Some(5));
                         }
@@ -1023,7 +1214,11 @@ impl CommandSet {
                             }
                         }
                         "get" | "set" | "reset" if parent != "dimension" => {
-                            let flags = if nodes[index].name == "set" { CUSTOM } else { CUSTOM | EXEC };
+                            let flags = if nodes[index].name == "set" {
+                                CUSTOM
+                            } else {
+                                CUSTOM | EXEC
+                            };
                             add(&mut nodes, index, "category", flags, Some(5));
                         }
                         "category" if parent == "set" => {
@@ -1034,7 +1229,9 @@ impl CommandSet {
                             let child = add(&mut nodes, index, "count", EXEC, Some(3));
                             nodes[child].bounds = Some((0, i32::MAX));
                         }
-                        "count" => { add(&mut nodes, index, "persist", EXEC, Some(0)); }
+                        "count" => {
+                            add(&mut nodes, index, "persist", EXEC, Some(0));
+                        }
                         "worlddistance" | "canvas:worlddistance" => {
                             add(&mut nodes, index, "type", CUSTOM, Some(5));
                         }
@@ -1176,21 +1373,35 @@ impl CommandSet {
                 "datapack" => {
                     add(&mut nodes, index, "list", EXEC, None);
                 }
-                "list" if nodes[index].root == index => { add(&mut nodes,index,"uuids",EXEC,None); }
+                "list" if nodes[index].root == index => {
+                    add(&mut nodes, index, "uuids", EXEC, None);
+                }
                 "list" if parent == "datapack" => {
                     add(&mut nodes, index, "enabled", EXEC, None);
                 }
                 _ if nodes[nodes[index].root].name == "data" => data_child(&mut nodes, index),
                 _ if nodes[nodes[index].root].name == "loot" => loot_child(&mut nodes, index),
                 _ if nodes[nodes[index].root].name == "item" => item_child(&mut nodes, index),
-                _ if nodes[nodes[index].root].name == "attribute" => attribute_child(&mut nodes, index),
+                _ if nodes[nodes[index].root].name == "attribute" => {
+                    attribute_child(&mut nodes, index)
+                }
                 _ if nodes[nodes[index].root].name == "clone" => clone_child(&mut nodes, index),
                 _ if nodes[nodes[index].root].name == "fillbiome" => match nodes[index].name {
-                    "fillbiome" => { add(&mut nodes, index, "from", 0, Some(8)); }
-                    "from" => { add(&mut nodes, index, "to", 0, Some(8)); }
-                    "to" => { add(&mut nodes, index, "biome", EXEC, Some(46)); }
-                    "biome" => { add(&mut nodes, index, "replace", 0, None); }
-                    "replace" => { add(&mut nodes, index, "filter", EXEC, Some(44)); }
+                    "fillbiome" => {
+                        add(&mut nodes, index, "from", 0, Some(8));
+                    }
+                    "from" => {
+                        add(&mut nodes, index, "to", 0, Some(8));
+                    }
+                    "to" => {
+                        add(&mut nodes, index, "biome", EXEC, Some(46));
+                    }
+                    "biome" => {
+                        add(&mut nodes, index, "replace", 0, None);
+                    }
+                    "replace" => {
+                        add(&mut nodes, index, "filter", EXEC, Some(44));
+                    }
                     _ => {}
                 },
                 _ if nodes[nodes[index].root].name == "fill" => match nodes[index].name {
@@ -1354,7 +1565,9 @@ impl CommandSet {
                 "gamemode" | "defaultgamemode" if nodes[index].parser.is_none() => {
                     add(&mut nodes, index, "gamemode", EXEC, Some(42));
                 }
-                "gamemode" if parent=="gamemode" => {add(&mut nodes,index,"target",EXEC,Some(6));}
+                "gamemode" if parent == "gamemode" => {
+                    add(&mut nodes, index, "target", EXEC, Some(6));
+                }
                 "gamerule" => {
                     // GameRuleMap uses an unordered key set. Keep the same
                     // short/qualified pair for each rule in stable ID order.
@@ -1519,8 +1732,8 @@ impl CommandSet {
                             if node.name == "maxRange" { 1f32 } else { 0f32 }.to_be_bytes(),
                         );
                     }
-                    2 if nodes[node.root].name=="worldborder" => {
-                        let bound=crate::level::WorldBorder::MAX_SIZE;
+                    2 if nodes[node.root].name == "worldborder" => {
+                        let bound = crate::level::WorldBorder::MAX_SIZE;
                         bytes.push(3);
                         bytes.extend((-bound).to_be_bytes());
                         bytes.extend(bound.to_be_bytes());
@@ -1537,27 +1750,41 @@ impl CommandSet {
                             bytes.extend(max.to_be_bytes());
                         }
                     }
-                    5 if matches!(node.name, "team" | "objective" | "type" | "placement" | "category") => {
+                    5 if matches!(
+                        node.name,
+                        "team" | "objective" | "type" | "placement" | "category"
+                    ) =>
+                    {
                         bytes.push(0)
                     } // single word
-                    5 if matches!(nodes[node.root].name,"ban-ip"|"pardon-ip")=>bytes.push(0),
-                    5 if node.name=="hostname"=>bytes.push(1),
+                    5 if matches!(nodes[node.root].name, "ban-ip" | "pardon-ip") => bytes.push(0),
+                    5 if node.name == "hostname" => bytes.push(1),
                     5 if nodes[node.root].name == "tag" => bytes.push(0),
                     5 => bytes.push(2), // greedy phrase
-                    6 if nodes[node.root].name == "loot" && node.name == "entities" => bytes.push(0),
+                    6 if nodes[node.root].name == "loot" && node.name == "entities" => {
+                        bytes.push(0)
+                    }
                     6 if nodes[node.root].name == "loot" && node.name == "target" => bytes.push(1),
-                    6 if matches!(nodes[node.root].name, "effect" | "enchant" | "item") => bytes.push(0), // entities()
+                    6 if matches!(nodes[node.root].name, "effect" | "enchant" | "item") => {
+                        bytes.push(0)
+                    } // entities()
                     6 if matches!(nodes[node.root].name, "execute" | "spreadplayers") => {
                         bytes.push(0)
                     }
                     6 if nodes[node.root].name == "teleport" => {
                         bytes.push(u8::from(node.name == "destination"));
                     }
-                    6 if matches!(nodes[node.root].name,"kill"|"tag"|"swing") => bytes.push(0),
-                    6 if nodes[node.root].name == "spectate" && node.name == "player" => bytes.push(3),
-                    6 if nodes[node.root].name == "posteffect" && node.name == "target" => bytes.push(3),
+                    6 if matches!(nodes[node.root].name, "kill" | "tag" | "swing") => bytes.push(0),
+                    6 if nodes[node.root].name == "spectate" && node.name == "player" => {
+                        bytes.push(3)
+                    }
+                    6 if nodes[node.root].name == "posteffect" && node.name == "target" => {
+                        bytes.push(3)
+                    }
                     6 if nodes[node.root].name == "waypoint" => bytes.push(1),
-                    6 if matches!(nodes[node.root].name,"spectate"|"rotate"|"ride") => bytes.push(1),
+                    6 if matches!(nodes[node.root].name, "spectate" | "rotate" | "ride") => {
+                        bytes.push(1)
+                    }
                     6 if nodes[node.root].name == "damage" => bytes.push(1),
                     6 if matches!(nodes[node.root].name, "data" | "attribute") => bytes.push(1), // entity()
                     6 if nodes[node.parent].name == "query" => bytes.push(3), // player()
@@ -1567,15 +1794,23 @@ impl CommandSet {
                     44 => put_string(&mut bytes, super::locate::BIOME),
                     45 => put_string(&mut bytes, "minecraft:worldgen/structure"),
                     46 if node.name == "biome" => put_string(&mut bytes, super::locate::BIOME),
-                    46 if node.name == "damageType" => put_string(&mut bytes, super::harm::REGISTRY),
+                    46 if node.name == "damageType" => {
+                        put_string(&mut bytes, super::harm::REGISTRY)
+                    }
                     46 if node.name == "effect" => put_string(&mut bytes, effect::REGISTRY),
-                    46 if node.name == "attribute" => put_string(&mut bytes, crate::attributes::REGISTRY),
+                    46 if node.name == "attribute" => {
+                        put_string(&mut bytes, crate::attributes::REGISTRY)
+                    }
                     46 if node.name == "enchantment" => {
                         put_string(&mut bytes, crate::enchantments::REGISTRY)
                     }
                     46 => put_string(&mut bytes, "minecraft:entity_type"),
-                    47 if node.name == "pool" => put_string(&mut bytes, "minecraft:worldgen/template_pool"),
-                    47 if node.name == "structure" => put_string(&mut bytes, "minecraft:worldgen/structure"),
+                    47 if node.name == "pool" => {
+                        put_string(&mut bytes, "minecraft:worldgen/template_pool")
+                    }
+                    47 if node.name == "structure" => {
+                        put_string(&mut bytes, "minecraft:worldgen/structure")
+                    }
                     47 if node.name == "recipe" => put_string(&mut bytes, "minecraft:recipe"),
                     47 => put_string(&mut bytes, "minecraft:advancement"),
                     _ => {}

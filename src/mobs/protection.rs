@@ -11,19 +11,29 @@ type Hands = [Option<Item>; 2];
 const SLOTS: [&str; 2] = ["mainhand", "offhand"];
 
 pub(super) fn separate(tag: &Compound) -> io::Result<Option<(Compound, Hands)>> {
-    let Some(Tag::Compound(gear)) = tag.get("equipment") else { return Ok(None) };
-    let Some(Tag::String(id)) = tag.get("id") else { return Ok(None) };
+    let Some(Tag::Compound(gear)) = tag.get("equipment") else {
+        return Ok(None);
+    };
+    let Some(Tag::String(id)) = tag.get("id") else {
+        return Ok(None);
+    };
     let mut hands = [None, None];
     for (slot, key) in SLOTS.iter().enumerate() {
         // These species already save and restore actual stacks. A second
         // main hand would also conflict with a witch's temporary drink.
-        if *id == "minecraft:piglin" || *id == "minecraft:piglin_brute"
-            || slot == 0 && (*id == "minecraft:fox" || *id == "minecraft:panda"
-                || *id == "minecraft:allay" || *id == "minecraft:witch")
+        if *id == "minecraft:piglin"
+            || *id == "minecraft:piglin_brute"
+            || slot == 0
+                && (*id == "minecraft:fox"
+                    || *id == "minecraft:panda"
+                    || *id == "minecraft:allay"
+                    || *id == "minecraft:witch")
         {
             continue;
         }
-        let Some(Tag::Compound(raw)) = gear.get(key) else { continue };
+        let Some(Tag::Compound(raw)) = gear.get(key) else {
+            continue;
+        };
         if !matches!(raw.get("id"), Some(Tag::String(item)) if *item == TOTEM)
             && !matches!(raw.get("components"), Some(Tag::Compound(c)) if c.get(DEATH_PROTECTION).is_some())
         {
@@ -64,7 +74,9 @@ impl Mob {
     }
 
     pub(super) fn save_protectors(&self, tag: &mut Compound) {
-        let Some(hands) = &self.protectors else { return };
+        let Some(hands) = &self.protectors else {
+            return;
+        };
         let mut slots = match tag.remove("equipment") {
             Some(Tag::Compound(slots)) => slots,
             _ => Compound::new(),
@@ -80,11 +92,18 @@ impl Mob {
     }
 
     pub(crate) fn hand_item(&self, hand: usize) -> Option<&Item> {
-        if let Some(stack) = self.protectors.as_ref().and_then(|hands| hands[hand].as_ref()) {
+        if let Some(stack) = self
+            .protectors
+            .as_ref()
+            .and_then(|hands| hands[hand].as_ref())
+        {
             return Some(stack);
         }
         if hand == 0 {
-            self.nether.as_ref().and_then(|n| n.weapon.as_ref()).or_else(|| self.carried_item())
+            self.nether
+                .as_ref()
+                .and_then(|n| n.weapon.as_ref())
+                .or_else(|| self.carried_item())
         } else {
             self.nether.as_ref()?.offhand.as_ref()
         }
@@ -99,7 +118,9 @@ impl Mob {
                 }
             }
         }
-        if let Some(hands) = &mut self.protectors && hands[hand].is_some() {
+        if let Some(hands) = &mut self.protectors
+            && hands[hand].is_some()
+        {
             shrink(&mut hands[hand]);
             if hands.iter().all(Option::is_none) {
                 self.protectors = None;

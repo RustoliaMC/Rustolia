@@ -183,7 +183,11 @@ pub(super) fn damage(callback: Dispatch) -> rustolia::play::BoatDamageEvents {
                 &live,
                 live.world_index(&event.owner)?,
                 &event.owner,
-                [(block.pos(), block.clone()), (event.chunk.pos(), event.chunk)].into(),
+                [
+                    (block.pos(), block.clone()),
+                    (event.chunk.pos(), event.chunk),
+                ]
+                .into(),
             )?
         } else {
             Frame::local(&live, &event.owner, event.chunk)?
@@ -199,10 +203,18 @@ pub(super) fn damage(callback: Dispatch) -> rustolia::play::BoatDamageEvents {
                 input[0] |= 0x80;
                 input.extend(fire.to_be_bytes());
             }
-            encode(&mut input, &live, rustolia::play::VehicleSnapshot {
-                id: event.entity, uuid: event.uuid, kind: event.kind, pose: event.pose,
-                passengers: event.passengers, occupant: event.occupant,
-            })?;
+            encode(
+                &mut input,
+                &live,
+                rustolia::play::VehicleSnapshot {
+                    id: event.entity,
+                    uuid: event.uuid,
+                    kind: event.kind,
+                    pose: event.pose,
+                    passengers: event.passengers,
+                    occupant: event.occupant,
+                },
+            )?;
             if let Some((cause, pos, _, _)) = event.hazard {
                 let id: i32 = match cause {
                     BoatHazard::OnFire => -6,
@@ -225,8 +237,15 @@ pub(super) fn damage(callback: Dispatch) -> rustolia::play::BoatDamageEvents {
                 return if cause == BoatHazard::Inside || event.destroy {
                     (line == "allow").then_some(event.damage)
                 } else {
-                    let prefix = if cause == BoatHazard::Combust { "ignite " } else { "damage " };
-                    line.strip_prefix(prefix)?.parse::<f32>().ok().filter(|n| n.is_finite())
+                    let prefix = if cause == BoatHazard::Combust {
+                        "ignite "
+                    } else {
+                        "damage "
+                    };
+                    line.strip_prefix(prefix)?
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|n| n.is_finite())
                 };
             }
             let blast = event.blast?;
@@ -251,21 +270,38 @@ pub(super) fn damage(callback: Dispatch) -> rustolia::play::BoatDamageEvents {
                 }
                 TntCause::Creeper(mob) => {
                     input.extend((-2i32).to_be_bytes());
-                    super::creepers::actor(&mut input, mob.id, mob.uuid, mob.pose, mob.health, mob.powered, false);
+                    super::creepers::actor(
+                        &mut input,
+                        mob.id,
+                        mob.uuid,
+                        mob.pose,
+                        mob.health,
+                        mob.powered,
+                        false,
+                    );
                 }
                 TntCause::Fireball(shot) => {
                     input.extend((-20i32).to_be_bytes());
                     input.extend(super::fireballs::actor(&shot)?);
                 }
                 TntCause::Crystal((id, uuid, center, base)) => {
-                    input.extend((if event.attacker > 0 { event.attacker } else { -1 }).to_be_bytes());
+                    input.extend(
+                        (if event.attacker > 0 {
+                            event.attacker
+                        } else {
+                            -1
+                        })
+                        .to_be_bytes(),
+                    );
                     super::crystals::actor(&mut input, id, uuid, center, base);
                 }
             }
             frame.event_reply(&live.players, callback, -1, 215, input)?
         } else {
             if !live.players.owns_entity(event.attacker)
-                || i32::from(super::dimensions::code(live.players.dimension(event.attacker)?)) != frame.dimension()
+                || i32::from(super::dimensions::code(
+                    live.players.dimension(event.attacker)?,
+                )) != frame.dimension()
             {
                 return None;
             }

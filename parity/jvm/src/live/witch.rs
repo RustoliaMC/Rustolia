@@ -62,8 +62,16 @@ pub(super) fn shooter(
     owner: Option<[u8; 16]>,
     (id, mob): (i32, HitMob),
 ) -> Option<()> {
-    if id <= 0 || !matches!(mob.kind, "minecraft:witch" | "minecraft:snow_golem"
-        | "minecraft:llama" | "minecraft:trader_llama") || owner != Some(mob.uuid) {
+    if id <= 0
+        || !matches!(
+            mob.kind,
+            "minecraft:witch"
+                | "minecraft:snow_golem"
+                | "minecraft:llama"
+                | "minecraft:trader_llama"
+        )
+        || owner != Some(mob.uuid)
+    {
         return None;
     }
     let flags = data.len().checked_sub(17)?;

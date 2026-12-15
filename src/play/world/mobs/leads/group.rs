@@ -47,11 +47,16 @@ impl Endpoint {
     }
 
     pub(super) fn animal(m: &Mob) -> Self {
-        let can_tie = m.kind.supports_lead() && !(m.kind == Kind::Wolf && m.wolf.anger_end > 0)
-            && !(m.kind.nautilus() && (m.nautilus.anger.is_some() || m.brain.prey.is_some()
-                || m.kind == Kind::ZombieHorse && !m.horse.tamed && m.mob_passenger().is_some()
-                || m.kind == Kind::CamelHusk && m.mob_passenger().is_some()
-                || m.kind == Kind::ZombieNautilus && m.mob_passenger().is_some()));
+        let can_tie = m.kind.supports_lead()
+            && !(m.kind == Kind::Wolf && m.wolf.anger_end > 0)
+            && !(m.kind.nautilus()
+                && (m.nautilus.anger.is_some()
+                    || m.brain.prey.is_some()
+                    || m.kind == Kind::ZombieHorse
+                        && !m.horse.tamed
+                        && m.mob_passenger().is_some()
+                    || m.kind == Kind::CamelHusk && m.mob_passenger().is_some()
+                    || m.kind == Kind::ZombieNautilus && m.mob_passenger().is_some()));
         Self {
             id: m.id,
             uuid: m.uuid,
@@ -85,7 +90,12 @@ impl Endpoint {
     }
 
     pub(super) fn event(self) -> HitMob {
-        HitMob { uuid: self.uuid, kind: self.kind, pose: self.pose, health: self.health }
+        HitMob {
+            uuid: self.uuid,
+            kind: self.kind,
+            pose: self.pose,
+            health: self.health,
+        }
     }
 
     pub(super) fn target(self) -> Target {
@@ -137,18 +147,30 @@ impl Simulation {
         let state = self.state.lock().unwrap();
         let animal = grid(center).filter(&editable).find_map(|key| {
             let group = state.by_chunk.get(&key)?;
-            let (index,mob) = group.iter().enumerate()
-                .find(|(_,m)|m.id == entity && m.health > 0. && m.kind.supports_lead())?;
-            Some(Candidate {key,index,mob:Endpoint::animal(mob)})
+            let (index, mob) = group
+                .iter()
+                .enumerate()
+                .find(|(_, m)| m.id == entity && m.health > 0. && m.kind.supports_lead())?;
+            Some(Candidate {
+                key,
+                index,
+                mob: Endpoint::animal(mob),
+            })
         });
         drop(state);
         let candidate = animal.or_else(|| {
             let boats = self.boats.lock().unwrap();
             grid(center).filter(editable).find_map(|key| {
                 let group = boats.get(&key)?;
-                let (index,boat) = group.iter().enumerate()
-                    .find(|(_,b)|b.id == entity && !b.is_cart())?;
-                Some(Candidate {key,index,mob:Endpoint::boat(boat)})
+                let (index, boat) = group
+                    .iter()
+                    .enumerate()
+                    .find(|(_, b)| b.id == entity && !b.is_cart())?;
+                Some(Candidate {
+                    key,
+                    index,
+                    mob: Endpoint::boat(boat),
+                })
             })
         })?;
         let bounds = candidate.mob.body;
@@ -176,7 +198,7 @@ impl Simulation {
                         if mob.health > 0. && mob.leash_holder() == Some(holder) {
                             let mob = Endpoint::animal(mob);
                             if mob.in_area(at) {
-                                candidates.push(Candidate {key,index,mob});
+                                candidates.push(Candidate { key, index, mob });
                             }
                         }
                     }
@@ -188,10 +210,10 @@ impl Simulation {
             for key in grid(center).filter(editable) {
                 if let Some(group) = boats.get(&key) {
                     for (index, boat) in group.iter().enumerate() {
-                        if boat.leash.and_then(|l|l.holder) == Some(holder) {
+                        if boat.leash.and_then(|l| l.holder) == Some(holder) {
                             let mob = Endpoint::boat(boat);
                             if mob.in_area(at) {
-                                candidates.push(Candidate {key,index,mob});
+                                candidates.push(Candidate { key, index, mob });
                             }
                         }
                     }
@@ -228,14 +250,22 @@ impl Simulation {
     }
 
     pub(super) fn holder_endpoint(&self, at: ChunkPos, link: Leash) -> Option<Endpoint> {
-        self.holder_mob(at, link, Endpoint::animal).filter(|m|m.health > 0.).or_else(|| {
-            let boats = self.boats.lock().unwrap();
-            grid(at).find_map(|key| {
-                boats.get(&key)?.iter()
-                    .find(|b| !b.is_cart() && b.uuid == link.uuid && link.holder.is_none_or(|id|id==b.id))
-                    .map(Endpoint::boat)
+        self.holder_mob(at, link, Endpoint::animal)
+            .filter(|m| m.health > 0.)
+            .or_else(|| {
+                let boats = self.boats.lock().unwrap();
+                grid(at).find_map(|key| {
+                    boats
+                        .get(&key)?
+                        .iter()
+                        .find(|b| {
+                            !b.is_cart()
+                                && b.uuid == link.uuid
+                                && link.holder.is_none_or(|id| id == b.id)
+                        })
+                        .map(Endpoint::boat)
+                })
             })
-        })
     }
 
     pub(super) fn gather_leads(
@@ -249,7 +279,9 @@ impl Simulation {
         let holder = mob.target();
         self.tied_animals(chunks, mob.pose.chunk(), player, center(&holder))
             .into_iter()
-            .filter(|c| c.mob.id != mob.id && c.mob.can_tie && distance(&c.mob, &holder) <= c.mob.snap())
+            .filter(|c| {
+                c.mob.id != mob.id && c.mob.can_tie && distance(&c.mob, &holder) <= c.mob.snap()
+            })
             .filter_map(|c| {
                 self.lead_event(
                     chunks,
@@ -284,7 +316,8 @@ impl Simulation {
         let mut edits = Vec::new();
         for c in clicked
             .mob
-            .leash_holder().is_some()
+            .leash_holder()
+            .is_some()
             .then_some(clicked)
             .into_iter()
             .chain(nearby)
@@ -313,19 +346,27 @@ impl Simulation {
         // A mixed row of animals and boats is one edit. Never block
         // another region acquiring these two maps in the opposite order.
         let mut state = self.state.lock().unwrap();
-        let mut boats = if edits.iter().any(|(c,_)| c.mob.boat) {
-            let Ok(boats) = self.boats.try_lock() else {return false};
+        let mut boats = if edits.iter().any(|(c, _)| c.mob.boat) {
+            let Ok(boats) = self.boats.try_lock() else {
+                return false;
+            };
             Some(boats)
         } else {
             None
         };
         if !edits.iter().all(|(c, _)| {
             if c.mob.boat {
-                boats.as_ref().and_then(|g|g.get(&c.key)).and_then(|g|g.get(c.index))
-                    .is_some_and(|b| !b.is_cart() && c.mob.matches(b.id,b.uuid,b.leash))
+                boats
+                    .as_ref()
+                    .and_then(|g| g.get(&c.key))
+                    .and_then(|g| g.get(c.index))
+                    .is_some_and(|b| !b.is_cart() && c.mob.matches(b.id, b.uuid, b.leash))
             } else {
-                state.by_chunk.get(&c.key).and_then(|g| g.get(c.index))
-                    .is_some_and(|m| m.health > 0. && c.mob.matches(m.id,m.uuid,m.leash))
+                state
+                    .by_chunk
+                    .get(&c.key)
+                    .and_then(|g| g.get(c.index))
+                    .is_some_and(|m| m.health > 0. && c.mob.matches(m.id, m.uuid, m.leash))
             }
         }) {
             return false;

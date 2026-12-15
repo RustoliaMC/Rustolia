@@ -167,16 +167,24 @@ impl Mob {
     }
 
     pub(crate) fn hurt_wither_skull(
-        &mut self, owner: Option<i32>, projectile: i32,
+        &mut self,
+        owner: Option<i32>,
+        projectile: i32,
         impulse: impl FnOnce(&mut Self) -> [f64; 2],
     ) -> bool {
         let (amount, cause) = if owner.is_some() {
             (8., "minecraft:wither_skull")
-        } else { (5., "minecraft:magic") };
+        } else {
+            (5., "minecraft:magic")
+        };
         let full = self.damage_cooldown <= COOLDOWN / 2;
         let push = if full { impulse(self) } else { [0.; 2] };
-        if !self.take_damage(amount, push, owner, cause) { return false; }
-        if full { self.damage_projectile = Some(projectile); }
+        if !self.take_damage(amount, push, owner, cause) {
+            return false;
+        }
+        if full {
+            self.damage_projectile = Some(projectile);
+        }
         true
     }
 
@@ -189,11 +197,21 @@ impl Mob {
     ) -> bool {
         let full = self.damage_cooldown <= COOLDOWN / 2;
         let push = if full { impulse(self) } else { [0.; 2] };
-        let cause = if owner.is_some() { "minecraft:fireball" } else { "minecraft:unattributed_fireball" };
+        let cause = if owner.is_some() {
+            "minecraft:fireball"
+        } else {
+            "minecraft:unattributed_fireball"
+        };
         let reflected = self.kind == Kind::Ghast && player;
-        if self.invulnerable || !self.living_hit(
-            if reflected { 1000. } else { 6. }, push, owner, cause, reflected,
-        ) {
+        if self.invulnerable
+            || !self.living_hit(
+                if reflected { 1000. } else { 6. },
+                push,
+                owner,
+                cause,
+                reflected,
+            )
+        {
             return false;
         }
         if full {
@@ -268,7 +286,14 @@ impl Mob {
     pub(crate) fn hurt_lightning(&mut self) {
         // eventEntityDamager is only a Bukkit attribution. The vanilla
         // damage type has no attacker, no knockback and no fire tag.
-        self.hazard(if self.kind == Kind::Turtle { f32::MAX } else { 5. }, "minecraft:lightning_bolt");
+        self.hazard(
+            if self.kind == Kind::Turtle {
+                f32::MAX
+            } else {
+                5.
+            },
+            "minecraft:lightning_bolt",
+        );
     }
 
     pub(crate) fn hurt_pillar(&mut self, damage: f32) {
@@ -295,10 +320,13 @@ impl Mob {
     }
 
     pub(crate) fn knockback_scale(&self) -> f64 {
-        let resistance = self.custom_value(crate::attributes::Key::Resistance)
-            .unwrap_or_else(|| self.inherent_resistance()
-                + f64::from(self.gear.stats().knockback_resistance)
-                + f64::from(self.horse.defense().2));
+        let resistance = self
+            .custom_value(crate::attributes::Key::Resistance)
+            .unwrap_or_else(|| {
+                self.inherent_resistance()
+                    + f64::from(self.gear.stats().knockback_resistance)
+                    + f64::from(self.horse.defense().2)
+            });
         (1. - resistance).max(0.)
     }
 
@@ -324,7 +352,12 @@ impl Mob {
     }
 
     pub(crate) fn hurt_by_ram(&mut self, damage: f32, knockback: [f64; 2], source: i32) -> bool {
-        self.take_damage(damage, knockback, Some(source), "minecraft:mob_attack_no_aggro")
+        self.take_damage(
+            damage,
+            knockback,
+            Some(source),
+            "minecraft:mob_attack_no_aggro",
+        )
     }
 
     pub(crate) fn hurt_by_conduit(&mut self) -> bool {
@@ -392,15 +425,21 @@ impl Mob {
         true
     }
 
-    pub(crate) fn command_damage(&mut self, amount: f32, cause: &'static str,
-        origin: Option<[f64;3]>, attacker: Option<i32>) -> bool
-    {
-        let mut push = [0.;2];
-        if let Some([x,_,z]) = origin.filter(|_| !crate::armor::tags::no_knockback(cause)) {
+    pub(crate) fn command_damage(
+        &mut self,
+        amount: f32,
+        cause: &'static str,
+        origin: Option<[f64; 3]>,
+        attacker: Option<i32>,
+    ) -> bool {
+        let mut push = [0.; 2];
+        if let Some([x, _, z]) = origin.filter(|_| !crate::armor::tags::no_knockback(cause)) {
             let dx = self.pose.pos[0] - x;
             let dz = self.pose.pos[2] - z;
             let d = dx.hypot(dz);
-            if d > 1e-5 { push = [dx/d * f64::from(0.4f32), dz/d * f64::from(0.4f32)]; }
+            if d > 1e-5 {
+                push = [dx / d * f64::from(0.4f32), dz / d * f64::from(0.4f32)];
+            }
         }
         self.take_damage(amount, push, attacker, cause)
     }
@@ -412,7 +451,9 @@ impl Mob {
         attacker: Option<i32>,
         cause: &'static str,
     ) -> bool {
-        if self.invulnerable && !matches!(cause, "minecraft:out_of_world" | "minecraft:generic_kill") {
+        if self.invulnerable
+            && !matches!(cause, "minecraft:out_of_world" | "minecraft:generic_kill")
+        {
             return false;
         }
         self.hurt_living(damage, direction, attacker, cause)
@@ -440,7 +481,7 @@ impl Mob {
             return false;
         }
         if self.creaking_home.is_some() && !crate::armor::tags::bypasses_invulnerability(cause) {
-            return self.creaking_hit(attacker,cause);
+            return self.creaking_hit(attacker, cause);
         }
         if self.kind.guardian() {
             self.brain.guardian.forced_stroll = true;
@@ -452,8 +493,11 @@ impl Mob {
         if self.kind == Kind::Axolotl && self.health > 0. {
             let mut random = self.brain.rng();
             if random.next_bounded(3) == 0
-                && ((random.next_bounded(3) as f32) < damage || self.health < self.max_health() * 0.5)
-                && damage < self.health && self.fish.in_water && attacker.is_some()
+                && ((random.next_bounded(3) as f32) < damage
+                    || self.health < self.max_health() * 0.5)
+                && damage < self.health
+                && self.fish.in_water
+                && attacker.is_some()
                 && self.fish.playing_dead == 0
             {
                 self.fish.playing_dead = 200;
@@ -473,7 +517,8 @@ impl Mob {
             return false;
         }
         if crate::armor::tags::is_fire(cause)
-            && ((!reflected && self.kind.fire_immune()) || self.effects.level(Effect::FireResistance) > 0)
+            && ((!reflected && self.kind.fire_immune())
+                || self.effects.level(Effect::FireResistance) > 0)
         {
             return false;
         }
@@ -489,7 +534,11 @@ impl Mob {
             self.brain.wake_friends = 10; // Goal.adjustedTickDelay(20)
         }
         // Armadillo.hurtServer reduces raw damage even while unrolling.
-        let damage = if self.in_shell() { (damage - 1.) * 0.5 } else { damage };
+        let damage = if self.in_shell() {
+            (damage - 1.) * 0.5
+        } else {
+            damage
+        };
         let damage = if damage < 0. {
             0.
         } else if damage.is_finite() {
@@ -592,8 +641,7 @@ impl Mob {
         // The region performs the event before committing loot. Keep the
         // actual fatal type even on a stronger hit with no damage packet.
         if self.health <= 0. {
-            self.brain.pending_protection =
-                !crate::armor::tags::bypasses_invulnerability(cause);
+            self.brain.pending_protection = !crate::armor::tags::bypasses_invulnerability(cause);
         }
         if !partial {
             self.attacker = attacker;
@@ -623,10 +671,7 @@ impl Mob {
         }
         // Defer ownership changes until the region tick can move the
         // resident between groups without racing the hit publication.
-        if self.kind == Kind::Shulker
-            && self.health > 0.
-            && self.health < self.max_health() * 0.5
-        {
+        if self.kind == Kind::Shulker && self.health > 0. && self.health < self.max_health() * 0.5 {
             let mut rng = self.brain.rng();
             self.brain.shulker_teleport |= rng.next_bounded(4) == 0;
             self.brain.random = rng.state().seed;

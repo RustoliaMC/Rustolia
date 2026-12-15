@@ -32,7 +32,11 @@ impl PlayerEntities {
         }
         entity.while_attached(chunk, || {
             let mut tags = tags.lock().ok()?;
-            Some(if add { tags.add(name) } else { tags.remove(name) })
+            Some(if add {
+                tags.add(name)
+            } else {
+                tags.remove(name)
+            })
         })?
     }
 }

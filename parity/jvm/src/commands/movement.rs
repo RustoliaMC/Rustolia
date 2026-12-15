@@ -75,10 +75,17 @@ pub(super) fn post(
     origin: BuiltinDimension,
 ) -> ControlReply {
     let mut payload = positions(locations);
-    payload.extend([crate::live::dimensions::code(origin), cause as u8, u8::from(cause >= 256)]);
+    payload.extend([
+        crate::live::dimensions::code(origin),
+        cause as u8,
+        u8::from(cause >= 256),
+    ]);
     let mut messages = exchange_bytes(dispatch, id, 200, payload).unwrap_or_default();
     messages.pop();
-    ControlReply { messages, ..Default::default() }
+    ControlReply {
+        messages,
+        ..Default::default()
+    }
 }
 
 pub(super) fn send_in_world<const N: usize>(

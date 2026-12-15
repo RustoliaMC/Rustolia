@@ -43,7 +43,9 @@ impl KickSlot {
 impl PlayerEntities {
     /// Queue an already encoded plugin component for this login only.
     pub fn request_kick(&self, id: i32, reason: Vec<u8>, cause: String) -> bool {
-        let Some(peers) = self.peers.upgrade() else { return false };
+        let Some(peers) = self.peers.upgrade() else {
+            return false;
+        };
         let peers = peers.lock().unwrap();
         self.peer(&peers, id).is_some_and(|peer| {
             !peer.quitting && peer.kick.set(Arc::new(Disconnect { reason, cause }))
@@ -53,7 +55,9 @@ impl PlayerEntities {
     /// Leave messages are system chat. Only the quitting callback can
     /// emit one and the departing connection never receives a copy.
     pub fn announce_leave(&self, id: i32, mut message: Vec<u8>) {
-        let Some(peers) = self.peers.upgrade() else { return };
+        let Some(peers) = self.peers.upgrade() else {
+            return;
+        };
         let peers = peers.lock().unwrap();
         if !self.peer(&peers, id).is_some_and(|peer| peer.quitting) {
             return;
@@ -61,7 +65,10 @@ impl PlayerEntities {
         message.push(0);
         let data: Arc<[u8]> = message.into();
         for (&recipient, peer) in peers.iter() {
-            if recipient != id && peer.pose.is_some() && peer.chat_visibility != ChatVisibility::Hidden {
+            if recipient != id
+                && peer.pose.is_some()
+                && peer.chat_visibility != ChatVisibility::Hidden
+            {
                 let _ = peer.announcements.try_send(data.clone());
             }
         }
@@ -90,10 +97,20 @@ impl LocalServer {
 }
 
 impl Roster {
-    pub(in crate::play) fn transfer_login(&self,id:i32,uuid:[u8;16],payload:Arc<[u8]>)->bool{
-        self.peers.lock().unwrap().get(&id).is_some_and(|p|{
-            p.profile.id==uuid && p.pose.is_some() && !p.quitting && p.kick.get().is_none()
-                && p.command_send.try_send(mailbox::Request::TransferServer(payload)).is_ok()
+    pub(in crate::play) fn transfer_login(
+        &self,
+        id: i32,
+        uuid: [u8; 16],
+        payload: Arc<[u8]>,
+    ) -> bool {
+        self.peers.lock().unwrap().get(&id).is_some_and(|p| {
+            p.profile.id == uuid
+                && p.pose.is_some()
+                && !p.quitting
+                && p.kick.get().is_none()
+                && p.command_send
+                    .try_send(mailbox::Request::TransferServer(payload))
+                    .is_ok()
         })
     }
 
@@ -121,7 +138,10 @@ impl Roster {
         } else {
             reason
         })?;
-        let request = Arc::new(Disconnect { cause: cause.into(), reason });
+        let request = Arc::new(Disconnect {
+            cause: cause.into(),
+            reason,
+        });
         let mut kicked = false;
         for peer in self.peers.lock().unwrap().values() {
             if !peer.quitting && matches(peer) && peer.kick.set(request.clone()) {

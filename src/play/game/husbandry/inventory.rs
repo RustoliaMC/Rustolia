@@ -73,7 +73,11 @@ impl Player {
                     .as_ref()
                     .ok_or_else(|| invalid("missing animal tool"))?;
                 let max_damage = crate::menu::metadata(session.registry, stack)?.max_damage;
-                let wear = if matches!(action, Action::Brush) {16} else {1};
+                let wear = if matches!(action, Action::Brush) {
+                    16
+                } else {
+                    1
+                };
                 self.wear_equipment(session, slot, wear, max_damage)?;
                 return session.refresh(self);
             }

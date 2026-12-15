@@ -105,23 +105,23 @@ pub(super) fn create(
     handler: Option<PortalCreateEvents>,
 ) -> io::Result<()> {
     let new = frame.state();
-    if let Some(handler) = handler {
-        if !offer(
+    if let Some(handler) = handler
+        && !offer(
             &patch.terrain,
             frame,
             player,
             owner,
             patch.sim.dimension,
             handler,
-        )? {
-            // BaseFireBlock.onPlace returns even on a creation veto. For a
-            // side-lit cell, skip only the initial synthetic support replay,
-            // retaining the scheduled survival check and actual neighbor edits.
-            if !can_survive(patch, pos) {
-                vetoed(patch, pos);
-            }
-            return Ok(());
+        )?
+    {
+        // BaseFireBlock.onPlace returns even on a creation veto. For a
+        // side-lit cell, skip only the initial synthetic support replay,
+        // retaining the scheduled survival check and actual neighbor edits.
+        if !can_survive(patch, pos) {
+            vetoed(patch, pos);
         }
+        return Ok(());
     }
     // Level.notifyAndUpdatePhysics does nothing when the captured fire is
     // no longer the final block. Start from the predecessor snapshot so the

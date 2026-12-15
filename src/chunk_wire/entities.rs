@@ -98,7 +98,7 @@ pub(super) fn append(
                 write_network(&vault.shared.update()).map_err(|_| ChunkWireError::BlockEntities)?,
             );
         } else if *name == crate::chunk::heart::ID
-            && let Ok(tag) = chunk.heart_update([x,y,z])
+            && let Ok(tag) = chunk.heart_update([x, y, z])
             && matches!(&tag, Tag::Compound(fields) if !fields.is_empty())
         {
             out.extend(write_network(&tag).map_err(|_| ChunkWireError::BlockEntities)?);
@@ -119,7 +119,9 @@ pub(super) fn append(
         } else if *name == crate::chunk::brush::ID
             && let Ok(brush) = chunk.brushable([x, y, z])
         {
-            out.extend(write_network(&brush.update(None)).map_err(|_| ChunkWireError::BlockEntities)?);
+            out.extend(
+                write_network(&brush.update(None)).map_err(|_| ChunkWireError::BlockEntities)?,
+            );
         } else if *name == "minecraft:end_gateway"
             && let Ok(update) = chunk.gateway_update([x, y, z])
         {

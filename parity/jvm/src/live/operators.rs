@@ -18,7 +18,10 @@ pub extern "C" fn rustolia_live_operator(id: i32, hi: i64, lo: i64, value: i32) 
         uuid[8..].copy_from_slice(&lo.to_be_bytes());
         match value {
             -1 => Some(i32::from(ops.level(uuid).is_some())),
-            0 | 1 => ops.set_player(&live.players, id, uuid, value == 1).ok().map(i32::from),
+            0 | 1 => ops
+                .set_player(&live.players, id, uuid, value == 1)
+                .ok()
+                .map(i32::from),
             _ => None,
         }
     })

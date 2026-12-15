@@ -12,7 +12,9 @@ pub(super) struct Batch {
 
 impl Batch {
     pub(super) fn tick(&mut self, sim: &Simulation, mob: &mut Mob) {
-        if mob.kind != Kind::Ravager { return; }
+        if mob.kind != Kind::Ravager {
+            return;
+        }
         let dimensions = mob.dimensions();
         let Some(r) = &mut mob.ravager else { return };
         if r.immobile() {
@@ -287,7 +289,9 @@ pub(super) fn position_riders(next: &mut HashMap<ChunkPos, Vec<Mob>>) {
                 for old in seats.into_iter().flatten() {
                     let Some((_, rider)) = riders.get_mut(&old).filter(|(expected, p)| {
                         mount.health > 0. && p.health > 0. && *expected == Some(mount.id)
-                    }) else { continue };
+                    }) else {
+                        continue;
+                    };
                     if mount.mob_passenger().is_none() {
                         mount.set_mob_passenger(Some(rider.id));
                     } else {

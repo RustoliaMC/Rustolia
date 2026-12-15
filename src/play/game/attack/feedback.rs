@@ -29,7 +29,10 @@ impl Player {
             &mut body,
             session.registry,
             held,
-            session.world.combat_settings().restore_old_attack_delay_mechanics,
+            session
+                .world
+                .combat_settings()
+                .restore_old_attack_delay_mechanics,
         )?;
         session.conn.send(crate::armor::UPDATE_ATTRIBUTES, &body)
     }

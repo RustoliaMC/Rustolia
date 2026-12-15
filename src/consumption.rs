@@ -86,7 +86,9 @@ impl Consumable {
     }
 
     fn accepts(&self, stack: &Item) -> bool {
-        stack.stack_size(self.max_stack).is_some_and(|limit| (1..=limit).contains(&stack.count))
+        stack
+            .stack_size(self.max_stack)
+            .is_some_and(|limit| (1..=limit).contains(&stack.count))
             && (self.ominous.is_none() || stack.ominous_amplifier().is_some())
             && menu::supported(stack)
             && (stack.components().get("minecraft:damage").is_none()
@@ -424,7 +426,10 @@ impl ActiveUse {
     }
 
     pub(crate) fn veto_removals(&self) -> impl Iterator<Item = Kind> + '_ {
-        self.entry.ominous.map(|_| Kind::BadOmen).into_iter()
+        self.entry
+            .ominous
+            .map(|_| Kind::BadOmen)
+            .into_iter()
             .chain(self.stew.iter().map(|effect| effect.kind))
     }
 
@@ -505,7 +510,10 @@ impl ActiveUse {
         }
         Some(Consumed {
             chorus: self.id == chorus::CHORUS_FRUIT && self.components.get(custom::USE).is_none(),
-            ominous: self.entry.ominous.filter(|_| self.components.get(custom::USE).is_none()),
+            ominous: self
+                .entry
+                .ominous
+                .filter(|_| self.components.get(custom::USE).is_none()),
             potion_count: self.potion_count,
             effects: self.effects,
             operation: self.entry.operation,

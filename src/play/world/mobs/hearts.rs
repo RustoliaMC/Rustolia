@@ -294,6 +294,10 @@ impl Simulation {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep owner-local state and inputs explicit at the simulation call site"
+    )]
     fn tick_heart(
         &self,
         chunks: &mut Chunks,

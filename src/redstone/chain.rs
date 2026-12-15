@@ -110,7 +110,11 @@ pub(crate) struct Batch {
 
 impl Batch {
     fn opening(&mut self, pos: Pos, open: bool, manual: bool) {
-        let name = if open { "minecraft:block_open" } else { "minecraft:block_close" };
+        let name = if open {
+            "minecraft:block_open"
+        } else {
+            "minecraft:block_close"
+        };
         self.events.push((pos, name, manual));
     }
 
@@ -281,7 +285,11 @@ impl Signals<'_> {
                         && let Some(state) = self.registry.block_state(id)
                         && (matches!(
                             kind(&state.name),
-                            Kind::Trapdoor | Kind::LightningRod | Kind::Rail | Kind::Sensor | Kind::WoodenShelf
+                            Kind::Trapdoor
+                                | Kind::LightningRod
+                                | Kind::Rail
+                                | Kind::Sensor
+                                | Kind::WoodenShelf
                         ) || fence::supports(&state.name))
                     {
                         chain.batch.trapdoor_water(pos, state);
@@ -369,7 +377,8 @@ impl Chain<'_> {
             }
             Kind::Note if matches!(from, Some(0 | 1)) => {
                 if let Some(next) = self.view(|v| v.note_shape(pos, state))
-                    && next != id && (self.writable)(pos)
+                    && next != id
+                    && (self.writable)(pos)
                 {
                     self.batch.set(pos, next);
                     return true;
@@ -410,12 +419,15 @@ impl Chain<'_> {
                     self.door_shape(pos, state, id, dir);
                 }
             }
-            Kind::Trapdoor | Kind::LightningRod | Kind::Rail | Kind::Sensor | Kind::WoodenShelf if from.is_some() => {
+            Kind::Trapdoor | Kind::LightningRod | Kind::Rail | Kind::Sensor | Kind::WoodenShelf
+                if from.is_some() =>
+            {
                 self.batch.trapdoor_water(pos, state)
             }
             Kind::Other if state.name == sulfur::ID => {
                 if let Some(next) = self.view(|v| v.sulfur_shape(pos, state))
-                    && next != id && (self.writable)(pos)
+                    && next != id
+                    && (self.writable)(pos)
                 {
                     self.batch.set(pos, next);
                     return true;
@@ -668,7 +680,11 @@ impl Chain<'_> {
             pos,
             cue(registry, registry.block_state(next).unwrap()),
         ));
-        let event = if powered(state) { "minecraft:block_deactivate" } else { "minecraft:block_activate" };
+        let event = if powered(state) {
+            "minecraft:block_deactivate"
+        } else {
+            "minecraft:block_activate"
+        };
         self.batch.events.push((pos, event, !tick));
     }
 
@@ -818,7 +834,9 @@ impl Chain<'_> {
     }
 
     fn music(&mut self, pos: Pos, state: &BlockState) -> bool {
-        let Some(on) = self.view(|v| v.powered_at(pos)) else { return false };
+        let Some(on) = self.view(|v| v.powered_at(pos)) else {
+            return false;
+        };
         if on == powered(state) || !self.binary(pos, on) {
             return false;
         }
@@ -826,7 +844,10 @@ impl Chain<'_> {
         if note && on {
             self.batch.events.push((pos, music::PLAY, false));
         }
-        self.set(pos, change(self.signals.registry, state, "powered", boolean(on)));
+        self.set(
+            pos,
+            change(self.signals.registry, state, "powered", boolean(on)),
+        );
         // Heads update clients and shapes only. A note block also sends
         // ordinary neighbor notifications on both edges of a pulse.
         note
@@ -1030,7 +1051,9 @@ impl Chain<'_> {
     // CrafterBlock looks only at the machine itself. Its four-tick
     // scheduled craft survives loss of power, but the animation clears.
     fn crafter(&mut self, pos: Pos, state: &BlockState) {
-        let Some(on) = self.view(|v| v.powered_at(pos)) else { return };
+        let Some(on) = self.view(|v| v.powered_at(pos)) else {
+            return;
+        };
         if prop(state, "triggered") == boolean(on) || !(self.writable)(pos) {
             return;
         }
@@ -1039,7 +1062,12 @@ impl Chain<'_> {
         if on {
             self.batch.schedule(pos, 4);
         } else {
-            next = change(registry, registry.block_state(next).unwrap(), "crafting", "false");
+            next = change(
+                registry,
+                registry.block_state(next).unwrap(),
+                "crafting",
+                "false",
+            );
         }
         self.set(pos, next);
     }
@@ -1244,7 +1272,8 @@ impl Chain<'_> {
                 let mut current = state;
                 if state.name == music::NOTE
                     && let Some(next) = self.view(|v| v.note_shape(p, state))
-                    && next != id && (self.writable)(p)
+                    && next != id
+                    && (self.writable)(p)
                 {
                     self.set(p, next);
                     current = registry.block_state(next).unwrap();

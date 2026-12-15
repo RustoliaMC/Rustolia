@@ -6,10 +6,10 @@ use crate::random::RandomSource;
 use std::cell::OnceCell;
 
 mod armadillo;
-mod goat;
-mod llama;
 mod cat;
 mod combat;
+mod goat;
+mod llama;
 mod rest;
 mod snow_golem;
 mod wild;

@@ -82,10 +82,17 @@ pub(super) fn water_creatures(category: super::Category, biome: &str) -> Table {
         (UndergroundWaterCreature, Some(id)) if !matches!(id, "deep_dark" | "the_void") => {
             Fixed(&[(Some(Kind::GlowSquid), 10, 4, 6)], &[])
         }
-        (WaterCreature, Some("river" | "frozen_river")) => Fixed(&[(Some(Kind::Squid), 2, 1, 4)], &[]),
-        (WaterCreature, Some("ocean" | "deep_ocean")) => {
-            Fixed(&[(Some(Kind::Squid), 1, 1, 4), (Some(Kind::Dolphin), 1, 1, 2), NAUTILUS], &[])
+        (WaterCreature, Some("river" | "frozen_river")) => {
+            Fixed(&[(Some(Kind::Squid), 2, 1, 4)], &[])
         }
+        (WaterCreature, Some("ocean" | "deep_ocean")) => Fixed(
+            &[
+                (Some(Kind::Squid), 1, 1, 4),
+                (Some(Kind::Dolphin), 1, 1, 2),
+                NAUTILUS,
+            ],
+            &[],
+        ),
         (WaterCreature, Some("cold_ocean" | "deep_cold_ocean")) => {
             Fixed(&[(Some(Kind::Squid), 3, 1, 4), COLD_NAUTILUS], &[])
         }
@@ -118,7 +125,9 @@ pub(super) fn water_ambient(biome: &str) -> Table {
     const SALMON: Entry = (Some(Kind::Salmon), 15, 1, 5);
     match biome.strip_prefix("minecraft:") {
         Some("ocean" | "deep_ocean") => Fixed(&[(Some(Kind::Cod), 10, 3, 6)], &[]),
-        Some("cold_ocean" | "deep_cold_ocean") => Fixed(&[(Some(Kind::Cod), 15, 3, 6), SALMON], &[]),
+        Some("cold_ocean" | "deep_cold_ocean") => {
+            Fixed(&[(Some(Kind::Cod), 15, 3, 6), SALMON], &[])
+        }
         Some("frozen_ocean" | "deep_frozen_ocean") => Fixed(&[SALMON], &[]),
         Some("river" | "frozen_river") => Fixed(&[(Some(Kind::Salmon), 5, 1, 5)], &[]),
         Some("lukewarm_ocean") => Fixed(&[(Some(Kind::Cod), 15, 3, 6), PUFFER, TROPICAL], &[]),
@@ -159,7 +168,10 @@ pub(super) fn nether(biome: &str) -> Table {
                 (Some(Kind::Ghast), 50, 4, 4),
                 (Some(Kind::Enderman), 1, 4, 4),
             ],
-            "minecraft:basalt_deltas" => &[(Some(Kind::Ghast), 40, 1, 1), (Some(Kind::MagmaCube(1)), 100, 2, 5)],
+            "minecraft:basalt_deltas" => &[
+                (Some(Kind::Ghast), 40, 1, 1),
+                (Some(Kind::MagmaCube(1)), 100, 2, 5),
+            ],
             "minecraft:crimson_forest" => &[
                 (Some(Kind::ZombifiedPiglin), 1, 2, 4),
                 (Some(Kind::Hoglin), 9, 3, 4),

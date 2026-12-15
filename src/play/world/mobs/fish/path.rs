@@ -144,12 +144,12 @@ impl Schools<'_> {
                 } else {
                     self.destination(pos, near, activity, &mut rng)
                 };
-                if let Some(goal) = goal {
-                    if brain.path.is_empty() || brain.target.map(cell) != Some(goal) {
-                        brain.target = Some(center(goal));
-                        brain.path = self.route(cell(pos), goal);
-                        brain.cooldown = 100;
-                    }
+                if let Some(goal) = goal
+                    && (brain.path.is_empty() || brain.target.map(cell) != Some(goal))
+                {
+                    brain.target = Some(center(goal));
+                    brain.path = self.route(cell(pos), goal);
+                    brain.cooldown = 100;
                 }
                 brain.repath_delay = 10;
             }

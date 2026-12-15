@@ -173,13 +173,24 @@ impl Ground {
     pub(super) fn has_identity(&self, uuid: [u8; 16]) -> bool {
         let state = self.state.lock().unwrap();
         state.portals.reserved(uuid)
-            || state.items.values().any(|g| g.iter().any(|i| i.uuid() == uuid))
-            || state.orbs.values().any(|g| g.iter().any(|o| o.uuid() == uuid))
+            || state
+                .items
+                .values()
+                .any(|g| g.iter().any(|i| i.uuid() == uuid))
+            || state
+                .orbs
+                .values()
+                .any(|g| g.iter().any(|o| o.uuid() == uuid))
     }
 
     /// Explicit /summon coordinates bypass the normal random drop offsets,
     /// thrower pickup delay and experience reward splitting.
-    pub(super) fn summon(&self, chunks: &Chunks, fields: &nbt::Compound, orb: bool) -> io::Result<i32> {
+    pub(super) fn summon(
+        &self,
+        chunks: &Chunks,
+        fields: &nbt::Compound,
+        orb: bool,
+    ) -> io::Result<i32> {
         let id = self.id()?;
         if orb {
             let entity = Orb::from_nbt(id, fields)?;
@@ -267,7 +278,8 @@ impl Ground {
                 if item.is_removed() {
                     // ItemStack.onDestroyed applies only to lethal damage.
                     // Despawn and the void discard the container intact.
-                    if item.hits != source.hits && item.health <= 0
+                    if item.hits != source.hits
+                        && item.health <= 0
                         && source.item().is_some_and(|i| i.spills_contents())
                     {
                         let batch = self.spill_container(source, &item, Some(chunks))?;
@@ -468,7 +480,11 @@ impl Ground {
 
     /// A crafter can fill a vehicle inventory and eject the remaining items
     /// in the same operation. Fence both against a ground/vehicle checkpoint.
-    pub(super) fn dispense_if(&self, batch: Vec<GroundItem>, commit: impl FnOnce() -> bool) -> bool {
+    pub(super) fn dispense_if(
+        &self,
+        batch: Vec<GroundItem>,
+        commit: impl FnOnce() -> bool,
+    ) -> bool {
         let mut state = self.state.lock().unwrap();
         if self.hoppers_paused() || !commit() {
             return false;
@@ -484,8 +500,14 @@ impl Ground {
     ) -> bool {
         let state = self.state.lock().unwrap();
         keys.iter().any(|key| {
-            state.items.get(key).is_some_and(|items| items.iter().any(|i| nearer(i.bounds())))
-                || state.orbs.get(key).is_some_and(|orbs| orbs.iter().any(|o| nearer(o.bounds())))
+            state
+                .items
+                .get(key)
+                .is_some_and(|items| items.iter().any(|i| nearer(i.bounds())))
+                || state
+                    .orbs
+                    .get(key)
+                    .is_some_and(|orbs| orbs.iter().any(|o| nearer(o.bounds())))
         })
     }
 

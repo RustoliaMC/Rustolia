@@ -54,9 +54,13 @@ pub extern "C" fn rustolia_live_resource_pack(
 ) -> i32 {
     ffi(|| {
         if mode == -1 {
-            return live_access()?.players.resource_pack_status(id).map(i32::from);
+            return live_access()?
+                .players
+                .resource_pack_status(id)
+                .map(i32::from);
         }
-        let data = PACKS.with(|input| input.accept(id, mode, offset, word, count, 4 * 1024 * 1024))?;
+        let data =
+            PACKS.with(|input| input.accept(id, mode, offset, word, count, 4 * 1024 * 1024))?;
         let Some(bytes) = data else { return Some(1) };
         let mut source = bytes.as_slice();
         let live = live_access()?;
@@ -70,7 +74,11 @@ pub extern "C" fn rustolia_live_resource_pack(
                 players.push_resource_pack(id, uuid, &url, &hash, required, prompt)
             }
             1 => {
-                let uuid = if source.is_empty() { None } else { Some(source.try_into().ok()?) };
+                let uuid = if source.is_empty() {
+                    None
+                } else {
+                    Some(source.try_into().ok()?)
+                };
                 players.pop_resource_pack(id, uuid)
             }
             2 => {
@@ -84,7 +92,7 @@ pub extern "C" fn rustolia_live_resource_pack(
                 players.resource_pack_bundle(id, packs, Vec::new())
             }
             3 if source.len().is_multiple_of(16) && source.len() <= 4096 * 16 => {
-                let pops = source.chunks_exact(16).map(|bytes| bytes.try_into().unwrap()).collect();
+                let pops = source.as_chunks::<16>().0.to_vec();
                 players.resource_pack_bundle(id, Vec::new(), pops)
             }
             _ => return None,

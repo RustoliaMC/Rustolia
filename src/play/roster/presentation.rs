@@ -64,7 +64,11 @@ impl PlayerEntities {
             // A slow reader only needs the final view, including any
             // ongoing lerp, to recover from a burst of listener updates.
             state.border.clear();
-            state.border.push(if action == 0 { Update::Reset } else { Update::Select(value) });
+            state.border.push(if action == 0 {
+                Update::Reset
+            } else {
+                Update::Select(value)
+            });
         } else {
             state.border.push(edit);
         }
@@ -89,13 +93,22 @@ impl PlayerEntities {
 }
 
 impl Presentation {
-    pub fn border_updates(&self, live: &border::Live, revision: &mut u64, tick: i64) -> Vec<Packet> {
+    pub fn border_updates(
+        &self,
+        live: &border::Live,
+        revision: &mut u64,
+        tick: i64,
+    ) -> Vec<Packet> {
         let (private, edits) = {
             let mut state = self.state.lock().unwrap();
             (state.private_border, std::mem::take(&mut state.border))
         };
         if edits.is_empty() {
-            return if private { Vec::new() } else { live.updates(revision, tick) };
+            return if private {
+                Vec::new()
+            } else {
+                live.updates(revision, tick)
+            };
         }
         let mut packets = Vec::new();
         for edit in edits {
@@ -119,12 +132,19 @@ impl Presentation {
             BuiltinDimension::End => Some(crate::clocks::THE_END),
             BuiltinDimension::Nether => None,
         };
-        let clock = default.and_then(|key| state.time.map(|(offset, relative)| (key, offset, relative)));
+        let clock =
+            default.and_then(|key| state.time.map(|(offset, relative)| (key, offset, relative)));
         let resync = std::mem::take(&mut state.resync) && default.is_some();
         let weather_changed = std::mem::take(&mut state.weather_changed);
-        let elapsed = state.last_tick.replace(tick).map_or(0, |old| tick.saturating_sub(old));
+        let elapsed = state
+            .last_tick
+            .replace(tick)
+            .map_or(0, |old| tick.saturating_sub(old));
         let old = state.rain;
-        if !initial && world == BuiltinDimension::Overworld && let Some(wet) = state.downfall {
+        if !initial
+            && world == BuiltinDimension::Overworld
+            && let Some(wet) = state.downfall
+        {
             // ServerPlayer.tickWeather increments the plugin position each
             // tick. Repeat float additions to preserve the 100th tick.
             for _ in 0..elapsed.clamp(0, 101) {

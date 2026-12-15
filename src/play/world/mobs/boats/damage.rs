@@ -14,11 +14,17 @@ pub(in crate::play::world::mobs) struct Feedback {
 
 impl Feedback {
     pub(super) fn hit(boat: &Boat, source: i32, dead: bool) -> Self {
-        Self { pos: boat.pose.pos, source, dead: dead.then(|| boat.snapshot()) }
+        Self {
+            pos: boat.pose.pos,
+            source,
+            dead: dead.then(|| boat.snapshot()),
+        }
     }
 
     pub(in crate::play::world::mobs) fn send(self, sim: &Simulation, chunks: &mut Chunks) {
-        let Some(circuit) = sim.circuit.upgrade() else { return };
+        let Some(circuit) = sim.circuit.upgrade() else {
+            return;
+        };
         let Some(power) = circuit.get() else { return };
         if self.source != 0 {
             let player = (self.source > 0).then_some(self.source);
@@ -26,7 +32,10 @@ impl Feedback {
         }
         if let Some(dead) = self.dead {
             power.contact_event_at(
-                chunks, sim, self.pos, "minecraft:entity_die",
+                chunks,
+                sim,
+                self.pos,
+                "minecraft:entity_die",
                 Some(&crate::play::PlateEntity::Vehicle(dead)),
             );
         }
@@ -46,18 +55,12 @@ impl Boat {
     ) -> io::Result<Vec<crate::drops::GroundItem>> {
         let mut drops = Vec::new();
         if let Some(chest) = &self.chest {
-            drops = ground.scatter_contents(
-                chunks, self.pose.pos, chest, &mut reward_random()?,
-            )?;
+            drops = ground.scatter_contents(chunks, self.pose.pos, chest, &mut reward_random()?)?;
         }
         if drop_hull {
             let mut hull = Item::new(self.kind, 1)?;
             hull.set_custom_name(self.name.as_deref())?;
-            drops.extend(ground.prepare(
-                chunks,
-                ground::Source::Mob(self.pose.pos),
-                vec![hull],
-            )?);
+            drops.extend(ground.prepare(chunks, ground::Source::Mob(self.pose.pos), vec![hull])?);
         }
         Ok(drops)
     }
@@ -102,10 +105,15 @@ impl Boat {
     }
 
     fn matches_damage_target(&self, current: &Self) -> bool {
-        current.id == self.id && current.uuid == self.uuid && current.pose == self.pose
-            && current.name == self.name && current.name_visible == self.name_visible
-            && current.ticks == self.ticks && current.damage == self.damage
-            && current.loot == self.loot && current.chest == self.chest
+        current.id == self.id
+            && current.uuid == self.uuid
+            && current.pose == self.pose
+            && current.name == self.name
+            && current.name_visible == self.name_visible
+            && current.ticks == self.ticks
+            && current.damage == self.damage
+            && current.loot == self.loot
+            && current.chest == self.chest
             && current.leash.map(|l| (l.uuid, l.post, l.holder))
                 == self.leash.map(|l| (l.uuid, l.post, l.holder))
             && current.occupant == self.occupant
@@ -244,7 +252,9 @@ impl World {
                 damage = 40.;
                 destroy = false;
             }
-            let ignite = if destroy && !creative && boat.kind == Boat::TNT_CART
+            let ignite = if destroy
+                && !creative
+                && boat.kind == Boat::TNT_CART
                 && boat.speed_squared() >= f64::from(0.01f32)
             {
                 destroy = false;
@@ -255,7 +265,8 @@ impl World {
             };
             let drop_hull = !creative && sim.clock.rules().entity_drops;
             let removal = if destroy {
-                let Some(removal) = boat.prepare_removal(sim, chunks, &owner, ground, drop_hull)? else {
+                let Some(removal) = boat.prepare_removal(sim, chunks, &owner, ground, drop_hull)?
+                else {
                     return claim.respond(None);
                 };
                 Some(removal)
@@ -321,40 +332,67 @@ impl World {
 
 impl Simulation {
     pub(in crate::play::world::mobs) fn command_vehicle(
-        &self, chunks: &mut Chunks, ground: Option<&ground::Ground>, key: ChunkPos,
+        &self,
+        chunks: &mut Chunks,
+        ground: Option<&ground::Ground>,
+        key: ChunkPos,
         target: crate::commands::data::Candidate,
         hit: &crate::play::game::command::mailbox::harm::Hit,
     ) -> io::Result<Option<bool>> {
-        let Some(mut boat) = self.boats.lock().unwrap().get(&key).and_then(|group|
-            group.iter().find(|b| b.id == target.id && b.uuid == target.uuid).cloned())
-            else { return Ok(None) };
-        let (Some(owner),Some(ground),Some(loaded)) = (self.owner.upgrade(),ground,chunks.get(&key))
-            else { return Ok(None) };
+        let Some(mut boat) = self.boats.lock().unwrap().get(&key).and_then(|group| {
+            group
+                .iter()
+                .find(|b| b.id == target.id && b.uuid == target.uuid)
+                .cloned()
+        }) else {
+            return Ok(None);
+        };
+        let (Some(owner), Some(ground), Some(loaded)) =
+            (self.owner.upgrade(), ground, chunks.get(&key))
+        else {
+            return Ok(None);
+        };
         let player = hit.cause_player().map(|t| t.actor.id);
         let event = |boat: &Boat, damage, destroy| {
-            let (Some(listener), Some(attacker)) = (&self.boat_damage_events, player) else { return Some(damage) };
+            let (Some(listener), Some(attacker)) = (&self.boat_damage_events, player) else {
+                return Some(damage);
+            };
             let chunk = loaded.chunk.read().unwrap().clone();
             listener(crate::play::BoatDamageEvent {
                 blast: None,
                 hazard: None,
-                entity:boat.id,uuid:boat.uuid,kind:boat.kind,pose:boat.pose,
-                passengers:boat.passengers(),occupant:boat.occupant_snapshot(),
-                attacker, damage, pre:false, destroy, owner:owner.clone(),chunk,
+                entity: boat.id,
+                uuid: boat.uuid,
+                kind: boat.kind,
+                pose: boat.pose,
+                passengers: boat.passengers(),
+                occupant: boat.occupant_snapshot(),
+                attacker,
+                damage,
+                pre: false,
+                destroy,
+                owner: owner.clone(),
+                chunk,
             })
         };
         let mut destroy = hit.kill;
         let mut damage = boat.damage;
         if !hit.kill {
-            let Some(amount) = event(&boat,hit.amount,false) else { return Ok(Some(false)) };
+            let Some(amount) = event(&boat, hit.amount, false) else {
+                return Ok(Some(false));
+            };
             damage = (damage + amount * 10.).min(f32::MAX);
             let ignites = boat.charge.is_some()
-                && (crate::armor::tags::is_fire(hit.kind) || crate::armor::tags::is_explosion(hit.kind));
+                && (crate::armor::tags::is_fire(hit.kind)
+                    || crate::armor::tags::is_explosion(hit.kind));
             if damage > 40. || ignites {
-                if event(&boat,damage,true).is_none() {
+                if event(&boat, damage, true).is_none() {
                     damage = 40.;
-                } else if ignites || boat.charge.is_some() && boat.speed_squared() >= f64::from(0.01f32) {
+                } else if ignites
+                    || boat.charge.is_some() && boat.speed_squared() >= f64::from(0.01f32)
+                {
                     let data = loaded.chunk.read().unwrap().clone();
-                    boat.ignite_on_destroy(self,&data,hit.cause_player().map(|t|t.actor.uuid))?;
+                    boat.ignite_on_destroy(self, &data, hit.cause_player().map(|t| t.actor.uuid))?;
                 } else {
                     destroy = true;
                 }
@@ -373,17 +411,23 @@ impl Simulation {
         let feedback = Feedback::hit(&boat, source, destroy);
         let _guard = self.rewards.read().unwrap();
         let mut groups = self.boats.lock().unwrap();
-        let Some(group) = groups.get_mut(&key) else { return Ok(None) };
+        let Some(group) = groups.get_mut(&key) else {
+            return Ok(None);
+        };
         let Some(index) = group.iter().position(|b| boat.matches_damage_target(b)) else {
             return Ok(None);
         };
         if let Some(removal) = removal {
             group.remove(index);
-            if group.is_empty() { groups.remove(&key); }
+            if group.is_empty() {
+                groups.remove(&key);
+            }
             drop(groups);
             removal.publish(self, ground);
             drop(_guard);
-            if !hit.kill && boat.chest.is_some() && self.clock.rules().entity_drops
+            if !hit.kill
+                && boat.chest.is_some()
+                && self.clock.rules().entity_drops
                 && let Some(direct) = hit.direct.as_ref().filter(|target| target.player.is_some())
             {
                 self.anger_piglins(chunks, direct.actor.id, true);

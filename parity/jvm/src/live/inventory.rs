@@ -109,7 +109,13 @@ pub extern "C" fn rustolia_live_mend(id: i32, slot: i32, value: i32) -> i32 {
             return None;
         }
         let live = live_access()?;
-        Some(i32::from(live.players.apply_mending(id, index, &item, value, &live.registry)))
+        Some(i32::from(live.players.apply_mending(
+            id,
+            index,
+            &item,
+            value,
+            &live.registry,
+        )))
     })
 }
 

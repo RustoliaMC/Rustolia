@@ -223,7 +223,11 @@ pub(crate) fn clip_entity(
 impl Targeting {
     /// Bounds of BlockState.getShape at a particular block position,
     /// including the deterministic offset of plant outlines.
-    pub(crate) fn outline_bounds(&self, pos: Pos, id: u32) -> Option<crate::registry::CollisionBox> {
+    pub(crate) fn outline_bounds(
+        &self,
+        pos: Pos,
+        id: u32,
+    ) -> Option<crate::registry::CollisionBox> {
         let state = self.states.get(id as usize)?;
         let shape = self.shapes.get(usize::from(state.outlines[0]))?;
         let offset = state.offset(pos);
@@ -247,12 +251,20 @@ impl Targeting {
         id: u32,
         boxes: &[crate::registry::CollisionBox],
     ) -> Option<Hit> {
-        let ray = Ray { from, delta: std::array::from_fn(|i| to[i] - from[i]) };
-        ray.clip(pos, id, boxes.iter().map(|b| {
-            let [x, y, z] = b.min;
-            let [xx, yy, zz] = b.max;
-            [x, y, z, xx, yy, zz]
-        }), [0.; 3])
+        let ray = Ray {
+            from,
+            delta: std::array::from_fn(|i| to[i] - from[i]),
+        };
+        ray.clip(
+            pos,
+            id,
+            boxes.iter().map(|b| {
+                let [x, y, z] = b.min;
+                let [xx, yy, zz] = b.max;
+                [x, y, z, xx, yy, zz]
+            }),
+            [0.; 3],
+        )
     }
 
     pub fn bucket_properties(&self, state: u32) -> Option<BucketProperties> {
@@ -484,7 +496,12 @@ pub(crate) fn clip_colliders(
                 .and_then(|meta| registry.fluid_properties(meta).ok().flatten())
                 .is_some_and(|(above, _)| above == kind);
             let height = if full { 1. } else { f64::from(height) };
-            if let Some(hit) = ray.clip(pos, id, std::iter::once([0., 0., 0., 1., height, 1.]), [0.; 3]) {
+            if let Some(hit) = ray.clip(
+                pos,
+                id,
+                std::iter::once([0., 0., 0., 1., height, 1.]),
+                [0.; 3],
+            ) {
                 return Some(Some(hit));
             }
         }

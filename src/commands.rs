@@ -9,14 +9,14 @@
 //! player name. /spawnpoint, /bossbar, /effect and /regionbar also accept @a.
 //! Local coordinates are supported for /summon.
 
-mod advancement;
 pub mod admin;
+mod advancement;
 pub mod attribute;
 mod block;
-mod bossbar;
 mod border;
-pub mod random;
+mod bossbar;
 pub mod particle;
+pub mod random;
 pub use border::BorderCommand;
 mod clear;
 #[path = "console/data.rs"]
@@ -26,23 +26,23 @@ pub mod execute;
 mod experience;
 mod fill;
 mod fillbiome;
-mod place;
 mod forceload;
 mod give;
 mod harm;
-pub mod view;
+mod place;
 pub mod tags;
+pub mod view;
 pub use harm::Harm;
-pub mod item;
-pub mod loot;
-pub(crate) mod locate;
-mod raid;
 pub(crate) mod canvas;
+pub mod item;
+pub(crate) mod locate;
+pub mod loot;
+mod raid;
 pub use canvas::{Admin as CanvasCommand, Change as CanvasChange, Handle as TickHandle};
 mod regionbar;
 mod scoreboard;
-mod sound;
 mod selection;
+mod sound;
 mod spawnpoint;
 mod spread;
 mod suggest;
@@ -53,15 +53,15 @@ mod tree;
 
 pub use advancement::AdvancementScope;
 pub use bossbar::{BossBarCommand, BossBarOption, BossBarQuery};
+pub(crate) use clear::component_target;
 pub use effect::EffectAction;
 pub use experience::{ExperienceAction, ExperienceUnit};
 pub use fill::{CloneBlocks, CloneMode, Fill, FillMode};
 pub use fillbiome::FillBiome;
-pub use place::{Place, PlaceKind};
 pub use forceload::{Column, ForceLoad};
 pub(crate) use give::DispatchError;
 pub(crate) use give::components::normalize_item_components;
-pub(crate) use clear::component_target;
+pub use place::{Place, PlaceKind};
 pub use raid::RaidCommand;
 pub(crate) use raid::{RaidResult, debug_commands};
 pub use regionbar::RegionBar;
@@ -308,7 +308,7 @@ pub enum Command {
         unit: ExperienceUnit,
     },
     GameMode(GameMode),
-    GameModeTargets(GameMode,Box<PlayerSelector>),
+    GameModeTargets(GameMode, Box<PlayerSelector>),
     DefaultGameMode(GameMode),
     IdleTimeout(i32),
     AutoSave(bool),
@@ -356,19 +356,19 @@ const DIFFICULTIES: [(&str, Difficulty); 4] = [
     ("normal", Difficulty::Normal),
     ("hard", Difficulty::Hard),
 ];
-#[derive(Clone,Debug,PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlayerSelector(pub(crate) data::Selector);
 
 impl PlayerSelector {
-    fn single(args:&mut &str) -> Result<Self,CommandError> {
-        Self::read(args,false)
+    fn single(args: &mut &str) -> Result<Self, CommandError> {
+        Self::read(args, false)
     }
-    pub(crate) fn parse(args:&mut &str) -> Result<Self,CommandError> {
-        Self::read(args,true)
+    pub(crate) fn parse(args: &mut &str) -> Result<Self, CommandError> {
+        Self::read(args, true)
     }
-    fn read(args:&mut &str,multiple:bool)->Result<Self,CommandError> {
-        let selector = data::Selector::read_entities(args,multiple).map_err(|_|UNKNOWN)?;
-        if !selector.players_only() && !matches!(selector,data::Selector::Uuid(_)) {
+    fn read(args: &mut &str, multiple: bool) -> Result<Self, CommandError> {
+        let selector = data::Selector::read_entities(args, multiple).map_err(|_| UNKNOWN)?;
+        if !selector.players_only() && !matches!(selector, data::Selector::Uuid(_)) {
             return Err(CommandError("Only players may be affected by this command"));
         }
         Ok(Self(selector))
@@ -612,10 +612,14 @@ impl CommandSet {
                 _ => {}
             }
             let (child, rest) = args.split_once(' ').ok_or(UNKNOWN)?;
-            if matches!(child, "help" | "reload") { return Err(UNKNOWN.into()); }
+            if matches!(child, "help" | "reload") {
+                return Err(UNKNOWN.into());
+            }
             self.canvas_child(child).ok_or(UNKNOWN)?;
             (child, rest)
-        } else { (root, args) };
+        } else {
+            (root, args)
+        };
         let kind = self.root_kind(root).ok_or(UNKNOWN)?;
         match kind {
             CommandKind::PlaySound => sound::play(args, origin),
@@ -636,7 +640,10 @@ impl CommandSet {
             CommandKind::Raid => raid::parse(args).map(Command::Raid),
             CommandKind::Recipe => parse_recipe(args),
             CommandKind::RegionBar => regionbar::parse(root, args),
-            CommandKind::RegionTick | CommandKind::SetMaxPlayers | CommandKind::MobCaps | CommandKind::WorldDistance => canvas::parse(kind, args),
+            CommandKind::RegionTick
+            | CommandKind::SetMaxPlayers
+            | CommandKind::MobCaps
+            | CommandKind::WorldDistance => canvas::parse(kind, args),
             CommandKind::Advancement => advancement::parse(args),
             CommandKind::BossBar if !body.ends_with(' ') => {
                 bossbar::parse(args).map(Command::BossBar)
@@ -656,8 +663,12 @@ impl CommandSet {
             CommandKind::Loot => loot::parse(args, origin, registry),
             CommandKind::Item => item::parse(args, origin, registry),
             CommandKind::Attribute => attribute::parse(args, registry),
-            CommandKind::Ride | CommandKind::Rotate | CommandKind::Spectate | CommandKind::Swing
-            | CommandKind::PostEffect | CommandKind::Waypoint => view::parse(kind,args,origin),
+            CommandKind::Ride
+            | CommandKind::Rotate
+            | CommandKind::Spectate
+            | CommandKind::Swing
+            | CommandKind::PostEffect
+            | CommandKind::Waypoint => view::parse(kind, args, origin),
             CommandKind::Difficulty if body == root => Ok(Command::Difficulty(None)),
             CommandKind::Difficulty => DIFFICULTIES
                 .into_iter()
@@ -665,14 +676,18 @@ impl CommandSet {
                     (args == name).then_some(Command::Difficulty(Some(level)))
                 })
                 .ok_or(UNKNOWN),
-            CommandKind::IdleTimeout if args.bytes().all(|b| b.is_ascii_digit()) || args == "-0" => {
+            CommandKind::IdleTimeout
+                if args.bytes().all(|b| b.is_ascii_digit()) || args == "-0" =>
+            {
                 args.parse().map(Command::IdleTimeout).map_err(|_| UNKNOWN)
             }
-            CommandKind::SaveOn | CommandKind::SaveOff if args.is_empty() => Ok(Command::AutoSave(kind == CommandKind::SaveOn)),
+            CommandKind::SaveOn | CommandKind::SaveOff if args.is_empty() => {
+                Ok(Command::AutoSave(kind == CommandKind::SaveOn))
+            }
             CommandKind::Version if args.is_empty() => Ok(Command::Version),
             CommandKind::Help if args.is_empty() => Ok(Command::Help),
             CommandKind::List if args.is_empty() => Ok(Command::List),
-            CommandKind::List if args=="uuids" => Ok(Command::ListUuids),
+            CommandKind::List if args == "uuids" => Ok(Command::ListUuids),
             CommandKind::Clone if !body.ends_with(' ') => CloneBlocks::parse(args, registry)?
                 .resolve(origin)
                 .map(|request| Command::Clone(Box::new(request))),
@@ -690,16 +705,26 @@ impl CommandSet {
             CommandKind::Spawn if args.is_empty() => Ok(Command::Spawn),
             CommandKind::Summon => summon::parse(args, origin, registry),
             CommandKind::Emote if !args.is_empty() => Ok(Command::Emote(args.to_owned())),
-            CommandKind::TeamMessage if !args.is_empty() => Ok(Command::TeamMessage(args.to_owned())),
-            CommandKind::Op | CommandKind::Deop | CommandKind::Ban | CommandKind::BanList
-            | CommandKind::BanIp | CommandKind::PardonIp
-            | CommandKind::Pardon | CommandKind::Whitelist | CommandKind::Kick | CommandKind::Transfer =>
-                admin::parse(kind,args),
-            CommandKind::Particle => particle::parse(args,origin,registry),
-            CommandKind::Random => random::parse(args,self),
-            CommandKind::WorldBorder => border::parse(args,origin),
+            CommandKind::TeamMessage if !args.is_empty() => {
+                Ok(Command::TeamMessage(args.to_owned()))
+            }
+            CommandKind::Op
+            | CommandKind::Deop
+            | CommandKind::Ban
+            | CommandKind::BanList
+            | CommandKind::BanIp
+            | CommandKind::PardonIp
+            | CommandKind::Pardon
+            | CommandKind::Whitelist
+            | CommandKind::Kick
+            | CommandKind::Transfer => admin::parse(kind, args),
+            CommandKind::Particle => particle::parse(args, origin, registry),
+            CommandKind::Random => random::parse(args, self),
+            CommandKind::WorldBorder => border::parse(args, origin),
             CommandKind::Tag => tags::parse(args),
-            CommandKind::Kill | CommandKind::Damage => harm::parse(args, kind == CommandKind::Kill, origin, registry),
+            CommandKind::Kill | CommandKind::Damage => {
+                harm::parse(args, kind == CommandKind::Kill, origin, registry)
+            }
             CommandKind::Say if !args.is_empty() => Ok(Command::Say(args.to_owned())),
             CommandKind::Give => return give::parse(args, registry),
             CommandKind::Clear if !body.ends_with(' ') => clear::parse(args, registry),
@@ -720,15 +745,27 @@ impl CommandSet {
                 Ok(Command::GameRule(rule, value))
             }
             CommandKind::GameMode | CommandKind::DefaultGameMode => {
-                let (raw, mut tail) = args.split_once(' ').unwrap_or((args,""));
-                let mode = MODES.iter().find_map(|&(name, mode)| (name==raw).then_some(mode))
+                let (raw, mut tail) = args.split_once(' ').unwrap_or((args, ""));
+                let mode = MODES
+                    .iter()
+                    .find_map(|&(name, mode)| (name == raw).then_some(mode))
                     .ok_or(CommandError("Invalid game mode"))?;
                 if tail.is_empty() {
-                    Ok(if kind==CommandKind::DefaultGameMode { Command::DefaultGameMode(mode) } else { Command::GameMode(mode) })
-                } else if kind==CommandKind::GameMode {
+                    Ok(if kind == CommandKind::DefaultGameMode {
+                        Command::DefaultGameMode(mode)
+                    } else {
+                        Command::GameMode(mode)
+                    })
+                } else if kind == CommandKind::GameMode {
                     let who = PlayerSelector::parse(&mut tail)?;
-                    if tail.is_empty() { Ok(Command::GameModeTargets(mode,Box::new(who))) } else {Err(UNKNOWN)}
-                } else {Err(UNKNOWN)}
+                    if tail.is_empty() {
+                        Ok(Command::GameModeTargets(mode, Box::new(who)))
+                    } else {
+                        Err(UNKNOWN)
+                    }
+                } else {
+                    Err(UNKNOWN)
+                }
             }
             CommandKind::Execute if !body.ends_with(' ') => {
                 execute::parse(self, args, origin, registry)
@@ -790,7 +827,9 @@ impl CommandSet {
         loop {
             let (root, args) = body.split_once(' ')?;
             let args = args.trim_start_matches(' ');
-            if args.is_empty() { return None; }
+            if args.is_empty() {
+                return None;
+            }
             return match self.root_kind(root)? {
                 CommandKind::Message => {
                     let (_, text) = args.split_once(' ')?;
@@ -798,18 +837,20 @@ impl CommandSet {
                     (!text.is_empty()).then_some(("message", text))
                 }
                 CommandKind::BanIp => {
-                    let (_,text)=args.split_once(' ')?;
-                    (!text.is_empty()).then_some(("reason",text))
+                    let (_, text) = args.split_once(' ')?;
+                    (!text.is_empty()).then_some(("reason", text))
                 }
                 CommandKind::Kick | CommandKind::Ban => {
-                    let mut reason=args;
+                    let mut reason = args;
                     PlayerSelector::parse(&mut reason).ok()?;
-                    (!reason.is_empty()).then_some(("reason",reason))
+                    (!reason.is_empty()).then_some(("reason", reason))
                 }
                 CommandKind::Say | CommandKind::TeamMessage => Some(("message", args)),
                 CommandKind::Emote => Some(("action", args)),
                 CommandKind::Execute => {
-                    body = args.strip_prefix("run ").or_else(|| args.split_once(" run ").map(|(_, tail)| tail))?;
+                    body = args
+                        .strip_prefix("run ")
+                        .or_else(|| args.split_once(" run ").map(|(_, tail)| tail))?;
                     continue;
                 }
                 _ => None,
@@ -828,7 +869,12 @@ impl CommandSet {
             "title" => Title,
             "raid" => Raid,
             "recipe" => Recipe,
-            "canvas" => return canvas::ROOTS.into_iter().map(|(_, k, _)| k).find(|k| self.contains(*k)),
+            "canvas" => {
+                return canvas::ROOTS
+                    .into_iter()
+                    .map(|(_, k, _)| k)
+                    .find(|k| self.contains(*k));
+            }
             "canvas:regionbar" | "regionbar" => RegionBar,
             "canvas:tick" | "tick" => RegionTick,
             "canvas:mobcaps" | "mobcaps" => MobCaps,
@@ -864,16 +910,16 @@ impl CommandSet {
             "me" => Emote,
             "teammsg" | "tm" => TeamMessage,
             "locate" => Locate,
-            "op"=>Op,
-            "deop"=>Deop,
-            "kick"=>Kick,
-            "ban"=>Ban,
-            "banlist"=>BanList,
-            "ban-ip"=>BanIp,
-            "pardon-ip"=>PardonIp,
-            "pardon"=>Pardon,
-            "whitelist"=>Whitelist,
-            "transfer"=>Transfer,
+            "op" => Op,
+            "deop" => Deop,
+            "kick" => Kick,
+            "ban" => Ban,
+            "banlist" => BanList,
+            "ban-ip" => BanIp,
+            "pardon-ip" => PardonIp,
+            "pardon" => Pardon,
+            "whitelist" => Whitelist,
+            "transfer" => Transfer,
             "particle" => Particle,
             "random" => Random,
             "worldborder" => WorldBorder,
@@ -1082,11 +1128,15 @@ fn coordinates(
     origin: [f64; 3],
     block: bool,
 ) -> Result<([f64; 3], &str), CommandError> {
-    position_components(input,origin,block,!block)
+    position_components(input, origin, block, !block)
 }
 
-fn position_components(input:&str,origin:[f64;3],block:bool,center:bool)
-    -> Result<([f64;3],&str),CommandError>{
+fn position_components(
+    input: &str,
+    origin: [f64; 3],
+    block: bool,
+    center: bool,
+) -> Result<([f64; 3], &str), CommandError> {
     let mut fields = input.splitn(4, ' ');
     let mut point = [0.; 3];
     for i in 0..3 {

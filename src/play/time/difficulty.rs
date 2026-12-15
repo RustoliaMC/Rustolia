@@ -89,7 +89,9 @@ impl Time {
 
     pub(in crate::play) fn lock_difficulty(&self, world: &World, locked: bool) -> io::Result<()> {
         // All currently mounted levels share the primary level's settings.
-        let Some(saved) = world.difficulty.clone() else { return Ok(()) };
+        let Some(saved) = world.difficulty.clone() else {
+            return Ok(());
+        };
         self.on_global(world, move |time| {
             let mut state = time.0.lock().unwrap();
             saved.set_locked(locked);

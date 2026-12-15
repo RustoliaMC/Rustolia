@@ -10,7 +10,11 @@ pub(in crate::play::world) struct DoorEdit {
 }
 
 impl DoorEdit {
-    pub(in crate::play::world) fn stage(data: &mut ChunkData, pos: Pos, state: BlockState) -> io::Result<Self> {
+    pub(in crate::play::world) fn stage(
+        data: &mut ChunkData,
+        pos: Pos,
+        state: BlockState,
+    ) -> io::Result<Self> {
         let [x, y, z] = pos;
         let previous = data
             .set_block(x, y, z, state.clone())

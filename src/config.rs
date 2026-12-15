@@ -16,8 +16,13 @@ pub use tracking::{TrackingRange, TrackingRanges};
 mod fields;
 mod validate;
 
-pub(crate) use drops::{DEFAULT_SPAWN_CAPS, DEFAULT_SPAWN_TICKS, spawn_caps, time_affects_all_worlds};
-pub use drops::{ChunkDelivery, MapSettings, Phantoms, PortalSettings, StatSettings, TntSettings, WanderingTrader};
+pub use drops::{
+    ChunkDelivery, MapSettings, Phantoms, PortalSettings, StatSettings, TntSettings,
+    WanderingTrader,
+};
+pub(crate) use drops::{
+    DEFAULT_SPAWN_CAPS, DEFAULT_SPAWN_TICKS, spawn_caps, time_affects_all_worlds,
+};
 pub use fields::*;
 
 use serde::Serialize;

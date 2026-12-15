@@ -64,8 +64,8 @@ impl MapPalette {
         }
         let mut index = 0usize;
         let mut best: Option<i64> = None;
-        for i in 4..MAP_COLORS.len() {
-            let distance = Self::distance(color, &MAP_COLORS[i]);
+        for (i, candidate) in MAP_COLORS.iter().enumerate().skip(4) {
+            let distance = Self::distance(color, candidate);
             let take = match best {
                 None => true,
                 Some(value) => distance < value,

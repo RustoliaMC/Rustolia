@@ -29,7 +29,9 @@ impl Player {
         if self.dead()
             || session.world.copied()
             || self.has_transient_items()
-            || !session.world.change_jukebox(&session.view, pos, session.slot, record)?
+            || !session
+                .world
+                .change_jukebox(&session.view, pos, session.slot, record)?
         {
             self.force_held_slot(session, index)?;
             return Ok(false);

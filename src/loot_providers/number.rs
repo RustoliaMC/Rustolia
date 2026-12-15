@@ -805,6 +805,7 @@ macro_rules! provider_codec {
     ($provider:ident, $types:ident, $codecs:ident, $number:ty, $registry:literal;
      $($variant:ident($payload:ty) => $id:literal),+ $(,)?) => {
         #[derive(Clone, Debug)]
+        #[allow(clippy::large_enum_variant, reason = "Preserve the public variant payloads and match patterns")]
         pub enum $provider {
             ConstantValue($number),
             $($variant($payload),)+

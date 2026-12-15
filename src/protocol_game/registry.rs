@@ -137,6 +137,7 @@ macro_rules! game_packets {
         })+
 
         #[derive(Clone, Debug, PartialEq)]
+        #[allow(clippy::large_enum_variant, reason = "Preserve the public variant payloads and match patterns")]
         pub enum $aggregate {
             $movement_variant($movement),
             $($variant($ty)),+

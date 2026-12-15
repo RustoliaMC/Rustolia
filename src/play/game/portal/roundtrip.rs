@@ -91,7 +91,7 @@ fn roundtrip(end: bool) -> io::Result<()> {
     let compass = format!("{x},{y},{z}");
     let visit = format!("{case},{compass},{compass}");
     let profile = Profile::offline("RustoliaProbe")?;
-    let store = PlayerStore::open_disposable(&root.path().join("world"))?;
+    let store = PlayerStore::open_disposable(root.path().join("world"))?;
     let mut data = PlayerData::new_creative(
         &profile.name,
         profile.id,

@@ -209,7 +209,8 @@ pub fn inventory_index(slot: i16) -> Option<usize> {
 }
 
 pub(crate) fn metadata(registry: &RegistrySnapshot, item: &Item) -> io::Result<ItemMetadata> {
-    let meta = item.metadata(registry)
+    let meta = item
+        .metadata(registry)
         .ok_or_else(|| invalid("unknown inventory item"))?;
     if item.id == "minecraft:air"
         || !meta.enabled
@@ -443,7 +444,9 @@ impl Menu {
     }
 
     pub fn slot<'a>(&'a self, slot: usize, inventory: &'a Inventory) -> Option<&'a Option<Item>> {
-        if slot == 45 && let Some(crafter) = &self.crafter {
+        if slot == 45
+            && let Some(crafter) = &self.crafter
+        {
             return Some(&crafter.result);
         }
         if let Some(index) = self.player_index(slot) {

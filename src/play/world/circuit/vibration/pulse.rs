@@ -90,7 +90,13 @@ impl Simulation {
                 };
                 if s.particle {
                     s.particle = false;
-                    sim.vibration_particle(value.origin, value.distance, center(s.pos), None, s.remaining);
+                    sim.vibration_particle(
+                        value.origin,
+                        value.distance,
+                        center(s.pos),
+                        None,
+                        s.remaining,
+                    );
                 }
                 let advance = s.remaining > 0;
                 if advance {
@@ -142,6 +148,10 @@ impl Simulation {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep owner-local state and inputs explicit at the simulation call site"
+    )]
     fn sensor_state(
         &self,
         chunks: &mut Chunks,
@@ -177,6 +187,10 @@ impl Simulation {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep owner-local state and inputs explicit at the simulation call site"
+    )]
     fn receive(
         &self,
         chunks: &mut Chunks,

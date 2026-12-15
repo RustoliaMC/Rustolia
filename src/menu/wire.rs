@@ -106,7 +106,9 @@ impl Hashed {
             && item.components().iter().all(|(name, value)| {
                 let name = name.to_string_lossy();
                 if let Some(key) = name.strip_prefix('!') {
-                    return registry.id(COMPONENTS, key).is_some_and(|id| hash.removed.contains(&id));
+                    return registry
+                        .id(COMPONENTS, key)
+                        .is_some_and(|id| hash.removed.contains(&id));
                 }
                 let Some(hash_value) = components::component_hash(value) else {
                     return false;

@@ -312,7 +312,7 @@ impl World {
     fn adjusted_spawn(&self, spawn: Pose) -> io::Result<Pose> {
         let time = self.time.as_ref().map_or(0, |clock| clock.game_time());
         let border = self.border_at(time);
-        let [[x0,x1],[z0,z1]] = border.edges(self.border.limit);
+        let [[x0, x1], [z0, z1]] = border.edges(self.border.limit);
         if (x0..x1).contains(&spawn.pos[0].floor()) && (z0..z1).contains(&spawn.pos[2].floor()) {
             return Ok(spawn);
         }

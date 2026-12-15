@@ -70,8 +70,8 @@ impl TrackedOrb {
 }
 
 impl Tracker {
-    pub(super) fn shown(&self,id:i32)->bool {
-        self.known.contains_key(&id)||self.known_orbs.contains_key(&id)
+    pub(super) fn shown(&self, id: i32) -> bool {
+        self.known.contains_key(&id) || self.known_orbs.contains_key(&id)
     }
 
     pub(super) fn new(filter_velocity: bool, strip_lore: bool) -> Self {
@@ -319,11 +319,18 @@ impl Tracker {
             };
             let changed = tracked.stack != *stack;
             let dirty = changed || flags != tracked.flags;
-            tracked.movement.sync(id, pose, dirty, |kind, body| session.conn.send(kind, body))?;
+            tracked
+                .movement
+                .sync(id, pose, dirty, |kind, body| session.conn.send(kind, body))?;
             if dirty {
                 session.conn.send(
                     drops::SET_ENTITY_DATA,
-                    &item.metadata_changes(session.registry, self.strip_lore, tracked.flags, changed)?,
+                    &item.metadata_changes(
+                        session.registry,
+                        self.strip_lore,
+                        tracked.flags,
+                        changed,
+                    )?,
                 )?;
                 if changed {
                     tracked.stack.clone_from(stack);
@@ -331,7 +338,9 @@ impl Tracker {
                 tracked.flags = flags;
             }
             if tracked.hits != item.hits {
-                session.conn.send(drops::SET_ENTITY_MOTION, &item.motion_packet())?;
+                session
+                    .conn
+                    .send(drops::SET_ENTITY_MOTION, &item.motion_packet())?;
                 tracked.hits = item.hits;
             }
         }

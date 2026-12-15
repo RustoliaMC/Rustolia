@@ -249,6 +249,10 @@ impl Batch {
         Ok(None)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep owner-local state and inputs explicit at the simulation call site"
+    )]
     pub(in crate::play::world::mobs) fn rabbit_goal(
         &mut self,
         sim: &Simulation,

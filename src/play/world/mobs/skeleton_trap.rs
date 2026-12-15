@@ -14,31 +14,44 @@ impl Simulation {
     ) -> io::Result<bool> {
         // SkeletonHorse.aiStep increments only an untriggered, nonpersistent
         // trap, even while the goal keeps being vetoed.
-        if !horse.no_ai && horse.mob_passenger().is_none() && horse.passenger().is_none()
-            && horse.brain.cart.is_none() && horse.brain.mob_mount.is_none()
-            && let Some(loaded) = chunks.get(&horse.pose.chunk()).filter(|c| c.editable && !c.copied)
+        if !horse.no_ai
+            && horse.mob_passenger().is_none()
+            && horse.passenger().is_none()
+            && horse.brain.cart.is_none()
+            && horse.brain.mob_mount.is_none()
+            && let Some(loaded) = chunks
+                .get(&horse.pose.chunk())
+                .filter(|c| c.editable && !c.copied)
             && let Some(owner) = self.owner.upgrade()
         {
             let [x, y, z] = horse.pose.pos;
-            let nearby: Vec<_> = players.iter().filter_map(|target| {
-                let [a,b,c] = target.pos;
-                ((a-x).powi(2)+(b-y).powi(2)+(c-z).powi(2) < 100.
-                    && self.players.shot_player(target.id, &owner).is_some()).then_some(target.id)
-            }).collect();
-            if !nearby.is_empty() && self.skeleton_trap_events.as_ref().is_none_or(|handler| {
-                let chunk = loaded.chunk.read().unwrap().clone();
-                handler(events::SkeletonTrapEvent {
-                    entity: horse.id,
-                    horse: events::HitMob {
-                        kind: horse.kind.id(), uuid: horse.uuid,
-                        pose: horse.pose, health: horse.health,
-                    },
-                    trap_time: horse.horse.trap_time,
-                    players: nearby,
-                    chunk,
-                    owner,
+            let nearby: Vec<_> = players
+                .iter()
+                .filter_map(|target| {
+                    let [a, b, c] = target.pos;
+                    ((a - x).powi(2) + (b - y).powi(2) + (c - z).powi(2) < 100.
+                        && self.players.shot_player(target.id, &owner).is_some())
+                    .then_some(target.id)
                 })
-            }) {
+                .collect();
+            if !nearby.is_empty()
+                && self.skeleton_trap_events.as_ref().is_none_or(|handler| {
+                    let chunk = loaded.chunk.read().unwrap().clone();
+                    handler(events::SkeletonTrapEvent {
+                        entity: horse.id,
+                        horse: events::HitMob {
+                            kind: horse.kind.id(),
+                            uuid: horse.uuid,
+                            pose: horse.pose,
+                            health: horse.health,
+                        },
+                        trap_time: horse.horse.trap_time,
+                        players: nearby,
+                        chunk,
+                        owner,
+                    })
+                })
+            {
                 horse.horse.trap = false;
                 horse.horse.tamed = true;
                 horse.age = 0;

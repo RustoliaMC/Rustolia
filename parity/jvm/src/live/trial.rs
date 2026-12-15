@@ -79,7 +79,12 @@ pub(super) fn vault(callback: Dispatch) -> VaultEvents {
         if event.action == 0 {
             return (reply == "allow").then_some(event.items);
         }
-        item_edits(&live, event.items, &reply, if event.action == 2 { 1 } else { 256 })
+        item_edits(
+            &live,
+            event.items,
+            &reply,
+            if event.action == 2 { 1 } else { 256 },
+        )
     })
 }
 

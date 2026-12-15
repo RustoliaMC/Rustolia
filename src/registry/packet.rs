@@ -220,13 +220,16 @@ impl RegistrySnapshot {
     /// Component validation also runs during item ticks. Keep the synced
     /// damage tags for this registry rather than rescanning UPDATE_TAGS.
     pub(crate) fn damage_tag(&self, name: &str) -> Option<&[u32]> {
-        self.damage_tags.get_or_init(|| {
-            self.selected_tag_ids(|registry, _| registry == "minecraft:damage_type")
-                .unwrap_or_default()
-                .into_iter()
-                .map(|((_, name), ids)| (name.to_owned(), ids))
-                .collect()
-        }).get(name).map(Vec::as_slice)
+        self.damage_tags
+            .get_or_init(|| {
+                self.selected_tag_ids(|registry, _| registry == "minecraft:damage_type")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|((_, name), ids)| (name.to_owned(), ids))
+                    .collect()
+            })
+            .get(name)
+            .map(Vec::as_slice)
     }
 
     /// Scan UPDATE_TAGS once, validating all entries but retaining only

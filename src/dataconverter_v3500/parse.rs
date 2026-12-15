@@ -379,7 +379,7 @@ fn snbt_integer(raw: &str, array_width: Option<u32>) -> Option<NbtValue> {
     } else {
         0..(1i128 << width)
     };
-    bounds.contains(&value).then(|| match width {
+    bounds.contains(&value).then_some(match width {
         8 => NbtValue::Byte(value as i8),
         16 => NbtValue::Short(value as i16),
         32 => NbtValue::Int(value as i32),
@@ -424,10 +424,10 @@ fn json_scalar(s: &str) -> NbtValue {
         }
         return n.into();
     }
-    if let Ok(n) = s.parse::<f64>() {
-        if n.is_finite() {
-            return n.into();
-        }
+    if let Ok(n) = s.parse::<f64>()
+        && n.is_finite()
+    {
+        return n.into();
     }
     s.into()
 }

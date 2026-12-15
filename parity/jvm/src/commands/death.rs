@@ -49,7 +49,12 @@ fn write_source(payload: &mut Vec<u8>, death: &mut PlayerDeath) -> Option<()> {
             || if shot.explosion {
                 !matches!(death.cause, "explosion" | "player_explosion")
             } else if shot.wither.is_some() {
-                death.cause != if shot.owner > 0 { "wither_skull" } else { "magic" }
+                death.cause
+                    != if shot.owner > 0 {
+                        "wither_skull"
+                    } else {
+                        "magic"
+                    }
             } else {
                 !matches!(death.cause, "fireball" | "unattributed_fireball")
             }
@@ -101,7 +106,8 @@ fn write_source(payload: &mut Vec<u8>, death: &mut PlayerDeath) -> Option<()> {
     {
         return None;
     }
-    if death.fangs.is_none() && death.spit.is_none()
+    if death.fangs.is_none()
+        && death.spit.is_none()
         && let Some((id, mob)) = death.bee.take()
     {
         if death.attacker.is_some() {

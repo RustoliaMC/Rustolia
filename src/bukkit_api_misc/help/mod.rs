@@ -124,12 +124,12 @@ impl IndexHelpTopic {
         if is_console {
             return true;
         }
-        if let Some(permission) = &self.permission {
-            if !has_permission(permission) {
-                return false;
-            }
+        if let Some(permission) = &self.permission
+            && !has_permission(permission)
+        {
+            return false;
         }
-        self.all_topics.iter().any(|topic| can_see_topic(topic))
+        self.all_topics.iter().any(can_see_topic)
     }
 }
 

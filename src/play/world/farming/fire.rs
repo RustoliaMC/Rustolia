@@ -8,8 +8,8 @@ mod climate;
 mod comparison;
 mod crystals;
 mod events;
-pub(super) use events::{grow_proposal, spread_proposal};
 use events::{allow_burn, allow_ignite, fade, shape_fade, spread_to};
+pub(super) use events::{grow_proposal, spread_proposal};
 mod lava;
 #[cfg(test)]
 mod lava_comparison;

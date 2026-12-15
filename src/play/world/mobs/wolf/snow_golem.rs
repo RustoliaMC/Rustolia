@@ -95,7 +95,8 @@ impl Pack<'_> {
         let llama = mob.kind.llama();
         let interval = if llama { 40 } else { 20 };
         let range_sq = if llama { 400. } else { 100. };
-        let movement = if distance(mob.pose.pos, p.pos) <= range_sq && mob.brain.ranged_visible >= 5 {
+        let movement = if distance(mob.pose.pos, p.pos) <= range_sq && mob.brain.ranged_visible >= 5
+        {
             mob.brain.path.clear();
             mob.brain.target = None;
             ([0.; 2], false, None)
@@ -133,7 +134,10 @@ impl Pack<'_> {
                 };
                 let key = shot.pose.chunk();
                 if self.live.owns(key)
-                    && self.chunks.get(&key).is_some_and(|c| c.editable && !c.copied)
+                    && self
+                        .chunks
+                        .get(&key)
+                        .is_some_and(|c| c.editable && !c.copied)
                     && self.sim.wind_launch(self.chunks, &shot, Some(mob))
                 {
                     let mut flight = thrown::Flight::new(shot, mob.uuid);
@@ -154,7 +158,11 @@ impl Pack<'_> {
                     };
                     mob.brain.random = rng.state().seed;
                     self.sim.play_sound(
-                        if llama { "minecraft:entity.llama.spit" } else { "minecraft:entity.snow_golem.shoot" },
+                        if llama {
+                            "minecraft:entity.llama.spit"
+                        } else {
+                            "minecraft:entity.snow_golem.shoot"
+                        },
                         6,
                         mob.pose.pos,
                         1.,

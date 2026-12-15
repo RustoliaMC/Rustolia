@@ -23,15 +23,15 @@ pub(crate) use warden::WardenTracker;
 pub use warden::WardenWarning;
 mod import;
 pub(crate) use import::ImportIdentity;
-mod inventory;
 mod display;
+mod inventory;
 pub(crate) use display::PostEffects;
 mod mount;
 mod store;
 
 pub use inventory::banner::BannerLayer;
-pub use inventory::stand::StandAppearance;
 pub(crate) use inventory::banner::{BANNER_PATTERNS, BASE_COLOR, DYE_COLORS, is_banner};
+pub use inventory::stand::StandAppearance;
 pub use inventory::{Item, MapPostProcessing};
 pub use store::{PlayerStore, player_path};
 
@@ -283,7 +283,10 @@ impl PlayerData {
     }
 
     pub(crate) fn set_shoulders(&mut self, slots: [Option<&Tag>; 2]) {
-        for (key, value) in ["ShoulderEntityLeft", "ShoulderEntityRight"].into_iter().zip(slots) {
+        for (key, value) in ["ShoulderEntityLeft", "ShoulderEntityRight"]
+            .into_iter()
+            .zip(slots)
+        {
             if let Some(tag) = value {
                 self.root.insert(key, tag.clone());
             } else {

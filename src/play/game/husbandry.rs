@@ -21,7 +21,9 @@ fn action(id: &str, secondary: bool) -> Option<Action> {
         "minecraft:flint_and_steel" => Some(Action::Ignite(false)),
         "minecraft:fire_charge" => Some(Action::Ignite(true)),
         "minecraft:saddle" => Some(Action::Saddle),
-        "minecraft:pufferfish_bucket" | "minecraft:cod_bucket" | "minecraft:salmon_bucket"
+        "minecraft:pufferfish_bucket"
+        | "minecraft:cod_bucket"
+        | "minecraft:salmon_bucket"
         | "minecraft:tropical_fish_bucket" => Some(Action::Feed),
         "minecraft:shears" => Some(Action::Shear(secondary)),
         "minecraft:golden_dandelion" => Some(Action::ToggleAgeLock),
@@ -112,13 +114,7 @@ impl Player {
                 return self.force_held_slot(session, index);
             }
             LeadUse::Cut => {
-                return self.finish_husbandry(
-                    session,
-                    offhand,
-                    Action::Shear(shift),
-                    None,
-                    true,
-                );
+                return self.finish_husbandry(session, offhand, Action::Shear(shift), None, true);
             }
             LeadUse::Attach if self.vulnerable() => {
                 let hand = self.inventory[index]
@@ -260,12 +256,14 @@ impl Player {
         // Mob.checkAndHandleImportantInteractions runs before lead and
         // mob-specific uses. ArmorStand passes a name tag through to
         // Player.interactOn, which invokes the same item handler.
-        if let Some(name) = self.inventory[index].as_ref()
+        if let Some(name) = self.inventory[index]
+            .as_ref()
             .filter(|item| item.id == "minecraft:name_tag" && item.count > 0)
             .and_then(Item::custom_name)
-            && let Some(applied) = session.world.name_entity(
-                &session.view, session.slot, entity, eye, reach, name,
-            )?
+            && let Some(applied) =
+                session
+                    .world
+                    .name_entity(&session.view, session.slot, entity, eye, reach, name)?
         {
             if !applied {
                 return self.force_held_slot(session, index);
@@ -319,7 +317,9 @@ impl Player {
             .as_ref()
             .and_then(|stack| action(&stack.id, shift));
         if matches!(target, Some((Kind::ZombieHorse | Kind::CamelHusk, _))) {
-            session.world.persist_zombie_horse(&session.view, entity, eye, reach)?;
+            session
+                .world
+                .persist_zombie_horse(&session.view, entity, eye, reach)?;
         }
         // Mob.checkAndHandleImportantInteractions precedes Entity.interact.
         let matching_egg = matches!(
@@ -419,7 +419,13 @@ impl Player {
         {
             let item = self.inventory[index].as_ref().unwrap().clone();
             let reply = session.world.catch_fish(
-                &session.view, session.slot, entity, eye, reach, offhand, item,
+                &session.view,
+                session.slot,
+                entity,
+                eye,
+                reach,
+                offhand,
+                item,
             )?;
             let BucketReply::Replace(result) = reply else {
                 self.sync_contents(session)?;
@@ -433,7 +439,10 @@ impl Player {
                 let mut overflow = None;
                 if let Some(mut filled) = result {
                     let left = crate::drops::give(
-                        &filled, &mut self.inventory, self.selected, session.registry,
+                        &filled,
+                        &mut self.inventory,
+                        self.selected,
+                        session.registry,
                     )?;
                     if left > 0 {
                         filled.count = left;
@@ -499,7 +508,10 @@ impl Player {
             }
             return self.swing_interaction(session, offhand, true);
         }
-        if let Some((kind @ (Kind::Wolf | Kind::Cat | Kind::Ocelot | Kind::Parrot | Kind::Panda), can_lock)) = target
+        if let Some((
+            kind @ (Kind::Wolf | Kind::Cat | Kind::Ocelot | Kind::Parrot | Kind::Panda),
+            can_lock,
+        )) = target
             && !matches!(action, Some(Action::SpawnEgg(egg)) if egg == kind)
             && !(can_lock && matches!(action, Some(Action::ToggleAgeLock)))
         {
@@ -544,7 +556,9 @@ impl Player {
             };
         }
         let horse_shears = matches!(action, Some(Action::Shear(false)))
-            && target.is_some_and(|(kind, _)| kind.horse_family() || kind.nautilus() || kind == Kind::HappyGhast);
+            && target.is_some_and(|(kind, _)| {
+                kind.horse_family() || kind.nautilus() || kind == Kind::HappyGhast
+            });
         if horse_shears {
             crate::menu::metadata(session.registry, self.inventory[index].as_ref().unwrap())?;
             if session
@@ -598,10 +612,18 @@ impl Player {
         let result = match reply {
             BucketReply::Cancel => return self.sync_contents(session),
             BucketReply::Replace(stack) => stack,
-            BucketReply::Allow if matches!(action, Action::Feed)
-                && (stack.id == "minecraft:tropical_fish_bucket" && matches!(target, Some((Kind::Axolotl, _)))
-                    || target.is_some_and(|(kind,_)|kind.nautilus()) && matches!(stack.id.as_str(),
-                        "minecraft:cod_bucket" | "minecraft:salmon_bucket" | "minecraft:pufferfish_bucket" | "minecraft:tropical_fish_bucket")) =>
+            BucketReply::Allow
+                if matches!(action, Action::Feed)
+                    && (stack.id == "minecraft:tropical_fish_bucket"
+                        && matches!(target, Some((Kind::Axolotl, _)))
+                        || target.is_some_and(|(kind, _)| kind.nautilus())
+                            && matches!(
+                                stack.id.as_str(),
+                                "minecraft:cod_bucket"
+                                    | "minecraft:salmon_bucket"
+                                    | "minecraft:pufferfish_bucket"
+                                    | "minecraft:tropical_fish_bucket"
+                            )) =>
             {
                 Some(Item::new("minecraft:water_bucket", 1)?)
             }

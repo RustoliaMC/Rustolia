@@ -238,10 +238,10 @@ impl NearbyPlayers {
         let chunk = self.chunks.entry(pos.key()).or_default();
         chunk.update_count = chunk.update_count.wrapping_add(1);
         chunk.players[map as usize].push(id);
-        if map == NearbyMapType::SpawnRange {
-            if let Some(listener) = &mut self.spawn_request {
-                listener(pos, true);
-            }
+        if map == NearbyMapType::SpawnRange
+            && let Some(listener) = &mut self.spawn_request
+        {
+            listener(pos, true);
         }
     }
     fn remove(&mut self, id: u64, map: NearbyMapType, pos: ChunkPos) {
@@ -251,10 +251,10 @@ impl NearbyPlayers {
             let list = &mut chunk.players[map as usize];
             if let Some(index) = list.iter().position(|p| *p == id) {
                 list.swap_remove(index);
-                if map == NearbyMapType::SpawnRange {
-                    if let Some(listener) = &mut self.spawn_request {
-                        listener(pos, false);
-                    }
+                if map == NearbyMapType::SpawnRange
+                    && let Some(listener) = &mut self.spawn_request
+                {
+                    listener(pos, false);
                 }
                 chunk.update_count = chunk.update_count.wrapping_add(1);
             }

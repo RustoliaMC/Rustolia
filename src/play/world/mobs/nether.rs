@@ -62,19 +62,27 @@ impl Pickups {
         Some(item.pos())
     }
 
-    pub(super) fn mouth_item(&mut self, sim:&Simulation, mob:&Mob)->Option<[f64;3]> {
-        if self.groups.is_empty() { return None; }
+    pub(super) fn mouth_item(&mut self, sim: &Simulation, mob: &Mob) -> Option<[f64; 3]> {
+        if self.groups.is_empty() {
+            return None;
+        }
         let cell = mob.pose.chunk();
         let radius = if mob.kind == Kind::Fox { 8. } else { 6. };
         let item = (-1..=1)
             .flat_map(|dz| (-1..=1).map(move |dx| ChunkPos::new(cell.x + dx, cell.z + dz)))
             .filter_map(|p| self.groups.get(&p))
             .flat_map(|g| g.iter())
-            .filter(|i| i.pickup_delay() == 0
-                && distance(mob.pose.pos, i.pos()) <= radius * radius
-                && i.item().is_some_and(|s| sim.can_carry(mob, s)))
-            .min_by(|a,b| distance(mob.pose.pos,a.pos()).total_cmp(&distance(mob.pose.pos,b.pos())))?;
-        if reach(mob, item) { self.take.push((mob.id, item.clone())); }
+            .filter(|i| {
+                i.pickup_delay() == 0
+                    && distance(mob.pose.pos, i.pos()) <= radius * radius
+                    && i.item().is_some_and(|s| sim.can_carry(mob, s))
+            })
+            .min_by(|a, b| {
+                distance(mob.pose.pos, a.pos()).total_cmp(&distance(mob.pose.pos, b.pos()))
+            })?;
+        if reach(mob, item) {
+            self.take.push((mob.id, item.clone()));
+        }
         Some(item.pos())
     }
 
@@ -132,59 +140,112 @@ impl Pickups {
 }
 
 impl Simulation {
-    pub(super) fn edible(&self, item:&crate::player_data::Item)->bool {
-        self.animal_foods.as_ref().and_then(|tables| tables.get(item)).is_some_and(|c|c.food)
+    pub(super) fn edible(&self, item: &crate::player_data::Item) -> bool {
+        self.animal_foods
+            .as_ref()
+            .and_then(|tables| tables.get(item))
+            .is_some_and(|c| c.food)
     }
 
-    fn can_carry(&self, mob:&Mob, item:&crate::player_data::Item)->bool {
-        if mob.health <= 0. || mob.no_ai { return false; }
+    fn can_carry(&self, mob: &Mob, item: &crate::player_data::Item) -> bool {
+        if mob.health <= 0. || mob.no_ai {
+            return false;
+        }
         match mob.kind {
-            Kind::Fox => mob.mouth.as_deref().is_none_or(|held|
-                mob.fox.as_ref().is_some_and(|f|f.since_food>0) && self.edible(item) && !self.edible(held)),
-            Kind::Panda => !mob.baby() && mob.mouth.is_none() && matches!(item.id.as_str(), "minecraft:bamboo"|"minecraft:cake"),
+            Kind::Fox => mob.mouth.as_deref().is_none_or(|held| {
+                mob.fox.as_ref().is_some_and(|f| f.since_food > 0)
+                    && self.edible(item)
+                    && !self.edible(held)
+            }),
+            Kind::Panda => {
+                !mob.baby()
+                    && mob.mouth.is_none()
+                    && matches!(item.id.as_str(), "minecraft:bamboo" | "minecraft:cake")
+            }
             _ => false,
         }
     }
 
-    fn pick_up_food(&self,chunks:&Chunks,ground:&ground::Ground,mob:&Mob,item:&GroundItem)->io::Result<()> {
-        let Some(stack)=item.item() else{return Ok(())};
-        let key=mob.pose.chunk();
-        let count=if mob.kind==Kind::Fox {1}else{stack.count};
-        if !chunks.contains_key(&key) || !self.clock.rules().mob_griefing
-            || !self.can_carry(mob,stack) || !reach(mob,item) || !ground.still_present(item)
-            || !crate::menu::supported_with_registry(stack,&self.registry)
-            || !self.carrier_event(chunks,mob,item,false,i32::from(stack.count-count)) {
+    fn pick_up_food(
+        &self,
+        chunks: &Chunks,
+        ground: &ground::Ground,
+        mob: &Mob,
+        item: &GroundItem,
+    ) -> io::Result<()> {
+        let Some(stack) = item.item() else {
+            return Ok(());
+        };
+        let key = mob.pose.chunk();
+        let count = if mob.kind == Kind::Fox {
+            1
+        } else {
+            stack.count
+        };
+        if !chunks.contains_key(&key)
+            || !self.clock.rules().mob_griefing
+            || !self.can_carry(mob, stack)
+            || !reach(mob, item)
+            || !ground.still_present(item)
+            || !crate::menu::supported_with_registry(stack, &self.registry)
+            || !self.carrier_event(chunks, mob, item, false, i32::from(stack.count - count))
+        {
             return Ok(());
         }
-        let mut spit=Vec::new();
-        if let Some(old)=mob.mouth.as_deref(){
-            let (sin,cos)=crate::physics::sin_cos_degrees(mob.pose.rotation[0]);
-            let [x,y,z]=mob.pose.pos;
-            let at=[x-f64::from(sin),y+1.,z+f64::from(cos)];
-            let dest=ChunkPos::new(at[0].floor() as i32 >> 4,at[2].floor() as i32 >> 4);
-            if !chunks.contains_key(&dest){return Ok(())}
-            spit=ground.prepare(chunks,ground::Source::Mob(at),vec![old.clone()])?;
-            for drop in &mut spit { drop.fox_spit(mob.uuid); }
-            if spit.iter().any(|drop|!self.carrier_event(chunks,mob,drop,true,0)) {return Ok(())}
+        let mut spit = Vec::new();
+        if let Some(old) = mob.mouth.as_deref() {
+            let (sin, cos) = crate::physics::sin_cos_degrees(mob.pose.rotation[0]);
+            let [x, y, z] = mob.pose.pos;
+            let at = [x - f64::from(sin), y + 1., z + f64::from(cos)];
+            let dest = ChunkPos::new(at[0].floor() as i32 >> 4, at[2].floor() as i32 >> 4);
+            if !chunks.contains_key(&dest) {
+                return Ok(());
+            }
+            spit = ground.prepare(chunks, ground::Source::Mob(at), vec![old.clone()])?;
+            for drop in &mut spit {
+                drop.fox_spit(mob.uuid);
+            }
+            if spit
+                .iter()
+                .any(|drop| !self.carrier_event(chunks, mob, drop, true, 0))
+            {
+                return Ok(());
+            }
         }
-        let mut left=stack.clone();
-        left.count-=count;
-        let mut carried=stack.clone();
-        carried.count=count;
-        let _save=self.rewards.read().unwrap();
-        let mut state=self.state.lock().unwrap();
-        let Some(group)=state.by_chunk.get_mut(&key) else{return Ok(())};
-        let Some(actual)=Arc::make_mut(group).iter_mut().find(|m|m.id==mob.id && m.uuid==mob.uuid) else{return Ok(())};
-        if actual.mouth!=mob.mouth || !self.can_carry(actual,stack) || !reach(actual,item)
-            || !ground.villager_take(item,mob.id,(left.count>0).then_some(left))? {return Ok(())}
-        actual.mouth=Some(Box::new(carried));
-        actual.mouth_drop=true;
-        actual.persistent=true;
-        if let Some(fox)=&mut actual.fox {fox.since_food=0;}
+        let mut left = stack.clone();
+        left.count -= count;
+        let mut carried = stack.clone();
+        carried.count = count;
+        let _save = self.rewards.read().unwrap();
+        let mut state = self.state.lock().unwrap();
+        let Some(group) = state.by_chunk.get_mut(&key) else {
+            return Ok(());
+        };
+        let Some(actual) = Arc::make_mut(group)
+            .iter_mut()
+            .find(|m| m.id == mob.id && m.uuid == mob.uuid)
+        else {
+            return Ok(());
+        };
+        if actual.mouth != mob.mouth
+            || !self.can_carry(actual, stack)
+            || !reach(actual, item)
+            || !ground.villager_take(item, mob.id, (left.count > 0).then_some(left))?
+        {
+            return Ok(());
+        }
+        actual.mouth = Some(Box::new(carried));
+        actual.mouth_drop = true;
+        actual.persistent = true;
+        if let Some(fox) = &mut actual.fox {
+            fox.since_food = 0;
+        }
         drop(state);
-        if !spit.is_empty(){
+        if !spit.is_empty() {
             ground.publish(spit);
-            if !mob.silent {self.play_sound("minecraft:entity.fox.spit",6,mob.pose.pos,1.,1.);}
+            if !mob.silent {
+                self.play_sound("minecraft:entity.fox.spit", 6, mob.pose.pos, 1., 1.);
+            }
         }
         Ok(())
     }

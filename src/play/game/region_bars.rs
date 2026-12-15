@@ -32,7 +32,9 @@ impl Displays {
         entries: &RegionBars,
     ) -> io::Result<()> {
         let live = session.world.reload.current();
-        let config = live.as_deref().map_or(session.region_bars, |s| &s.region_bars);
+        let config = live
+            .as_deref()
+            .map_or(session.region_bars, |s| &s.region_bars);
         // Boss removal also waits for the owner's next display tick.
         let tps = config.enable_tps_bar && (entries.tps.enabled || self.tps.showing);
         let ram = config.enable_ram_bar && (entries.ram.enabled || self.ram.showing);

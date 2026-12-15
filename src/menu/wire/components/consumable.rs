@@ -1,7 +1,7 @@
 //! Bounded vanilla use component codecs. ConsumeEffect.Type is registered
 //! in a fixed order. Removal uses direct sets of registry effects.
 use super::*;
-use crate::consumption::custom::{ANIMATIONS, Component, Cooldown, Step, EFFECTS, STEPS};
+use crate::consumption::custom::{ANIMATIONS, Component, Cooldown, EFFECTS, STEPS, Step};
 use crate::consumption::drink::Bottle;
 use crate::effects::{Instance, Kind};
 use crate::protocol::{put_string, read_string};
@@ -28,7 +28,11 @@ fn boolean(data: &mut &[u8]) -> Option<bool> {
 
 fn sound(data: &mut &[u8], registry: &RegistrySnapshot) -> Option<String> {
     // Zero encodes an inline sound without a registry identity.
-    Some(registry.name(SOUNDS, int(data)?.checked_sub(1)?)?.to_owned())
+    Some(
+        registry
+            .name(SOUNDS, int(data)?.checked_sub(1)?)?
+            .to_owned(),
+    )
 }
 
 fn effect(data: &mut &[u8], registry: &RegistrySnapshot) -> Option<Instance> {
@@ -42,13 +46,17 @@ fn effect(data: &mut &[u8], registry: &RegistrySnapshot) -> Option<Instance> {
     for field in ["ambient", "show_particles", "show_icon"] {
         fields.insert(field, Tag::Byte(i8::from(boolean(data)?)));
     }
-    if boolean(data)? { return None; } // hidden effect
+    if boolean(data)? {
+        return None;
+    } // hidden effect
     Instance::from_nbt(&fields).ok()
 }
 
 fn effects(data: &mut &[u8], registry: &RegistrySnapshot) -> Option<Vec<Instance>> {
     let n = int(data)? as usize;
-    if n > EFFECTS { return None; }
+    if n > EFFECTS {
+        return None;
+    }
     (0..n).map(|_| effect(data, registry)).collect()
 }
 
@@ -71,7 +79,13 @@ pub(super) fn read_bottle(data: &mut &[u8], registry: &RegistrySnapshot) -> Opti
     } else {
         None
     };
-    let fields = Bottle { base, color, effects, name }.fields();
+    let fields = Bottle {
+        base,
+        color,
+        effects,
+        name,
+    }
+    .fields();
     if !fields.is_empty() {
         Bottle::parse(&fields, Some(registry))?;
     }
@@ -88,8 +102,11 @@ fn step(data: &mut &[u8], registry: &RegistrySnapshot) -> Option<Step> {
         1 => {
             // HolderSet uses count+1, reserving zero for an effect tag.
             let n = int(data)?.checked_sub(1)? as usize;
-            if n > EFFECTS { return None; }
-            let kinds = (0..n).map(|_| Kind::lookup(registry.name(EFFECT, int(data)?)?))
+            if n > EFFECTS {
+                return None;
+            }
+            let kinds = (0..n)
+                .map(|_| Kind::lookup(registry.name(EFFECT, int(data)?)?))
                 .collect::<Option<_>>()?;
             Some(Step::Remove(kinds))
         }
@@ -100,13 +117,13 @@ fn step(data: &mut &[u8], registry: &RegistrySnapshot) -> Option<Step> {
     }
 }
 
-pub(super) fn read(
-    data: &mut &[u8],
-    registry: &RegistrySnapshot,
-    key: &str,
-) -> Option<Compound> {
+pub(super) fn read(data: &mut &[u8], registry: &RegistrySnapshot, key: &str) -> Option<Compound> {
     let value = match key {
-        FOOD => Component::Food(i32::try_from(int(data)?).ok()?, float(data)?, boolean(data)?),
+        FOOD => Component::Food(
+            i32::try_from(int(data)?).ok()?,
+            float(data)?,
+            boolean(data)?,
+        ),
         COOLDOWN => {
             let seconds = float(data)?;
             let group = if boolean(data)? {
@@ -122,15 +139,30 @@ pub(super) fn read(
             let count = u8::try_from(int(data)?).ok()?;
             let mut item = Item::new(id, count).ok()?;
             let mut remaining = 0;
-            if !read_values(data, registry, &mut item, PatchKind::Remainder, 0, &mut remaining).ok()? {
+            if !read_values(
+                data,
+                registry,
+                &mut item,
+                PatchKind::Remainder,
+                0,
+                &mut remaining,
+            )
+            .ok()?
+            {
                 return None;
             }
             Component::Remainder(item)
         }
         DEATH_PROTECTION => {
             let count = int(data)? as usize;
-            if count > STEPS { return None; }
-            Component::DeathProtection((0..count).map(|_| step(data, registry)).collect::<Option<_>>()?)
+            if count > STEPS {
+                return None;
+            }
+            Component::DeathProtection(
+                (0..count)
+                    .map(|_| step(data, registry))
+                    .collect::<Option<_>>()?,
+            )
         }
         USE => {
             let seconds = float(data)?;
@@ -139,9 +171,19 @@ pub(super) fn read(
             let sound = sound(data, registry)?;
             let particles = boolean(data)?;
             let count = int(data)? as usize;
-            if count > STEPS { return None; }
-            let steps = (0..count).map(|_| step(data, registry)).collect::<Option<_>>()?;
-            Component::Use { seconds, animation, sound, particles, steps }
+            if count > STEPS {
+                return None;
+            }
+            let steps = (0..count)
+                .map(|_| step(data, registry))
+                .collect::<Option<_>>()?;
+            Component::Use {
+                seconds,
+                animation,
+                sound,
+                particles,
+                steps,
+            }
         }
         _ => return None,
     };
@@ -151,10 +193,17 @@ pub(super) fn read(
 }
 
 fn id(registry: &RegistrySnapshot, table: &str, key: &str) -> io::Result<usize> {
-    registry.id(table, key).map(|id| id as usize).ok_or_else(|| invalid("unknown consumable id"))
+    registry
+        .id(table, key)
+        .map(|id| id as usize)
+        .ok_or_else(|| invalid("unknown consumable id"))
 }
 
-fn write_effects(bytes: &mut Vec<u8>, registry: &RegistrySnapshot, effects: &[Instance]) -> io::Result<()> {
+fn write_effects(
+    bytes: &mut Vec<u8>,
+    registry: &RegistrySnapshot,
+    effects: &[Instance],
+) -> io::Result<()> {
     put_varint(bytes, effects.len());
     for effect in effects {
         put_varint(bytes, id(registry, EFFECT, effect.kind.name())?);
@@ -166,8 +215,13 @@ fn write_effects(bytes: &mut Vec<u8>, registry: &RegistrySnapshot, effects: &[In
     Ok(())
 }
 
-pub(super) fn write_bottle(bytes: &mut Vec<u8>, registry: &RegistrySnapshot, fields: &Compound) -> io::Result<()> {
-    let value = Bottle::parse(fields, Some(registry)).ok_or_else(|| invalid("invalid potion contents"))?;
+pub(super) fn write_bottle(
+    bytes: &mut Vec<u8>,
+    registry: &RegistrySnapshot,
+    fields: &Compound,
+) -> io::Result<()> {
+    let value =
+        Bottle::parse(fields, Some(registry)).ok_or_else(|| invalid("invalid potion contents"))?;
     bytes.push(value.base.is_some() as u8);
     if let Some(base) = value.base {
         put_varint(bytes, id(registry, POTIONS, &base)?);
@@ -218,7 +272,9 @@ pub(super) fn write(
     key: &str,
     tag: &Tag,
 ) -> io::Result<()> {
-    match Component::parse(key, tag, Some(registry)).ok_or_else(|| invalid("invalid use component"))? {
+    match Component::parse(key, tag, Some(registry))
+        .ok_or_else(|| invalid("invalid use component"))?
+    {
         Component::Food(n, saturation, always) => {
             put_varint(bytes, n as usize);
             bytes.extend(saturation.to_be_bytes());
@@ -246,7 +302,13 @@ pub(super) fn write(
                 write_step(bytes, registry, step)?;
             }
         }
-        Component::Use { seconds, animation, sound, particles, steps } => {
+        Component::Use {
+            seconds,
+            animation,
+            sound,
+            particles,
+            steps,
+        } => {
             bytes.extend(seconds.to_be_bytes());
             bytes.push(animation);
             put_varint(bytes, id(registry, SOUNDS, &sound)? + 1);

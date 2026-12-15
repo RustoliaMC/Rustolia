@@ -128,7 +128,11 @@ impl TickTimes {
         // exact boundary. Reports between ticks do not evict old entries.
         // Longer history is retained only on live servers with the API
         // mounted. Keep five seconds unconditionally, even in a long sprint.
-        let window = if self.extended { 900_000_000_000 } else { WINDOW };
+        let window = if self.extended {
+            900_000_000_000
+        } else {
+            WINDOW
+        };
         while self.samples.front().is_some_and(|s| {
             start - s.end > window || self.samples.len() >= 524_288 && start - s.end > WINDOW
         }) {
@@ -178,13 +182,18 @@ impl TickTimes {
         // TickData removes expired entries only when the *completed* sample
         // is inserted. Long gaps do not change the MSPT and TPS denominator.
         let start = self.samples.back().map_or(0, |last| {
-            self.samples.partition_point(|sample| last.start - sample.end > window)
+            self.samples
+                .partition_point(|sample| last.start - sample.end > window)
         });
         let first = self.samples.get(start).or(current.as_ref())?;
         let last = current.as_ref().or_else(|| self.samples.back()).unwrap();
         let count = (self.samples.len() - start + usize::from(current.is_some())) as f64;
         let cost = self.cost - first.cost_before + current.as_ref().map_or(0, |s| s.end - s.start);
-        let previous = if start == 0 { self.previous } else { Some(self.samples[start - 1].start) };
+        let previous = if start == 0 {
+            self.previous
+        } else {
+            Some(self.samples[start - 1].start)
+        };
         // TickTime.differenceFromLastTick telescopes. Only a newly created
         // handle lacks a previous start and uses the current normal period.
         let elapsed = match previous {

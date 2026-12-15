@@ -173,7 +173,9 @@ impl Mob {
     }
 
     pub(super) fn default_step(&self) -> f32 {
-        if self.kind == Kind::Creaking { return 1.0625 }
+        if self.kind == Kind::Creaking {
+            return 1.0625;
+        }
         if self.kind.camel() {
             1.5
         } else if matches!(
@@ -215,7 +217,12 @@ impl Mob {
     }
 
     pub(crate) fn tempt_range(&self) -> f64 {
-        self.custom_value(Key::Tempt).unwrap_or(if self.kind == Kind::HappyGhast { 16. } else { 10. })
+        self.custom_value(Key::Tempt)
+            .unwrap_or(if self.kind == Kind::HappyGhast {
+                16.
+            } else {
+                10.
+            })
     }
 
     pub(crate) fn ignite(&mut self, ticks: i32) {
@@ -228,8 +235,9 @@ impl Mob {
     pub(super) fn custom_melee(&self) -> Option<f32> {
         let base = match self.custom_value(Key::AttackDamage) {
             Some(damage) => damage as f32,
-            None if self.kind == Kind::Goat && self.baby() =>
-                (1. + self.effects.attack_damage_modifier()).max(0.) as f32,
+            None if self.kind == Kind::Goat && self.baby() => {
+                (1. + self.effects.attack_damage_modifier()).max(0.) as f32
+            }
             None => return None,
         };
         Some(if matches!(self.kind, Kind::MagmaCube(_)) {

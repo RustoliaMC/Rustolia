@@ -399,12 +399,14 @@ impl CommandSigningContext {
 
 #[derive(Clone, Debug)]
 pub struct FunctionInstantiationException {
-    message: Component,
+    message: Box<Component>,
 }
 
 impl FunctionInstantiationException {
     pub fn new(message: Component) -> Self {
-        Self { message }
+        Self {
+            message: Box::new(message),
+        }
     }
     pub fn message_component(&self) -> &Component {
         &self.message

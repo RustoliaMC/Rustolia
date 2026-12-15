@@ -20,13 +20,18 @@ impl Player {
         if axe.is_some() && *state.name() != crate::chunk::statue::ID {
             return Ok(false);
         }
-        let damage = axe.and_then(|tool| crate::menu::metadata(session.registry, tool).ok())
+        let damage = axe
+            .and_then(|tool| crate::menu::metadata(session.registry, tool).ok())
             .map_or(0, |meta| meta.max_damage);
         if self.dead()
             || self.has_transient_items()
             || axe.is_some_and(|tool| deny_item || tool.count != 1 || damage == 0)
             || !session.world.use_statue(
-                &session.view, session.slot, pos, state.clone(), axe.is_some(),
+                &session.view,
+                session.slot,
+                pos,
+                state.clone(),
+                axe.is_some(),
             )?
         {
             session.correct(pos)?;

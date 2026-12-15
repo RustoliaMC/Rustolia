@@ -13,11 +13,11 @@ impl World {
         let Some(sim) = self.mobs.get() else { return };
         let state = sim.state.lock().unwrap();
         for group in grid(center).filter_map(|key| state.by_chunk.get(&key)) {
-            for mob in group
-                .iter()
-                .filter(|m| m.health > 0. && (m.kind == Kind::Shulker
-                    || m.kind == Kind::HappyGhast && !m.baby() && m.brain.ghast.still > 0))
-            {
+            for mob in group.iter().filter(|m| {
+                m.health > 0.
+                    && (m.kind == Kind::Shulker
+                        || m.kind == Kind::HappyGhast && !m.baby() && m.brain.ghast.still > 0)
+            }) {
                 let body = mob.body(mob.pose.pos);
                 if body.intersects(&query) {
                     obstacles.push(body);
@@ -40,11 +40,11 @@ impl Lids {
         boxes: &mut Vec<CollisionBox>,
     ) {
         for (_, group) in groups {
-            for mob in group
-                .iter()
-                .filter(|m| m.health > 0. && (m.kind == Kind::Shulker
-                    || m.kind == Kind::HappyGhast && !m.baby() && m.brain.ghast.still > 0))
-            {
+            for mob in group.iter().filter(|m| {
+                m.health > 0.
+                    && (m.kind == Kind::Shulker
+                        || m.kind == Kind::HappyGhast && !m.baby() && m.brain.ghast.still > 0)
+            }) {
                 self.shapes.insert(mob.id, boxes.len());
                 boxes.push(mob.body(mob.pose.pos));
             }

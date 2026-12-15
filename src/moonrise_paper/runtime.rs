@@ -278,12 +278,12 @@ impl CommandUtil {
     pub fn sorted_list<T>(
         values: impl IntoIterator<Item = T>,
         prefix: &str,
-        mut transform: impl FnMut(T) -> Option<String>,
+        transform: impl FnMut(T) -> Option<String>,
     ) -> Vec<String> {
         let prefix = prefix.to_lowercase();
         let mut matches: Vec<_> = values
             .into_iter()
-            .filter_map(|item| transform(item))
+            .filter_map(transform)
             .map(|item| (item.to_lowercase(), item))
             .filter(|(folded, _)| folded.starts_with(&prefix))
             .collect();
@@ -326,10 +326,10 @@ impl CommandUtil {
     }
     fn hue(value: f64, stops: &[(f64, f64)]) -> f64 {
         for window in stops.windows(2) {
-            if let [(start, a), (end, b)] = window {
-                if value <= *end {
-                    return a + (b - a) * (value - start) / (end - start);
-                }
+            if let [(start, a), (end, b)] = window
+                && value <= *end
+            {
+                return a + (b - a) * (value - start) / (end - start);
             }
         }
         0.0

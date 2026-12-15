@@ -207,7 +207,8 @@ impl Batch {
                     payload.extend(pack_position(pos).to_be_bytes());
                     payload.extend(meal.effect.to_be_bytes());
                     payload.push(0);
-                    sim.players.broadcast(pos.map(f64::from), 64., Packet { id: 47, payload });
+                    sim.players
+                        .broadcast(pos.map(f64::from), 64., Packet { id: 47, payload });
                 }
             }
             let loaded = chunks.get_mut(&ChunkPos::new(x >> 4, z >> 4)).unwrap();

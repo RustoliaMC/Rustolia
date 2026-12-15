@@ -1,14 +1,22 @@
 //! BlockPlaceContext tries the clicked block before its neighbor. Only the
 //! clicked half slab needs the face and hit height check for merging.
 use super::*;
-use crate::play::world::farming::pointed;
 use crate::play::world::farming::cake;
+use crate::play::world::farming::pointed;
 
 pub(super) fn supports(item: &str) -> bool {
     matches!(
         redstone::kind(item),
-        Kind::Door | Kind::Piston | Kind::Gate | Kind::LightningRod | Kind::Rail | Kind::Hook
-            | Kind::Note | Kind::Skull | Kind::Daylight | Kind::WoodenShelf
+        Kind::Door
+            | Kind::Piston
+            | Kind::Gate
+            | Kind::LightningRod
+            | Kind::Rail
+            | Kind::Hook
+            | Kind::Note
+            | Kind::Skull
+            | Kind::Daylight
+            | Kind::WoodenShelf
     ) || item == redstone::tripwire::STRING
         || Item::shulker_box_id(item)
         || crate::chunk::ChestPair::named_variant(item)
@@ -63,9 +71,15 @@ pub(super) fn placement(
         let meta = registry.block_metadata(id)?;
         let old = registry.block_state(id)?;
         if cake::candle(item) && !secondary && old.name == item {
-            let count = target.property("candles")?.to_string_lossy().parse::<u8>().ok()?;
+            let count = target
+                .property("candles")?
+                .to_string_lossy()
+                .parse::<u8>()
+                .ok()?;
             if count < 4 && !session.world.copied() {
-                let next = target.clone().with_property("candles", (count + 1).to_string());
+                let next = target
+                    .clone()
+                    .with_property("candles", (count + 1).to_string());
                 return Some((pos, target, next));
             }
         }
@@ -143,14 +157,19 @@ pub(super) fn placement(
             // if no horizontal wall is available. It never hangs from above.
             let order = signs::order((pos != against).then_some(face), rotation)?;
             let wall = order.into_iter().find(|&side| {
-                side >= 2 && session.view.block(redstone::offset(pos, side))
-                    .and_then(|s| registry.chunk_metadata(&s))
-                    .is_some_and(|m| !m.replaceable && !m.is_air)
+                side >= 2
+                    && session
+                        .view
+                        .block(redstone::offset(pos, side))
+                        .and_then(|s| registry.chunk_metadata(&s))
+                        .is_some_and(|m| !m.replaceable && !m.is_air)
             });
-            if let Some(side) = wall && order.into_iter().find(|&d| d != 1)? != 0 {
+            if let Some(side) = wall
+                && order.into_iter().find(|&d| d != 1)? != 0
+            {
                 let (base, suffix) = item.rsplit_once('_')?;
                 BlockState::new(format!("{base}_wall_{suffix}"))
-                    .with_property("facing", ["south","north","east","west"][side - 2])
+                    .with_property("facing", ["south", "north", "east", "west"][side - 2])
                     .with_property("powered", "false")
             } else {
                 let segment = (f64::from(rotation[0] * (16. / 360.)) + 0.5).floor() as i32 & 15;

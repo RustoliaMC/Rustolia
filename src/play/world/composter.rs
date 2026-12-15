@@ -56,7 +56,8 @@ pub(super) fn layer(
     };
     // The level-zero dispatch and constant provider consume no random draw.
     let mut layers = i32::from(
-        level == 0 || weight == 100
+        level == 0
+            || weight == 100
             || farming::precipitation::with_level_random(|rng| Ok(rng.next_bounded(100) < weight))?,
     );
     if let Some(sim) = sim
@@ -120,9 +121,10 @@ pub(super) fn ready(
     pos @ [x, y, z]: Pos,
 ) -> io::Result<()> {
     let key = ChunkPos::new(x >> 4, z >> 4);
-    let Some(loaded) = chunks.get_mut(&key).filter(|l| {
-        l.editable && !l.copied && l.writing.strong_count() == 0
-    }) else {
+    let Some(loaded) = chunks
+        .get_mut(&key)
+        .filter(|l| l.editable && !l.copied && l.writing.strong_count() == 0)
+    else {
         return Ok(());
     };
     let mut data = loaded.chunk.write().unwrap();
@@ -131,11 +133,17 @@ pub(super) fn ready(
     }
     let new = compost::state(8);
     let old = Arc::make_mut(&mut data)
-        .set_block(x, y, z, new.clone()).map_err(io::Error::other)?;
+        .set_block(x, y, z, new.clone())
+        .map_err(io::Error::other)?;
     drop(data);
     sim.dirty.mark(key, loaded);
     loaded.broadcast(pos, &old, &new, false);
-    sound(loaded, &sim.registry, pos, "minecraft:block.composter.ready");
+    sound(
+        loaded,
+        &sim.registry,
+        pos,
+        "minecraft:block.composter.ready",
+    );
     power.notify(chunks, ground, pos, sim.registry.block_id(&old))
 }
 
@@ -160,7 +168,9 @@ impl World {
         let protection = self.spawn_protection.clone();
         let item = item.cloned();
         self.ground_call(view, Some(slot), move |ground, chunks, claim| {
-            let (Some(loaded), Some(sim), Some(power)) = (chunks.get(&key), mobs.get(), circuits.get()) else {
+            let (Some(loaded), Some(sim), Some(power)) =
+                (chunks.get(&key), mobs.get(), circuits.get())
+            else {
                 return claim.respond(false);
             };
             if !loaded.editable
@@ -168,7 +178,9 @@ impl World {
                 || loaded.writing.strong_count() != 0
                 || protection.is_some_and(|p| p.applies(pos, uuid))
                 || sim.players.shot_player(id, &live) != Some(uuid)
-                || sim.players.block_user(id, Some(center), pos, 1.)
+                || sim
+                    .players
+                    .block_user(id, Some(center), pos, 1.)
                     .is_none_or(|mode| mode == GameMode::Spectator)
             {
                 return claim.respond(false);
@@ -192,7 +204,8 @@ impl World {
             let mut edited = chunk.clone();
             if next != level {
                 Arc::make_mut(&mut edited)
-                    .set_block(x, y, z, state.clone()).map_err(io::Error::other)?;
+                    .set_block(x, y, z, state.clone())
+                    .map_err(io::Error::other)?;
             }
             let loaded = chunks.get_mut(&key).unwrap();
             let old = compost::state(level);
@@ -216,9 +229,16 @@ impl World {
             })?;
             if applied {
                 if level == 8 {
-                    sound(loaded, &sim.registry, pos, "minecraft:block.composter.empty");
+                    sound(
+                        loaded,
+                        &sim.registry,
+                        pos,
+                        "minecraft:block.composter.empty",
+                    );
                 } else {
-                    loaded.effects.level_event_data(pos, 1500, u32::from(next != level));
+                    loaded
+                        .effects
+                        .level_event_data(pos, 1500, u32::from(next != level));
                 }
                 if next != level {
                     power.notify(chunks, ground, pos, sim.registry.block_id(&old))?;

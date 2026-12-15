@@ -1,7 +1,7 @@
 //! LootCommand shares player owner leases, in-flight receipts and menu
 //! settlement with ItemCommands. Its result counts successful stacks, not
 //! holders or individual items.
-use super::super::{GameMode, give::item_description};
+use super::super::give::item_description;
 use super::*;
 use crate::commands::loot::{Destination, Request as LootRequest, Source as LootSource, Tool};
 use crate::menu::Inventory;

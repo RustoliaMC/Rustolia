@@ -97,17 +97,15 @@ impl ChunkData {
     /// Edited copies retain the current cooldown and never activate an
     /// automatic transfer. Require the pinned writer's complete record
     /// before permitting the menu to replace its slots.
-    pub(crate) fn accepts_copied_hopper(
-        &self,
-        pos: [i32; 3],
-        registry: &RegistrySnapshot,
-    ) -> bool {
+    pub(crate) fn accepts_copied_hopper(&self, pos: [i32; 3], registry: &RegistrySnapshot) -> bool {
         let Some((_, root)) = self.copied_machine(pos, registry) else {
             return false;
         };
         Hopper::from_nbt(root, registry)
             .and_then(|hopper| hopper.to_nbt(pos, registry))
-            .is_ok_and(|known| root.len() == known.len() && super::furnace::complete_record(root, &known))
+            .is_ok_and(|known| {
+                root.len() == known.len() && super::furnace::complete_record(root, &known)
+            })
     }
 
     fn find_hopper(
@@ -144,7 +142,7 @@ impl ChunkData {
         hopper: &Hopper,
         registry: &RegistrySnapshot,
     ) -> io::Result<()> {
-        self.write_hopper([x,y,z], hopper, registry, false)
+        self.write_hopper([x, y, z], hopper, registry, false)
     }
 
     pub(crate) fn update_hopper(
@@ -179,7 +177,7 @@ impl ChunkData {
                 if !preserve_name {
                     return Err(invalid("cannot replace a named hopper"));
                 }
-                next.insert("CustomName",name.clone());
+                next.insert("CustomName", name.clone());
             }
             entities[index] = Tag::Compound(next);
         } else {

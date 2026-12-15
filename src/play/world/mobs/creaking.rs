@@ -18,11 +18,11 @@ impl Simulation {
             }
             return;
         }
-        if let Some([x, _, z]) = mob.creaking_home {
-            if !live.owns(ChunkPos::new(x >> 4, z >> 4)) || !heart_protects(chunks, mob) {
-                mob.health = 0.;
-                return;
-            }
+        if let Some([x, _, z]) = mob.creaking_home
+            && (!live.owns(ChunkPos::new(x >> 4, z >> 4)) || !heart_protects(chunks, mob))
+        {
+            mob.health = 0.;
+            return;
         }
         let state = &mut mob.brain.creaking;
         if mob.ticks >= 2 {

@@ -61,7 +61,9 @@ impl Player {
             || self.abilities.mode == GameMode::Spectator
             || self.has_transient_items()
             || !(2..=5).contains(&request.ordinal)
-            || !request.bounds.intersects_entity(&self.geometry().body(self.pose.pos))
+            || !request
+                .bounds
+                .intersects_entity(&self.geometry().body(self.pose.pos))
         {
             return Ok(());
         }
@@ -71,23 +73,39 @@ impl Player {
         }
         let mut next = self.inventory.clone();
         next[index] = Some(request.item.clone());
-        if session.armor.is_some_and(|table| table.stats(&next, session.registry).is_err()) {
+        if session
+            .armor
+            .is_some_and(|table| table.stats(&next, session.registry).is_err())
+        {
             return Ok(());
         }
         let sound = destination(&request.item, session.registry)
             .map(|(_, sound)| sound)
-            .or_else(|| session.registry.id("minecraft:sound_event", "minecraft:item.armor.equip_generic"));
-        if !session.world.dispenser_equip(&session.view, session.slot, request)? {
+            .or_else(|| {
+                session.registry.id(
+                    "minecraft:sound_event",
+                    "minecraft:item.armor.equip_generic",
+                )
+            });
+        if !session
+            .world
+            .dispenser_equip(&session.view, session.slot, request)?
+        {
             return Ok(());
         }
         self.inventory = next;
         if let Some(sound) = sound {
-            session.world.effects.sound_at(self.pose.pos, sound, sound::PLAYERS, 1., 1., None);
+            session
+                .world
+                .effects
+                .sound_at(self.pose.pos, sound, sound::PLAYERS, 1., 1., None);
             session.flush_effects(true)?;
         }
         self.sync_inventory_slot(session, 44 - index, None)?;
         session.refresh(self)?;
-        session.world.player_game_event(session.slot.id, self.pose.pos, "minecraft:equip")
+        session
+            .world
+            .player_game_event(session.slot.id, self.pose.pos, "minecraft:equip")
     }
 
     pub(in crate::play::game) fn use_equipment(
@@ -135,7 +153,8 @@ impl Player {
         let original = held.clone();
         let hand_changed = self.inventory[hand] != next[hand];
         self.inventory = next;
-        self.stats.increment(session, statistics::USED, &original.id, 1);
+        self.stats
+            .increment(session, statistics::USED, &original.id, 1);
         self.complete_item_action(session, hand, &original, None)?;
         session
             .world

@@ -39,7 +39,10 @@ impl Worlds {
         static RELOAD: Mutex<()> = Mutex::new(());
         let _reload = RELOAD.lock().unwrap();
         let primary = &self.levels[0];
-        let root = primary.settings.config_root.as_deref()
+        let root = primary
+            .settings
+            .config_root
+            .as_deref()
             .or_else(|| primary.directory.parent())
             .ok_or_else(|| invalid("missing server directory"))?;
         let config = crate::config::CanvasConfig::load(root)?;
@@ -73,7 +76,11 @@ impl Worlds {
             updates.push(next);
         }
         for (level, next) in self.levels.iter().zip(updates) {
-            level.world.time.as_ref().unwrap_or(clock)
+            level
+                .world
+                .time
+                .as_ref()
+                .unwrap_or(clock)
                 .configure_sleep(next.sleeping.clone(), next.clock_time_skip_events.clone());
             level.world.reload_settings(next);
         }
@@ -194,7 +201,8 @@ impl Worlds {
                 child.disable_creeper_lingering_effect = inherited.disable_creeper_lingering_effect;
                 child.zombies_target_turtle_eggs = inherited.zombies_target_turtle_eggs;
                 child.piglins_guard_chests = inherited.piglins_guard_chests;
-                child.parrots_are_unaffected_by_player_movement = inherited.parrots_are_unaffected_by_player_movement;
+                child.parrots_are_unaffected_by_player_movement =
+                    inherited.parrots_are_unaffected_by_player_movement;
                 child.phantoms = inherited.phantoms;
                 world.disable_end_credits = inherited.disable_end_credits;
                 child.drop_settings.min_y = id.build_range().start;
@@ -231,7 +239,9 @@ impl Worlds {
             world.levels = keys.clone();
             world.default_mode = default_mode.clone();
             world.configure_distances(properties)?;
-            world.spawn_limits = Some(Arc::new(super::limits::WorldLimits::new(roster.limits.clone())));
+            world.spawn_limits = Some(Arc::new(super::limits::WorldLimits::new(
+                roster.limits.clone(),
+            )));
             let store = if world.copied() {
                 root
             } else {
@@ -280,7 +290,9 @@ impl Worlds {
     }
 
     pub fn stop_transfers(&self) -> io::Result<()> {
-        self.transfers.as_ref().map_or(Ok(()), transfer::Worker::stop)
+        self.transfers
+            .as_ref()
+            .map_or(Ok(()), transfer::Worker::stop)
     }
 
     // Save the shared state once. Attempt every dimension even when an
@@ -303,7 +315,12 @@ impl Worlds {
                 result = result.and(local.save());
             }
             result = result
-                .and(level.world.border.save(level.world.time.as_ref().unwrap_or(time).game_time()))
+                .and(
+                    level
+                        .world
+                        .border
+                        .save(level.world.time.as_ref().unwrap_or(time).game_time()),
+                )
                 .and(level.world.save_spawn())
                 .and(level.world.save_forced_chunks())
                 .and(level.world.save_ground_and_chunks(pearls));

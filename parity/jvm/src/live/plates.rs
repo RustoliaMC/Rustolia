@@ -69,9 +69,23 @@ fn write_actor(
         }
         PlateEntity::Primed(tnt, source) if !tnt.minecart && owner.owns(tnt.pose.chunk()) => {
             data.push(6);
-            super::tnt::primed(data, (tnt.id, tnt.uuid, tnt.pose), tnt.fuse, tnt.radius, false, source)?;
+            super::tnt::primed(
+                data,
+                (tnt.id, tnt.uuid, tnt.pose),
+                tnt.fuse,
+                tnt.radius,
+                false,
+                source,
+            )?;
         }
-        PlateEntity::Falling { id, uuid, pose, state, start, ticks } if owner.owns(pose.chunk()) => {
+        PlateEntity::Falling {
+            id,
+            uuid,
+            pose,
+            state,
+            start,
+            ticks,
+        } if owner.owns(pose.chunk()) => {
             data.push(7);
             for value in start {
                 data.extend(value.to_be_bytes());

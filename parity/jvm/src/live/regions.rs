@@ -1,11 +1,11 @@
 //! Canvas region operations are keyed by the schedule identity, not a
 //! chunk coordinate that might point at a different owner after a split.
 use super::{ChunkPos, LiveAccess, live_access};
-use rustolia::region::RegionState;
 use rustolia::level::BuiltinDimension;
+use rustolia::region::RegionState;
+use rustolia::tick::{Action, TickRate};
 use std::collections::HashMap;
 use std::sync::Mutex;
-use rustolia::tick::{Action, TickRate};
 
 const GLOBAL: i64 = -1;
 
@@ -42,10 +42,9 @@ pub extern "C" fn rustolia_live_shutdown_region(
         }
         let _scope = ShutdownScope(SHUTDOWN.replace(Some(true)));
         let scheduler = live_access()?.dimension(dimension)?.scheduler();
-        Some(i32::from(scheduler.with_shutdown_region(
-            u64::try_from(id).ok()?,
-            || visit(),
-        )))
+        Some(i32::from(
+            scheduler.with_shutdown_region(u64::try_from(id).ok()?, || visit()),
+        ))
     })
 }
 
@@ -65,7 +64,6 @@ impl Tickets {
     }
 }
 
-
 // The wire indices match CanvasRegions.Op. Rates use raw float bits and
 // metrics raw double bits. The only negative region id is the global handle.
 fn query(live: &LiveAccess, dimension: i32, id: i64, op: i32, arg: i64) -> Option<i64> {
@@ -73,10 +71,19 @@ fn query(live: &LiveAccess, dimension: i32, id: i64, op: i32, arg: i64) -> Optio
     let region = || u64::try_from(id).ok();
     let mounted = || live.worlds.iter().flatten().map(|level| level.scheduler());
     match op {
-        0 => Some(scheduler.owner(ChunkPos::from_packed(arg)).map_or(-1, |n| n as i64)),
+        0 => Some(
+            scheduler
+                .owner(ChunkPos::from_packed(arg))
+                .map_or(-1, |n| n as i64),
+        ),
         1 => Some(i64::from(scheduler.section_dimensions().0)),
         2 => Some(i64::from(scheduler.section_dimensions().1)),
-        3 => Some(scheduler.dead_section_fraction(region()?).unwrap_or(f64::NAN).to_bits() as i64),
+        3 => Some(
+            scheduler
+                .dead_section_fraction(region()?)
+                .unwrap_or(f64::NAN)
+                .to_bits() as i64,
+        ),
         4 => Some(match scheduler.state(region()?) {
             RegionState::Transient => 0,
             RegionState::Ready => 1,
@@ -136,7 +143,9 @@ fn query(live: &LiveAccess, dimension: i32, id: i64, op: i32, arg: i64) -> Optio
             };
             let mut tickets = live.tickets.pending.lock().ok()?;
             let entry = tickets.entry((dimension, id));
-            let std::collections::hash_map::Entry::Vacant(entry) = entry else { return None };
+            let std::collections::hash_map::Entry::Vacant(entry) = entry else {
+                return None;
+            };
             entry.insert((live.tickets.request)(world, region()?, arg != 0)?);
             Some(0)
         }
@@ -195,7 +204,11 @@ pub extern "C" fn rustolia_live_region_list(
                         collect(into as i64);
                         collect(offset);
                     }
-                    RegionMigration::Split { from, shift, sections } => {
+                    RegionMigration::Split {
+                        from,
+                        shift,
+                        sections,
+                    } => {
                         collect(2);
                         collect(from as i64);
                         collect(i64::from(shift));

@@ -53,9 +53,13 @@ impl hopper::Transfers for Handler<'_> {
 
     fn search(&mut self, push: bool, inventory: Option<&[Option<Item>]>) -> bool {
         let Some(sim) = self.sim else { return true };
-        let Some(handler) = &sim.inventory_search_events else { return true };
+        let Some(handler) = &sim.inventory_search_events else {
+            return true;
+        };
         // A deferred source is searched once, after its loot is available.
-        let Some((search, boat)) = self.neighbor(push) else { return true };
+        let Some((search, boat)) = self.neighbor(push) else {
+            return true;
+        };
         let slots = inventory.unwrap_or_default();
         let candidate = MoveCandidate {
             push,
@@ -65,7 +69,12 @@ impl hopper::Transfers for Handler<'_> {
             slot: 0,
         };
         let Some((view, _)) = preview(
-            &sim.owner, self.chunks, self.pos, search, (self.cart, boat), candidate,
+            &sim.owner,
+            self.chunks,
+            self.pos,
+            search,
+            (self.cart, boat),
+            candidate,
         ) else {
             return false;
         };
@@ -81,13 +90,33 @@ impl hopper::Transfers for Handler<'_> {
         allow
     }
 
-    fn prepare(&mut self, push: bool, source: &[Option<Item>], destination: &[Option<Item>]) -> u64 {
+    fn prepare(
+        &mut self,
+        push: bool,
+        source: &[Option<Item>],
+        destination: &[Option<Item>],
+    ) -> u64 {
         let Some(sim) = self.sim else { return 0 };
-        let Some(handler) = &sim.inventory_prepare_events else { return 0 };
-        let Some((pos, boat)) = self.neighbor(push) else { return u64::MAX };
-        let candidate = MoveCandidate { push, source, destination, slot: 0, amount: 0 };
+        let Some(handler) = &sim.inventory_prepare_events else {
+            return 0;
+        };
+        let Some((pos, boat)) = self.neighbor(push) else {
+            return u64::MAX;
+        };
+        let candidate = MoveCandidate {
+            push,
+            source,
+            destination,
+            slot: 0,
+            amount: 0,
+        };
         let Some((view, _)) = preview(
-            &sim.owner, self.chunks, self.pos, pos, (self.cart, boat), candidate,
+            &sim.owner,
+            self.chunks,
+            self.pos,
+            pos,
+            (self.cart, boat),
+            candidate,
         ) else {
             return u64::MAX;
         };
@@ -98,7 +127,14 @@ impl hopper::Transfers for Handler<'_> {
         let Some((pos, boat)) = self.neighbor(candidate.push) else {
             return InventoryMoveReply::Cancel;
         };
-        dispatch_for(self.events, self.chunks, self.pos, pos, (self.cart, boat), candidate)
+        dispatch_for(
+            self.events,
+            self.chunks,
+            self.pos,
+            pos,
+            (self.cart, boat),
+            candidate,
+        )
     }
 }
 
@@ -143,7 +179,15 @@ pub(super) fn craft(
     let Some((handler, owner)) = events else {
         return InventoryMoveReply::Allow;
     };
-    let Some(event) = capture(owner, chunks, crafter, neighbor, (None, vehicle), candidate, Some(result)) else {
+    let Some(event) = capture(
+        owner,
+        chunks,
+        crafter,
+        neighbor,
+        (None, vehicle),
+        candidate,
+        Some(result),
+    ) else {
         return InventoryMoveReply::Cancel;
     };
     handler(event)

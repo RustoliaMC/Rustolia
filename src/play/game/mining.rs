@@ -55,7 +55,8 @@ impl Player {
         } else {
             passives.mining_speed(tool.speed, false)
         };
-        let mut speed = self.life.effects.dig_speed(base) * self.command_value(Key::BreakSpeed, 1.) as f32;
+        let mut speed =
+            self.life.effects.dig_speed(base) * self.command_value(Key::BreakSpeed, 1.) as f32;
         if water {
             speed *= self.command_value(Key::Submerged, passives.submerged_mining_speed()) as f32;
         }
@@ -108,7 +109,9 @@ impl Player {
             return self.harvest(session, dig);
         }
         if *dig.state.name() == crate::redstone::music::NOTE
-            && session.world.strike_note(&session.view, pos, &dig.state, session.slot.id)?
+            && session
+                .world
+                .strike_note(&session.view, pos, &dig.state, session.slot.id)?
         {
             self.stats.custom(session, "minecraft:play_noteblock", 1);
         }
@@ -180,7 +183,8 @@ impl Player {
         let broken = registry.block_id(&dig.state);
         // TurtleEggBlock.playerDestroy restores the remaining clutch,
         // preserving the shared hatch stage. Creative skips playerDestroy.
-        let replacement = if self.abilities.mode == GameMode::Survival && eligible
+        let replacement = if self.abilities.mode == GameMode::Survival
+            && eligible
             && *dig.state.name() == world::farming::turtle::EGGS
             && world::farming::turtle::count(&dig.state) > 1
         {
@@ -210,7 +214,10 @@ impl Player {
             return Ok(false);
         }
         if let Some(id) = broken {
-            session.world.effects.level_event_except(dig.pos, 2001, id, Some(session.slot.id));
+            session
+                .world
+                .effects
+                .level_event_except(dig.pos, 2001, id, Some(session.slot.id));
         }
         if self.abilities.mode == GameMode::Survival && eligible {
             self.stats.increment(session, statistics::MINED, &mined, 1);

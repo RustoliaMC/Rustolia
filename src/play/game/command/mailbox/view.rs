@@ -352,7 +352,7 @@ pub(in crate::play) fn console(
     batch.results.finish().console()
 }
 
-pub(in crate::play) fn player(
+pub(in crate::play::game) fn player(
     player: &mut Player,
     session: &mut Session<'_>,
     request: ViewRequest,

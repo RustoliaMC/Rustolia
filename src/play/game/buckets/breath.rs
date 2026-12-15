@@ -92,7 +92,8 @@ impl Player {
             self.drop_container_result(session, extra)?;
         }
         if let Some(original) = &before[slot] {
-            self.stats.increment(session, statistics::USED, &original.id, 1);
+            self.stats
+                .increment(session, statistics::USED, &original.id, 1);
             self.complete_item_action(session, slot, original, None)?;
         }
         session.flush()?;

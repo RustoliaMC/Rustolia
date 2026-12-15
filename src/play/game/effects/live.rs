@@ -45,7 +45,12 @@ impl Player {
                     // instant effects when the drink listener runs.
                     for effect in effects {
                         if let Some(change) = self.allow_effect(
-                            session, effect.kind, Some(effect.current()), None, false, cause,
+                            session,
+                            effect.kind,
+                            Some(effect.current()),
+                            None,
+                            false,
+                            cause,
                         )? {
                             events.extend(change.apply(&mut self.life.effects)?);
                         }
@@ -59,7 +64,9 @@ impl Player {
                         self.life.effects.iter().map(|e| e.kind).collect()
                     };
                     for kind in kinds {
-                        if let Some(change) = self.allow_effect(session, kind, None, None, clear, cause)? {
+                        if let Some(change) =
+                            self.allow_effect(session, kind, None, None, clear, cause)?
+                        {
                             events.extend(change.apply(&mut self.life.effects)?);
                         }
                     }
@@ -70,8 +77,12 @@ impl Player {
                 Step::Sound(name) => {
                     if let Some(id) = session.registry.id("minecraft:sound_event", name) {
                         session.world.effects.sound_at(
-                            self.pose.pos.map(|n| n.floor() + 0.5), id,
-                            crate::protocol::sound::PLAYERS, 1., 1., None,
+                            self.pose.pos.map(|n| n.floor() + 0.5),
+                            id,
+                            crate::protocol::sound::PLAYERS,
+                            1.,
+                            1.,
+                            None,
                         );
                     }
                 }

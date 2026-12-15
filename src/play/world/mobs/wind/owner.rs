@@ -226,7 +226,7 @@ fn water_protected_anchor_removes_only_itself_and_hits_across_a_seam() -> io::Re
     assert_eq!(blast.center, [47.5, 64.5, 40.5]);
     assert_eq!(
         blast.prior,
-        world.registry.as_ref().unwrap().block_id(&anchor).unwrap()
+        Some(world.registry.as_ref().unwrap().block_id(&anchor).unwrap())
     );
     assert!(blast.damage > 0. && blast.velocity().unwrap()[0] < 0.);
     let group = world.mobs.get().unwrap().state.lock().unwrap().by_chunk[&EAST].clone();
