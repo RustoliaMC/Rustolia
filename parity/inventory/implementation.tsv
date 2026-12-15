@@ -3522,76 +3522,76 @@ canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/hooks/Da
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/hooks/DataHookValueTypeEnforceNamespaced.java	partial	src/dataconverter_core/hooks.rs	Namespaced ID normalization data hooks
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/util/ComponentUtils.java	partial	src/dataconverter_core/engine.rs	DataConverter namespace and conversion utilities
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/util/Version.java	partial	src/dataconverter_core/engine.rs	DataConverter namespace and conversion utilities
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V100.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V101.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V102.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1022.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V105.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V106.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V107.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V108.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V109.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V110.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V111.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1125.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V113.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1344.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V135.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V143.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1446.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1450.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1451.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1456.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1458.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1460.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1466.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V147.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1470.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1474.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1475.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1480.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1483.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1484.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1486.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1487.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1488.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1490.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1492.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1494.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1496.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1500.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1501.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1502.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1506.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1510.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1514.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1515.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1624.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V165.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1800.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1801.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1802.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1803.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1904.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1905.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1906.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1909.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1911.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1914.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1917.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1918.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1920.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1925.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1928.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1929.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1931.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1936.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1946.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1948.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1953.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1955.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1961.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1963.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V100.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V100 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V101.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V101 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V102.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V102 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1022.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1022 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V105.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V105 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V106.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V106 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V107.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V107 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V108.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V108 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V109.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V109 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V110.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V110 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V111.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V111 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1125.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1125 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V113.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V113 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1344.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1344 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V135.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V135 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V143.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V143 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1446.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1446 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1450.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1450 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1451.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1451 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1456.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1456 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1458.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1458 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1460.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1460 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1466.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1466 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V147.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V147 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1470.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1470 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1474.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1474 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1475.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1475 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1480.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1480 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1483.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1483 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1484.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1484 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1486.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1486 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1487.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1487 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1488.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1488 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1490.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1490 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1492.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1492 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1494.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1494 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1496.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1496 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1500.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1500 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1501.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1501 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1502.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1502 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1506.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1506 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1510.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1510 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1514.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1514 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1515.java	partial	src/dataconverter_v99/flattening.rs src/dataconverter_v99/chunk.rs	DataConverter legacy version V1515 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1624.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1624 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V165.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V165 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1800.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1800 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1801.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1801 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1802.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1802 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1803.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1803 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1904.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1904 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1905.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1905 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1906.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1906 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1909.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1909 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1911.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1911 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1914.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1914 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1917.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1917 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1918.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1918 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1920.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1920 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1925.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1925 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1928.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1928 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1929.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1929 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1931.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1931 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1936.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1936 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1946.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1946 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1948.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1948 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1953.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1953 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1955.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1955 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1961.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1961 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1963.java	partial	src/dataconverter_v99/village.rs src/dataconverter_v99/era.rs	DataConverter legacy version V1963 registrations and NBT upgrades
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V2100.java	partial	src/dataconverter_v2000/rules.rs src/dataconverter_v2000/names.rs	DataConverter version V2100 registrations and mid-era NBT upgrades
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V2202.java	partial	src/dataconverter_v2000/rules.rs src/dataconverter_v2000/names.rs	DataConverter version V2202 registrations and mid-era NBT upgrades
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V2209.java	partial	src/dataconverter_v2000/rules.rs src/dataconverter_v2000/names.rs	DataConverter version V2209 registrations and mid-era NBT upgrades
@@ -3783,26 +3783,26 @@ canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V5007.java	partial	src/dataconverter_v3500/latest.rs	DataConverter version V5007 registrations and NBT upgrades
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V5008.java	partial	src/dataconverter_v3500/latest.rs	DataConverter version V5008 registrations and NBT upgrades
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V5009.java	partial	src/dataconverter_v3500/latest.rs	DataConverter version V5009 registrations and NBT upgrades
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V501.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V501.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V501 registrations and NBT upgrades
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V5012.java	partial	src/dataconverter_v3500/latest.rs	DataConverter version V5012 registrations and NBT upgrades
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V5013.java	partial	src/dataconverter_v3500/latest.rs	DataConverter version V5013 registrations and NBT upgrades
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V5014.java	partial	src/dataconverter_v3500/latest.rs	DataConverter version V5014 registrations and NBT upgrades
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V5016.java	partial	src/dataconverter_v3500/latest.rs	DataConverter version V5016 registrations and NBT upgrades
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V502.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V505.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V700.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V701.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V702.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V703.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V704.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V705.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V804.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V806.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V808.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V813.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V816.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V820.java	unmapped		
-canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V99.java	unmapped		
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V502.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V502 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V505.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V505 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V700.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V700 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V701.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V701 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V702.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V702 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V703.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V703 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V704.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V704 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V705.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V705 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V804.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V804 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V806.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V806 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V808.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V808 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V813.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V813 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V816.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V816 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V820.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V820 registrations and NBT upgrades
+canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V99.java	partial	src/dataconverter_v99/legacy.rs src/dataconverter_v99/era.rs	DataConverter legacy version V99 registrations and NBT upgrades
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/block_name/DataWalkerBlockNames.java	partial	src/dataconverter_core/walkers.rs	DataConverter NBT/JSON recursive walkers
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/game_event/GameEventListenerWalker.java	partial	src/dataconverter_core/walkers.rs	DataConverter NBT/JSON recursive walkers
 canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/walkers/generic/DataWalkerListPaths.java	partial	src/dataconverter_core/walkers.rs	DataConverter NBT/JSON recursive walkers

@@ -1,0 +1,9 @@
+minecraft:armor_stand	ArmorStand
+minecraft:painting	Painting
+minecraft:boat	Boat
+minecraft:minecart	MinecartRideable
+minecraft:chest_minecart	MinecartChest
+minecraft:furnace_minecart	MinecartFurnace
+minecraft:tnt_minecart	MinecartTNT
+minecraft:hopper_minecart	MinecartHopper
+minecraft:item_frame	ItemFrame

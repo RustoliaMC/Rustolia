@@ -30,6 +30,7 @@ pub mod data_worldgen_loot;
 pub mod dataconverter_core;
 pub mod dataconverter_v2000;
 pub mod dataconverter_v3500;
+pub mod dataconverter_v99;
 pub mod datafix_schemas_legacy;
 pub mod datafix_schemas_modern;
 mod difficulty;
