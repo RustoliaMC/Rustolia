@@ -28,6 +28,7 @@ pub mod data;
 pub mod data_core;
 pub mod data_worldgen_loot;
 pub mod dataconverter_core;
+pub mod dataconverter_v3500;
 mod difficulty;
 pub mod drops;
 pub mod effects;
