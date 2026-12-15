@@ -5989,41 +5989,41 @@ canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ZombieVillager
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ZombieVillagerSetVillagerDataFinalized.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/package-info.java	partial	src/datafix_schemas_modern/mod.rs	net.minecraft.util.datafix package declarations
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/NamespacedSchema.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V100.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V102.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1022.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V106.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V107.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1125.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V135.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V143.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1451.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1451_1.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1451_2.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1451_3.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1451_4.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1451_5.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1451_6.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1458.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1460.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1466.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1470.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1481.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1483.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1486.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1488.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1510.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1800.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1801.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1904.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1906.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1909.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1920.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1928.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1929.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1931.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2100.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/NamespacedSchema.java	partial	src/datafix_schemas_legacy/namespaced_schema.rs	NamespacedSchema identifier normalization and codec
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V100.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V100
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V102.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V102
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1022.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V1022
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V106.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V106
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V107.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V107
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1125.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V1125
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V135.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V135
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V143.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V143
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1451.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V1451
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1451_1.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V1451_1
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1451_2.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V1451_2
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1451_3.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V1451_3
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1451_4.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V1451_4
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1451_5.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V1451_5
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1451_6.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V1451_6
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1458.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V1458
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1460.java	partial	src/datafix_schemas_legacy/definitions/v1460.rs	1.13 Flattening V1460 schema definitions
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1466.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V1466
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1470.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V1470
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1481.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V1481
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1483.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V1483
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1486.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V1486
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1488.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V1488
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1510.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V1510
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1800.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V1800
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1801.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V1801
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1904.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V1904
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1906.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V1906
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1909.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V1909
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1920.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V1920
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1928.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V1928
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1929.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V1929
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V1931.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V1931
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2100.java	partial	src/datafix_schemas_legacy/definitions/post_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Post-flattening legacy DataFix schema V2100
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2501.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2501 entity, block-entity, and type registrations
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2502.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2502 entity, block-entity, and type registrations
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V2505.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V2505 entity, block-entity, and type registrations
@@ -6102,16 +6102,16 @@ canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4996.java	p
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4996_1.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4996_1 entity, block-entity, and type registrations
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V4997.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V4997 entity, block-entity, and type registrations
 canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V5000.java	partial	src/datafix_schemas_modern/schema.rs src/datafix_schemas_modern/schema/definitions.rs	DataFix schema V5000 entity, block-entity, and type registrations
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V501.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V700.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V701.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V702.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V703.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V704.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V705.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V808.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V99.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V501.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V501
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V700.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V700
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V701.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V701
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V702.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V702
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V703.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V703
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V704.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V704
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V705.java	partial	src/datafix_schemas_legacy/definitions/v705.rs src/datafix_schemas_legacy/hooks/item_names.rs	1.11 V705 entity rename schema and item-name hooks
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V808.java	partial	src/datafix_schemas_legacy/definitions/pre_flattening.rs src/datafix_schemas_legacy/definitions/mod.rs	Pre-flattening legacy DataFix schema V808
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V99.java	partial	src/datafix_schemas_legacy/definitions/v99.rs src/datafix_schemas_legacy/hooks.rs	Root V99 legacy entity, block-entity, chunk, and item schema
+canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/package-info.java	partial	src/datafix_schemas_legacy/mod.rs	net.minecraft.util.datafix.schemas package declarations
 canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugBeeInfo.java	partial	src/util_runtime/debug/infos.rs	Debug*Info snapshots and wire codecs
 canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugBrainDump.java	partial	src/util_runtime/debug/infos.rs	Debug*Info snapshots and wire codecs
 canvas-server/src/minecraft/java/net/minecraft/util/debug/DebugBreezeInfo.java	partial	src/util_runtime/debug/infos.rs	Debug*Info snapshots and wire codecs
