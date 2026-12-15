@@ -8121,61 +8121,61 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/border/BorderChangeLi
 canvas-server/src/minecraft/java/net/minecraft/world/level/border/BorderStatus.java	partial	src/level/border.rs	World border geometry and lerp state
 canvas-server/src/minecraft/java/net/minecraft/world/level/border/WorldBorder.java	partial	src/level/border.rs src/commands/border.rs src/commands/tree.rs src/commands/suggest.rs src/play/world/border.rs src/play/world.rs src/play/dimensions.rs src/play/game/command/border.rs src/play/game/level_info.rs src/play/game/hazards.rs src/play/game/motion.rs src/play/game/motion/flight.rs src/play/game/portal/destination.rs src/play/world/mobs.rs src/play/world/treasure/maps.rs	Dimension-local global command updates, live interpolation, player deltas and reconnect, saved overlay, outside damage, collision and portal limits
 canvas-server/src/minecraft/java/net/minecraft/world/level/border/package-info.java	partial	src/world_subsystems/mod.rs	World border module boundary
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/BlockColumn.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/BulkSectionAccess.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/CarverOutput.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/CarvingMask.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/ChunkAccess.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/BlockColumn.java	partial	src/world_level_chunks/chunk/access.rs	partial (BlockColumn chunk/proto-chunk/light access)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/BulkSectionAccess.java	partial	src/world_level_chunks/chunk/access.rs	partial (BulkSectionAccess chunk/proto-chunk/light access)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/CarverOutput.java	partial	src/world_level_chunks/chunk/nibbles.rs	partial (CarverOutput 4-bit nibble layer / carving mask)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/CarvingMask.java	partial	src/world_level_chunks/chunk/nibbles.rs	partial (CarvingMask 4-bit nibble layer / carving mask)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/ChunkAccess.java	partial	src/world_level_chunks/chunk/access.rs	partial (ChunkAccess chunk/proto-chunk/light access)
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/ChunkGenerator.java	partial	src/generation.rs src/terrain.rs parity/terrain/OreDump.java scripts/rustolia-snapshots.sh src/terrain/ore/common.rs src/terrain/ore/compile.rs src/terrain/ore/mod.rs src/terrain/ore/structures.rs src/terrain/ore/template_feature.rs src/terrain/ore/template_feature/fossil.rs src/terrain/ore/vegetation/compile.rs src/generation/flat.rs src/generation/dimension.rs src/generation/locate.rs src/climate/sampler.rs src/terrain/structure/rings.rs src/terrain/structure/site.rs src/terrain/ore/flat.rs src/play/dedicated.rs src/play/world/save/spawn.rs src/play/world/save/spawn/player.rs	Native terrain generation stages; Upper and lower Overworld fossil placement, paired palettes, height and rotation, protected block and replacement processors, new no-structures decoration profile; Dedicated flat generation and layer placement, structure context, new world climate and spawn search
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/ChunkGeneratorStructureState.java	partial	src/generation.rs src/generation/flat.rs src/generation/dimension.rs src/generation/locate.rs src/climate/sampler.rs src/terrain/structure/rings.rs src/terrain/structure/site.rs src/terrain/ore/flat.rs src/play/dedicated.rs src/play/world/save/spawn.rs src/play/world/save/spawn/player.rs	Dedicated flat generation and layer placement, structure context, new world climate and spawn search
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/ChunkGenerators.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/ChunkSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/Configuration.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/DataLayer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/EmptyLevelChunk.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/GlobalPalette.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/HashMapPalette.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/ImposterProtoChunk.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/ChunkGenerators.java	partial	src/world_level_chunks/chunk/access.rs	partial (ChunkGenerators chunk/proto-chunk/light access)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/ChunkSource.java	partial	src/world_level_chunks/chunk/access.rs	partial (ChunkSource chunk/proto-chunk/light access)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/Configuration.java	partial	src/world_level_chunks/chunk/palette.rs	partial (Configuration chunk palette and resize strategy)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/DataLayer.java	partial	src/world_level_chunks/chunk/nibbles.rs	partial (DataLayer 4-bit nibble layer / carving mask)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/EmptyLevelChunk.java	partial	src/world_level_chunks/chunk/access.rs	partial (EmptyLevelChunk chunk/proto-chunk/light access)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/GlobalPalette.java	partial	src/world_level_chunks/chunk/palette.rs	partial (GlobalPalette chunk palette and resize strategy)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/HashMapPalette.java	partial	src/world_level_chunks/chunk/palette.rs	partial (HashMapPalette chunk palette and resize strategy)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/ImposterProtoChunk.java	partial	src/world_level_chunks/chunk/access.rs	partial (ImposterProtoChunk chunk/proto-chunk/light access)
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/LevelChunk.java	partial	src/chunk.rs src/play/world.rs src/play/world/circuit/pistons/movement.rs src/play/world/circuit/pistons/breakage.rs src/play/world/farming/dragon_walls.rs src/play/world/farming/blast/containers.rs	Modern chunk data and palettes; Preserve storage, shelves, pots and signs when waterlogging native blocks. Suppress drops and machine XP on command replacement; Dragon and piston inventory removal, double plant and bed indirect drops
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/LevelChunkSection.java	partial	src/chunk.rs	Modern chunk data and palettes
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/LightChunk.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/LightChunkGetter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/LinearPalette.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/MissingPaletteEntryException.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/LightChunk.java	partial	src/world_level_chunks/chunk/access.rs	partial (LightChunk chunk/proto-chunk/light access)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/LightChunkGetter.java	partial	src/world_level_chunks/chunk/access.rs	partial (LightChunkGetter chunk/proto-chunk/light access)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/LinearPalette.java	partial	src/world_level_chunks/chunk/palette.rs	partial (LinearPalette chunk palette and resize strategy)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/MissingPaletteEntryException.java	partial	src/world_level_chunks/chunk/palette.rs	partial (MissingPaletteEntryException chunk palette and resize strategy)
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/Palette.java	partial	src/chunk/palette.rs	Generic indexed/single palette decode/encode for chunk sections
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/PaletteResize.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/PaletteResize.java	partial	src/world_level_chunks/chunk/palette.rs	partial (PaletteResize chunk palette and resize strategy)
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/PalettedContainer.java	partial	src/chunk.rs	Modern chunk data and palettes
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/PalettedContainerFactory.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/PalettedContainerFactory.java	partial	src/world_level_chunks/chunk/palette.rs	partial (PalettedContainerFactory chunk palette and resize strategy)
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/PalettedContainerRO.java	partial	src/chunk/palette.rs, src/chunk/section.rs	Read-side paletted block/biome container inside chunk sections
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/ProtoChunk.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/SingleValuePalette.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/Strategy.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/StructureAccess.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/UpgradeData.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/status/ChunkDependencies.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/status/ChunkPyramid.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/ProtoChunk.java	partial	src/world_level_chunks/chunk/access.rs	partial (ProtoChunk chunk/proto-chunk/light access)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/SingleValuePalette.java	partial	src/world_level_chunks/chunk/palette.rs	partial (SingleValuePalette chunk palette and resize strategy)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/Strategy.java	partial	src/world_level_chunks/chunk/palette.rs	partial (Strategy chunk palette and resize strategy)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/StructureAccess.java	partial	src/world_level_chunks/chunk/access.rs	partial (StructureAccess chunk/proto-chunk/light access)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/UpgradeData.java	partial	src/world_level_chunks/chunk/access.rs	partial (UpgradeData chunk/proto-chunk/light access)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/package-info.java	partial	src/world_level_chunks/chunk/access.rs	partial (package-info chunk/proto-chunk/light access)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/status/ChunkDependencies.java	partial	src/world_level_chunks/chunk/status.rs	partial (chunk.status.ChunkDependencies chunk status/pyramid/dependencies)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/status/ChunkPyramid.java	partial	src/world_level_chunks/chunk/status.rs	partial (chunk.status.ChunkPyramid chunk status/pyramid/dependencies)
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/status/ChunkStatus.java	partial	src/play/world.rs src/play/world/simulation.rs src/play/world/streaming.rs src/play/world/watchers.rs src/play/world/save.rs src/play/world/save/activation.rs src/play/world/save/dimension.rs src/play/game/streaming.rs src/scheduler/workers/live.rs	Shared full holder leases across stream and simulation tiles, generation budgets, ownership and ticket ceiling checks
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/status/ChunkStatusTask.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/status/ChunkStatusTask.java	partial	src/world_level_chunks/chunk/status.rs	partial (chunk.status.ChunkStatusTask chunk status/pyramid/dependencies)
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/status/ChunkStatusTasks.java	partial	src/play/world.rs src/play/world/save/terrain.rs src/play/world/save.rs src/scheduler/workers/live.rs src/scheduler/workers/live/columns.rs	Shared column preparation, tick readiness snapshots and entity ticking limits for fishing hooks
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/status/ChunkStep.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/status/ChunkType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/status/WorldGenContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/status/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/ChunkIOErrorReporter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/ChunkScanAccess.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/EntityStorage.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/IOWorker.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/RecreatingSimpleRegionStorage.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/RegionBitmap.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/status/ChunkStep.java	partial	src/world_level_chunks/chunk/status.rs	partial (chunk.status.ChunkStep chunk status/pyramid/dependencies)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/status/ChunkType.java	partial	src/world_level_chunks/chunk/status.rs	partial (chunk.status.ChunkType chunk status/pyramid/dependencies)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/status/WorldGenContext.java	partial	src/world_level_chunks/chunk/status.rs	partial (chunk.status.WorldGenContext chunk status/pyramid/dependencies)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/status/package-info.java	partial	src/world_level_chunks/chunk/status.rs	partial (chunk.status.package-info chunk status/pyramid/dependencies)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/ChunkIOErrorReporter.java	partial	src/world_level_chunks/chunk/storage/worker.rs	partial (ChunkIOErrorReporter chunk IO worker/scanner/reporter)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/ChunkScanAccess.java	partial	src/world_level_chunks/chunk/storage/worker.rs	partial (ChunkScanAccess chunk IO worker/scanner/reporter)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/EntityStorage.java	partial	src/world_level_chunks/chunk/storage/sections.rs	partial (EntityStorage section/entity chunk storage)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/IOWorker.java	partial	src/world_level_chunks/chunk/storage/worker.rs	partial (IOWorker chunk IO worker/scanner/reporter)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/RecreatingSimpleRegionStorage.java	partial	src/world_level_chunks/chunk/storage/region.rs	partial (RecreatingSimpleRegionStorage region sector/version storage)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/RegionBitmap.java	partial	src/world_level_chunks/chunk/storage/region.rs	partial (RegionBitmap region sector/version storage)
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/RegionFile.java	partial	src/storage.rs	Anvil storage
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/RegionFileStorage.java	partial	src/storage.rs	Anvil storage
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/RegionFileVersion.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/RegionStorageInfo.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/SectionStorage.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/RegionFileVersion.java	partial	src/world_level_chunks/chunk/storage/region.rs	partial (RegionFileVersion region sector/version storage)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/RegionStorageInfo.java	partial	src/world_level_chunks/chunk/storage/region.rs	partial (RegionStorageInfo region sector/version storage)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/SectionStorage.java	partial	src/world_level_chunks/chunk/storage/sections.rs	partial (SectionStorage section/entity chunk storage)
 canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/SerializableChunkData.java	partial	src/chunk.rs	Modern chunk data and palettes
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/SimpleRegionStorage.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/SimpleRegionStorage.java	partial	src/world_level_chunks/chunk/storage/region.rs	partial (SimpleRegionStorage region sector/version storage)
+canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/package-info.java	partial	src/world_level_chunks/chunk/storage/worker.rs	partial (package-info chunk IO worker/scanner/reporter)
 canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/BuiltinDimensionTypes.java	partial	src/level/dimension.rs	Built-in overworld, nether, and end dimensions
 canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/DimensionDefaults.java	partial	src/world_level_core/dimension.rs	partial (dimension.DimensionDefaults dimension defaults/stem/dragon stage)
 canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/DimensionType.java	partial	src/level/dimension.rs	Dimension height/section bounds and properties
@@ -8184,25 +8184,25 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/end/DragonR
 canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/end/EnderDragonFight.java	partial	src/play/events.rs src/play/world.rs src/play/world/farming.rs src/play/world/farming/dispense.rs src/play/world/farming/dispense/equipment.rs src/play/world/farming/golem.rs src/play/world/farming/golem/wither.rs src/play/world/mobs/construct.rs src/play/world/mobs/portal_piglin.rs src/play/world/mobs/thrown/pot.rs src/play/world/dragon/ritual.rs src/play/roster/criteria.rs src/advancements.rs parity/registry/AdvancementDump.java	Wither pattern and dispenser checks, BuildWither cancellation before consumption, spawn effects and nearby summon criteria for golems, Wither and dragon ritual
 canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/end/package-info.java	partial	src/world_level_core/dimension.rs	partial (dimension.end.package-info dimension defaults/stem/dragon stage)
 canvas-server/src/minecraft/java/net/minecraft/world/level/dimension/package-info.java	partial	src/world_level_core/dimension.rs	partial (dimension.package-info dimension defaults/stem/dragon stage)
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/ChunkEntities.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/ChunkStatusUpdateListener.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntityAccess.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntityInLevelCallback.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntityLookup.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntityPersistentStorage.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntitySection.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntitySectionStorage.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntityTickList.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntityTypeTest.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/LevelCallback.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/LevelEntityGetter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/LevelEntityGetterAdapter.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/PersistentEntitySectionManager.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/TransientEntitySectionManager.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/UUIDLookup.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/UniquelyIdentifyable.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/Visibility.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/entity/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/ChunkEntities.java	partial	src/world_level_chunks/entity_managers.rs	partial (ChunkEntities entity section lifecycle manager)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/ChunkStatusUpdateListener.java	partial	src/world_level_chunks/entity.rs	partial (ChunkStatusUpdateListener entity lookup/section/tick-list/visibility)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntityAccess.java	partial	src/world_level_chunks/entity.rs	partial (EntityAccess entity lookup/section/tick-list/visibility)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntityInLevelCallback.java	partial	src/world_level_chunks/entity.rs	partial (EntityInLevelCallback entity lookup/section/tick-list/visibility)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntityLookup.java	partial	src/world_level_chunks/entity.rs	partial (EntityLookup entity lookup/section/tick-list/visibility)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntityPersistentStorage.java	partial	src/world_level_chunks/entity_managers.rs	partial (EntityPersistentStorage entity section lifecycle manager)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntitySection.java	partial	src/world_level_chunks/entity.rs	partial (EntitySection entity lookup/section/tick-list/visibility)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntitySectionStorage.java	partial	src/world_level_chunks/entity_managers.rs	partial (EntitySectionStorage entity section lifecycle manager)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntityTickList.java	partial	src/world_level_chunks/entity.rs	partial (EntityTickList entity lookup/section/tick-list/visibility)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/EntityTypeTest.java	partial	src/world_level_chunks/entity.rs	partial (EntityTypeTest entity lookup/section/tick-list/visibility)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/LevelCallback.java	partial	src/world_level_chunks/entity.rs	partial (LevelCallback entity lookup/section/tick-list/visibility)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/LevelEntityGetter.java	partial	src/world_level_chunks/entity.rs	partial (LevelEntityGetter entity lookup/section/tick-list/visibility)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/LevelEntityGetterAdapter.java	partial	src/world_level_chunks/entity.rs	partial (LevelEntityGetterAdapter entity lookup/section/tick-list/visibility)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/PersistentEntitySectionManager.java	partial	src/world_level_chunks/entity_managers.rs	partial (PersistentEntitySectionManager entity section lifecycle manager)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/TransientEntitySectionManager.java	partial	src/world_level_chunks/entity_managers.rs	partial (TransientEntitySectionManager entity section lifecycle manager)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/UUIDLookup.java	partial	src/world_level_chunks/entity.rs	partial (UUIDLookup entity lookup/section/tick-list/visibility)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/UniquelyIdentifyable.java	partial	src/world_level_chunks/entity.rs	partial (UniquelyIdentifyable entity lookup/section/tick-list/visibility)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/Visibility.java	partial	src/world_level_chunks/entity.rs	partial (Visibility entity lookup/section/tick-list/visibility)
+canvas-server/src/minecraft/java/net/minecraft/world/level/entity/package-info.java	partial	src/world_level_chunks/entity.rs	partial (package-info entity lookup/section/tick-list/visibility)
 canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/BlockPositionSource.java	partial	src/world_subsystems/gameevent.rs	GameEvent PositionSource codecs and EuclideanGameEventListenerRegistry
 canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/DynamicGameEventListener.java	partial	src/world_subsystems/gameevent.rs	GameEvent PositionSource codecs and EuclideanGameEventListenerRegistry
 canvas-server/src/minecraft/java/net/minecraft/world/level/gameevent/EntityPositionSource.java	partial	src/world_subsystems/gameevent.rs	GameEvent PositionSource codecs and EuclideanGameEventListenerRegistry
@@ -8754,26 +8754,26 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/saveddata/maps/MapInd
 canvas-server/src/minecraft/java/net/minecraft/world/level/saveddata/maps/MapItemSavedData.java	partial	src/maps.rs src/loot/treasure/templates/camp.rs src/loot/treasure/templates/data.rs src/play/world/treasure/maps.rs src/player_data/inventory/maps.rs src/menu/wire/components.rs src/config/drops.rs src/maps/frames.rs src/maps/banners.rs src/play/game/maps.rs src/play/game/maps/carriers.rs src/play/game/tracking/frames.rs src/play/world/mobs/frames.rs	Saved map data; Camp chest and barrel tables, biome selectors, translated maps, discovery options and persistent claims; Viewed map ticks, frame admission and marker lifecycle, banner eligibility and tracker cleanup
 canvas-server/src/minecraft/java/net/minecraft/world/level/saveddata/maps/package-info.java	partial	src/world_subsystems/saveddata.rs	SavedDataType and MapDecorationType codecs
 canvas-server/src/minecraft/java/net/minecraft/world/level/saveddata/package-info.java	partial	src/world_subsystems/saveddata.rs	SavedDataType and MapDecorationType codecs
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/CommandStorage.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/CommandStorage.java	partial	src/world_level_chunks/storage/saved.rs	partial (CommandStorage command/saved-data storage)
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/DataVersion.java	partial	src/level/metadata.rs	Save data version compatibility gating
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/DerivedLevelData.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/FileNameDateFormatter.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/DerivedLevelData.java	partial	src/world_level_chunks/storage/level.rs	partial (DerivedLevelData level storage source/summary/resource)
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/FileNameDateFormatter.java	partial	src/world_level_chunks/storage/level.rs	partial (FileNameDateFormatter level storage source/summary/resource)
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/LevelData.java	partial	src/level/metadata.rs	Read-only level metadata surface
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/LevelDataAndDimensions.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/LevelResource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/LevelStorageException.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/LevelStorageSource.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/LevelSummary.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/LevelDataAndDimensions.java	partial	src/world_level_chunks/storage/level.rs	partial (LevelDataAndDimensions level storage source/summary/resource)
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/LevelResource.java	partial	src/world_level_chunks/storage/level.rs	partial (LevelResource level storage source/summary/resource)
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/LevelStorageException.java	partial	src/world_level_chunks/storage/level.rs	partial (LevelStorageException level storage source/summary/resource)
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/LevelStorageSource.java	partial	src/world_level_chunks/storage/level.rs	partial (LevelStorageSource level storage source/summary/resource)
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/LevelSummary.java	partial	src/world_level_chunks/storage/level.rs	partial (LevelSummary level storage source/summary/resource)
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/LevelVersion.java	partial	src/level/metadata.rs	Level save version metadata and series compatibility
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/PlayerDataStorage.java	partial	src/player_data.rs	Player NBT load and save
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/PrimaryLevelData.java	partial	src/level/metadata.rs	Primary level.dat NBT load/save and spawn/game_type fields
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/SavedDataStorage.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/SavedDataStorage.java	partial	src/world_level_chunks/storage/saved.rs	partial (SavedDataStorage command/saved-data storage)
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/ServerLevelData.java	partial	src/level/metadata/saved.rs	Per-dimension server level settings overrides
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/TagValueInput.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/TagValueOutput.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/ValueInput.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/ValueInputContextHelper.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/ValueOutput.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/TagValueInput.java	partial	src/world_level_chunks/storage/values.rs	partial (TagValueInput MC 26.3 ValueInput/ValueOutput NBT codec)
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/TagValueOutput.java	partial	src/world_level_chunks/storage/values.rs	partial (TagValueOutput MC 26.3 ValueInput/ValueOutput NBT codec)
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/ValueInput.java	partial	src/world_level_chunks/storage/values.rs	partial (ValueInput MC 26.3 ValueInput/ValueOutput NBT codec)
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/ValueInputContextHelper.java	partial	src/world_level_chunks/storage/values.rs	partial (ValueInputContextHelper MC 26.3 ValueInput/ValueOutput NBT codec)
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/ValueOutput.java	partial	src/world_level_chunks/storage/values.rs	partial (ValueOutput MC 26.3 ValueInput/ValueOutput NBT codec)
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/WorldData.java	partial	src/level/metadata.rs	World level.dat metadata and save version model
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/WritableLevelData.java	partial	src/level/metadata.rs	Mutable level metadata accessors
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/BuiltInLootTables.java	partial	src/loot/barter.rs src/play/world/treasure/sequence.rs src/play/world/treasure.rs	Barter pool weighted draws, soul speed and potions from persistent random sequence
@@ -8970,7 +8970,7 @@ canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/provider
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/score/ScoreboardNameProvider.java	partial	src/loot_providers/score.rs	Loot scoreboard name provider ScoreboardNameProvider
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/score/ScoreboardNameProviders.java	partial	src/loot_providers/score.rs	Loot scoreboard name provider ScoreboardNameProviders
 canvas-server/src/minecraft/java/net/minecraft/world/level/storage/loot/providers/score/package-info.java	partial	src/loot_providers/score.rs	Loot scoreboard name provider package-info
-canvas-server/src/minecraft/java/net/minecraft/world/level/storage/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/level/storage/package-info.java	partial	src/world_level_chunks/storage/level.rs	partial (package-info level storage source/summary/resource)
 canvas-server/src/minecraft/java/net/minecraft/world/level/timers/FunctionCallback.java	partial	src/world_subsystems/timers.rs	TimerQueue scheduled callback min-heap and NBT codecs
 canvas-server/src/minecraft/java/net/minecraft/world/level/timers/FunctionTagCallback.java	partial	src/world_subsystems/timers.rs	TimerQueue scheduled callback min-heap and NBT codecs
 canvas-server/src/minecraft/java/net/minecraft/world/level/timers/TimerCallback.java	partial	src/world_subsystems/timers.rs	TimerQueue scheduled callback min-heap and NBT codecs
