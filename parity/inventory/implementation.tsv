@@ -2121,46 +2121,46 @@ paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/SimpleThreadUnsaf
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/ThreadUnsafeRandom.java	partial	src/paper_components_moonrise/moonrise/platform.rs src/paper_components_moonrise/moonrise/utilities.rs	Moonrise common platform hooks, TickThread checks, and utilities
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/TickThread.java	partial	src/scheduler/workers/live.rs; src/entity.rs	partial (Moonrise TickThread region owner confinement)
 paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/WorldUtil.java	partial	src/paper_components_moonrise/moonrise/platform.rs src/paper_components_moonrise/moonrise/utilities.rs	Moonrise common platform hooks, TickThread checks, and utilities
-paper-server/src/main/java/com/destroystokyo/paper/Metrics.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/PaperConfig.java	unmapped		
+paper-server/src/main/java/com/destroystokyo/paper/Metrics.java	partial	src/paper_destroystokyo_blocks/server.rs	Paper server config, console, GUI, metrics, and scheduler wrapper
+paper-server/src/main/java/com/destroystokyo/paper/PaperConfig.java	partial	src/paper_destroystokyo_blocks/server.rs	Paper server config, console, GUI, metrics, and scheduler wrapper
 paper-server/src/main/java/com/destroystokyo/paper/PaperSkinParts.java	partial	parity/plugins/host/PlayerConnections.java	Live plugin host PaperSkinParts bridge
-paper-server/src/main/java/com/destroystokyo/paper/PaperVersionFetcher.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/PaperWorldConfig.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/ServerSchedulerReportingWrapper.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/VersionHistoryManager.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/block/CraftBlockSoundGroup.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/console/PaperConsole.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/console/TerminalConsoleCommandSender.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/entity/CraftRangedEntity.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/entity/PaperPathfinder.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/entity/ai/MobGoalHelper.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/entity/ai/PaperCustomGoal.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/entity/ai/PaperGoal.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/entity/ai/PaperMobGoals.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/gui/GraphColor.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/gui/GraphData.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/gui/GuiStatsComponent.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/gui/RAMDetails.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/gui/RAMGraph.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/io/SyncLoadFinder.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/loottable/PaperLootable.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/loottable/PaperLootableBlock.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/loottable/PaperLootableBlockInventory.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/loottable/PaperLootableEntity.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/loottable/PaperLootableEntityInventory.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/loottable/PaperLootableInventory.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/loottable/PaperLootableInventoryData.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/network/PaperLegacyStatusClient.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/network/PaperNetworkClient.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/network/PaperServerListPingEventImpl.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/network/PaperStatusClient.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/network/StandardPaperServerListPingEventImpl.java	unmapped		
+paper-server/src/main/java/com/destroystokyo/paper/PaperVersionFetcher.java	partial	src/paper_destroystokyo_blocks/version.rs	PaperVersionFetcher and VersionHistoryManager
+paper-server/src/main/java/com/destroystokyo/paper/PaperWorldConfig.java	partial	src/paper_destroystokyo_blocks/server.rs	Paper server config, console, GUI, metrics, and scheduler wrapper
+paper-server/src/main/java/com/destroystokyo/paper/ServerSchedulerReportingWrapper.java	partial	src/paper_destroystokyo_blocks/server.rs	Paper server config, console, GUI, metrics, and scheduler wrapper
+paper-server/src/main/java/com/destroystokyo/paper/VersionHistoryManager.java	partial	src/paper_destroystokyo_blocks/version.rs	PaperVersionFetcher and VersionHistoryManager
+paper-server/src/main/java/com/destroystokyo/paper/block/CraftBlockSoundGroup.java	partial	src/paper_destroystokyo_blocks/server.rs	Paper server config, console, GUI, metrics, and scheduler wrapper
+paper-server/src/main/java/com/destroystokyo/paper/console/PaperConsole.java	partial	src/paper_destroystokyo_blocks/server.rs	Paper server config, console, GUI, metrics, and scheduler wrapper
+paper-server/src/main/java/com/destroystokyo/paper/console/TerminalConsoleCommandSender.java	partial	src/paper_destroystokyo_blocks/server.rs	Paper server config, console, GUI, metrics, and scheduler wrapper
+paper-server/src/main/java/com/destroystokyo/paper/entity/CraftRangedEntity.java	partial	src/paper_destroystokyo_blocks/entity.rs	Paper pathfinder and ranged entity adapters
+paper-server/src/main/java/com/destroystokyo/paper/entity/PaperPathfinder.java	partial	src/paper_destroystokyo_blocks/entity.rs	Paper pathfinder and ranged entity adapters
+paper-server/src/main/java/com/destroystokyo/paper/entity/ai/MobGoalHelper.java	partial	src/paper_destroystokyo_blocks/entity.rs	Paper pathfinder and ranged entity adapters
+paper-server/src/main/java/com/destroystokyo/paper/entity/ai/PaperCustomGoal.java	partial	src/paper_destroystokyo_blocks/entity.rs	Paper pathfinder and ranged entity adapters
+paper-server/src/main/java/com/destroystokyo/paper/entity/ai/PaperGoal.java	partial	src/paper_destroystokyo_blocks/entity.rs	Paper pathfinder and ranged entity adapters
+paper-server/src/main/java/com/destroystokyo/paper/entity/ai/PaperMobGoals.java	partial	src/paper_destroystokyo_blocks/entity.rs	Paper pathfinder and ranged entity adapters
+paper-server/src/main/java/com/destroystokyo/paper/gui/GraphColor.java	partial	src/paper_destroystokyo_blocks/server.rs	Paper server config, console, GUI, metrics, and scheduler wrapper
+paper-server/src/main/java/com/destroystokyo/paper/gui/GraphData.java	partial	src/paper_destroystokyo_blocks/server.rs	Paper server config, console, GUI, metrics, and scheduler wrapper
+paper-server/src/main/java/com/destroystokyo/paper/gui/GuiStatsComponent.java	partial	src/paper_destroystokyo_blocks/server.rs	Paper server config, console, GUI, metrics, and scheduler wrapper
+paper-server/src/main/java/com/destroystokyo/paper/gui/RAMDetails.java	partial	src/paper_destroystokyo_blocks/server.rs	Paper server config, console, GUI, metrics, and scheduler wrapper
+paper-server/src/main/java/com/destroystokyo/paper/gui/RAMGraph.java	partial	src/paper_destroystokyo_blocks/server.rs	Paper server config, console, GUI, metrics, and scheduler wrapper
+paper-server/src/main/java/com/destroystokyo/paper/io/SyncLoadFinder.java	partial	src/paper_destroystokyo_blocks/server.rs	Paper server config, console, GUI, metrics, and scheduler wrapper
+paper-server/src/main/java/com/destroystokyo/paper/loottable/PaperLootable.java	partial	src/paper_destroystokyo_blocks/loot.rs	PaperLootableInventoryData auto-replenish timers and per-player tracking
+paper-server/src/main/java/com/destroystokyo/paper/loottable/PaperLootableBlock.java	partial	src/paper_destroystokyo_blocks/loot.rs	PaperLootableInventoryData auto-replenish timers and per-player tracking
+paper-server/src/main/java/com/destroystokyo/paper/loottable/PaperLootableBlockInventory.java	partial	src/paper_destroystokyo_blocks/loot.rs	PaperLootableInventoryData auto-replenish timers and per-player tracking
+paper-server/src/main/java/com/destroystokyo/paper/loottable/PaperLootableEntity.java	partial	src/paper_destroystokyo_blocks/loot.rs	PaperLootableInventoryData auto-replenish timers and per-player tracking
+paper-server/src/main/java/com/destroystokyo/paper/loottable/PaperLootableEntityInventory.java	partial	src/paper_destroystokyo_blocks/loot.rs	PaperLootableInventoryData auto-replenish timers and per-player tracking
+paper-server/src/main/java/com/destroystokyo/paper/loottable/PaperLootableInventory.java	partial	src/paper_destroystokyo_blocks/loot.rs	PaperLootableInventoryData auto-replenish timers and per-player tracking
+paper-server/src/main/java/com/destroystokyo/paper/loottable/PaperLootableInventoryData.java	partial	src/paper_destroystokyo_blocks/loot.rs	PaperLootableInventoryData auto-replenish timers and per-player tracking
+paper-server/src/main/java/com/destroystokyo/paper/network/PaperLegacyStatusClient.java	partial	src/paper_destroystokyo_blocks/network.rs	PaperStatusClient and ServerListPingEvent adapters
+paper-server/src/main/java/com/destroystokyo/paper/network/PaperNetworkClient.java	partial	src/paper_destroystokyo_blocks/network.rs	PaperStatusClient and ServerListPingEvent adapters
+paper-server/src/main/java/com/destroystokyo/paper/network/PaperServerListPingEventImpl.java	partial	src/paper_destroystokyo_blocks/network.rs	PaperStatusClient and ServerListPingEvent adapters
+paper-server/src/main/java/com/destroystokyo/paper/network/PaperStatusClient.java	partial	src/paper_destroystokyo_blocks/network.rs	PaperStatusClient and ServerListPingEvent adapters
+paper-server/src/main/java/com/destroystokyo/paper/network/StandardPaperServerListPingEventImpl.java	partial	src/paper_destroystokyo_blocks/network.rs	PaperStatusClient and ServerListPingEvent adapters
 paper-server/src/main/java/com/destroystokyo/paper/profile/CraftPlayerProfile.java	partial	parity/plugins/host/ConfiguringPlayer.java	Live plugin host CraftPlayerProfile bridge
-paper-server/src/main/java/com/destroystokyo/paper/profile/PaperGameProfileRepository.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/profile/PaperMinecraftSessionService.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/profile/PaperServicesDiscoveryService.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/profile/SharedPlayerProfile.java	unmapped		
-paper-server/src/main/java/com/destroystokyo/paper/proxy/VelocityProxy.java	unmapped		
+paper-server/src/main/java/com/destroystokyo/paper/profile/PaperGameProfileRepository.java	partial	src/paper_destroystokyo_blocks/profile.rs	CraftPlayerProfile completeness and property adapters
+paper-server/src/main/java/com/destroystokyo/paper/profile/PaperMinecraftSessionService.java	partial	src/paper_destroystokyo_blocks/profile.rs	CraftPlayerProfile completeness and property adapters
+paper-server/src/main/java/com/destroystokyo/paper/profile/PaperServicesDiscoveryService.java	partial	src/paper_destroystokyo_blocks/profile.rs	CraftPlayerProfile completeness and property adapters
+paper-server/src/main/java/com/destroystokyo/paper/profile/SharedPlayerProfile.java	partial	src/paper_destroystokyo_blocks/profile.rs	CraftPlayerProfile completeness and property adapters
+paper-server/src/main/java/com/destroystokyo/paper/proxy/VelocityProxy.java	partial	src/paper_destroystokyo_blocks/proxy.rs	Paper proxy data forwarding adapters
 paper-server/src/main/java/io/papermc/paper/PaperBootstrap.java	partial	src/paper_server_runtime/bridge.rs src/paper_server_runtime/sanitizer.rs	Paper server internal bridge, bootstrap, and runtime helpers
 paper-server/src/main/java/io/papermc/paper/PaperServerInternalAPIBridge.java	partial	src/paper_server_runtime/bridge.rs src/paper_server_runtime/sanitizer.rs	Paper server internal bridge, bootstrap, and runtime helpers
 paper-server/src/main/java/io/papermc/paper/ServerBuildInfoImpl.java	partial	src/paper_server_runtime/build_info.rs	ServerBuildInfoImpl MC 26.3 build metadata
@@ -2712,69 +2712,69 @@ paper-server/src/main/java/org/bukkit/craftbukkit/ban/CraftIpBanEntry.java	unmap
 paper-server/src/main/java/org/bukkit/craftbukkit/ban/CraftIpBanList.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/ban/CraftProfileBanEntry.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/ban/CraftProfileBanList.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CapturedBlockState.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBanner.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CapturedBlockState.java	partial	src/paper_destroystokyo_blocks/block.rs	Handle-backed CraftBlock, CraftBlockState, and CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBanner.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBarrel.java	partial	src/play/world/barrels.rs	Barrel container block state and open tracking
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBeacon.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBeehive.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBell.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBiome.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlastFurnace.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBeacon.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBeehive.java	partial	src/paper_destroystokyo_blocks/block.rs	Handle-backed CraftBlock, CraftBlockState, and CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBell.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBiome.java	partial	src/paper_destroystokyo_blocks/block.rs	Handle-backed CraftBlock, CraftBlockState, and CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlastFurnace.java	partial	src/paper_destroystokyo_blocks/container.rs	Handle-backed CraftContainer and block-entity inventory projections
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlock.java	partial	parity/plugins/host/BlockEvents.java;parity/plugins/host/BoatEvents.java	Live plugin host CraftBlock bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlockEntityState.java	partial	parity/plugins/host/ViewerChanges.java	Live plugin host CraftBlockEntityState bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlockState.java	partial	parity/plugins/host/BlockEvents.java;parity/plugins/host/LifeEvents.java	Live plugin host CraftBlockState bridge
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlockStates.java	partial	parity/plugins/host/FallingEvents.java	Live plugin host CraftBlockStates bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlockSupport.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlockSupport.java	partial	src/paper_destroystokyo_blocks/block.rs	Handle-backed CraftBlock, CraftBlockState, and CraftBlockEntityState projections
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlockType.java	partial	parity/plugins/host/RustWorld.java	Live plugin host CraftBlockType bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBrewingStand.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBrushableBlock.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftCalibratedSculkSensor.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftCampfire.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftChest.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftChiseledBookshelf.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftCommandBlock.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftComparator.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftConduit.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftContainer.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftCopperGolemStatue.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftCrafter.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftCreakingHeart.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftCreatureSpawner.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftDaylightDetector.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftDecoratedPot.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftDispenser.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftDropper.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftEnchantingTable.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftEndGateway.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftEndPortal.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBrewingStand.java	partial	src/paper_destroystokyo_blocks/container.rs	Handle-backed CraftContainer and block-entity inventory projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBrushableBlock.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftCalibratedSculkSensor.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftCampfire.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftChest.java	partial	src/paper_destroystokyo_blocks/container.rs	Handle-backed CraftContainer and block-entity inventory projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftChiseledBookshelf.java	partial	src/paper_destroystokyo_blocks/container.rs	Handle-backed CraftContainer and block-entity inventory projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftCommandBlock.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftComparator.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftConduit.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftContainer.java	partial	src/paper_destroystokyo_blocks/container.rs	Handle-backed CraftContainer and block-entity inventory projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftCopperGolemStatue.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftCrafter.java	partial	src/paper_destroystokyo_blocks/container.rs	Handle-backed CraftContainer and block-entity inventory projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftCreakingHeart.java	partial	src/paper_destroystokyo_blocks/block.rs	Handle-backed CraftBlock, CraftBlockState, and CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftCreatureSpawner.java	partial	src/paper_destroystokyo_blocks/spawner.rs	CraftCreatureSpawner, CraftTrialSpawner, and CraftVault projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftDaylightDetector.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftDecoratedPot.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftDispenser.java	partial	src/paper_destroystokyo_blocks/container.rs	Handle-backed CraftContainer and block-entity inventory projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftDropper.java	partial	src/paper_destroystokyo_blocks/container.rs	Handle-backed CraftContainer and block-entity inventory projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftEnchantingTable.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftEndGateway.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftEndPortal.java	partial	src/paper_destroystokyo_blocks/block.rs	Handle-backed CraftBlock, CraftBlockState, and CraftBlockEntityState projections
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftEnderChest.java	partial	src/play/game/containers/ender.rs parity/plugins/host/EnderInventory.java	Ender chest block and 27-slot host inventory
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftFurnace.java	partial	src/furnace.rs	Furnace block-entity kind and cooking state
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftFurnaceFurnace.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftHangingSign.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftFurnaceFurnace.java	partial	src/paper_destroystokyo_blocks/container.rs	Handle-backed CraftContainer and block-entity inventory projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftHangingSign.java	partial	src/paper_destroystokyo_blocks/sign.rs	CraftSign, CraftHangingSign, and CraftSignSide front/back projections
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftHopper.java	partial	src/hopper.rs parity/plugins/host/HopperEvents.java	Hopper block-entity transfer settings and host bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftJigsaw.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftJukebox.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftLectern.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftLootable.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftMovingPiston.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftPotentSulfur.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftSculkCatalyst.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftSculkSensor.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftSculkShrieker.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftShelf.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftShulkerBox.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftJigsaw.java	partial	src/paper_destroystokyo_blocks/block.rs	Handle-backed CraftBlock, CraftBlockState, and CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftJukebox.java	partial	src/paper_destroystokyo_blocks/container.rs	Handle-backed CraftContainer and block-entity inventory projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftLectern.java	partial	src/paper_destroystokyo_blocks/container.rs	Handle-backed CraftContainer and block-entity inventory projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftLootable.java	partial	src/paper_destroystokyo_blocks/container.rs	Handle-backed CraftContainer and block-entity inventory projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftMovingPiston.java	partial	src/paper_destroystokyo_blocks/block.rs	Handle-backed CraftBlock, CraftBlockState, and CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftPotentSulfur.java	partial	src/paper_destroystokyo_blocks/block.rs	Handle-backed CraftBlock, CraftBlockState, and CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftSculkCatalyst.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftSculkSensor.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftSculkShrieker.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftShelf.java	partial	src/paper_destroystokyo_blocks/container.rs	Handle-backed CraftContainer and block-entity inventory projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftShulkerBox.java	partial	src/paper_destroystokyo_blocks/container.rs	Handle-backed CraftContainer and block-entity inventory projections
 paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftSign.java	partial	parity/plugins/host/ViewerChanges.java	Live plugin host CraftSign bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftSkull.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftSmoker.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftStructureBlock.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftTestBlock.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftTestInstanceBlock.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftTrialSpawner.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftTrialSpawnerConfiguration.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftVault.java	unmapped		
-paper-server/src/main/java/org/bukkit/craftbukkit/block/banner/CraftPatternType.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftSkull.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftSmoker.java	partial	src/paper_destroystokyo_blocks/block.rs	Handle-backed CraftBlock, CraftBlockState, and CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftStructureBlock.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftTestBlock.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftTestInstanceBlock.java	partial	src/paper_destroystokyo_blocks/tiles.rs	Handle-backed specialized CraftBlockEntityState projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftTrialSpawner.java	partial	src/paper_destroystokyo_blocks/spawner.rs	CraftCreatureSpawner, CraftTrialSpawner, and CraftVault projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftTrialSpawnerConfiguration.java	partial	src/paper_destroystokyo_blocks/spawner.rs	CraftCreatureSpawner, CraftTrialSpawner, and CraftVault projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftVault.java	partial	src/paper_destroystokyo_blocks/spawner.rs	CraftCreatureSpawner, CraftTrialSpawner, and CraftVault projections
+paper-server/src/main/java/org/bukkit/craftbukkit/block/banner/CraftPatternType.java	partial	src/paper_destroystokyo_blocks/block.rs	Handle-backed CraftBlock, CraftBlockState, and CraftBlockEntityState projections
 paper-server/src/main/java/org/bukkit/craftbukkit/block/data/CraftBlockData.java	partial	src/registry.rs parity/plugins/host/RustWorld.java	Block state protocol ID and host block-data bridge
-paper-server/src/main/java/org/bukkit/craftbukkit/block/sign/CraftSignSide.java	unmapped		
+paper-server/src/main/java/org/bukkit/craftbukkit/block/sign/CraftSignSide.java	partial	src/paper_destroystokyo_blocks/sign.rs	CraftSign, CraftHangingSign, and CraftSignSide front/back projections
 paper-server/src/main/java/org/bukkit/craftbukkit/bootstrap/Main.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/boss/CraftBossBar.java	unmapped		
 paper-server/src/main/java/org/bukkit/craftbukkit/boss/CraftDragonBattle.java	unmapped		
