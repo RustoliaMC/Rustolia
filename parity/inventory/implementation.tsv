@@ -7340,143 +7340,143 @@ canvas-server/src/minecraft/java/net/minecraft/world/item/WritableBookItem.java	
 canvas-server/src/minecraft/java/net/minecraft/world/item/WrittenBookItem.java	partial	src/play/game/books.rs src/play/game/eating/interact.rs src/play/game/controls.rs src/commands/give/components.rs src/player_data/inventory.rs src/menu/wire/components.rs src/consumption/custom.rs parity/jvm/src/commands/life.rs parity/plugins/host/CommandBridge.java parity/plugins/host/ItemChanges.java	Knowledge recipe awards, editable and signed book callbacks, component-carrying remainder items
 canvas-server/src/minecraft/java/net/minecraft/world/item/alchemy/Potion.java	partial	src/brewing.rs	Potion effect definitions for brewing
 canvas-server/src/minecraft/java/net/minecraft/world/item/alchemy/PotionContents.java	partial	src/consumption/custom.rs src/consumption/drink.rs src/consumption/chorus.rs src/crafting/stew.rs src/effects.rs src/play/game/chorus.rs src/play/game/effects/live.rs src/brewing.rs src/crafting.rs src/thrown.rs src/thrown/coating.rs src/effects/area.rs src/effects/cloud.rs src/play/roster/cloud.rs src/play/roster/splash.rs src/play/world/mobs/cloud.rs src/play/world/mobs/cloud/saved.rs src/play/world/mobs/cloud_apply.rs src/play/world/mobs/thrown.rs src/play/world/mobs/splash.rs src/play/game/life/arrow.rs src/play/game/life/splash.rs src/play/game/tracking/thrown/splash.rs src/fluids/containers.rs src/play/world/farming.rs src/play/world/farming/splash.rs	Drink effects, stew lists, ordered actions and teleport callbacks; Custom splash and lingering effects, tipped arrow contents and crafting, water and brewing base potion rules
-canvas-server/src/minecraft/java/net/minecraft/world/item/alchemy/PotionIds.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/alchemy/PotionIds.java	partial	src/item_components_crafting/alchemy.rs	partial (alchemy.PotionIds potion ID registry)
 canvas-server/src/minecraft/java/net/minecraft/world/item/alchemy/Potions.java	partial	src/brewing.rs	Vanilla potion registry entries
-canvas-server/src/minecraft/java/net/minecraft/world/item/alchemy/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/AttackRange.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/alchemy/package-info.java	partial	src/item_components_crafting/alchemy.rs	partial (alchemy.package-info potion ID registry)
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/AttackRange.java	partial	src/item_components_crafting/component/combat.rs; src/item_components_crafting/wire/components.rs	partial (AttackRange combat component and codec)
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/Bees.java	partial	src/player_data/inventory/hive.rs	Beehive/bee-nest occupant item component
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/BlockItemStateProperties.java	partial	src/player_data/inventory/hive.rs	Block-item state properties (e.g. honey_level on hive items)
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/BlockTransformers.java	partial	src/components/block_transformer.rs	Block transformer component codec
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/BlocksAttacks.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/BlocksAttacks.java	partial	src/item_components_crafting/component/combat.rs; src/item_components_crafting/wire/components.rs	partial (BlocksAttacks combat component and codec)
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/BookContent.java	partial	src/books.rs	Written and writable book content components
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/BrewingFuel.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/BrewingFuel.java	partial	src/item_components_crafting/component.rs; src/item_components_crafting/wire/components.rs	partial (BrewingFuel item component)
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/BundleContents.java	partial	src/player_data/inventory/bundle.rs src/play/game/eating/bundle.rs src/player_data/inventory.rs src/player_data/import.rs src/menu.rs src/menu/wire/components.rs src/menu/wire/components/bundle.rs src/menu/wire/components/container.rs src/commands/give.rs src/commands/give/components.rs src/commands/item.rs src/consumption.rs src/consumption/custom.rs src/drops.rs src/chunk/chest.rs src/chunk/crafter.rs src/furnace.rs src/hopper.rs src/crafting.rs src/redstone/comparator.rs src/mobs/villager/food.rs src/play/game/interaction.rs src/play/game/inventory.rs src/play/world/mobs/allays/flight.rs	Beehive weight and use statistic for each emitted stack; Custom max stack sizes in item transport and consumption, inventory limits and fractional bundle capacity
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/ChargedProjectiles.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/Compostable.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/ChargedProjectiles.java	partial	src/item_components_crafting/component/containers.rs; src/item_components_crafting/wire/components.rs	partial (ChargedProjectiles container component)
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/Compostable.java	partial	src/item_components_crafting/component.rs; src/item_components_crafting/wire/components.rs	partial (Compostable item component)
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/Consumable.java	partial	src/consumption.rs src/consumption/custom.rs src/player_data/inventory.rs src/menu/wire/components/consumable.rs src/play/game/eating.rs src/play/game/eating/cooldowns.rs src/play/game/eating/sounds.rs	Custom duration, animations, item use and finish effects, remainders, food stats and cooldown groups
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/ConsumableListener.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/ConsumableListener.java	partial	src/item_components_crafting/component.rs; src/item_components_crafting/wire/components.rs	partial (ConsumableListener item component)
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/Consumables.java	partial	src/consumption.rs	Built-in consumable item component presets
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/ContainerComponent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/CookingFuel.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/CustomData.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/CustomModelData.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/ContainerComponent.java	partial	src/item_components_crafting/component/containers.rs; src/item_components_crafting/wire/components.rs	partial (ContainerComponent container component)
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/CookingFuel.java	partial	src/item_components_crafting/component.rs; src/item_components_crafting/wire/components.rs	partial (CookingFuel item component)
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/CustomData.java	partial	src/item_components_crafting/component/data.rs; src/item_components_crafting/wire/components.rs	partial (CustomData item data component)
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/CustomModelData.java	partial	src/item_components_crafting/component/data.rs; src/item_components_crafting/wire/components.rs	partial (CustomModelData item data component)
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/DamageResistant.java	partial	src/registry.rs src/registry/read.rs src/registry/packet.rs src/player_data/inventory.rs src/player_data/inventory/resistance.rs src/menu/wire/components.rs src/menu/wire/components/resistance.rs src/commands/give/components.rs src/drops/hazard.rs	Damage resistance components with resource tag or direct damage type sets for item entities
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/DeathProtection.java	partial	src/play/game/life/protection.rs src/play/game/life.rs src/play/game/controls.rs src/consumption/custom.rs src/effects.rs src/commands/give/components.rs src/player_data/inventory.rs src/menu/wire/components.rs src/menu/wire/components/consumable.rs parity/registry/AdvancementDump.java src/advancements.rs src/mobs/protection.rs src/play/world/mobs/protection.rs src/play/events.rs parity/jvm/src/commands.rs parity/plugins/host/CommandBridge.java src/mobs/damage.rs src/mobs/saved.rs src/mobs/loot.rs src/mobs/equipment.rs src/play/world/mobs/splash.rs src/play/world/mobs/arrows.rs src/play/world/mobs/fireworks.rs src/play/world/mobs/bullets/contact.rs src/play/world/mobs/wolf/combat.rs	Player death protection, held totem consumption and effects, resurrection hook and trigger binding, export refresh pending; Native mob hand checks, consumption, effects and JVM resurrection callback on supported damage paths; Owner effect ordering and mob resurrection before equipment consumption or drops
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/DebugStickState.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/DebugStickState.java	partial	src/item_components_crafting/component/data.rs; src/item_components_crafting/wire/components.rs	partial (DebugStickState item data component)
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/DyedItemColor.java	partial	src/crafting/dye.rs	Dyed item color ARGB component
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/FireworkExplosion.java	partial	src/crafting/fireworks.rs	Firework explosion shape/color/trail component NBT codec
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/Fireworks.java	partial	src/crafting/fireworks.rs	Fireworks rocket flight/explosions component NBT codec
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/GrowableMutableContainer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/InstrumentComponent.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/ItemAttributeModifiers.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/GrowableMutableContainer.java	partial	src/item_components_crafting/component/containers.rs; src/item_components_crafting/wire/components.rs	partial (GrowableMutableContainer container component)
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/InstrumentComponent.java	partial	src/item_components_crafting/component.rs; src/item_components_crafting/wire/components.rs	partial (InstrumentComponent item component)
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/ItemAttributeModifiers.java	partial	src/item_components_crafting/component/attributes.rs; src/item_components_crafting/wire/components.rs	partial (ItemAttributeModifiers attribute/visibility component)
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/ItemContainerContents.java	partial	src/player_data/inventory/container.rs src/menu/wire/components/container.rs src/commands/give/components.rs src/play/world.rs src/drops.rs src/player_data/inventory.rs src/menu/wire/components.rs src/chunk/filled.rs src/play/world/mobs/pick/blocks.rs src/play/world/ground.rs	Nested container patch decoding, supported block placement and dropped stack spill; Pre-filled item stacks in creative pick, template placement and block destruction, bounded nested items
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/ItemLore.java	partial	src/menu/wire/components/lore.rs	Item lore component wire codec and validation
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/KineticWeapon.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/LodestoneTracker.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/MapDecorations.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/KineticWeapon.java	partial	src/item_components_crafting/component/combat.rs; src/item_components_crafting/wire/components.rs	partial (KineticWeapon combat component and codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/LodestoneTracker.java	partial	src/item_components_crafting/component/data.rs; src/item_components_crafting/wire/components.rs	partial (LodestoneTracker item data component)
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/MapDecorations.java	partial	src/item_components_crafting/component/data.rs; src/item_components_crafting/wire/components.rs	partial (MapDecorations item data component)
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/MapPostProcessing.java	partial	src/player_data/inventory.rs	Map post-processing (lock/scale) component
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/MobVisibility.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/MobVisibility.java	partial	src/item_components_crafting/component/attributes.rs; src/item_components_crafting/wire/components.rs	partial (MobVisibility attribute/visibility component)
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/OminousBottleAmplifier.java	partial	src/consumption/ominous.rs	Ominous bottle amplifier consumption component
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/PiercingWeapon.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/ProvidesTrimMaterial.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/PiercingWeapon.java	partial	src/item_components_crafting/component/combat.rs; src/item_components_crafting/wire/components.rs	partial (PiercingWeapon combat component and codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/ProvidesTrimMaterial.java	partial	src/item_components_crafting/component.rs; src/item_components_crafting/wire/components.rs	partial (ProvidesTrimMaterial item component)
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/ResolvableProfile.java	partial	src/player_data/inventory/profile.rs src/menu/wire/components/profile.rs src/commands/give/components.rs src/chunk/music.rs src/chunk/command.rs src/chunk_wire/entities.rs src/loot.rs src/play/world/mobs/pick/blocks.rs	Signed skull profile data via item components, commands, block placement and drops without remote resolution
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/SeededContainerLoot.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/SimpleMutableContainer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/SulfurCubeContent.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/SeededContainerLoot.java	partial	src/item_components_crafting/component/containers.rs; src/item_components_crafting/wire/components.rs	partial (SeededContainerLoot container component)
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/SimpleMutableContainer.java	partial	src/item_components_crafting/component/containers.rs; src/item_components_crafting/wire/components.rs	partial (SimpleMutableContainer container component)
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/SulfurCubeContent.java	partial	src/item_components_crafting/component/data.rs; src/item_components_crafting/wire/components.rs	partial (SulfurCubeContent item data component)
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/SuspiciousStewEffects.java	partial	src/consumption/custom.rs src/consumption/drink.rs src/consumption/chorus.rs src/crafting/stew.rs src/effects.rs src/play/game/chorus.rs src/play/game/effects/live.rs	Drink effects, stew lists, ordered actions and teleport callbacks; Custom timed entries for supported effect kinds
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/SwingAnimation.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/SwingAnimation.java	partial	src/item_components_crafting/component/combat.rs; src/item_components_crafting/wire/components.rs	partial (SwingAnimation combat component and codec)
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/Tool.java	partial	src/registry/mining.rs	Mining tool speed/rules component
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/TooltipDisplay.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/TooltipProvider.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/TypedEntityData.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/TooltipDisplay.java	partial	src/item_components_crafting/component.rs; src/item_components_crafting/wire/components.rs	partial (TooltipDisplay item component)
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/TooltipProvider.java	partial	src/item_components_crafting/component.rs; src/item_components_crafting/wire/components.rs	partial (TooltipProvider item component)
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/TypedEntityData.java	partial	src/item_components_crafting/component/data.rs; src/item_components_crafting/wire/components.rs	partial (TypedEntityData item data component)
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/UseCooldown.java	partial	src/consumption.rs src/consumption/custom.rs src/player_data/inventory.rs src/menu/wire/components/consumable.rs src/play/game/eating.rs src/play/game/eating/cooldowns.rs src/play/game/eating/sounds.rs src/play/game/eating/instruments.rs src/play/world/openers.rs src/menu/wire/components.rs src/commands/give/components.rs	Custom duration, animations, item use and finish effects, remainders, food stats and cooldown groups; Active spyglass and instrument use, hand metadata, horn holder codec, use stats, tracked sound and cooldown
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/UseEffects.java	partial	src/consumption.rs src/consumption/custom.rs src/player_data/inventory.rs src/menu/wire/components/consumable.rs src/play/game/eating.rs src/play/game/eating/cooldowns.rs src/play/game/eating/sounds.rs	Custom duration, animations, item use and finish effects, remainders, food stats and cooldown groups
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/UseRemainder.java	partial	src/consumption.rs src/consumption/custom.rs src/player_data/inventory.rs src/menu/wire/components/consumable.rs src/play/game/eating.rs src/play/game/eating/cooldowns.rs src/play/game/eating/sounds.rs src/menu/wire/components.rs parity/plugins/host/ItemChanges.java parity/plugins/host/LifeEvents.java parity/jvm/src/commands/life.rs src/play/game/books.rs src/play/game/eating/interact.rs src/play/game/controls.rs src/commands/give/components.rs parity/plugins/host/CommandBridge.java src/consumption/custom/removal.rs src/menu/wire.rs src/commands/suggest.rs src/play/game/throw.rs src/play/game/eating/boat.rs src/play/game/interaction.rs src/play/world/farming.rs parity/jvm/src/live/interactions.rs parity/plugins/host/InteractEvents.java	Custom duration, animations, item use and finish effects, remainders, food stats and cooldown groups; Consume replacement component patches, per-listener potion and stew effects, remainder overflow drop callback; Knowledge recipe awards, editable and signed book callbacks, component-carrying remainder items; Use component removals, same-item active use refresh, stacked placement debit and full stack callbacks
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/Weapon.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/Weapon.java	partial	src/item_components_crafting/component/combat.rs; src/item_components_crafting/wire/components.rs	partial (Weapon combat component and codec)
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/WritableBookContent.java	partial	src/books.rs	Writable book pages component NBT codec
 canvas-server/src/minecraft/java/net/minecraft/world/item/component/WrittenBookContent.java	partial	src/books.rs	Written book signed content component NBT codec
-canvas-server/src/minecraft/java/net/minecraft/world/item/component/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/component/package-info.java	partial	src/item_components_crafting/component.rs; src/item_components_crafting/wire/components.rs	partial (package-info item component)
 canvas-server/src/minecraft/java/net/minecraft/world/item/consume_effects/ApplyStatusEffectsConsumeEffect.java	partial	src/consumption/custom.rs src/consumption/drink.rs src/consumption/chorus.rs src/crafting/stew.rs src/effects.rs src/play/game/chorus.rs src/play/game/effects/live.rs	Drink effects, stew lists, ordered actions and teleport callbacks
 canvas-server/src/minecraft/java/net/minecraft/world/item/consume_effects/ClearAllStatusEffectsConsumeEffect.java	partial	src/consumption/custom.rs src/consumption/drink.rs src/consumption/chorus.rs src/crafting/stew.rs src/effects.rs src/play/game/chorus.rs src/play/game/effects/live.rs	Drink effects, stew lists, ordered actions and teleport callbacks
-canvas-server/src/minecraft/java/net/minecraft/world/item/consume_effects/ConsumeEffect.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/consume_effects/ConsumeEffect.java	partial	src/item_components_crafting/consume_effects.rs	partial (consume_effects.ConsumeEffect consume effect codec)
 canvas-server/src/minecraft/java/net/minecraft/world/item/consume_effects/PlaySoundConsumeEffect.java	partial	src/consumption/custom.rs src/consumption/drink.rs src/consumption/chorus.rs src/crafting/stew.rs src/effects.rs src/play/game/chorus.rs src/play/game/effects/live.rs	Drink effects, stew lists, ordered actions and teleport callbacks
 canvas-server/src/minecraft/java/net/minecraft/world/item/consume_effects/RemoveStatusEffectsConsumeEffect.java	partial	src/consumption/custom.rs src/consumption/drink.rs src/consumption/chorus.rs src/crafting/stew.rs src/effects.rs src/play/game/chorus.rs src/play/game/effects/live.rs	Drink effects, stew lists, ordered actions and teleport callbacks
 canvas-server/src/minecraft/java/net/minecraft/world/item/consume_effects/TeleportRandomlyConsumeEffect.java	partial	src/consumption/custom.rs src/consumption/drink.rs src/consumption/chorus.rs src/crafting/stew.rs src/effects.rs src/play/game/chorus.rs src/play/game/effects/live.rs	Drink effects, stew lists, ordered actions and teleport callbacks
-canvas-server/src/minecraft/java/net/minecraft/world/item/consume_effects/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/context/BlockPlaceContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/context/DirectionalPlaceContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/context/UseOnContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/context/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/consume_effects/package-info.java	partial	src/item_components_crafting/consume_effects.rs	partial (consume_effects.package-info consume effect codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/context/BlockPlaceContext.java	partial	src/item_components_crafting/context.rs	partial (context.BlockPlaceContext item use/place context)
+canvas-server/src/minecraft/java/net/minecraft/world/item/context/DirectionalPlaceContext.java	partial	src/item_components_crafting/context.rs	partial (context.DirectionalPlaceContext item use/place context)
+canvas-server/src/minecraft/java/net/minecraft/world/item/context/UseOnContext.java	partial	src/item_components_crafting/context.rs	partial (context.UseOnContext item use/place context)
+canvas-server/src/minecraft/java/net/minecraft/world/item/context/package-info.java	partial	src/item_components_crafting/context.rs	partial (context.package-info item use/place context)
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/AbstractCookingRecipe.java	partial	src/crafting/display/cooking.rs, src/furnace.rs	Cooking recipe shared display and smelting/blasting/smoking behavior
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/BannerDuplicateRecipe.java	partial	src/crafting.rs	Banner duplication special crafting recipe
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/BlastingRecipe.java	partial	src/furnace.rs	Blast furnace smelting recipe variant
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/BookCloningRecipe.java	partial	src/crafting.rs	Book cloning special crafting recipe
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/BrewingInput.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/BrewingRecipe.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/CampfireCookingRecipe.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/CookingBookCategory.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/CraftingBookCategory.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/BrewingInput.java	partial	src/item_components_crafting/crafting/recipes.rs; src/item_components_crafting/wire/recipes.rs	partial (BrewingInput recipe model and wire codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/BrewingRecipe.java	partial	src/item_components_crafting/crafting/recipes.rs; src/item_components_crafting/wire/recipes.rs	partial (BrewingRecipe recipe model and wire codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/CampfireCookingRecipe.java	partial	src/item_components_crafting/crafting/recipes.rs; src/item_components_crafting/wire/recipes.rs	partial (CampfireCookingRecipe recipe model and wire codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/CookingBookCategory.java	partial	src/item_components_crafting/crafting.rs	partial (CookingBookCategory crafting core type)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/CraftingBookCategory.java	partial	src/item_components_crafting/crafting.rs	partial (CraftingBookCategory crafting core type)
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/CraftingInput.java	partial	src/crafting.rs	Positioned crafting grid input trimming empty outer rows/columns
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/CraftingRecipe.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/CustomRecipe.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/CraftingRecipe.java	partial	src/item_components_crafting/crafting/recipes.rs; src/item_components_crafting/wire/recipes.rs	partial (CraftingRecipe recipe model and wire codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/CustomRecipe.java	partial	src/item_components_crafting/crafting/recipes.rs; src/item_components_crafting/wire/recipes.rs	partial (CustomRecipe recipe model and wire codec)
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/DecoratedPotRecipe.java	partial	src/crafting.rs	Decorated pot 4-sherd crafting recipe
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/DyeRecipe.java	partial	src/crafting/dye.rs, src/crafting.rs	Leather/armor/item dye mixing crafting recipe
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/ExtendedRecipeBookCategory.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/ExtendedRecipeBookCategory.java	partial	src/item_components_crafting/crafting.rs	partial (ExtendedRecipeBookCategory crafting core type)
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/FireworkRocketRecipe.java	partial	src/crafting.rs, src/crafting/fireworks.rs	Firework rocket crafting recipe
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/FireworkStarFadeRecipe.java	partial	src/crafting.rs, src/crafting/fireworks.rs	Firework star fade dye crafting recipe
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/FireworkStarRecipe.java	partial	src/crafting.rs, src/crafting/fireworks.rs	Firework star crafting recipe
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/ImbueRecipe.java	partial	src/brewing.rs src/crafting.rs src/thrown.rs src/thrown/coating.rs src/effects/area.rs src/effects/cloud.rs src/play/roster/cloud.rs src/play/roster/splash.rs src/play/world/mobs/cloud.rs src/play/world/mobs/cloud/saved.rs src/play/world/mobs/cloud_apply.rs src/play/world/mobs/thrown.rs src/play/world/mobs/splash.rs src/play/game/life/arrow.rs src/play/game/life/splash.rs src/play/game/tracking/thrown/splash.rs src/fluids/containers.rs src/play/world/farming.rs src/play/world/farming/splash.rs	Custom splash and lingering effects, tipped arrow contents and crafting, water and brewing base potion rules
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/Ingredient.java	partial	src/crafting.rs	Ingredient choice matching for shaped and shapeless recipes
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/MapExtendingRecipe.java	partial	src/crafting.rs	Map scale extension crafting recipe
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/NormalCraftingRecipe.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/PlacementInfo.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/NormalCraftingRecipe.java	partial	src/item_components_crafting/crafting/recipes.rs; src/item_components_crafting/wire/recipes.rs	partial (NormalCraftingRecipe recipe model and wire codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/PlacementInfo.java	partial	src/item_components_crafting/crafting.rs	partial (PlacementInfo crafting core type)
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/PotionIngredient.java	partial	src/brewing.rs src/crafting.rs src/thrown.rs src/thrown/coating.rs src/effects/area.rs src/effects/cloud.rs src/play/roster/cloud.rs src/play/roster/splash.rs src/play/world/mobs/cloud.rs src/play/world/mobs/cloud/saved.rs src/play/world/mobs/cloud_apply.rs src/play/world/mobs/thrown.rs src/play/world/mobs/splash.rs src/play/game/life/arrow.rs src/play/game/life/splash.rs src/play/game/tracking/thrown/splash.rs src/fluids/containers.rs src/play/world/farming.rs src/play/world/farming/splash.rs	Custom splash and lingering effects, tipped arrow contents and crafting, water and brewing base potion rules
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/Recipe.java	partial	src/crafting.rs	Core crafting recipe evaluation
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeAccess.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeBookCategories.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeBookCategory.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeCache.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeAccess.java	partial	src/item_components_crafting/crafting/lookup.rs	partial (RecipeAccess recipe lookup/cache)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeBookCategories.java	partial	src/item_components_crafting/crafting.rs	partial (RecipeBookCategories crafting core type)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeBookCategory.java	partial	src/item_components_crafting/crafting.rs	partial (RecipeBookCategory crafting core type)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeCache.java	partial	src/item_components_crafting/crafting/lookup.rs	partial (RecipeCache recipe lookup/cache)
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeHolder.java	partial	src/crafting.rs	Named recipe holder entries
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeInput.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeInput.java	partial	src/item_components_crafting/crafting.rs	partial (RecipeInput crafting core type)
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeManager.java	partial	src/crafting.rs src/crafting/place.rs src/menu/craft.rs src/menu.rs	Recipe selection, placement hint retention, grid rescans and result consumption
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeMap.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipePropertySet.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeMap.java	partial	src/item_components_crafting/crafting/lookup.rs	partial (RecipeMap recipe lookup/cache)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipePropertySet.java	partial	src/item_components_crafting/crafting/lookup.rs	partial (RecipePropertySet recipe lookup/cache)
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeSerializer.java	partial	src/furnace/read.rs	Recipe snapshot decoding
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeSerializers.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeSerializers.java	partial	src/item_components_crafting/crafting.rs	partial (RecipeSerializers crafting core type)
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeType.java	partial	src/furnace/read.rs	Crafting and smelting recipe type dispatch
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RepairItemRecipe.java	partial	src/crafting.rs	Same-item durability repair crafting recipe
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/SelectableRecipe.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/SelectableRecipe.java	partial	src/item_components_crafting/crafting/lookup.rs	partial (SelectableRecipe recipe lookup/cache)
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/ShapedRecipe.java	partial	src/crafting.rs	Shaped crafting recipe pattern matching with mirroring
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/ShapedRecipePattern.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/ShapedRecipePattern.java	partial	src/item_components_crafting/crafting/pattern.rs; src/item_components_crafting/wire/recipes.rs	partial (ShapedRecipePattern shrink, mirror, and codec)
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/ShapelessRecipe.java	partial	src/crafting.rs	Shapeless crafting recipe ingredient matching
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/ShieldDecorationRecipe.java	partial	src/crafting.rs	Shield banner decoration crafting recipe
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/SimpleSmithingRecipe.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/SingleItemRecipe.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/SingleRecipeInput.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/SimpleSmithingRecipe.java	partial	src/item_components_crafting/crafting/recipes.rs; src/item_components_crafting/wire/recipes.rs	partial (SimpleSmithingRecipe recipe model and wire codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/SingleItemRecipe.java	partial	src/item_components_crafting/crafting/recipes.rs; src/item_components_crafting/wire/recipes.rs	partial (SingleItemRecipe recipe model and wire codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/SingleRecipeInput.java	partial	src/item_components_crafting/crafting/recipes.rs; src/item_components_crafting/wire/recipes.rs	partial (SingleRecipeInput recipe model and wire codec)
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/SmeltingRecipe.java	partial	src/furnace.rs	Furnace smelting recipe resolution and burning tick
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/SmithingRecipe.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/SmithingRecipeInput.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/SmithingRecipe.java	partial	src/item_components_crafting/crafting/recipes.rs; src/item_components_crafting/wire/recipes.rs	partial (SmithingRecipe recipe model and wire codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/SmithingRecipeInput.java	partial	src/item_components_crafting/crafting/recipes.rs; src/item_components_crafting/wire/recipes.rs	partial (SmithingRecipeInput recipe model and wire codec)
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/SmithingTransformRecipe.java	partial	src/smithing.rs	Smithing transform recipe (template + base + addition)
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/SmithingTrimRecipe.java	partial	src/smithing.rs	Smithing armor trim recipe application
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/SmokingRecipe.java	partial	src/furnace.rs	Smoker cooking recipe variant
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/StonecutterRecipe.java	partial	src/stonecutter.rs	Stonecutter single-input recipe selection
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/TransmuteRecipe.java	partial	src/crafting.rs	Transmute crafting recipe preserving item components
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/TransmuteResult.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/DisplayContentsFactory.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/TransmuteResult.java	partial	src/item_components_crafting/crafting/recipes.rs; src/item_components_crafting/wire/recipes.rs	partial (TransmuteResult recipe model and wire codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/DisplayContentsFactory.java	partial	src/item_components_crafting/crafting/display.rs; src/item_components_crafting/wire/displays.rs	partial (DisplayContentsFactory recipe/slot display and codec)
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/FurnaceRecipeDisplay.java	partial	src/crafting/display.rs	Furnace recipe display encoding
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/RecipeDisplay.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/RecipeDisplayEntry.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/RecipeDisplayId.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/RecipeDisplays.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/ShapedCraftingRecipeDisplay.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/ShapelessCraftingRecipeDisplay.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/SlotDisplay.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/SlotDisplayContext.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/SlotDisplays.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/RecipeDisplay.java	partial	src/item_components_crafting/crafting/display.rs; src/item_components_crafting/wire/displays.rs	partial (RecipeDisplay recipe/slot display and codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/RecipeDisplayEntry.java	partial	src/item_components_crafting/crafting/display.rs; src/item_components_crafting/wire/displays.rs	partial (RecipeDisplayEntry recipe/slot display and codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/RecipeDisplayId.java	partial	src/item_components_crafting/crafting/display.rs; src/item_components_crafting/wire/displays.rs	partial (RecipeDisplayId recipe/slot display and codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/RecipeDisplays.java	partial	src/item_components_crafting/crafting/display.rs; src/item_components_crafting/wire/displays.rs	partial (RecipeDisplays recipe/slot display and codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/ShapedCraftingRecipeDisplay.java	partial	src/item_components_crafting/crafting/display.rs; src/item_components_crafting/wire/displays.rs	partial (ShapedCraftingRecipeDisplay recipe/slot display and codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/ShapelessCraftingRecipeDisplay.java	partial	src/item_components_crafting/crafting/display.rs; src/item_components_crafting/wire/displays.rs	partial (ShapelessCraftingRecipeDisplay recipe/slot display and codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/SlotDisplay.java	partial	src/item_components_crafting/crafting/display.rs; src/item_components_crafting/wire/displays.rs	partial (SlotDisplay recipe/slot display and codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/SlotDisplayContext.java	partial	src/item_components_crafting/crafting/display.rs; src/item_components_crafting/wire/displays.rs	partial (SlotDisplayContext recipe/slot display and codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/SlotDisplays.java	partial	src/item_components_crafting/crafting/display.rs; src/item_components_crafting/wire/displays.rs	partial (SlotDisplays recipe/slot display and codec)
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/SmithingRecipeDisplay.java	partial	src/crafting/display.rs	Smithing recipe display encoding
 canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/StonecutterRecipeDisplay.java	partial	src/crafting/display.rs	Stonecutter recipe display encoding
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/display/package-info.java	partial	src/item_components_crafting/crafting/display.rs; src/item_components_crafting/wire/displays.rs	partial (package-info recipe/slot display and codec)
+canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/package-info.java	partial	src/item_components_crafting/crafting.rs	partial (package-info crafting core type)
 canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/ConditionalEffect.java	partial	src/enchantment_system/conditional.rs	Enchantment conditional effect wrapper ConditionalEffect
 canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/Enchantable.java	partial	src/enchantment_system/item.rs	Enchantment item component/type Enchantable
 canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/EnchantedItemInUse.java	partial	src/enchantment_system/item.rs	Enchantment item component/type EnchantedItemInUse
@@ -7524,20 +7524,20 @@ canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/
 canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/SingleEnchantment.java	partial	src/enchantment_system/providers/mod.rs	Enchantment provider SingleEnchantment
 canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/VanillaEnchantmentProviders.java	partial	src/enchantment_system/providers/mod.rs	Enchantment provider VanillaEnchantmentProviders
 canvas-server/src/minecraft/java/net/minecraft/world/item/enchantment/providers/package-info.java	partial	src/enchantment_system/providers/mod.rs	Enchantment provider package-info
-canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/AllowedEntitiesProvider.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/AllowedEntitiesProvider.java	partial	src/item_components_crafting/equipment.rs	partial (AllowedEntitiesProvider equipment component/asset)
 canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/ArmorMaterial.java	partial	src/armor.rs	Armor material defense/toughness/durability stats
 canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/ArmorMaterials.java	partial	src/armor/read.rs	Vanilla armor material definitions
-canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/ArmorType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/EquipmentAsset.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/EquipmentAssets.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/Equippable.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/ArmorType.java	partial	src/item_components_crafting/equipment.rs	partial (ArmorType equipment component/asset)
+canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/EquipmentAsset.java	partial	src/item_components_crafting/equipment/assets.rs	partial (EquipmentAsset equipment component/asset)
+canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/EquipmentAssets.java	partial	src/item_components_crafting/equipment/assets.rs	partial (EquipmentAssets equipment component/asset)
+canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/Equippable.java	partial	src/item_components_crafting/equipment.rs	partial (Equippable equipment component/asset)
+canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/package-info.java	partial	src/item_components_crafting/equipment.rs	partial (package-info equipment component/asset)
 canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/trim/ArmorTrim.java	partial	src/smithing.rs	Armor trim component codec and smithing application
 canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/trim/TrimMaterial.java	partial	src/smithing.rs	Smithing armor trim material component
-canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/trim/TrimMaterials.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/trim/TrimMaterials.java	partial	src/item_components_crafting/equipment/trim/materials.rs	partial (TrimMaterials armor trim registry)
 canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/trim/TrimPattern.java	partial	src/smithing.rs	Smithing armor trim pattern component
-canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/trim/TrimPatterns.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/trim/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/trim/TrimPatterns.java	partial	src/item_components_crafting/equipment/trim/patterns.rs	partial (TrimPatterns armor trim registry)
+canvas-server/src/minecraft/java/net/minecraft/world/item/equipment/trim/package-info.java	partial	src/item_components_crafting/equipment/trim.rs	partial (package-info armor trim registry)
 canvas-server/src/minecraft/java/net/minecraft/world/item/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/item/slot/CompositeSlotSource.java	partial	src/loot_tables/slots.rs	Composite/group slot source base
 canvas-server/src/minecraft/java/net/minecraft/world/item/slot/ContentsSlotSource.java	partial	src/loot_tables/slots.rs	minecraft:contents container-component slot source
@@ -7558,12 +7558,12 @@ canvas-server/src/minecraft/java/net/minecraft/world/item/trading/Merchant.java	
 canvas-server/src/minecraft/java/net/minecraft/world/item/trading/MerchantOffer.java	partial	src/trading.rs	Trade selection, prices, item costs and offers
 canvas-server/src/minecraft/java/net/minecraft/world/item/trading/MerchantOffers.java	partial	src/trading.rs	Trade selection, prices, item costs and offers
 canvas-server/src/minecraft/java/net/minecraft/world/item/trading/TradeCost.java	partial	src/trading.rs	Trade selection, prices, item costs and offers
-canvas-server/src/minecraft/java/net/minecraft/world/item/trading/TradeRebalanceVillagerTrades.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/trading/TradeRebalanceVillagerTrades.java	partial	src/item_components_crafting/trading/rebalance.rs	partial (TradeRebalanceVillagerTrades villager trading registry)
 canvas-server/src/minecraft/java/net/minecraft/world/item/trading/TradeSet.java	partial	src/trading/read.rs	Villager TradeSet snapshot reader
-canvas-server/src/minecraft/java/net/minecraft/world/item/trading/TradeSets.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/trading/TradeSets.java	partial	src/item_components_crafting/trading/sets.rs	partial (TradeSets villager trading registry)
 canvas-server/src/minecraft/java/net/minecraft/world/item/trading/VillagerTrade.java	partial	src/trading/read.rs	VillagerTrade snapshot definition
 canvas-server/src/minecraft/java/net/minecraft/world/item/trading/VillagerTrades.java	partial	src/trading.rs	Trade selection, prices, item costs and offers
-canvas-server/src/minecraft/java/net/minecraft/world/item/trading/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/item/trading/package-info.java	partial	src/item_components_crafting/trading.rs	partial (package-info villager trading registry)
 canvas-server/src/minecraft/java/net/minecraft/world/level/BaseCommandBlock.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/level/BaseSpawner.java	partial	src/chunk/spawner.rs src/play/world/mobs/spawner.rs	Spawner persistence and ticking
 canvas-server/src/minecraft/java/net/minecraft/world/level/BlockAndLightGetter.java	unmapped		
