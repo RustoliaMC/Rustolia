@@ -1121,162 +1121,162 @@ paper-api/src/main/java/org/bukkit/enchantments/EnchantmentOffer.java	unmapped
 paper-api/src/main/java/org/bukkit/enchantments/EnchantmentTarget.java	unmapped		
 paper-api/src/main/java/org/bukkit/enchantments/EnchantmentWrapper.java	unmapped		
 paper-api/src/main/java/org/bukkit/enchantments/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/AbstractArrow.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/AbstractArrow.java	partial	parity/plugins/host/ArrowEvents.java;parity/plugins/host/DecorationEvents.java	Live plugin host AbstractArrow entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/AbstractCow.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/AbstractCubeMob.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/AbstractHorse.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/AbstractNautilus.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/AbstractHorse.java	partial	parity/plugins/host/AnimalEvents.java	Live plugin host AbstractHorse entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/AbstractNautilus.java	partial	parity/plugins/host/AnimalEvents.java	Live plugin host AbstractNautilus entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/AbstractSkeleton.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/AbstractVillager.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/AbstractWindCharge.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/AbstractVillager.java	partial	parity/plugins/host/TradeSelection.java;parity/plugins/host/VillagerEvents.java	Live plugin host AbstractVillager entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/AbstractWindCharge.java	partial	parity/plugins/host/DeathEvents.java;parity/plugins/host/LifeEvents.java	Live plugin host AbstractWindCharge entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Ageable.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Allay.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Allay.java	partial	parity/plugins/host/VillagerEvents.java	Live plugin host Allay entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Ambient.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/AnimalTamer.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Animals.java	partial	parity/plugins/host/AnimalEvents.java	Live JVM plugin host proxy/adapter implementation for Animals
 paper-api/src/main/java/org/bukkit/entity/AreaEffectCloud.java	partial	parity/plugins/host/CloudEvents.java	Live JVM plugin host proxy/adapter implementation for AreaEffectCloud
-paper-api/src/main/java/org/bukkit/entity/Armadillo.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/ArmorStand.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Armadillo.java	partial	parity/plugins/host/VillagerEvents.java	Live plugin host Armadillo entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/ArmorStand.java	partial	parity/plugins/host/PluginLauncher.java	Live plugin host ArmorStand entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Arrow.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Axolotl.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Bat.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Bee.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Blaze.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Axolotl.java	partial	parity/plugins/host/ConversionEvents.java;parity/plugins/host/FishEvents.java	Live plugin host Axolotl entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Bat.java	partial	parity/plugins/host/AnimalEvents.java	Live plugin host Bat entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Bee.java	partial	parity/plugins/host/AnimalEvents.java;parity/plugins/host/EnvironmentEvents.java	Live plugin host Bee entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Blaze.java	partial	parity/plugins/host/PluginLauncher.java	Live plugin host Blaze entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/BlockDisplay.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Boat.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Bogged.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Boat.java	partial	parity/plugins/host/AnimalEvents.java;parity/plugins/host/BoatEvents.java	Live plugin host Boat entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Bogged.java	partial	parity/plugins/host/VillagerEvents.java	Live plugin host Bogged entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Boss.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Breedable.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Breeze.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Breeze.java	partial	parity/plugins/host/PluginLauncher.java	Live plugin host Breeze entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/BreezeWindCharge.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Camel.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Camel.java	partial	parity/plugins/host/AnimalEvents.java	Live plugin host Camel entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/CamelHusk.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Cat.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Cat.java	partial	parity/plugins/host/AnimalEvents.java;parity/plugins/host/MobSnapshot.java	Live plugin host Cat entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/CaveSpider.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/ChestBoat.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/ChestBoat.java	partial	parity/plugins/host/BoatEvents.java	Live plugin host ChestBoat entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/ChestedHorse.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Chicken.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Cod.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/ComplexEntityPart.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/ComplexLivingEntity.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/CopperGolem.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/CopperGolem.java	partial	parity/plugins/host/HopperEvents.java;parity/plugins/host/MobSnapshot.java	Live plugin host CopperGolem entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Cow.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Creaking.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Creaking.java	partial	parity/plugins/host/TargetEvents.java	Live plugin host Creaking entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Creature.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Creeper.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Creeper.java	partial	parity/plugins/host/DeathEvents.java;parity/plugins/host/LifeEvents.java	Live plugin host Creeper entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Cushion.java	partial	parity/plugins/host/CushionEvents.java	Live JVM plugin host proxy/adapter implementation for Cushion
 paper-api/src/main/java/org/bukkit/entity/Damageable.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Display.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Dolphin.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Dolphin.java	partial	parity/plugins/host/VillagerEvents.java	Live plugin host Dolphin entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Donkey.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/DragonFireball.java	partial	parity/plugins/host/PortalActors.java	Live JVM plugin host proxy/adapter implementation for DragonFireball
-paper-api/src/main/java/org/bukkit/entity/Drowned.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Egg.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/ElderGuardian.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/EnderCrystal.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/EnderDragon.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Drowned.java	partial	src/mobs/behavior/drowned.rs	Rust drowned trident/water combat behavior
+paper-api/src/main/java/org/bukkit/entity/Egg.java	partial	parity/plugins/host/LaunchEvents.java	Live plugin host Egg entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/ElderGuardian.java	partial	parity/plugins/host/EffectEvents.java	Live plugin host ElderGuardian entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/EnderCrystal.java	partial	parity/plugins/host/PluginLauncher.java	Live plugin host EnderCrystal entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/EnderDragon.java	partial	parity/plugins/host/ExplosionEvents.java	Live plugin host EnderDragon entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/EnderDragonPart.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/EnderPearl.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/EnderSignal.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Enderman.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Enderman.java	partial	parity/plugins/host/EnvironmentEvents.java;parity/plugins/host/MobSnapshot.java	Live plugin host Enderman entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Endermite.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Enemy.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Entity.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Entity.java	partial	parity/plugins/host/AnimalEvents.java;parity/plugins/host/ArrowEvents.java	Live plugin host Entity entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/EntityCategory.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/EntityFactory.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/EntitySnapshot.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/EntityType.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Evoker.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/EvokerFangs.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/ExperienceOrb.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Explosive.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/EntityType.java	partial	parity/plugins/host/AnimalEvents.java;parity/plugins/host/ArrowEvents.java	Live plugin host EntityType entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Evoker.java	partial	parity/plugins/host/ConversionEvents.java;parity/plugins/host/PluginLauncher.java	Live plugin host Evoker entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/EvokerFangs.java	partial	parity/plugins/host/PluginLauncher.java	Live plugin host EvokerFangs entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/ExperienceOrb.java	partial	parity/plugins/host/ExperienceEvents.java	Live plugin host ExperienceOrb entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Explosive.java	partial	parity/plugins/host/TntEvents.java	Live plugin host Explosive entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/FallingBlock.java	partial	parity/plugins/host/FallingEvents.java	Live JVM plugin host proxy/adapter implementation for FallingBlock
-paper-api/src/main/java/org/bukkit/entity/Fireball.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Firework.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Fish.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Fireball.java	partial	parity/plugins/host/BoatEvents.java;parity/plugins/host/DeathEvents.java	Live plugin host Fireball entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Firework.java	partial	parity/plugins/host/DeathEvents.java;parity/plugins/host/LifeEvents.java	Live plugin host Firework entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Fish.java	partial	parity/plugins/host/ConversionEvents.java;parity/plugins/host/FishEvents.java	Live plugin host Fish entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/FishHook.java	partial	parity/plugins/host/FishingEvents.java	Live JVM plugin host proxy/adapter implementation for FishHook
 paper-api/src/main/java/org/bukkit/entity/Flying.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Fox.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Frog.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Ghast.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Fox.java	partial	parity/plugins/host/EnvironmentEvents.java;parity/plugins/host/VillagerEvents.java	Live plugin host Fox entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Frog.java	partial	parity/plugins/host/EnvironmentEvents.java	Live plugin host Frog entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Ghast.java	partial	src/mobs/ghast.rs;parity/plugins/host/PluginLauncher.java	Live plugin host Ghast entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Giant.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/GlowItemFrame.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/GlowSquid.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Goat.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Goat.java	partial	parity/plugins/host/VillagerEvents.java	Live plugin host Goat entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Golem.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Guardian.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Hanging.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Hanging.java	partial	parity/plugins/host/DecorationEvents.java	Live plugin host Hanging entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/HappyGhast.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Hoglin.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Horse.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/HumanEntity.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/HumanEntity.java	partial	parity/plugins/host/LightningEvents.java	Live plugin host HumanEntity entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Husk.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Illager.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Illusioner.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Interaction.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/IronGolem.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Item.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/IronGolem.java	partial	parity/plugins/host/MobSnapshot.java	Live plugin host IronGolem entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Item.java	partial	parity/plugins/host/BlockDrops.java;parity/plugins/host/DecorationEvents.java	Live plugin host Item entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/ItemDisplay.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/ItemFrame.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/ItemFrame.java	partial	parity/plugins/host/DecorationEvents.java;parity/plugins/host/PluginLauncher.java	Live plugin host ItemFrame entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/LargeFireball.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/LeashHitch.java	partial	parity/plugins/host/KnotEvents.java	Live JVM plugin host proxy/adapter implementation for LeashHitch
-paper-api/src/main/java/org/bukkit/entity/LightningStrike.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/LingeringPotion.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/LivingEntity.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Llama.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/LlamaSpit.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/LightningStrike.java	partial	parity/plugins/host/EnvironmentEvents.java;parity/plugins/host/PluginLauncher.java	Live plugin host LightningStrike entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/LingeringPotion.java	partial	parity/plugins/host/SplashEvents.java	Live plugin host LingeringPotion entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/LivingEntity.java	partial	parity/plugins/host/AnimalEvents.java;parity/plugins/host/ArrowEvents.java	Live plugin host LivingEntity entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Llama.java	partial	parity/plugins/host/FangEvents.java;parity/plugins/host/LaunchEvents.java	Live plugin host Llama entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/LlamaSpit.java	partial	parity/plugins/host/PluginLauncher.java	Live plugin host LlamaSpit entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/MagmaCube.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Mannequin.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Marker.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Minecart.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Minecart.java	partial	parity/plugins/host/BoatEvents.java;parity/plugins/host/PluginLauncher.java	Live plugin host Minecart entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Mob.java	partial	parity/plugins/host/MobSnapshot.java	Live JVM plugin host proxy/adapter implementation for Mob
-paper-api/src/main/java/org/bukkit/entity/Monster.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Monster.java	partial	parity/plugins/host/PluginLauncher.java	Live plugin host Monster entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Mule.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/MushroomCow.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/NPC.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Nautilus.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Ocelot.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Ocelot.java	partial	parity/plugins/host/AnimalEvents.java	Live plugin host Ocelot entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/OminousItemSpawner.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Painting.java	partial	parity/plugins/host/DecorationEvents.java	Live JVM plugin host proxy/adapter implementation for Painting
-paper-api/src/main/java/org/bukkit/entity/Panda.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Panda.java	partial	parity/plugins/host/VillagerEvents.java	Live plugin host Panda entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Parched.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Parrot.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Parrot.java	partial	parity/plugins/host/AnimalEvents.java	Live plugin host Parrot entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Phantom.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Pig.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/PigZombie.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Piglin.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/PiglinAbstract.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Pig.java	partial	parity/plugins/host/LightningEvents.java;parity/plugins/host/MobSnapshot.java	Live plugin host Pig entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/PigZombie.java	partial	parity/plugins/host/LightningEvents.java;parity/plugins/host/MobSnapshot.java	Live plugin host PigZombie entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Piglin.java	partial	parity/plugins/host/VillagerEvents.java	Live plugin host Piglin entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/PiglinAbstract.java	partial	parity/plugins/host/VillagerEvents.java	Live plugin host PiglinAbstract entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/PiglinBrute.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Pillager.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Player.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Pillager.java	partial	src/mobs/pillager.rs	Rust pillager raider crossbow behavior
+paper-api/src/main/java/org/bukkit/entity/Player.java	partial	parity/plugins/host/AdvancementEvents.java;parity/plugins/host/AnimalEvents.java	Live plugin host Player entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/PolarBear.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Pose.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Pose.java	partial	parity/plugins/host/CommandBridge.java	Live plugin host Pose entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Projectile.java	partial	parity/plugins/host/LaunchEvents.java	Live JVM plugin host proxy/adapter implementation for Projectile
-paper-api/src/main/java/org/bukkit/entity/PufferFish.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Rabbit.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Raider.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Ravager.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Salmon.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/PufferFish.java	partial	parity/plugins/host/FishEvents.java	Live plugin host PufferFish entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Rabbit.java	partial	parity/plugins/host/EnvironmentEvents.java	Live plugin host Rabbit entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Raider.java	partial	parity/plugins/host/RaidEvents.java;parity/plugins/host/WitchEvents.java	Live plugin host Raider entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Ravager.java	partial	parity/plugins/host/EnvironmentEvents.java	Live plugin host Ravager entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Salmon.java	partial	parity/plugins/host/FishEvents.java	Live plugin host Salmon entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Shearable.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Sheep.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Shulker.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Sheep.java	partial	parity/plugins/host/VillagerEvents.java	Live plugin host Sheep entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Shulker.java	partial	parity/plugins/host/MobSnapshot.java;parity/plugins/host/PortalActors.java	Live plugin host Shulker entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/ShulkerBullet.java	partial	parity/plugins/host/PortalActors.java	Live JVM plugin host proxy/adapter implementation for ShulkerBullet
-paper-api/src/main/java/org/bukkit/entity/Silverfish.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Silverfish.java	partial	parity/plugins/host/EnvironmentEvents.java	Live plugin host Silverfish entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Sittable.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/SizedFireball.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Skeleton.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/SkeletonHorse.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Slime.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/SizedFireball.java	partial	parity/plugins/host/PluginLauncher.java	Live plugin host SizedFireball entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Skeleton.java	partial	parity/plugins/host/LightningEvents.java	Live plugin host Skeleton entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/SkeletonHorse.java	partial	parity/plugins/host/LightningEvents.java	Live plugin host SkeletonHorse entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Slime.java	partial	parity/plugins/host/SlimeEvents.java	Live plugin host Slime entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/SmallFireball.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Sniffer.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Snowball.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Snowman.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/SpawnCategory.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/SpectralArrow.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Spellcaster.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Snowman.java	partial	parity/plugins/host/EnvironmentEvents.java;parity/plugins/host/LaunchEvents.java	Live plugin host Snowman entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/SpawnCategory.java	partial	parity/plugins/host/ServerLimits.java	Live plugin host SpawnCategory entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/SpectralArrow.java	partial	src/thrown/coating.rs	Rust spectral arrow glow effect coating
+paper-api/src/main/java/org/bukkit/entity/Spellcaster.java	partial	parity/plugins/host/ConversionEvents.java	Live plugin host Spellcaster entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Spider.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/SplashPotion.java	partial	parity/plugins/host/EffectEvents.java	Live JVM plugin host proxy/adapter implementation for SplashPotion
-paper-api/src/main/java/org/bukkit/entity/Squid.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Squid.java	partial	src/mobs/squid.rs	Rust squid mob simulation and ink/panic state
 paper-api/src/main/java/org/bukkit/entity/Steerable.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Stray.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Strider.java	unmapped		
@@ -1285,27 +1285,27 @@ paper-api/src/main/java/org/bukkit/entity/TNTPrimed.java	unmapped
 paper-api/src/main/java/org/bukkit/entity/Tadpole.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Tameable.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/TextDisplay.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/ThrowableProjectile.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/ThrownExpBottle.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/ThrowableProjectile.java	partial	parity/plugins/host/LaunchEvents.java;parity/plugins/host/SplashEvents.java	Live plugin host ThrowableProjectile entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/ThrownExpBottle.java	partial	parity/plugins/host/SplashEvents.java	Live plugin host ThrownExpBottle entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/ThrownPotion.java	partial	src/brewing.rs src/crafting.rs src/thrown.rs src/thrown/coating.rs src/effects/area.rs src/effects/cloud.rs src/play/roster/cloud.rs src/play/roster/splash.rs src/play/world/mobs/cloud.rs src/play/world/mobs/cloud/saved.rs src/play/world/mobs/cloud_apply.rs src/play/world/mobs/thrown.rs src/play/world/mobs/splash.rs src/play/game/life/arrow.rs src/play/game/life/splash.rs src/play/game/tracking/thrown/splash.rs src/fluids/containers.rs src/play/world/farming.rs src/play/world/farming/splash.rs	Custom splash and lingering effects, tipped arrow contents and crafting, water and brewing base potion rules
-paper-api/src/main/java/org/bukkit/entity/TippedArrow.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/TippedArrow.java	partial	src/thrown/coating.rs	Rust tipped arrow potion effect coating
 paper-api/src/main/java/org/bukkit/entity/TraderLlama.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Trident.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Trident.java	partial	parity/plugins/host/LifeEvents.java	Live plugin host Trident entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/TropicalFish.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Turtle.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Turtle.java	partial	parity/plugins/host/AnimalEvents.java;parity/plugins/host/EnvironmentEvents.java	Live plugin host Turtle entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Vehicle.java	partial	parity/plugins/host/BoatEvents.java	Live JVM plugin host proxy/adapter implementation for Vehicle
 paper-api/src/main/java/org/bukkit/entity/Vex.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Villager.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Vindicator.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/WanderingTrader.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Warden.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/Villager.java	partial	parity/plugins/host/BreedEvents.java;parity/plugins/host/EnvironmentEvents.java	Live plugin host Villager entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Vindicator.java	partial	parity/plugins/host/EnvironmentEvents.java	Live plugin host Vindicator entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/WanderingTrader.java	partial	parity/plugins/host/VillagerEvents.java	Live plugin host WanderingTrader entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Warden.java	partial	parity/plugins/host/LifeEvents.java;parity/plugins/host/WardenEvents.java	Live plugin host Warden entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/WaterMob.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/WindCharge.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Witch.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Wither.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/WindCharge.java	partial	src/thrown/wind.rs	Rust wind charge flight and burst physics
+paper-api/src/main/java/org/bukkit/entity/Witch.java	partial	parity/plugins/host/LaunchEvents.java;parity/plugins/host/PluginLauncher.java	Live plugin host Witch entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Wither.java	partial	parity/plugins/host/DeathEvents.java;parity/plugins/host/EnvironmentEvents.java	Live plugin host Wither entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/WitherSkeleton.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/WitherSkull.java	unmapped		
-paper-api/src/main/java/org/bukkit/entity/Wolf.java	unmapped		
+paper-api/src/main/java/org/bukkit/entity/WitherSkull.java	partial	parity/plugins/host/FireballEvents.java	Live plugin host WitherSkull entity adapter/event bridge
+paper-api/src/main/java/org/bukkit/entity/Wolf.java	partial	parity/plugins/host/AnimalEvents.java;parity/plugins/host/MobSnapshot.java	Live plugin host Wolf entity adapter/event bridge
 paper-api/src/main/java/org/bukkit/entity/Zoglin.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/Zombie.java	unmapped		
 paper-api/src/main/java/org/bukkit/entity/ZombieHorse.java	unmapped		
