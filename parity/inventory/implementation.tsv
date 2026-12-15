@@ -834,68 +834,68 @@ paper-api/src/main/java/org/bukkit/ban/package-info.java	unmapped
 paper-api/src/main/java/org/bukkit/block/Banner.java	partial	src/chunk/banner.rs	Banner pattern layers block-entity state
 paper-api/src/main/java/org/bukkit/block/Barrel.java	partial	src/play/world/barrels.rs	Barrel container open state
 paper-api/src/main/java/org/bukkit/block/Beacon.java	partial	parity/plugins/host/RustWorld.java	Beacon block-state host snapshot view
-paper-api/src/main/java/org/bukkit/block/Bed.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/Bed.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
 paper-api/src/main/java/org/bukkit/block/Beehive.java	partial	src/chunk/hive.rs	Beehive occupant storage and release state
-paper-api/src/main/java/org/bukkit/block/Bell.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Biome.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/Bell.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
+paper-api/src/main/java/org/bukkit/block/Biome.java	partial	src/bukkit_api_blocks/block/registry.rs src/bukkit_api_blocks/block/registry_catalog.rs	Bukkit API Biome (67) and BlockType (1,286) registry catalogs
 paper-api/src/main/java/org/bukkit/block/BlastFurnace.java	partial	parity/plugins/host/RustWorld.java src/furnace.rs	Blast furnace host view and cooking state
 paper-api/src/main/java/org/bukkit/block/Block.java	partial	parity/plugins/host/RustWorld.java	Live JVM plugin host proxy/adapter implementation for Block
 paper-api/src/main/java/org/bukkit/block/BlockFace.java	partial	parity/plugins/host/RustWorld.java	Cardinal/vertical block face mapping
 paper-api/src/main/java/org/bukkit/block/BlockState.java	partial	parity/plugins/host/RustWorld.java	Live host block-state snapshot proxy
-paper-api/src/main/java/org/bukkit/block/BlockSupport.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/BlockType.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/BlockSupport.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
+paper-api/src/main/java/org/bukkit/block/BlockType.java	partial	src/bukkit_api_blocks/block/registry.rs src/bukkit_api_blocks/block/registry_catalog.rs	Bukkit API Biome (67) and BlockType (1,286) registry catalogs
 paper-api/src/main/java/org/bukkit/block/BrewingStand.java	partial	parity/plugins/host/RustWorld.java src/chunk/brewing.rs	Brewing stand host view and fuel/bottle state
 paper-api/src/main/java/org/bukkit/block/BrushableBlock.java	partial	src/chunk/brush.rs	Suspicious sand/gravel brush progress state
-paper-api/src/main/java/org/bukkit/block/CalibratedSculkSensor.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/CalibratedSculkSensor.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
 paper-api/src/main/java/org/bukkit/block/Campfire.java	partial	parity/plugins/host/CampfireEvents.java	Live JVM plugin host proxy/adapter implementation for Campfire
 paper-api/src/main/java/org/bukkit/block/Chest.java	partial	parity/plugins/host/HopperEvents.java	Live plugin host Chest bridge
 paper-api/src/main/java/org/bukkit/block/ChiseledBookshelf.java	partial	parity/plugins/host/InteractEvents.java src/chunk/bookshelf.rs	Chiseled bookshelf interact and 6-slot state
 paper-api/src/main/java/org/bukkit/block/CommandBlock.java	partial	src/chunk/command.rs	Command block NBT fields
-paper-api/src/main/java/org/bukkit/block/Comparator.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/Comparator.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
 paper-api/src/main/java/org/bukkit/block/Conduit.java	partial	src/chunk/conduit.rs	Conduit target and prismarine frame state
-paper-api/src/main/java/org/bukkit/block/Container.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/Container.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
 paper-api/src/main/java/org/bukkit/block/CopperGolemStatue.java	partial	src/chunk/statue.rs	Copper golem statue pose and oxidation state
 paper-api/src/main/java/org/bukkit/block/Crafter.java	partial	parity/plugins/host/CrafterEvents.java src/chunk/crafter.rs	Crafter host events and slot/trigger state
 paper-api/src/main/java/org/bukkit/block/CreakingHeart.java	partial	src/chunk/heart.rs	Creaking heart link and active state
 paper-api/src/main/java/org/bukkit/block/CreatureSpawner.java	partial	src/chunk/spawner.rs	Mob spawner block-entity NBT and entries
-paper-api/src/main/java/org/bukkit/block/DaylightDetector.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/DaylightDetector.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
 paper-api/src/main/java/org/bukkit/block/DecoratedPot.java	partial	parity/plugins/host/HopperEvents.java src/chunk/pot.rs	Decorated pot sherds and single-slot inventory
 paper-api/src/main/java/org/bukkit/block/Dispenser.java	partial	parity/plugins/host/HopperEvents.java	Live plugin host Dispenser bridge
 paper-api/src/main/java/org/bukkit/block/DoubleChest.java	partial	parity/plugins/host/HopperEvents.java src/play/world/double_chest.rs	Paired double-chest inventory view
 paper-api/src/main/java/org/bukkit/block/Dropper.java	partial	parity/plugins/host/HopperEvents.java	Live plugin host Dropper bridge
-paper-api/src/main/java/org/bukkit/block/EnchantingTable.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/EnchantingTable.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
 paper-api/src/main/java/org/bukkit/block/EndGateway.java	partial	src/chunk/gateway.rs	End gateway age and exit cooldown state
-paper-api/src/main/java/org/bukkit/block/EnderChest.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/EntityBlockStorage.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/EnderChest.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
+paper-api/src/main/java/org/bukkit/block/EntityBlockStorage.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
 paper-api/src/main/java/org/bukkit/block/Furnace.java	partial	parity/plugins/host/RustWorld.java src/chunk/furnace.rs	Furnace host view and cooking state
-paper-api/src/main/java/org/bukkit/block/HangingSign.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/HangingSign.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
 paper-api/src/main/java/org/bukkit/block/Hopper.java	partial	src/chunk/hopper.rs parity/plugins/host/HopperEvents.java	Hopper container and transfer cooldown
-paper-api/src/main/java/org/bukkit/block/Jigsaw.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/Jigsaw.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
 paper-api/src/main/java/org/bukkit/block/Jukebox.java	partial	src/chunk/jukebox.rs	Jukebox record and playback signal state
 paper-api/src/main/java/org/bukkit/block/Lectern.java	partial	parity/plugins/host/LecternEvents.java src/chunk/lectern.rs	Lectern host events and book/page state
-paper-api/src/main/java/org/bukkit/block/Lidded.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Lockable.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/Orientation.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/PistonMoveReaction.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/Lidded.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
+paper-api/src/main/java/org/bukkit/block/Lockable.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
+paper-api/src/main/java/org/bukkit/block/Orientation.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
+paper-api/src/main/java/org/bukkit/block/PistonMoveReaction.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
 paper-api/src/main/java/org/bukkit/block/PotentSulfur.java	partial	src/chunk/sulfur.rs	Potent sulfur block-entity countdown
 paper-api/src/main/java/org/bukkit/block/SculkCatalyst.java	partial	src/chunk/catalyst.rs	Sculk catalyst cursor and charge state
-paper-api/src/main/java/org/bukkit/block/SculkSensor.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/SculkSensor.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
 paper-api/src/main/java/org/bukkit/block/SculkShrieker.java	partial	src/chunk/shrieker.rs	Sculk shrieker listener and delay state
 paper-api/src/main/java/org/bukkit/block/Shelf.java	partial	parity/plugins/host/InteractEvents.java src/chunk/wooden_shelf.rs	Wooden shelf host inventory view and persistence
 paper-api/src/main/java/org/bukkit/block/ShulkerBox.java	partial	parity/plugins/host/HopperEvents.java	Live plugin host ShulkerBox bridge
 paper-api/src/main/java/org/bukkit/block/Sign.java	partial	src/chunk/sign.rs parity/plugins/host/SignEvents.java	Sign front/back text block-entity state
-paper-api/src/main/java/org/bukkit/block/Skull.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/Skull.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
 paper-api/src/main/java/org/bukkit/block/Smoker.java	partial	parity/plugins/host/RustWorld.java src/furnace.rs	Smoker host view and cooking state
-paper-api/src/main/java/org/bukkit/block/Structure.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/SuspiciousSand.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/TestBlock.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/TestInstanceBlock.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/Structure.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
+paper-api/src/main/java/org/bukkit/block/SuspiciousSand.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
+paper-api/src/main/java/org/bukkit/block/TestBlock.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
+paper-api/src/main/java/org/bukkit/block/TestInstanceBlock.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
 paper-api/src/main/java/org/bukkit/block/TileState.java	partial	parity/plugins/host/ViewerChanges.java	Viewer tile-state change tracking
 paper-api/src/main/java/org/bukkit/block/TrialSpawner.java	partial	parity/plugins/host/TrialEvents.java	Trial spawner host event and snapshot view
 paper-api/src/main/java/org/bukkit/block/Vault.java	partial	parity/plugins/host/TrialEvents.java src/chunk/vault.rs	Trial vault state, phase, and cooldown
-paper-api/src/main/java/org/bukkit/block/banner/Pattern.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/banner/PatternType.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/banner/package-info.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/banner/Pattern.java	partial	src/bukkit_api_blocks/block/banner.rs	Bukkit API banner Pattern and PatternType contracts
+paper-api/src/main/java/org/bukkit/block/banner/PatternType.java	partial	src/bukkit_api_blocks/block/banner.rs	Bukkit API banner Pattern and PatternType contracts
+paper-api/src/main/java/org/bukkit/block/banner/package-info.java	partial	src/bukkit_api_blocks/block/banner.rs	Bukkit API banner Pattern and PatternType contracts
 paper-api/src/main/java/org/bukkit/block/data/Ageable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
 paper-api/src/main/java/org/bukkit/block/data/AnaloguePowerable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
 paper-api/src/main/java/org/bukkit/block/data/Attachable.java	partial	src/bukkit_api_block_data/mod.rs src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/state.rs src/bukkit_api_block_data/parser.rs	Bukkit API core BlockData property traits, parser, and state contracts
@@ -1022,17 +1022,17 @@ paper-api/src/main/java/org/bukkit/block/data/type/WallHangingSign.java	partial	
 paper-api/src/main/java/org/bukkit/block/data/type/WallSign.java	partial	parity/plugins/host/SignEvents.java	Wall sign block-data adapter
 paper-api/src/main/java/org/bukkit/block/data/type/WallSkull.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
 paper-api/src/main/java/org/bukkit/block/data/type/package-info.java	partial	src/bukkit_api_block_data/interfaces.rs src/bukkit_api_block_data/values.rs src/bukkit_api_block_data/state.rs	Bukkit API specialized block data type interfaces and nested enums
-paper-api/src/main/java/org/bukkit/block/package-info.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/package-info.java	partial	src/bukkit_api_blocks/block/mod.rs src/bukkit_api_blocks/block/contracts.rs src/bukkit_api_blocks/block/tiles.rs	Bukkit API Block, BlockState, Container, and TileState contracts
 paper-api/src/main/java/org/bukkit/block/sign/Side.java	partial	parity/plugins/host/SignEvents.java src/chunk/sign.rs	Front/back sign side enum
-paper-api/src/main/java/org/bukkit/block/sign/SignSide.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/sign/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/spawner/SpawnRule.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/spawner/SpawnerEntry.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/spawner/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/structure/Mirror.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/structure/StructureRotation.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/structure/UsageMode.java	unmapped		
-paper-api/src/main/java/org/bukkit/block/structure/package-info.java	unmapped		
+paper-api/src/main/java/org/bukkit/block/sign/SignSide.java	partial	src/bukkit_api_blocks/block/sign.rs	Bukkit API sign Side and SignSide contracts
+paper-api/src/main/java/org/bukkit/block/sign/package-info.java	partial	src/bukkit_api_blocks/block/sign.rs	Bukkit API sign Side and SignSide contracts
+paper-api/src/main/java/org/bukkit/block/spawner/SpawnRule.java	partial	src/bukkit_api_blocks/block/spawner.rs	Bukkit API spawner SpawnRule and SpawnerEntry contracts
+paper-api/src/main/java/org/bukkit/block/spawner/SpawnerEntry.java	partial	src/bukkit_api_blocks/block/spawner.rs	Bukkit API spawner SpawnRule and SpawnerEntry contracts
+paper-api/src/main/java/org/bukkit/block/spawner/package-info.java	partial	src/bukkit_api_blocks/block/spawner.rs	Bukkit API spawner SpawnRule and SpawnerEntry contracts
+paper-api/src/main/java/org/bukkit/block/structure/Mirror.java	partial	src/bukkit_api_blocks/block/structure.rs	Bukkit API structure block UsageMode and Mirror/Rotation contracts
+paper-api/src/main/java/org/bukkit/block/structure/StructureRotation.java	partial	src/bukkit_api_blocks/block/structure.rs	Bukkit API structure block UsageMode and Mirror/Rotation contracts
+paper-api/src/main/java/org/bukkit/block/structure/UsageMode.java	partial	src/bukkit_api_blocks/block/structure.rs	Bukkit API structure block UsageMode and Mirror/Rotation contracts
+paper-api/src/main/java/org/bukkit/block/structure/package-info.java	partial	src/bukkit_api_blocks/block/structure.rs	Bukkit API structure block UsageMode and Mirror/Rotation contracts
 paper-api/src/main/java/org/bukkit/boss/BarColor.java	partial	parity/plugins/host/RaidEvents.java	Live host raid boss-bar color enum bridge
 paper-api/src/main/java/org/bukkit/boss/BarFlag.java	unmapped		
 paper-api/src/main/java/org/bukkit/boss/BarStyle.java	partial	parity/plugins/host/RaidEvents.java	Live host raid boss-bar style enum bridge
@@ -1814,75 +1814,75 @@ paper-api/src/main/java/org/bukkit/map/MapRenderer.java	unmapped
 paper-api/src/main/java/org/bukkit/map/MapView.java	unmapped		
 paper-api/src/main/java/org/bukkit/map/MinecraftFont.java	unmapped		
 paper-api/src/main/java/org/bukkit/map/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Attachable.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Banner.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Bed.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Button.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Cake.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Cauldron.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Chest.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Coal.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/CocoaPlant.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Colorable.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Command.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Comparator.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Crops.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/DetectorRail.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Diode.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Directional.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/DirectionalContainer.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Dispenser.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Door.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Dye.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/EnderChest.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/ExtendedRails.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/FlowerPot.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Furnace.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/FurnaceAndDispenser.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Gate.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Hopper.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Ladder.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Leaves.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Lever.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/LongGrass.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/MaterialData.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/MonsterEggs.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Mushroom.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/NetherWarts.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Observer.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Openable.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/PistonBaseMaterial.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/PistonExtensionMaterial.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/PoweredRail.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/PressurePlate.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/PressureSensor.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Pumpkin.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Rails.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Redstone.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/RedstoneTorch.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/RedstoneWire.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Sandstone.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Sapling.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Sign.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/SimpleAttachableMaterialData.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Skull.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/SmoothBrick.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/SpawnEgg.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Stairs.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Step.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/TexturedMaterial.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Torch.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/TrapDoor.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Tree.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Tripwire.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/TripwireHook.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Vine.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Wood.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/WoodenStep.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/Wool.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/package-info.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/types/MushroomBlockTexture.java	unmapped		
-paper-api/src/main/java/org/bukkit/material/types/package-info.java	unmapped		
+paper-api/src/main/java/org/bukkit/material/Attachable.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Banner.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Bed.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Button.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Cake.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Cauldron.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Chest.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Coal.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/CocoaPlant.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Colorable.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Command.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Comparator.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Crops.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/DetectorRail.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Diode.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Directional.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/DirectionalContainer.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Dispenser.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Door.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Dye.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/EnderChest.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/ExtendedRails.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/FlowerPot.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Furnace.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/FurnaceAndDispenser.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Gate.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Hopper.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Ladder.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Leaves.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Lever.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/LongGrass.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/MaterialData.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/MonsterEggs.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Mushroom.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/NetherWarts.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Observer.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Openable.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/PistonBaseMaterial.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/PistonExtensionMaterial.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/PoweredRail.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/PressurePlate.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/PressureSensor.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Pumpkin.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Rails.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Redstone.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/RedstoneTorch.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/RedstoneWire.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Sandstone.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Sapling.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Sign.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/SimpleAttachableMaterialData.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Skull.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/SmoothBrick.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/SpawnEgg.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Stairs.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Step.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/TexturedMaterial.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Torch.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/TrapDoor.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Tree.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Tripwire.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/TripwireHook.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Vine.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Wood.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/WoodenStep.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/Wool.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/package-info.java	partial	src/bukkit_api_blocks/material/mod.rs src/bukkit_api_blocks/material/catalog.rs src/bukkit_api_blocks/material/directional.rs src/bukkit_api_blocks/material/rail.rs src/bukkit_api_blocks/material/wood.rs src/bukkit_api_blocks/material/entities.rs src/bukkit_api_blocks/material/misc.rs	Bukkit API legacy MaterialData byte-bitfield codecs
+paper-api/src/main/java/org/bukkit/material/types/MushroomBlockTexture.java	partial	src/bukkit_api_blocks/material/types.rs src/bukkit_api_blocks/material/values.rs	Bukkit API legacy material type interfaces and values
+paper-api/src/main/java/org/bukkit/material/types/package-info.java	partial	src/bukkit_api_blocks/material/types.rs src/bukkit_api_blocks/material/values.rs	Bukkit API legacy material type interfaces and values
 paper-api/src/main/java/org/bukkit/metadata/FixedMetadataValue.java	unmapped		
 paper-api/src/main/java/org/bukkit/metadata/LazyMetadataValue.java	unmapped		
 paper-api/src/main/java/org/bukkit/metadata/MetadataConversionException.java	unmapped		
