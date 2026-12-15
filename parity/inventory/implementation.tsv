@@ -5281,40 +5281,40 @@ canvas-server/src/minecraft/java/net/minecraft/server/dedicated/ServerWatchdog.j
 canvas-server/src/minecraft/java/net/minecraft/server/dedicated/Settings.java	partial	src/properties.rs src/properties/values.rs	Dedicated property parsing and defaults
 canvas-server/src/minecraft/java/net/minecraft/server/dedicated/package-info.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/dialog/ActionButton.java	partial	src/play/game/command/canvas/help.rs src/commands/canvas.rs src/play/game.rs src/play/time/console.rs	Permission-aware Canvas help, clickable nested direct dialogs, links, clipboard, command, back and console actions
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/ButtonListDialog.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/CommonButtonData.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/CommonDialogData.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/ConfirmationDialog.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/Dialog.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/DialogAction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/DialogListDialog.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/DialogTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/Dialogs.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/Input.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/ButtonListDialog.java	partial	src/dialog/types.rs	ButtonListDialog shared columns/exit-action layout
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/CommonButtonData.java	partial	src/dialog/types.rs	CommonButtonData label, tooltip, and width codec
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/CommonDialogData.java	partial	src/dialog/types.rs	CommonDialogData title, body, inputs, and pause/escape flags
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/ConfirmationDialog.java	partial	src/dialog/types.rs	ConfirmationDialog yes/no two-button dialog codec
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/Dialog.java	partial	src/dialog/types.rs, src/dialog/codec.rs	Dialog enum, holder, holder-set, and JSON/NBT codecs
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/DialogAction.java	partial	src/dialog/types.rs	DialogAction post-action behavior (close/none/wait_for_response)
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/DialogListDialog.java	partial	src/dialog/types.rs	DialogListDialog nested dialog-holder-set list dialog
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/DialogTypes.java	partial	src/dialog/registry.rs	DialogTypes registry IDs (5 dialog types)
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/Dialogs.java	partial	src/dialog/registry.rs	Dialogs vanilla bootstrap definitions (server_links, custom_options, quick_actions)
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/Input.java	partial	src/dialog/types.rs	Input key and InputControl pairing
 canvas-server/src/minecraft/java/net/minecraft/server/dialog/MultiActionDialog.java	partial	src/play/game/command/canvas/help.rs src/commands/canvas.rs src/play/game.rs src/play/time/console.rs	Permission-aware Canvas help, clickable nested direct dialogs, links, clipboard, command, back and console actions
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/NoticeDialog.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/ServerLinksDialog.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/SimpleDialog.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/action/Action.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/action/ActionTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/action/CommandTemplate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/action/CustomAll.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/action/ParsedTemplate.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/action/StaticAction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/action/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/body/DialogBody.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/body/DialogBodyTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/body/ItemBody.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/NoticeDialog.java	partial	src/dialog/types.rs	NoticeDialog single-action notice dialog
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/ServerLinksDialog.java	partial	src/dialog/types.rs	ServerLinksDialog server-links button list dialog
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/SimpleDialog.java	partial	src/dialog/types.rs	SimpleDialog trait/helper for main action lists
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/action/Action.java	partial	src/dialog/action.rs	Dialog Action enum and ValueGetter substitution trait
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/action/ActionTypes.java	partial	src/dialog/action.rs	ActionTypes registry IDs (9 action types)
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/action/CommandTemplate.java	partial	src/dialog/action.rs	CommandTemplate dynamic/run_command action
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/action/CustomAll.java	partial	src/dialog/action.rs	CustomAll dynamic/custom NBT payload action
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/action/ParsedTemplate.java	partial	src/dialog/action.rs, src/dialog/variable_chars.rs	ParsedTemplate $(var) parser and 2M-char substitution
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/action/StaticAction.java	partial	src/dialog/action.rs	StaticAction click-event wrapper codec
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/action/package-info.java	partial	src/dialog/action.rs	Dialog action module
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/body/DialogBody.java	partial	src/dialog/body.rs	DialogBody enum (plain_message and item)
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/body/DialogBodyTypes.java	partial	src/dialog/body.rs	DialogBodyTypes registry IDs
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/body/ItemBody.java	partial	src/dialog/body.rs	ItemBody item stack template, description, and dimensions
 canvas-server/src/minecraft/java/net/minecraft/server/dialog/body/PlainMessage.java	partial	src/play/game/command/canvas/help.rs src/commands/canvas.rs src/play/game.rs src/play/time/console.rs	Permission-aware Canvas help, clickable nested direct dialogs, links, clipboard, command, back and console actions
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/body/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/input/BooleanInput.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/input/InputControl.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/input/InputControlTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/input/NumberRangeInput.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/input/SingleOptionInput.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/input/TextInput.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/input/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/server/dialog/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/body/package-info.java	partial	src/dialog/body.rs	Dialog body module
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/input/BooleanInput.java	partial	src/dialog/input.rs	BooleanInput checkbox control and on_true/on_false values
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/input/InputControl.java	partial	src/dialog/input.rs	InputControl enum and JSON/NBT codec
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/input/InputControlTypes.java	partial	src/dialog/input.rs	InputControlTypes registry IDs (4 input types)
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/input/NumberRangeInput.java	partial	src/dialog/input.rs	NumberRangeInput slider range/step validation and Java-exact formatting
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/input/SingleOptionInput.java	partial	src/dialog/input.rs	SingleOptionInput dropdown entries and initial option validation
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/input/TextInput.java	partial	src/dialog/input.rs	TextInput single/multiline text control and length validation
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/input/package-info.java	partial	src/dialog/input.rs	Dialog input control module
+canvas-server/src/minecraft/java/net/minecraft/server/dialog/package-info.java	partial	src/dialog/mod.rs	Server dialog module exports and nullability contract
 canvas-server/src/minecraft/java/net/minecraft/server/gui/MinecraftServerGui.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/gui/PlayerListComponent.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/server/gui/StatsComponent.java	unmapped		

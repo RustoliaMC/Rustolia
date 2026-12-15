@@ -54,6 +54,7 @@ pub mod predicates;
 pub mod triggers;
 pub mod packs;
 pub mod jsonrpc;
+pub mod dialog;
 pub mod properties;
 pub mod protocol;
 pub mod queue;
