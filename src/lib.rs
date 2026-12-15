@@ -23,6 +23,7 @@ pub mod effects;
 pub mod enchanting;
 pub mod enchantments;
 pub mod entity;
+pub mod environment_attributes;
 pub mod experience;
 pub mod fluids;
 pub mod furnace;

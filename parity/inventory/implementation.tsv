@@ -6364,36 +6364,36 @@ canvas-server/src/minecraft/java/net/minecraft/world/Stopwatches.java	unmapped
 canvas-server/src/minecraft/java/net/minecraft/world/TickRateManager.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/WorldlyContainer.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/WorldlyContainerHolder.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/AmbientAdditionsSettings.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/AmbientMoodSettings.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/AmbientParticle.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/AmbientSounds.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/AttributeRange.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/AttributeType.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/AttributeTypes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/BackgroundMusic.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/AmbientAdditionsSettings.java	partial	src/environment_attributes/ambient.rs	Ambient additions sound settings and codec
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/AmbientMoodSettings.java	partial	src/environment_attributes/ambient.rs	Ambient mood cave sound settings and codec
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/AmbientParticle.java	partial	src/environment_attributes/ambient.rs	Ambient particle probability and options
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/AmbientSounds.java	partial	src/environment_attributes/ambient.rs	Ambient loop, mood, and additions sound container
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/AttributeRange.java	partial	src/environment_attributes/types.rs	Attribute value range validation and clamping
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/AttributeType.java	partial	src/environment_attributes/types.rs	Attribute type metadata, lerp, and modifier lookup
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/AttributeTypes.java	partial	src/environment_attributes/types.rs	Built-in environment attribute types registry
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/BackgroundMusic.java	partial	src/environment_attributes/ambient.rs	Background music selection and overrides
 canvas-server/src/minecraft/java/net/minecraft/world/attribute/BedRule.java	partial	src/chunk/bed.rs src/play/world/bed_pair.rs src/play/world/sleep.rs src/play/game/beds.rs src/play/game/life/bed_spawn.rs	Ordinary and straw bed occupancy, sleep height, spawn rules, waking, half removal and dimension failures
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/EnvironmentAttribute.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/EnvironmentAttributeLayer.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/EnvironmentAttributeMap.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/EnvironmentAttributeProbe.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/EnvironmentAttributeReader.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/EnvironmentAttributeSystem.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/EnvironmentAttributes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/GaussianSampler.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/LerpFunction.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/SpatialAttributeInterpolator.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/WeatherAttributes.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/AttributeModifier.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/BooleanModifier.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/ColorModifier.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/FloatModifier.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/FloatWithAlpha.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/IntegerModifier.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/ListModifier.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/MobSpawnSettingsModifier.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/package-info.java	unmapped		
-canvas-server/src/minecraft/java/net/minecraft/world/attribute/package-info.java	unmapped		
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/EnvironmentAttribute.java	partial	src/environment_attributes/types.rs	Environment attribute definition, default, and flags
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/EnvironmentAttributeLayer.java	partial	src/environment_attributes/system.rs	Constant, positional, and time-based attribute layers
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/EnvironmentAttributeMap.java	partial	src/environment_attributes/map.rs src/environment_attributes/codec.rs	Environment attribute modifier map, builder, and JSON codec
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/EnvironmentAttributeProbe.java	partial	src/environment_attributes/sampler.rs	Tick-interpolated positional environment attribute probe
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/EnvironmentAttributeReader.java	partial	src/environment_attributes/system.rs	Dimension, block, positional, and loot attribute reader trait
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/EnvironmentAttributeSystem.java	partial	src/environment_attributes/system.rs	Layered environment attribute system and per-region sampler copies
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/EnvironmentAttributes.java	partial	src/environment_attributes/registry.rs	All 51 built-in visual, audio, and gameplay environment attributes
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/GaussianSampler.java	partial	src/environment_attributes/sampler.rs	6x6x6 cubic Gaussian biome attribute sampler
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/LerpFunction.java	partial	src/environment_attributes/lerp.rs	Numeric, degree, color, and list cross-fade interpolation
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/SpatialAttributeInterpolator.java	partial	src/environment_attributes/sampler.rs	Weighted spatial biome attribute interpolation
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/WeatherAttributes.java	partial	src/environment_attributes/weather.rs	Rain and thunder weather attribute layers
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/AttributeModifier.java	partial	src/environment_attributes/modifier.rs	Environment attribute modifier operation interface and dispatch
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/BooleanModifier.java	partial	src/environment_attributes/modifier.rs	Boolean AND/NAND/OR/NOR/XOR/XNOR attribute modifiers
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/ColorModifier.java	partial	src/environment_attributes/modifier.rs	RGB/ARGB alpha blend, multiply, add, subtract, and blend-to-gray modifiers
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/FloatModifier.java	partial	src/environment_attributes/modifier.rs	Float add, subtract, multiply, minimum, maximum, and alpha blend modifiers
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/FloatWithAlpha.java	partial	src/environment_attributes/modifier.rs	Alpha-weighted float modifier argument
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/IntegerModifier.java	partial	src/environment_attributes/modifier.rs	Integer add, subtract, multiply, minimum, and maximum modifiers
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/ListModifier.java	partial	src/environment_attributes/modifier.rs	List append, prepend, and deduplicating attribute modifiers
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/MobSpawnSettingsModifier.java	partial	src/environment_attributes/modifier.rs	Mob spawn settings overlay and modifier operations
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/modifier/package-info.java	partial	src/environment_attributes/modifier.rs	Environment attribute modifier exports
+canvas-server/src/minecraft/java/net/minecraft/world/attribute/package-info.java	partial	src/environment_attributes/mod.rs	Environment attribute module exports
 canvas-server/src/minecraft/java/net/minecraft/world/clock/ClockInstance.java	unmapped		
 canvas-server/src/minecraft/java/net/minecraft/world/clock/ClockManager.java	partial	src/clocks.rs src/play/time.rs src/play/world.rs src/play/world/save.rs src/play/world/save/copied.rs parity/plugins/host/WorldMetadata.java parity/plugins/host/MountedWorlds.java parity/plugins/host/RustWorld.java parity/jvm/src/live/dimensions.rs	Mounted-world metadata and clock API, global ownership and time change callbacks
 canvas-server/src/minecraft/java/net/minecraft/world/clock/ClockNetworkState.java	unmapped		
