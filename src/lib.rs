@@ -29,6 +29,7 @@ pub mod craftbukkit_core;
 pub mod craftbukkit_entity_am;
 pub mod craftbukkit_entity_nz;
 pub mod craftbukkit_inventory;
+pub mod craftbukkit_misc;
 pub mod crafting;
 pub mod data;
 pub mod data_core;
