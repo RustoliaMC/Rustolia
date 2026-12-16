@@ -741,7 +741,37 @@ impl Player {
                         self.inventory[slot] = item;
                     }
                     session.publish(self);
-                    self.send_slot(session.conn, session.registry, slot)?;
+                    if self.inventory[slot]
+                        .as_ref()
+                        .is_some_and(|item| !item.components().is_empty())
+                    {
+                        let menu_slot = match slot {
+                            0..=8 => 36 + slot,
+                            36..=39 => 44 - slot,
+                            40 => 45,
+                            _ => slot,
+                        };
+                        let blocking = self.blocking_sword();
+                        self.sync_inventory_slot(session, menu_slot, blocking)?;
+                        let active = &mut self.menus.active;
+                        if active.id() != 0 {
+                            if let Some(index) = (0..active.slot_count())
+                                .find(|&index| active.player_index(index) == Some(slot))
+                            {
+                                let packet = active.slot_sync_blocking(
+                                    index,
+                                    &self.inventory,
+                                    session.registry,
+                                    blocking,
+                                )?;
+                                session.conn.send(crate::menu::SET_SLOT, &packet)?;
+                            } else {
+                                self.send_slot(session.conn, session.registry, slot)?;
+                            }
+                        }
+                    } else {
+                        self.send_slot(session.conn, session.registry, slot)?;
+                    }
                 }
                 Request::PluginOpenMenu {
                     token,

@@ -12,10 +12,13 @@ import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collections;
-import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.component.DataComponentType;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.world.entity.EntityEquipment;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.inventory.CraftInventoryPlayer;
@@ -117,19 +120,46 @@ final class PlayerInventoryView {
         };
     }
 
-    private void write(int id, int slot, org.bukkit.inventory.ItemStack stack) {
-        String itemId = "";
-        int count = 0;
-        if (stack != null && !stack.isEmpty() && !stack.getType().isAir() && stack.getAmount() != 0) {
-            var nms = CraftItemStack.asNMSCopy(stack);
-            if (!nms.getComponentsPatch().isEmpty()) {
-                throw new UnsupportedOperationException("Custom item components are not yet supported on live inventory writes");
+    static byte[] stackPayload(ItemStack stack) {
+        var body = new RegistryFriendlyByteBuf(Unpooled.buffer(128, PluginMenus.LIMIT),
+            CraftRegistry.getMinecraftRegistry());
+        var payload = new FriendlyByteBuf(Unpooled.buffer(128, PluginMenus.LIMIT));
+        try {
+            // Match PluginMenus' delimited stack format and bypass Paper's packet-level item sanitizer.
+            body.writeVarInt(stack.getCount());
+            if (!stack.isEmpty()) {
+                Item.STREAM_CODEC.encode(body, stack.typeHolder());
+                var patch = stack.getComponentsPatch().split();
+                body.writeVarInt(patch.added().size());
+                body.writeVarInt(patch.removed().size());
+                for (var type : patch.added().keySet()) writeComponent(body, stack, type);
+                for (var type : patch.removed()) DataComponentType.STREAM_CODEC.encode(body, type);
             }
-            itemId = BuiltInRegistries.ITEM.getKey(nms.getItem()).toString();
-            count = nms.getCount();
+            payload.writeVarInt(body.readableBytes());
+            payload.writeBytes(body);
+            byte[] bytes = new byte[payload.readableBytes()];
+            payload.readBytes(bytes);
+            return bytes;
+        } catch (IndexOutOfBoundsException failure) {
+            throw new IllegalArgumentException("Live item stack exceeds the bridge limit", failure);
+        } finally {
+            body.release();
+            payload.release();
         }
-        int result = api.playerSetItem(id, slot, itemId, count);
+    }
+
+    private static <T> void writeComponent(RegistryFriendlyByteBuf body, ItemStack stack, DataComponentType<T> type) {
+        DataComponentType.STREAM_CODEC.encode(body, type);
+        net.minecraft.network.codec.StreamCodec<RegistryFriendlyByteBuf, T> codec = type.streamCodec().cast();
+        codec.apply(ByteBufCodecs.registryFriendlyLengthPrefixed(PluginMenus.LIMIT)).encode(body, stack.get(type));
+    }
+
+    private void write(int id, int slot, org.bukkit.inventory.ItemStack stack) {
+        var nms = stack == null || stack.isEmpty() || stack.getType().isAir() || stack.getAmount() == 0
+            ? ItemStack.EMPTY : CraftItemStack.asNMSCopy(stack);
+        int result = api.playerSetItem(id, slot, stackPayload(nms));
         if (result == 0) throw new IllegalStateException("No active player inventory for " + id);
+        if (result == -2) throw new IllegalStateException("Not on player owner");
         if (result < 0) throw new IllegalArgumentException("Live inventory write rejected for slot " + slot);
     }
 

@@ -40,8 +40,8 @@ final class RustApiBridge {
     private static final FunctionDescriptor MENU_WORD = FunctionDescriptor.of(JAVA_LONG, JAVA_INT);
     private static final FunctionDescriptor RECEIVE_EFFECT = FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_INT);
     private static final FunctionDescriptor DECIDE_EFFECT = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT);
-    private final MethodHandle sendMessage, hasPermission, setGameMode, setItem, setVitals, removeEntity, configFlags;
-    private final MethodHandle dropItem, itemPosition, strikeLightning, createExplosion, highestBlockY, setDifficulty;
+    private final MethodHandle sendMessage, hasPermission, setGameMode, setItem, setStack, setVitals, removeEntity, configFlags;
+    private final MethodHandle dropItem, dropStack, itemPosition, strikeLightning, createExplosion, highestBlockY, setDifficulty;
     private final MethodHandle readDescriptor, visit, readKey, receivePosition;
     private static final FunctionDescriptor RECEIVE_POSITION =
         FunctionDescriptor.ofVoid(JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE);
@@ -60,6 +60,9 @@ final class RustApiBridge {
                 JAVA_INT, ADDRESS));
         dropItem = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_drop_item"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_INT, JAVA_INT,
+                JAVA_INT, ADDRESS));
+        dropStack = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_drop_stack"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_INT,
                 JAVA_INT, ADDRESS));
         itemPosition = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_item_position"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
@@ -101,6 +104,8 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
         setItem = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_set_item"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        setStack = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_set_stack"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         setVitals = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_set_vitals"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_DOUBLE));
         configFlags = configFlagsHandle(symbols);
@@ -268,6 +273,15 @@ final class RustApiBridge {
             int id = (int) dropItem.invokeExact(dimension, x, y, z, natural ? 1 : 0, count, reader.first.length, read);
             if (reader.failure != null) throw reader.failure;
             return id;
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust item drop failed", error);
+        }
+    }
+
+    int dropItem(int dimension, double x, double y, double z, boolean natural, byte[] stack) {
+        try (var arena = Arena.ofConfined()) {
+            var read = linker.upcallStub(menuWord.bindTo(stack), MENU_WORD, arena);
+            return (int) dropStack.invokeExact(dimension, x, y, z, natural ? 1 : 0, stack.length, read);
         } catch (Throwable error) {
             throw new IllegalStateException("Rust item drop failed", error);
         }
@@ -563,6 +577,15 @@ final class RustApiBridge {
             int status = (int) setItem.invokeExact(id, slot, count, reader.first.length, read);
             if (reader.failure != null) throw reader.failure;
             return status;
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player inventory request failed", error);
+        }
+    }
+
+    int playerSetItem(int id, int slot, byte[] stack) {
+        try (var arena = Arena.ofConfined()) {
+            var read = linker.upcallStub(menuWord.bindTo(stack), MENU_WORD, arena);
+            return (int) setStack.invokeExact(id, slot, stack.length, read);
         } catch (Throwable error) {
             throw new IllegalStateException("Rust player inventory request failed", error);
         }

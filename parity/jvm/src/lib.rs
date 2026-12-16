@@ -57,6 +57,40 @@ pub extern "C" fn rustolia_plugin_api_player_edit_state(id: i32, field: i32, val
     plugins::ffi(|| api_bridge::players::edit_state(id, field, value))
 }
 
+/// Queue a delimited stack or clear operation on the player owner.
+// SAFETY: this library owns this symbol and never retains the reader.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_set_stack(
+    id: i32,
+    slot: i32,
+    length: i32,
+    read: Option<api_bridge::menus::ReadWord>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::entities::set_stack(id, slot, length, read))
+}
+
+/// Drop a delimited stack on the destination region owner.
+// SAFETY: this library owns this symbol and never retains the reader.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_drop_stack(
+    dimension: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    natural: i32,
+    length: i32,
+    read: Option<api_bridge::menus::ReadWord>,
+) -> i32 {
+    plugins::ffi(|| {
+        let natural = match natural {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        api_bridge::entities::drop_stack(dimension, [x, y, z], natural, length, read)
+    })
+}
+
 /// Visit one coherent snapshot of the player's velocity.
 // SAFETY: this library owns this symbol with this C ABI.
 #[unsafe(no_mangle)]

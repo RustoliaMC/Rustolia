@@ -10,7 +10,10 @@ use rustolia::{
     craftbukkit_entity_nz as nz, craftbukkit_inventory as craft_inventory,
     play::{PlayerControlState, PlayerDetails, PluginBlockError, PluginVital},
     player_data::Item,
+    registry::RegistrySnapshot,
 };
+
+use super::menus::{LIMIT, ReadWord};
 
 pub fn spawn_live_entity(
     dimension: i32,
@@ -152,6 +155,65 @@ pub fn set_item(id: i32, slot: i32, item_id: &str, count: i32) -> Option<bool> {
         Some(plain_item(&live.registry, item_id, count)?)
     };
     live.players.plugin_set_item(id, slot, item)
+}
+
+pub(super) fn read_stack_payload(
+    registry: &RegistrySnapshot,
+    length: i32,
+    read: Option<ReadWord>,
+) -> Option<Option<Item>> {
+    let length = usize::try_from(length).ok()?;
+    if !(1..=LIMIT).contains(&length) {
+        return None;
+    }
+    let read = read?;
+    let mut payload = Vec::with_capacity(length);
+    for offset in (0..length).step_by(8) {
+        let word = read(offset as i32).to_be_bytes();
+        payload.extend_from_slice(&word[..(length - offset).min(8)]);
+    }
+    rustolia::menu::read_plugin_stacks(&payload, 1, registry)
+        .ok()?
+        .pop()
+}
+
+pub(crate) fn set_stack(id: i32, slot: i32, length: i32, read: Option<ReadWord>) -> Option<i32> {
+    let slot = usize::try_from(slot).ok().filter(|&slot| slot <= 40)?;
+    let live = crate::plugins::live_access()?;
+    let item = read_stack_payload(&live.registry, length, read)?;
+    if live.players.dimension(id).is_none() {
+        return Some(0);
+    }
+    if !live.players.owns_entity(id) {
+        return Some(-2);
+    }
+    live.players.plugin_set_item(id, slot, item).map(i32::from)
+}
+
+pub(crate) fn drop_stack(
+    dimension: i32,
+    pos: [f64; 3],
+    natural: bool,
+    length: i32,
+    read: Option<ReadWord>,
+) -> Option<i32> {
+    let live = crate::plugins::live_access()?;
+    let world = live.dimension(dimension)?;
+    let item = read_stack_payload(&live.registry, length, read)??;
+    if crate::live::in_event_frame() {
+        let pose = EntityPose {
+            pos,
+            ..EntityPose::default()
+        };
+        if world.scheduler().owns(pose.chunk()) {
+            return None;
+        }
+    }
+    match world.plugin_drop_item(pos, item, natural) {
+        Ok(id) => Some(id),
+        Err(PluginBlockError::WrongOwner) => Some(-2),
+        Err(PluginBlockError::Unavailable) => None,
+    }
 }
 
 pub fn player(handle: PlayerHandle) -> Option<PlayerProjection> {

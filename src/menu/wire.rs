@@ -1,12 +1,11 @@
 mod components;
 use super::{Changes, ContainerInput, Inventory, Menu, metadata};
-use crate::nbt::{self, Tag};
+use crate::nbt::{self, Compound, Tag};
 use crate::player_data::Item;
 use crate::protocol::{invalid, put_varint, varint};
 use crate::registry::RegistrySnapshot;
-pub(crate) use components::write_patch;
+pub use components::read_patch;
 pub(super) use components::write_predicate;
-pub use components::{read_patch, supported, supported_with_registry};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 
@@ -224,30 +223,291 @@ pub fn read_plugin_stacks(
 ) -> io::Result<Vec<Option<Item>>> {
     let mut items = Vec::with_capacity(size);
     for _ in 0..size {
-        let length = bounded(&mut data, 256 * 1024)? as usize;
-        let (mut stack, rest) = data
+        let length = bounded(&mut data, PLUGIN_STACK_LIMIT as u32)? as usize;
+        let (stack, rest) = data
             .split_at_checked(length)
             .ok_or_else(|| invalid("truncated plugin stack"))?;
         data = rest;
-        let count = bounded(&mut stack, 99)? as u8;
-        if count == 0 {
-            finish(stack)?;
-            items.push(None);
-            continue;
-        }
-        let id = varint(&mut stack, 5)?;
-        let name = registry
-            .name("minecraft:item", id)
-            .filter(|name| *name != "minecraft:air")
-            .ok_or_else(|| invalid("unknown plugin item"))?;
-        let mut item = Item::new(name, count)?;
-        if !read_patch(stack, registry, &mut item)? {
-            return Err(invalid("unsupported plugin item stack"));
-        }
-        items.push(Some(item));
+        items.push(read_plugin_stack(stack, registry)?);
     }
     finish(data)?;
     Ok(items)
+}
+
+/// Decode a single plugin stack without the menu's outer size prefix.
+fn read_plugin_stack(mut stack: &[u8], registry: &RegistrySnapshot) -> io::Result<Option<Item>> {
+    if stack.len() > PLUGIN_STACK_LIMIT {
+        return Err(invalid("oversized plugin stack"));
+    }
+    let count = bounded(&mut stack, 99)? as u8;
+    if count == 0 {
+        finish(stack)?;
+        return Ok(None);
+    }
+    let id = varint(&mut stack, 5)?;
+    let name = registry
+        .name("minecraft:item", id)
+        .ok_or_else(|| invalid("unknown plugin item"))?;
+    let mut item = Item::new(name, count)?;
+    if !read_plugin_patch(stack, registry, &mut item)? {
+        return Err(invalid("unsupported plugin item stack"));
+    }
+    metadata(registry, &item)?;
+    Ok(Some(item))
+}
+
+const CUSTOM_DATA: &str = "minecraft:custom_data";
+const MODEL_DATA: &str = "minecraft:custom_model_data";
+const GLINT: &str = "minecraft:enchantment_glint_override";
+const PLUGIN_STACK_LIMIT: usize = 256 * 1024;
+
+fn plugin_field(key: &str) -> bool {
+    matches!(key, CUSTOM_DATA | MODEL_DATA | GLINT | Item::PATROL_NAME)
+        || key
+            .strip_prefix('!')
+            .is_some_and(|name| crate::consumption::custom::removal::key(name).is_none())
+}
+
+fn with_components(item: &Item, components: Compound) -> io::Result<Item> {
+    let fields = [
+        ("id", Tag::String(item.id.as_str().into())),
+        ("count", Tag::Int(i32::from(item.count))),
+        ("components", Tag::Compound(components)),
+    ]
+    .into_iter()
+    .collect();
+    let mut result = Item::parse_template(&fields)?;
+    if let Some(preview) = item.map_post_processing() {
+        result.set_map_post_processing(Some(preview))?;
+    }
+    Ok(result)
+}
+
+fn read_plugin_patch(
+    mut data: &[u8],
+    registry: &RegistrySnapshot,
+    item: &mut Item,
+) -> io::Result<bool> {
+    let added = bounded(&mut data, 256)?;
+    let removed = bounded(&mut data, 256)?;
+    let mut seen = BTreeSet::new();
+    let mut base_added = Vec::new();
+    let mut base_removed = Vec::new();
+    let mut base_count = 0;
+    let mut base_removals = 0;
+    let mut fields = Compound::new();
+    for index in 0..added + removed {
+        let tail = data;
+        let id = entry(&mut data, registry, COMPONENTS)?;
+        if !seen.insert(id) {
+            return Err(invalid("duplicate plugin stack component"));
+        }
+        let name = registry.name(COMPONENTS, id).unwrap();
+        if index < added {
+            let size = varint(&mut data, 5)? as usize;
+            let (body, rest) = data
+                .split_at_checked(size)
+                .ok_or_else(|| invalid("truncated plugin stack component"))?;
+            data = rest;
+            if plugin_field(name) {
+                fields.insert(name, read_plugin_field(name, body)?);
+            } else {
+                base_count += 1;
+                base_added.extend_from_slice(&tail[..tail.len() - data.len()]);
+            }
+        } else {
+            let key = format!("!{name}");
+            if plugin_field(&key) {
+                fields.insert(key.as_str(), Tag::Compound(Compound::new()));
+            } else {
+                base_removals += 1;
+                base_removed.extend_from_slice(&tail[..tail.len() - data.len()]);
+            }
+        }
+    }
+    finish(data)?;
+    let mut base = Vec::new();
+    put_varint(&mut base, base_count);
+    put_varint(&mut base, base_removals);
+    base.extend(base_added);
+    base.extend(base_removed);
+    if !read_patch(&base, registry, item)? {
+        return Ok(false);
+    }
+    if !fields.is_empty() {
+        for (key, value) in item.components().iter() {
+            fields.insert(key.clone(), value.clone());
+        }
+        *item = with_components(item, fields)?;
+    }
+    Ok(true)
+}
+
+fn read_plugin_field(key: &str, mut data: &[u8]) -> io::Result<Tag> {
+    let limits = nbt::Limits {
+        max_bytes: PLUGIN_STACK_LIMIT as u64,
+        max_tags: 32_768,
+        max_depth: 32,
+    };
+    let tag = match key {
+        CUSTOM_DATA | Item::PATROL_NAME => {
+            return nbt::read_network(data, limits)
+                .map_err(|_| invalid("invalid plugin component NBT"));
+        }
+        GLINT => Tag::Byte(read_flag(&mut data)?),
+        MODEL_DATA => {
+            let mut fields = Compound::new();
+            for key in ["floats", "flags", "strings", "colors"] {
+                let count = bounded(&mut data, PLUGIN_STACK_LIMIT as u32)?;
+                let mut values = Vec::new();
+                for _ in 0..count {
+                    values.push(match key {
+                        "floats" => Tag::Float(u32::from_be_bytes(take(&mut data)?)),
+                        "flags" => Tag::Byte(read_flag(&mut data)?),
+                        "strings" => {
+                            Tag::String(crate::protocol::read_string(&mut data, 32_767)?.into())
+                        }
+                        _ => Tag::Int(i32::from_be_bytes(take(&mut data)?)),
+                    });
+                }
+                if !values.is_empty() {
+                    fields.insert(key, Tag::List(values));
+                }
+            }
+            Tag::Compound(fields)
+        }
+        _ => return Err(invalid("unknown plugin patch field")),
+    };
+    finish(data)?;
+    Ok(tag)
+}
+
+fn read_flag(data: &mut &[u8]) -> io::Result<i8> {
+    match take::<1>(data)? {
+        [0] => Ok(0),
+        [1] => Ok(1),
+        _ => Err(invalid("invalid item component flag")),
+    }
+}
+
+fn write_plugin_field(bytes: &mut Vec<u8>, key: &str, tag: &Tag) -> io::Result<()> {
+    match (key, tag) {
+        (CUSTOM_DATA, Tag::Compound(_))
+        | (Item::PATROL_NAME, Tag::String(_) | Tag::Compound(_)) => {
+            bytes.extend(
+                nbt::write_network(tag).map_err(|_| invalid("invalid plugin component NBT"))?,
+            );
+        }
+        (GLINT, Tag::Byte(value @ (0 | 1))) => bytes.push(*value as u8),
+        (MODEL_DATA, Tag::Compound(fields)) => {
+            let keys = ["floats", "flags", "strings", "colors"];
+            if fields
+                .iter()
+                .any(|(key, _)| !keys.contains(&key.to_string_lossy().as_str()))
+            {
+                return Err(invalid("unknown custom model data field"));
+            }
+            for key in keys {
+                let values = match fields.get(key) {
+                    None => &[][..],
+                    Some(Tag::List(values)) => values.as_slice(),
+                    _ => return Err(invalid("invalid custom model data list")),
+                };
+                put_varint(bytes, values.len());
+                for value in values {
+                    match (key, value) {
+                        ("floats", Tag::Float(bits)) if f32::from_bits(*bits).is_finite() => {
+                            bytes.extend(bits.to_be_bytes());
+                        }
+                        ("flags", Tag::Byte(flag @ (0 | 1))) => bytes.push(*flag as u8),
+                        ("strings", Tag::String(value)) => {
+                            let value = String::from_utf16(value.as_utf16())
+                                .map_err(|_| invalid("invalid custom model data string"))?;
+                            if value.len() > 32_767 * 3 || value.encode_utf16().count() > 32_767 {
+                                return Err(invalid("oversized custom model data string"));
+                            }
+                            crate::protocol::put_string(bytes, &value);
+                        }
+                        ("colors", Tag::Int(value)) if (0..=0xff_ffff).contains(value) => {
+                            bytes.extend(value.to_be_bytes());
+                        }
+                        _ => return Err(invalid("invalid custom model data value")),
+                    }
+                }
+            }
+        }
+        _ => return Err(invalid("invalid plugin component")),
+    }
+    Ok(())
+}
+
+fn split_plugin_fields(item: &Item) -> io::Result<Option<(Item, Compound)>> {
+    if !item
+        .components()
+        .iter()
+        .any(|(key, _)| plugin_field(&key.to_string_lossy()))
+    {
+        return Ok(None);
+    }
+    let mut base = Compound::new();
+    let mut extra = Compound::new();
+    for (key, value) in item.components().iter() {
+        let patch = if plugin_field(&key.to_string_lossy()) {
+            &mut extra
+        } else {
+            &mut base
+        };
+        patch.insert(key.clone(), value.clone());
+    }
+    Ok(Some((with_components(item, base)?, extra)))
+}
+
+fn valid_plugin_fields(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
+    let Ok(parts) = split_plugin_fields(item) else {
+        return false;
+    };
+    let (base, fields) = match &parts {
+        Some((base, fields)) => (base, Some(fields)),
+        None => (item, None),
+    };
+    if !registry.map_or_else(
+        || components::supported(base),
+        |registry| components::supported_with_registry(base, registry),
+    ) {
+        return false;
+    }
+    let mut scratch = Vec::new();
+    fields.is_none_or(|fields| {
+        fields.iter().all(|(key, tag)| {
+            let key = key.to_string_lossy();
+            let name = key.strip_prefix('!').unwrap_or(&key);
+            if registry.is_some_and(|registry| registry.id(COMPONENTS, name).is_none()) {
+                return false;
+            }
+            if key.starts_with('!') {
+                return crate::components::builtin_type(name).is_some_and(|kind| kind.persistent)
+                    && matches!(tag, Tag::Compound(fields) if fields.is_empty())
+                    && item.components().get(name).is_none();
+            }
+            if name == Item::PATROL_NAME
+                && !matches!(tag, Tag::String(_))
+                && item.patrol_component(name).as_ref() != Some(tag)
+                && !(item.id == "minecraft:abandoned_camp_map" && Item::camp_name(tag).is_some())
+            {
+                return false;
+            }
+            write_plugin_field(&mut scratch, name, tag).is_ok()
+                && scratch.len() <= PLUGIN_STACK_LIMIT
+        })
+    })
+}
+
+pub fn supported(item: &Item) -> bool {
+    valid_plugin_fields(item, None)
+}
+
+pub fn supported_with_registry(item: &Item, registry: &RegistrySnapshot) -> bool {
+    valid_plugin_fields(item, Some(registry))
 }
 
 // Stack presentation is a property of a particular packet, never part
@@ -313,7 +573,69 @@ fn write_stack_view(
         bytes,
         registry.id("minecraft:item", &item.id).unwrap() as usize,
     );
-    components::write_patch_view(bytes, registry, item, view)
+    write_patch_view(bytes, registry, item, view)
+}
+
+pub(crate) fn write_patch(
+    bytes: &mut Vec<u8>,
+    registry: &RegistrySnapshot,
+    item: &Item,
+) -> io::Result<()> {
+    write_patch_view(bytes, registry, item, StackView::Normal)
+}
+
+fn write_patch_view(
+    bytes: &mut Vec<u8>,
+    registry: &RegistrySnapshot,
+    item: &Item,
+    view: StackView,
+) -> io::Result<()> {
+    let Some((base, fields)) = split_plugin_fields(item)? else {
+        return components::write_patch_view(bytes, registry, item, view);
+    };
+    let mut patch = Vec::new();
+    components::write_patch_view(&mut patch, registry, &base, view)?;
+    let mut patch = patch.as_slice();
+    let added = varint(&mut patch, 5)? as usize;
+    let removed = varint(&mut patch, 5)? as usize;
+    // The existing codec places bare removal IDs at the end. Keep its
+    // positive payload intact and insert the new values before those IDs.
+    let mut base_removed = Vec::new();
+    for (key, _) in base.components().iter() {
+        if let Some(name) = key.to_string_lossy().strip_prefix('!') {
+            put_varint(&mut base_removed, entry_id(registry, name)? as usize);
+        }
+    }
+    let base_added = patch
+        .strip_suffix(base_removed.as_slice())
+        .ok_or_else(|| invalid("invalid base patch removals"))?;
+    let extra_removed = fields
+        .iter()
+        .filter(|(key, _)| key.to_string_lossy().starts_with('!'))
+        .count();
+    put_varint(bytes, added + fields.len() - extra_removed);
+    put_varint(bytes, removed + extra_removed);
+    bytes.extend(base_added);
+    for (key, value) in fields.iter() {
+        let key = key.to_string_lossy();
+        if !key.starts_with('!') {
+            put_varint(bytes, entry_id(registry, &key)? as usize);
+            write_plugin_field(bytes, &key, value)?;
+        }
+    }
+    bytes.extend(base_removed);
+    for (key, _) in fields.iter() {
+        if let Some(name) = key.to_string_lossy().strip_prefix('!') {
+            put_varint(bytes, entry_id(registry, name)? as usize);
+        }
+    }
+    Ok(())
+}
+
+fn entry_id(registry: &RegistrySnapshot, key: &str) -> io::Result<u32> {
+    registry
+        .id(COMPONENTS, key)
+        .ok_or_else(|| invalid("unknown plugin component"))
 }
 
 impl Menu {

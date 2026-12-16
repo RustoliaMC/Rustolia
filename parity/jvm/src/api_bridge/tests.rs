@@ -44,6 +44,17 @@ const CONSUMER: &str =
 thread_local! {
     static DESCRIPTORS: RefCell<Vec<[Option<&'static str>; 2]>> = const { RefCell::new(Vec::new()) };
     static VISITS: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+    static STACK_PAYLOAD: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+extern "C" fn stack_word(offset: i32) -> i64 {
+    STACK_PAYLOAD.with_borrow(|bytes| {
+        let offset = offset as usize;
+        let source = &bytes[offset..bytes.len().min(offset + 8)];
+        let mut word = [0; 8];
+        word[..source.len()].copy_from_slice(source);
+        i64::from_be_bytes(word)
+    })
 }
 
 extern "C" fn read_descriptor(plugin: i32, kind: i32, offset: i32) -> i32 {
@@ -186,6 +197,95 @@ fn player_abi_rejects_calls_without_a_live_session() {
 }
 
 static LIVE_API_TEST: Mutex<()> = Mutex::new(());
+
+#[test]
+fn stack_write_abis_reject_malformed_and_oversized_payloads() {
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    use super::menus::LIMIT;
+    use crate::{
+        rustolia_plugin_api_drop_stack as drop, rustolia_plugin_api_player_set_stack as set,
+    };
+
+    thread_local! {
+        static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    extern "C" fn truncated(_: i32) -> i64 {
+        READS.set(READS.get() + 1);
+        // One diamond stack with a custom_data compound missing its end tag.
+        i64::from_be_bytes([7, 1, 1, 1, 0, 0, 1, 10])
+    }
+    let registry = registry_fixture();
+    for length in [-1, 0, LIMIT as i32 + 1, i32::MAX] {
+        assert_eq!(
+            entities::read_stack_payload(&registry, length, Some(truncated)),
+            None
+        );
+        assert_eq!(set(1, 0, length, Some(truncated)), -1);
+        assert_eq!(drop(0, 1.0, 64.0, 1.0, 0, length, Some(truncated)), -1);
+    }
+    assert_eq!(READS.get(), 0);
+    assert_eq!(
+        entities::read_stack_payload(&registry, 8, Some(truncated)),
+        None
+    );
+    assert_eq!(READS.get(), 1);
+    assert_eq!(set(1, 0, 8, Some(truncated)), -1);
+    assert_eq!(drop(0, 1.0, 64.0, 1.0, 0, 8, Some(truncated)), -1);
+}
+
+#[test]
+fn plugin_stack_patch_survives_player_and_ground_item_nbt() {
+    use rustolia::{
+        drops::GroundItem,
+        nbt::{self, Tag},
+        player_data::{PlayerData, PlayerPose},
+    };
+
+    let registry = registry_fixture();
+    let values = [("rustolia:quest_id", Tag::String("dragon_slayer".into()))]
+        .into_iter()
+        .collect();
+    let custom_data = Tag::Compound(
+        [("PublicBukkitValues", Tag::Compound(values))]
+            .into_iter()
+            .collect(),
+    );
+    let nbt = nbt::write_network(&custom_data).unwrap();
+    let mut payload = vec![(7 + nbt.len()) as u8, 1, 1, 1, 1, 0, nbt.len() as u8];
+    payload.extend(nbt);
+    payload.push(1); // Explicitly remove the default repair cost.
+    let item = rustolia::menu::read_plugin_stacks(&payload, 1, &registry)
+        .unwrap()
+        .pop()
+        .flatten()
+        .unwrap();
+    assert_eq!(
+        item.components().get("minecraft:custom_data"),
+        Some(&custom_data)
+    );
+    assert_eq!(
+        item.components().get("!minecraft:repair_cost"),
+        Some(&Tag::Compound(Default::default()))
+    );
+
+    let uuid = [7; 16];
+    let mut player = PlayerData::new_creative("Bridge", uuid, PlayerPose::default()).unwrap();
+    player.set_stack(0, Some(item.clone())).unwrap();
+    let save = nbt::write_file(player.as_nbt()).unwrap();
+    let restored =
+        PlayerData::from_nbt(nbt::read_file(&save, Default::default()).unwrap(), uuid).unwrap();
+    assert_eq!(restored.inventory(0).unwrap().as_ref(), Some(&item));
+
+    let drop = GroundItem::new(1, uuid, item.clone(), [0., 64., 0.], [0.; 3], &registry).unwrap();
+    let save = nbt::write_file(&drop.to_nbt().unwrap()).unwrap();
+    let restored = GroundItem::from_nbt(
+        1,
+        &nbt::read_file(&save, Default::default()).unwrap(),
+        &registry,
+    )
+    .unwrap();
+    assert_eq!(restored.item(), Some(&item));
+}
 
 #[test]
 fn mutator_abi_rejects_invalid_arguments_and_inactive_sessions() {
@@ -606,7 +706,9 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     use crate::rustolia_plugin_api_create_explosion as explode;
     use crate::rustolia_plugin_api_strike_lightning as strike;
     use crate::{
-        rustolia_plugin_api_menu_close as menu_close, rustolia_plugin_api_menu_open as menu_open,
+        rustolia_plugin_api_drop_stack as drop_stack, rustolia_plugin_api_menu_close as menu_close,
+        rustolia_plugin_api_menu_open as menu_open,
+        rustolia_plugin_api_player_set_stack as set_stack,
     };
     use crate::{
         rustolia_plugin_api_player_edit_effect as edit_effect,
@@ -624,7 +726,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             ViewerChange,
         },
         protocol::{Connection, boss},
-        protocol_game::{ClientboundGamePacket, ItemStack, PacketReader},
+        protocol_game::{ClientboundGamePacket, ItemStack, PacketReader, PacketWriter},
         storage::RegionFile,
     };
     use std::{fs, net::TcpStream};
@@ -687,6 +789,24 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             }
         });
     let registry = Arc::new(RegistrySnapshot::load(&snapshot).unwrap());
+    let malformed_patch = {
+        let mut body = PacketWriter::new();
+        body.put(&[1]).unwrap();
+        body.var_int(registry.id("minecraft:item", "minecraft:diamond").unwrap() as i32)
+            .unwrap();
+        body.put(&[1, 0]).unwrap(); // One added component and no removals.
+        body.var_int(
+            registry
+                .id("minecraft:data_component_type", "minecraft:custom_data")
+                .unwrap() as i32,
+        )
+        .unwrap();
+        body.put(&[1, 10]).unwrap(); // The NBT compound lacks its end tag.
+        let body = body.finish();
+        let mut payload = vec![body.len() as u8];
+        payload.extend(body);
+        payload
+    };
     let loot_path = std::env::var_os("RUSTOLIA_PLUGIN_LOOT")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| snapshot.with_file_name("loot.json"));
@@ -773,6 +893,21 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     rustolia_plugin_api_player_health(event.id),
                 );
                 let id = event.id;
+                let length = malformed_patch.len() as i32;
+                STACK_PAYLOAD.set(malformed_patch.clone());
+                let [drop_x, drop_y, drop_z] = SPAWN;
+                assert_eq!(set_stack(id, 0, length, Some(stack_word)), -1);
+                assert_eq!(
+                    drop_stack(0, drop_x, drop_y, drop_z, 0, length, Some(stack_word)),
+                    -1
+                );
+                let oversized = super::menus::LIMIT as i32 + 1;
+                assert_eq!(set_stack(id, 0, oversized, Some(stack_word)), -1);
+                assert_eq!(
+                    drop_stack(0, drop_x, drop_y, drop_z, 0, oversized, Some(stack_word)),
+                    -1
+                );
+                STACK_PAYLOAD.with_borrow_mut(Vec::clear);
                 let operations = [
                     rustolia_plugin_api_player_send_message(
                         id,
@@ -2304,19 +2439,23 @@ fn registry_fixture() -> RegistrySnapshot {
     }
 
     let mut bytes = b"RREG".to_vec();
-    for value in [7, 777, rustolia::chunk::DATA_VERSION as u32, 36] {
+    for value in [7, 777, rustolia::chunk::DATA_VERSION as u32, 37] {
         bytes.extend(value.to_be_bytes());
     }
-    let tables: [(&str, &[&str]); 6] = [
+    let tables: [(&str, &[&str]); 7] = [
         (
             "minecraft:block",
             &["minecraft:air", "minecraft:oak_log", "test:bulk"],
         ),
         ("minecraft:fluid", &["minecraft:empty"]),
-        ("minecraft:item", &["minecraft:air"]),
+        ("minecraft:item", &["minecraft:air", "minecraft:diamond"]),
         ("minecraft:dimension", &["minecraft:overworld"]),
         ("minecraft:dimension_type", &["minecraft:overworld"]),
         ("minecraft:worldgen/biome", &["minecraft:plains"]),
+        (
+            "minecraft:data_component_type",
+            &["minecraft:custom_data", "minecraft:repair_cost"],
+        ),
     ];
     let empty_registries = (0..30)
         .map(|index| format!("test:registry_{index}"))
@@ -2360,11 +2499,15 @@ fn registry_fixture() -> RegistrySnapshot {
         bytes.extend(u32::from(id == 0).to_be_bytes());
         bytes.extend([0; 41]); // Fluid, light, shape, supports and physical factors.
     }
-    bytes.extend(1u32.to_be_bytes());
-    bytes.extend(u32::MAX.to_be_bytes()); // Air has no placement state.
-    bytes.extend([64, 0, 0, 0, 0, 1, 255]);
+    bytes.extend(2u32.to_be_bytes());
     bytes.extend(u32::MAX.to_be_bytes());
-    bytes.extend([0, 0]); // No crafting remainder or mining behavior.
+    bytes.extend(u32::MAX.to_be_bytes());
+    for _ in 0..2 {
+        bytes.extend([64, 0, 0, 0, 0, 1, 255]);
+        bytes.extend(u32::MAX.to_be_bytes());
+        bytes.push(0); // No crafting remainder.
+    }
+    bytes.extend([0, 0]); // Neither item is a mining tool.
 
     bytes.extend(35u32.to_be_bytes());
     let mut packs = vec![1];

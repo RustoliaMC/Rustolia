@@ -11806,5 +11806,35 @@
     "kind": "unit",
     "behavior": "The viewer validator accepts all five payload shapes and rejects oversized bodies, truncation, trailing data, invalid UTF-8 and NBT, invalid option flags and out-of-range enum values.",
     "test": "parity/jvm/src/api_bridge/tests.rs#scoreboard_viewer_payload_checks_packet_shapes_and_bounds"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/item/ItemStack.java",
+    "kind": "unit",
+    "behavior": "A delimited custom_data patch with an explicit repair cost removal survives serialization and reload through both player inventory and ground item NBT.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#plugin_stack_patch_survives_player_and_ground_item_nbt"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/inventory/PlayerInventory.java",
+    "kind": "unit",
+    "behavior": "The bounded stack reader rejects truncated component NBT, negative lengths and oversized payloads. The inventory and drop ABIs reject those inputs when a session is inactive.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#stack_write_abis_reject_malformed_and_oversized_payloads"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/item/ItemStack.java",
+    "kind": "integration",
+    "behavior": "On the joining player's live owner, both write ABIs reject an unterminated custom_data compound and a stack payload over 256 KiB.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundContainerSetSlotPacket.java",
+    "kind": "integration",
+    "behavior": "LiveApiProbe verifies a sword from a Bukkit inventory write through the owner mailbox, Java inventory readback and TCP SetSlot. The probe also checks the same patch over TCP in a plugin chest, including the name, lore, Sharpness V, damage, unbreakable, PDC string, item name, custom model data lists, glint override and explicit repair cost removal.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetEntityDataPacket.java",
+    "kind": "integration",
+    "behavior": "LiveApiProbe drops component-bearing swords by both live world methods and checks their Bukkit snapshots and the exact item metadata decoded from both tracked entities over TCP.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
   }
 ]

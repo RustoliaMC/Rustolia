@@ -18,7 +18,6 @@ import java.util.Objects;
 import java.util.function.Supplier;
 import java.util.function.IntUnaryOperator;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.world.clock.WorldClocks;
 import net.minecraft.world.level.block.AbstractCauldronBlock;
@@ -263,12 +262,9 @@ final class RustWorld {
                     throw new IllegalArgumentException("A non-empty item stack is required");
                 }
                 var nms = CraftItemStack.asNMSCopy(stack);
-                if (!nms.getComponentsPatch().isEmpty()) {
-                    throw new UnsupportedOperationException("Custom item components are unavailable for live drops");
-                }
                 boolean natural = method.getName().equals("dropItemNaturally");
-                int id = api.dropItem(dimension, BuiltInRegistries.ITEM.getKey(nms.getItem()).toString(),
-                    at.getX(), at.getY(), at.getZ(), natural, nms.getCount());
+                int id = api.dropItem(dimension, at.getX(), at.getY(), at.getZ(), natural,
+                    PlayerInventoryView.stackPayload(nms));
                 if (id == -2) throw new IllegalStateException("Item drop requires the destination region owner");
                 if (id <= 0) throw new UnsupportedOperationException("Item drop is unavailable");
                 if (natural) {

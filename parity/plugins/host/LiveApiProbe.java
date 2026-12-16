@@ -13,6 +13,7 @@ import java.util.concurrent.CompletableFuture;
 import net.kyori.adventure.text.Component;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.NbtIo;
@@ -25,6 +26,7 @@ import net.minecraft.network.protocol.game.ClientboundBossEventPacket;
 import net.minecraft.network.protocol.game.ClientboundChangeDifficultyPacket;
 import net.minecraft.network.protocol.game.ClientboundContainerClosePacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket;
+import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
 import net.minecraft.network.protocol.game.ClientboundOpenScreenPacket;
 import net.minecraft.network.protocol.game.ClientboundExplodePacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
@@ -63,6 +65,7 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.SwingAnimationType;
 import net.minecraft.world.item.component.SwingAnimation;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.scores.TeamColor;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
@@ -85,6 +88,7 @@ import org.bukkit.boss.BarStyle;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
 import org.bukkit.Server;
 import org.bukkit.Sound;
@@ -95,10 +99,12 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.command.PluginIdentifiableCommand;
+import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.LightningStrike;
 import org.bukkit.entity.Player;
+import org.bukkit.enchantments.Enchantment;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
@@ -119,6 +125,8 @@ import org.bukkit.event.entity.EntityPotionEffectEvent.Action;
 import org.bukkit.event.weather.LightningStrikeEvent;
 import org.bukkit.event.world.SpawnChangeEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.Damageable;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scoreboard.Criteria;
@@ -132,6 +140,75 @@ final class LiveApiProbe {
     private static final BlockPos EDIT = new BlockPos(42, 63, 40);
     private static final BlockPos BLAST = new BlockPos(40, 90, 40);
     private static final int SLOT = 40;
+    private static final NamespacedKey QUEST = new NamespacedKey("rustolia", "quest_id");
+    private static final List<Component> SWORD_LORE = List.of(Component.text("Forged in Rust"), Component.text("Tier 1"));
+
+    private static ItemStack excalibur() {
+        var sword = new ItemStack(Material.DIAMOND_SWORD);
+        sword.editMeta(Damageable.class, meta -> {
+            meta.displayName(Component.text("Excalibur"));
+            meta.lore(SWORD_LORE);
+            meta.addEnchant(Enchantment.SHARPNESS, 5, true);
+            meta.setUnbreakable(true);
+            meta.setDamage(12);
+            meta.itemName(Component.text("Quest reward"));
+            meta.setEnchantmentGlintOverride(false);
+            var model = meta.getCustomModelDataComponent();
+            model.setFloats(List.of(12.5f));
+            model.setFlags(List.of(true, false));
+            model.setStrings(List.of("quest"));
+            model.setColors(List.of(Color.fromRGB(0x336699)));
+            meta.setCustomModelDataComponent(model);
+            meta.getPersistentDataContainer().set(QUEST, PersistentDataType.STRING, "dragon_slayer");
+        });
+        sword.unsetData(io.papermc.paper.datacomponent.DataComponentTypes.REPAIR_COST);
+        return sword;
+    }
+
+    private static void verifyExcalibur(ItemStack stack) {
+        if (stack == null || stack.getType() != Material.DIAMOND_SWORD || stack.getAmount() != 1
+            || !(stack.getItemMeta() instanceof Damageable meta)
+            || !Component.text("Excalibur").equals(meta.displayName()) || !SWORD_LORE.equals(meta.lore())
+            || !meta.getEnchants().equals(java.util.Map.of(Enchantment.SHARPNESS, 5))
+            || !meta.isUnbreakable() || meta.getDamage() != 12
+            || !Component.text("Quest reward").equals(meta.itemName())
+            || !meta.hasEnchantmentGlintOverride() || meta.getEnchantmentGlintOverride()
+            || stack.hasData(io.papermc.paper.datacomponent.DataComponentTypes.REPAIR_COST)
+            || !"dragon_slayer".equals(meta.getPersistentDataContainer().get(QUEST, PersistentDataType.STRING))) {
+            throw new AssertionError("Bukkit returned an unexpected sword: " + stack);
+        }
+        var model = meta.getCustomModelDataComponent();
+        if (!model.getFloats().equals(List.of(12.5f)) || !model.getFlags().equals(List.of(true, false))
+            || !model.getStrings().equals(List.of("quest")) || !model.getColors().equals(List.of(Color.fromRGB(0x336699)))) {
+            throw new AssertionError("Bukkit returned unexpected custom model data");
+        }
+    }
+
+    private static void verifyExcalibur(net.minecraft.world.item.ItemStack stack) {
+        var name = stack.get(DataComponents.CUSTOM_NAME);
+        var lore = stack.get(DataComponents.LORE);
+        var enchants = stack.get(DataComponents.ENCHANTMENTS);
+        var custom = stack.get(DataComponents.CUSTOM_DATA);
+        var itemName = stack.get(DataComponents.ITEM_NAME);
+        var model = stack.get(DataComponents.CUSTOM_MODEL_DATA);
+        if (!stack.is(Items.DIAMOND_SWORD) || stack.getCount() != 1
+            || name == null || !name.getString().equals("Excalibur")
+            || lore == null || !lore.lines().stream().map(line -> line.getString()).toList()
+                .equals(List.of("Forged in Rust", "Tier 1"))
+            || enchants == null || enchants.entrySet().size() != 1
+            || enchants.entrySet().stream().noneMatch(
+                entry -> entry.getKey().is(Enchantments.SHARPNESS) && entry.getIntValue() == 5)
+            || !stack.has(DataComponents.UNBREAKABLE) || !Objects.equals(stack.get(DataComponents.DAMAGE), 12)
+            || itemName == null || !itemName.getString().equals("Quest reward")
+            || !Boolean.FALSE.equals(stack.get(DataComponents.ENCHANTMENT_GLINT_OVERRIDE))
+            || stack.has(DataComponents.REPAIR_COST)
+            || !new net.minecraft.world.item.component.CustomModelData(
+                List.of(12.5f), List.of(true, false), List.of("quest"), List.of(0x336699)).equals(model)
+            || custom == null || !custom.copyTag().getCompoundOrEmpty("PublicBukkitValues")
+                .getStringOr(QUEST.toString(), "").equals("dragon_slayer")) {
+            throw new AssertionError("TCP returned an unexpected sword: " + stack.getComponentsPatch());
+        }
+    }
     private static final String MESSAGE = "Rust bridge says héllo";
     private static final String BROADCAST = "Rust bridge user broadcast";
     private static final String COMPONENT_BROADCAST = "Rust bridge component broadcast";
@@ -894,9 +971,7 @@ final class LiveApiProbe {
             }
             inventory = Bukkit.createInventory(null, 27, TITLE);
             inventory.setItem(0, new ItemStack(Material.DIAMOND, 3));
-            var named = new ItemStack(Material.PAPER);
-            named.editMeta(meta -> meta.customName(Component.text("Shop receipt")));
-            inventory.setItem(1, named);
+            inventory.setItem(1, excalibur());
             crafting = player.getOpenInventory();
             if (crafting.getType() != InventoryType.CRAFTING) throw new AssertionError("Missing crafting view");
             expectFailure(IllegalArgumentException.class, () -> player.openInventory((Inventory) null));
@@ -1051,10 +1126,10 @@ final class LiveApiProbe {
             var opened = openPacket(client, "open");
             int id = opened.containerId();
             if (!opened.items().getFirst().is(Items.DIAMOND) || opened.items().getFirst().getCount() != 3
-                || !opened.items().get(1).getHoverName().getString().equals("Shop receipt")
                 || !opened.carriedItem().isEmpty()) {
                 throw new AssertionError("Unexpected initial custom container content");
             }
+            verifyExcalibur(opened.items().get(1));
             client.click(id, opened.stateId(), 0, 0, ContainerInput.PICKUP);
             var reverted = content(client, id);
             if (!reverted.items().getFirst().is(Items.DIAMOND) || reverted.items().getFirst().getCount() != 3
@@ -1402,22 +1477,21 @@ final class LiveApiProbe {
         expectFailure(IllegalArgumentException.class, () -> world.dropItem(spawnLocation, null));
         expectFailure(IllegalArgumentException.class, () -> world.dropItem(spawnLocation, new ItemStack(Material.AIR)));
         expectFailure(IllegalArgumentException.class, () -> world.dropItem(new Location(null, x, y, z), emeralds));
-        var namedEmerald = emeralds.clone();
-        namedEmerald.editMeta(meta -> meta.customName(net.kyori.adventure.text.Component.text("Named emerald")));
-        expectFailure(UnsupportedOperationException.class, () -> world.dropItem(spawnLocation, namedEmerald));
+        var sword = excalibur();
         CompletableFuture.runAsync(() -> {
-            expectFailure(IllegalStateException.class, () -> world.dropItem(spawnLocation, emeralds));
-            expectFailure(IllegalStateException.class, () -> world.dropItemNaturally(spawnLocation, emeralds));
+            expectFailure(IllegalStateException.class, () -> world.dropItem(spawnLocation, sword));
+            expectFailure(IllegalStateException.class, () -> world.dropItemNaturally(spawnLocation, sword));
         }).join();
-        var dropped = world.dropItem(spawnLocation, emeralds);
+        var dropped = world.dropItem(spawnLocation, sword);
         if (dropped.getEntityId() <= 0 || dropped.getType() != EntityType.ITEM || dropped.getWorld() != world
-            || !spawnLocation.equals(dropped.getLocation()) || !emeralds.equals(dropped.getItemStack())) {
+            || !spawnLocation.equals(dropped.getLocation()) || !sword.equals(dropped.getItemStack())) {
             throw new AssertionError("Unexpected live item handle");
         }
-        dropped.getItemStack().setAmount(1);
-        if (dropped.getItemStack().getAmount() != 2) throw new AssertionError("Item snapshot leaked a mutable stack");
+        dropped.getItemStack().setAmount(0);
+        verifyExcalibur(dropped.getItemStack());
         expectFailure(UnsupportedOperationException.class, () -> dropped.setItemStack(emeralds));
-        var natural = world.dropItemNaturally(spawnLocation, new ItemStack(Material.DIAMOND));
+        var natural = world.dropItemNaturally(spawnLocation, sword);
+        verifyExcalibur(natural.getItemStack());
         var scattered = natural.getLocation().subtract(spawnLocation);
         if (natural.getEntityId() <= 0 || natural.getEntityId() == dropped.getEntityId()
             || Math.abs(scattered.getX()) > 0.25 || Math.abs(scattered.getY() + 0.125) > 0.25
@@ -1478,8 +1552,10 @@ final class LiveApiProbe {
                 + " " + natural.getEntityId() + " " + bolts[0] + " " + bolts[1] + " " + id) != 1
             || api.playerSetGameMode(Integer.MAX_VALUE, 0) != 0
             || api.playerSetGameMode(id, 4) >= 0
-            || api.playerSetItem(Integer.MAX_VALUE, SLOT, "minecraft:diamond", 3) != 0
-            || api.playerSetItem(id, SLOT, "minecraft:diamond", 65) != -1) {
+            || api.playerSetItem(Integer.MAX_VALUE, SLOT, PlayerInventoryView.stackPayload(
+                CraftItemStack.asNMSCopy(emeralds))) != 0
+            || api.playerSetItem(id, SLOT, PlayerInventoryView.stackPayload(
+                CraftItemStack.asNMSCopy(new ItemStack(Material.DIAMOND, 65)))) != -1) {
             throw new AssertionError("Unexpected live player API status");
         }
         expectFailure(IllegalArgumentException.class, () -> player.setGameMode(null));
@@ -1522,9 +1598,6 @@ final class LiveApiProbe {
         var diamonds = new ItemStack(Material.DIAMOND, 3);
         CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class,
             () -> inventory.setItemInOffHand(diamonds))).join();
-        var named = new ItemStack(Material.DIAMOND);
-        named.editMeta(meta -> meta.customName(net.kyori.adventure.text.Component.text("Named diamond")));
-        expectFailure(UnsupportedOperationException.class, () -> inventory.setItem(0, named));
         inventory.setItemInOffHand(diamonds);
         inventory.clear(SLOT);
         CompletableFuture.runAsync(() -> {
@@ -1553,8 +1626,12 @@ final class LiveApiProbe {
             }
         });
         // The joining player is registered for world effects after the join callback.
-        player.getScheduler().runDelayed(plugin, task -> verifyExplosions(host, player.getLocation()), null, 5);
         player.getScheduler().runDelayed(plugin, task -> {
+            inventory.setItem(0, sword);
+            verifyExplosions(host, player.getLocation());
+        }, null, 5);
+        player.getScheduler().runDelayed(plugin, task -> {
+            verifyExcalibur(inventory.getItem(0));
             if (player.getHealth() != 14.0 || player.getFoodLevel() != 12
                 || player.getSaturation() != 3.5f || player.getExhaustion() != 1.25f) {
                 throw new AssertionError("Player getters did not reflect the vitals edits");
@@ -1671,6 +1748,8 @@ final class LiveApiProbe {
             int sheepId = -1, droppedId = -1, naturalId = -1;
             int effectId = -1, strikeId = -1, playerId = -1;
             var itemSpawns = new HashSet<Integer>();
+            var swordDrops = new HashSet<Integer>();
+            boolean swordSlot = false;
             var lightningSpawns = new HashSet<Integer>();
             var broadcasts = new HashSet<String>();
             var expectedBroadcasts = Set.of(BROADCAST, COMPONENT_BROADCAST, PERMITTED_BROADCAST, LEGACY_BROADCAST);
@@ -1680,6 +1759,7 @@ final class LiveApiProbe {
             boolean commandError = false;
             while (!changedMode || !oak || !birch || !cleared || !vitals || !hard || !sheepRemovals.contains(sheepId)
                 || !itemSpawns.contains(droppedId) || !itemSpawns.contains(naturalId)
+                || !swordSlot || !swordDrops.contains(droppedId) || !swordDrops.contains(naturalId)
                 || !lightningSpawns.contains(effectId) || !lightningSpawns.contains(strikeId)
                 || !broadcasts.containsAll(expectedBroadcasts) || destroyedBlocks.size() != 2 || fullDrops.size() != 2
                 || explosionPackets < 2 || flight.size() < 3 || !sawFireClear || !sawSignedAir || !sawOverMaxAir
@@ -1689,6 +1769,20 @@ final class LiveApiProbe {
                 || spawnUpdates.size() < SpawnProbe.EXPECTED.size() || !commandError || !worldEffects.complete
                 || !bossBarsVerified || !scoreboardsVerified) {
                 var packet = client.receivePlayPacket();
+                if (packet instanceof ClientboundContainerSetSlotPacket slot
+                    && slot.getContainerId() == 0 && slot.getSlot() == 36 && slot.getItem().is(Items.DIAMOND_SWORD)) {
+                    verifyExcalibur(slot.getItem());
+                    swordSlot = true;
+                }
+                if (packet instanceof ClientboundSetEntityDataPacket data && itemSpawns.contains(data.id())) {
+                    for (var field : data.packedItems()) {
+                        if (field.id() == 8 && field.value() instanceof net.minecraft.world.item.ItemStack stack
+                            && stack.is(Items.DIAMOND_SWORD)) {
+                            verifyExcalibur(stack);
+                            swordDrops.add(data.id());
+                        }
+                    }
+                }
                 if (packet instanceof ClientboundBossEventPacket boss) boss.dispatch(bossPackets);
                 scoreboardPackets.read(packet);
                 if (motionCommandSent) worldEffects.read(packet, observedPlayer, true);
