@@ -20,9 +20,7 @@ impl Memory {
         }
     }
 
-    fn range(self, sim: &Simulation) -> i32 {
-        let live = sim.reload.current();
-        let config = live.as_deref().map_or(&sim.villagers, |s| &s.villagers);
+    fn range(self, config: &crate::config::Villagers) -> i32 {
         if match self {
             Self::Home => config.reduce_home_poi_search_range,
             Self::Job => config.reduce_job_site_poi_search_range,
@@ -33,6 +31,82 @@ impl Memory {
             48
         }
     }
+}
+
+// Keep the FULL snapshot available for the villager's next scheduled scan.
+const POI_LOAD_TICKS: i64 = 80;
+
+pub(in crate::play::world::mobs) type PoiLoads = HashMap<ChunkPos, PoiLoad>;
+
+pub(in crate::play::world::mobs) struct PoiLoad {
+    expires: i64,
+    tile: Arc<std::sync::OnceLock<Option<Arc<super::super::super::simulation::Tile>>>>,
+}
+
+impl Simulation {
+    fn poi_chunks_enabled(&self) -> bool {
+        self.reload
+            .get(self.villagers.villager_acquire_poi_tasks_load_chunks, |s| {
+                s.villagers.villager_acquire_poi_tasks_load_chunks
+            })
+    }
+
+    pub(in crate::play::world::mobs) fn expire_poi_loads(&self) {
+        let enabled = self.poi_chunks_enabled();
+        let now = self.clock.game_time();
+        self.poi_loads.lock().unwrap().retain(|_, load| {
+            enabled && now < load.expires && !matches!(load.tile.get(), Some(None))
+        });
+    }
+
+    fn request_poi_chunk(&self, pos: ChunkPos) {
+        let Some(queue) = self.portals.queue.get() else {
+            return;
+        };
+        let mut loads = self.poi_loads.lock().unwrap();
+        let std::collections::hash_map::Entry::Vacant(entry) = loads.entry(pos) else {
+            return;
+        };
+        let tile = Arc::new(std::sync::OnceLock::new());
+        let pending = Arc::downgrade(&tile);
+        if queue.submit(self.dimension, move |world, _| {
+            let cancelled = || {
+                pending.strong_count() == 0
+                    || world.mobs.get().is_none_or(|sim| !sim.poi_chunks_enabled())
+            };
+            let result = world.full_tile(pos, true, None, cancelled);
+            if let Some(tile) = pending.upgrade() {
+                let _ = tile.set(result.ok().flatten());
+            }
+            Ok(())
+        }) {
+            entry.insert(PoiLoad {
+                expires: self.clock.game_time().saturating_add(POI_LOAD_TICKS),
+                tile,
+            });
+        }
+    }
+}
+
+fn poi_chunks(
+    origin: Pos,
+    range: i32,
+    load_chunks: bool,
+    chunks: &Chunks,
+    mut request: impl FnMut(ChunkPos),
+) -> impl Iterator<Item = &Loaded> {
+    let [x, _, z] = origin;
+    ((x - range) >> 4..=(x + range) >> 4)
+        .flat_map(move |cx| {
+            ((z - range) >> 4..=(z + range) >> 4).map(move |cz| ChunkPos::new(cx, cz))
+        })
+        .filter_map(move |pos| {
+            let loaded = chunks.get(&pos);
+            if load_chunks && loaded.is_none() {
+                request(pos);
+            }
+            loaded
+        })
 }
 
 fn present(chunks: &Chunks, pos: Pos) -> Option<Site> {
@@ -65,39 +139,39 @@ impl Village {
             return None;
         }
         *next = now + 20 + i64::from(random.next_bounded(20));
-        let range = memory.range(sim);
+        let live = sim.reload.current();
+        let config = live.as_deref().map_or(&sim.villagers, |s| &s.villagers);
+        let range = memory.range(config);
         let origin @ [x, _, z] = mob.pose.pos.map(|n| n.floor() as i32);
         let career = mob.villager.profession;
         let retry = &mut mob.villager.ai.plan().retry;
         retry.retain(|(_, last, _)| now - *last < 400);
         let mut nearest = Vec::new();
-        // Search stays on this region's loaded snapshots. Never turn a POI
-        // miss into a synchronous chunk load from a ticking owner.
-        for cx in (x - range) >> 4..=(x + range) >> 4 {
-            for cz in (z - range) >> 4..=(z + range) >> 4 {
-                let Some(loaded) = chunks.get(&ChunkPos::new(cx, cz)) else {
-                    continue;
-                };
-                if loaded.writing.strong_count() != 0 {
+        for loaded in poi_chunks(
+            origin,
+            range,
+            config.villager_acquire_poi_tasks_load_chunks,
+            chunks,
+            |pos| sim.request_poi_chunk(pos),
+        ) {
+            if loaded.writing.strong_count() != 0 {
+                continue;
+            }
+            for &site in &loaded.village_sites.points {
+                let p = site.pos;
+                if !memory.accepts(site.kind, career)
+                    || self.tickets.get(&p).copied().unwrap_or_default() >= site.kind.max_tickets
+                    || p[0].abs_diff(x) > range as u32
+                    || p[2].abs_diff(z) > range as u32
+                    || retry
+                        .iter()
+                        .any(|(other, last, delay)| p == *other && now < *last + *delay)
+                {
                     continue;
                 }
-                for &site in &loaded.village_sites.points {
-                    let p = site.pos;
-                    if !memory.accepts(site.kind, career)
-                        || self.tickets.get(&p).copied().unwrap_or_default()
-                            >= site.kind.max_tickets
-                        || p[0].abs_diff(x) > range as u32
-                        || p[2].abs_diff(z) > range as u32
-                        || retry
-                            .iter()
-                            .any(|(other, last, delay)| p == *other && now < *last + *delay)
-                    {
-                        continue;
-                    }
-                    let d = distance(center(origin), p);
-                    if d <= 48. * 48. {
-                        nearest.push((d as u32, site));
-                    }
+                let d = distance(center(origin), p);
+                if d <= 48. * 48. {
+                    nearest.push((d as u32, site));
                 }
             }
         }
@@ -221,4 +295,19 @@ impl Village {
         }
         Ok(())
     }
+}
+
+#[test]
+fn canvas_0108_poi_scan_queues_missing_chunks_only_when_enabled() {
+    let chunks = Chunks::default();
+    let mut wanted = Vec::new();
+    for (load, count) in [(false, 0), (true, 9)] {
+        assert_eq!(
+            poi_chunks([-1, 64, 0], 16, load, &chunks, |pos| wanted.push(pos)).count(),
+            0
+        );
+        assert_eq!(wanted.len(), count);
+    }
+    assert!(wanted.contains(&ChunkPos::new(-2, -1)));
+    assert!(wanted.contains(&ChunkPos::new(0, 1)));
 }

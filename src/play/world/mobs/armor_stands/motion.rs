@@ -37,6 +37,12 @@ impl ArmorStand {
         let speed = fluid
             .push(self.pose.motion, false, sim.dimension.water_evaporates())
             .map(|v| if v.abs() < 0.003 { 0. } else { v });
+        if move_guard::blocked(sim.guard_velocity(), self.pose.pos, speed, |min, max| {
+            live.owns_area(min, max)
+        }) {
+            self.pose.motion = [0.; 3];
+            return Ok([0.; 3]);
+        }
         let sweep = body.swept(speed);
         let first = sweep.min.map(|v| v.floor() as i32 >> 4);
         let last = sweep.max.map(|v| (v.ceil() as i32 - 1) >> 4);

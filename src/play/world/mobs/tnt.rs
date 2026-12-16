@@ -64,6 +64,7 @@ impl Primed {
         sim: &Simulation,
         chunks: &Chunks,
         settings: crate::config::TntSettings,
+        live: &TickWorld,
         terrain: &HashMap<ChunkPos, Arc<ChunkData>>,
         lids: &[CollisionBox],
     ) -> io::Result<()> {
@@ -84,21 +85,27 @@ impl Primed {
         let start = self.pose.pos;
         let mut velocity = self.pose.motion;
         velocity[1] -= 0.04;
-        let sweep = body.swept(velocity);
-        let mut shapes = blocks.obstacles(sweep)?;
-        shapes.extend(lids.iter().filter(|b| b.intersects(&sweep)).copied());
-        let movement = crate::physics::collide(body, velocity, &shapes);
-        self.pose.grounded = movement[1] != velocity[1] && velocity[1] < 0.;
-        self.precise = movement != velocity;
-        let norm = |v: [f64; 3]| v.into_iter().map(|n| n * n).sum::<f64>();
-        if norm(movement) > 1e-7 || norm(velocity) - norm(movement) < 1e-7 {
-            for (p, d) in self.pose.pos.iter_mut().zip(movement) {
-                *p += d;
+        if move_guard::blocked(sim.guard_velocity(), start, velocity, |min, max| {
+            live.owns_area(min, max)
+        }) {
+            velocity = [0.; 3];
+        } else {
+            let sweep = body.swept(velocity);
+            let mut shapes = blocks.obstacles(sweep)?;
+            shapes.extend(lids.iter().filter(|b| b.intersects(&sweep)).copied());
+            let movement = crate::physics::collide(body, velocity, &shapes);
+            self.pose.grounded = movement[1] != velocity[1] && velocity[1] < 0.;
+            self.precise = movement != velocity;
+            let norm = |v: [f64; 3]| v.into_iter().map(|n| n * n).sum::<f64>();
+            if norm(movement) > 1e-7 || norm(velocity) - norm(movement) < 1e-7 {
+                for (p, d) in self.pose.pos.iter_mut().zip(movement) {
+                    *p += d;
+                }
             }
-        }
-        for i in 0..3 {
-            if movement[i] != velocity[i] {
-                velocity[i] = 0.;
+            for i in 0..3 {
+                if movement[i] != velocity[i] {
+                    velocity[i] = 0.;
+                }
             }
         }
         if terrain.contains_key(&self.pose.chunk()) {
@@ -296,7 +303,7 @@ impl Simulation {
                 );
             }
             let start = t.pose.pos;
-            t.move_tick(self, chunks, settings, &terrain, &lids)?;
+            t.move_tick(self, chunks, settings, live, &terrain, &lids)?;
             let removed = self.outside_world(t.pose.pos[1]) || t.pose.validate().is_err();
             if !removed && !terrain.contains_key(&t.pose.chunk()) {
                 continue;

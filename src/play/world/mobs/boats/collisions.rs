@@ -174,7 +174,7 @@ impl Simulation {
             if rail {
                 cart.roll(self, terrain, hulls)?;
             } else {
-                cart.step(self, terrain, hulls)?;
+                cart.step(self, live, terrain, hulls)?;
             }
             if self.outside_world(cart.pose.pos[1]) {
                 riders.release(self, terrain, cart, true)?;

@@ -92,6 +92,7 @@ impl Bullet {
             portal_cooldown: record.state.portal_cooldown,
             impulse_revision: 0,
             last_deflector: None,
+            redirected_contact: None,
             shooter: uuid(fields.get("Owner"))?,
             target: fields.get("Target").map(|v| uuid(Some(v))).transpose()?,
             left_owner: fields.get("LeftOwner") == Some(&Tag::Byte(1)),

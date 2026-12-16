@@ -235,6 +235,7 @@ pub struct PlaySettings {
     pub mc30391: bool,
     pub mc136249: bool,
     pub mc227337: bool,
+    pub prevent_excessive_velocity_move_out_of_region: bool,
     pub mc245394: bool,
     pub rate: TickRate,
     pub scheduler_policy: SchedulerPolicy,
@@ -496,6 +497,7 @@ impl Default for PlaySettings {
             mc30391: false,
             mc136249: false,
             mc227337: false,
+            prevent_excessive_velocity_move_out_of_region: false,
             mc245394: false,
             rate: TickRate::default(),
             scheduler_policy: SchedulerPolicy::default(),
@@ -951,6 +953,10 @@ impl PlaySettings {
             mc30391: config.server.vanilla_fixes.mc30391,
             mc136249: config.server.vanilla_fixes.mc136249,
             mc227337: config.server.vanilla_fixes.mc227337,
+            prevent_excessive_velocity_move_out_of_region: config
+                .server
+                .region_scheduler
+                .prevent_excessive_velocity_move_out_of_region,
             mc245394: config.server.vanilla_fixes.mc245394,
             filter_velocity_packet: config.server.networking.filter_velocity_packet,
             flush_location_while_knockback: config.server.networking.flush_location_while_knockback,

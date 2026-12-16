@@ -10,7 +10,7 @@ use crate::thrown::{Hit as Contact, Kind as ProjectileKind, Thrown};
 mod ignite;
 mod loading;
 mod pot;
-mod wind;
+pub(super) mod wind;
 pub(super) use loading::Loading;
 
 #[derive(Clone)]
@@ -21,6 +21,7 @@ pub(super) struct Flight {
     approved_pearl: Option<Contact>,
     arrow_reply: Option<arrows::Waiting>,
     retired: u8,
+    redirected_contact: Option<i32>,
     // WindCharge.noDeflectTicks resets at construction, including load.
     deflect_at: i32,
     // Projectile.loadedLifetime and the ticket timer reset on entity load.
@@ -57,6 +58,7 @@ impl Flight {
             approved_pearl: None,
             arrow_reply: None,
             retired: 0,
+            redirected_contact: None,
             denied: 0,
             ticket: None,
         }
@@ -240,6 +242,11 @@ impl World {
                                 .get_or_init(|| sim.players.shot_owners())
                                 .get(&flight.shooter)
                                 .copied()
+                                .or_else(|| {
+                                    (shot.kind.redirectable()
+                                        && (FIRST_ID..END_ID).contains(&shot.owner))
+                                    .then_some(shot.owner)
+                                })
                                 .unwrap_or(0);
                         } else if shot.kind == ProjectileKind::Pearl {
                             // Canvas removes disconnected owners' pearls and
@@ -399,12 +406,21 @@ impl Simulation {
         let pearl_owners = std::cell::OnceCell::new();
         let dragon = DragonOwner::default();
         let mut next = HashMap::<ChunkPos, Vec<Flight>>::new();
+        let redirectable: std::collections::BTreeMap<_, _> = groups
+            .iter()
+            .filter(|(pos, _)| live.owns(*pos) && chunks[pos].editable && !chunks[pos].copied)
+            .flat_map(|(_, group)| group.iter())
+            .filter(|f| f.can_redirect())
+            .map(|f| (f.shot.id, f.shot.body()))
+            .collect();
+        let mut redirects = HashMap::<i32, wind::Redirect>::new();
         let mut bursts = Vec::new();
         let mut cart_blasts = Vec::new();
         let mut fireball_blasts = Vec::new();
         let mut trident_drops = Vec::new();
         let mut departures = Vec::new();
-        for (pos, group) in groups {
+        for (pos, group) in &groups {
+            let pos = *pos;
             debug_assert!(live.owns(pos));
             let ticking = live
                 .tick_readiness(pos)
@@ -431,6 +447,14 @@ impl Simulation {
                 )
                 .collect::<Vec<_>>();
             for original in group.iter() {
+                let mut redirected;
+                let original = if let Some(redirect) = redirects.remove(&original.shot.id) {
+                    redirected = original.clone();
+                    redirected.redirect(redirect);
+                    &redirected
+                } else {
+                    original
+                };
                 let mut flight = original.clone();
                 let shot = &mut flight.shot;
                 if let Some(reply) = &flight.arrow_reply {
@@ -475,7 +499,14 @@ impl Simulation {
                         // relinks them by UUID before publishing the flight.
                         shot.owner
                     } else {
-                        owners.get(&flight.shooter).copied().unwrap_or(0)
+                        owners.get(&flight.shooter).copied().unwrap_or_else(|| {
+                            if shot.kind.redirectable() && flight.shooter != [0; 16] {
+                                self.mob_projectile_owner(flight.shooter)
+                                    .map_or(0, |(id, _)| id)
+                            } else {
+                                0
+                            }
+                        })
                     };
                     if shot.kind == ProjectileKind::Pearl && shot.owner == 0 {
                         next.entry(pos).or_default().push(flight);
@@ -583,6 +614,9 @@ impl Simulation {
                     } else {
                         Vec::new()
                     };
+                    let redirect_targets = redirectable.iter().filter_map(|(&id, &body)| {
+                        (Some(id) != flight.redirected_contact).then_some((id, body))
+                    });
                     if !shot.step_in_world(
                         &self.registry,
                         fluids,
@@ -591,7 +625,8 @@ impl Simulation {
                             .iter()
                             .chain(&fixtures)
                             .copied()
-                            .chain(carts.iter().map(|cart| (cart.id, cart.body()))),
+                            .chain(carts.iter().map(|cart| (cart.id, cart.body())))
+                            .chain(redirect_targets),
                         |p| unavailable = Some(p),
                         Some(&mut touches),
                     ) {
@@ -662,6 +697,25 @@ impl Simulation {
                     }
                     if let Some(motion) = deferred_drag {
                         shot.pose.motion = motion;
+                    }
+                    if let Some(Contact::Entity(id)) = shot.hit
+                        && redirectable.contains_key(&id)
+                    {
+                        if self.pre_hit(chunks, shot, flight.shooter, &residents)
+                            && let Some(redirect) = self.projectile_redirect(live, flight.shooter)
+                        {
+                            if let Some(target) =
+                                next.values_mut().flatten().find(|f| f.shot.id == id)
+                            {
+                                target.redirect(redirect);
+                            } else {
+                                redirects.insert(id, redirect);
+                            }
+                        }
+                        shot.hit = None;
+                        flight.redirected_contact = Some(id);
+                        next.entry(to).or_default().push(flight);
+                        continue;
                     }
                     if rocket {
                         let block = if let Some(contact @ Contact::Block(at, face)) = shot.hit

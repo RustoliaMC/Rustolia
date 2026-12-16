@@ -204,6 +204,7 @@ impl Boat {
     pub(super) fn step(
         &mut self,
         sim: &Simulation,
+        live: &TickWorld,
         terrain: &Terrain,
         hulls: &moving::Hulls<'_>,
     ) -> io::Result<()> {
@@ -265,6 +266,11 @@ impl Boat {
         }
         let body = self.body();
         let movement = self.pose.motion;
+        if move_guard::reset(sim.guard_velocity(), &mut self.pose, |min, max| {
+            live.owns_area(min, max)
+        }) {
+            return Ok(());
+        }
         let sweep = body.swept(movement);
         if !loaded(terrain, sweep) {
             // Do not sail into a region this tick cannot inspect.

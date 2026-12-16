@@ -6,6 +6,7 @@ pub(in crate::play::world::mobs) struct Loading {
     per_tick: i64,
     before_removal: i32,
     types: HashSet<String>,
+    pub(in crate::play::world::mobs) cross_region_redirect: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -33,6 +34,7 @@ impl Loading {
             per_tick: i64::from(settings.max_projectile_chunk_loads_per_tick),
             before_removal: settings.max_projectile_chunk_loads_per_projectile_before_removal,
             types,
+            cross_region_redirect: settings.cross_region_redirectable_projectile_deflection,
         }
     }
 

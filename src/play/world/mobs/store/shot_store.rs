@@ -39,10 +39,9 @@ pub(super) fn read(
         }
         shots.push((shot, shooter));
     }
-    if shots
-        .iter()
-        .any(|(shot, shooter)| !shot.mob_owned() && uuids.contains(shooter))
-    {
+    if shots.iter().any(|(shot, shooter)| {
+        !shot.mob_owned() && !shot.kind.redirectable() && uuids.contains(shooter)
+    }) {
         return Err(invalid("projectile shooter is not a player"));
     }
     Ok(shots)

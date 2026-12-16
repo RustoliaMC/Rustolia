@@ -245,6 +245,12 @@ fn decode(
             if shot.owner == 0 && uuids.contains(&*shooter) {
                 return Err(invalid("invalid projectile shooter"));
             }
+        } else if shot.kind.redirectable() && uuids.contains(&*shooter) {
+            shot.owner = mobs
+                .iter()
+                .find(|mob| mob.uuid == *shooter)
+                .map(|mob| mob.id)
+                .ok_or_else(|| invalid("invalid redirected projectile shooter"))?;
         }
     }
     if active

@@ -84,6 +84,35 @@ impl Bullet {
         }
     }
 
+    pub(super) fn in_water(
+        &self,
+        registry: &RegistrySnapshot,
+        read: impl Fn(Pos) -> Option<u32>,
+    ) -> bool {
+        let bounds = self.body();
+        let [x0, y0, z0] = cell(bounds.min.map(|v| v + 0.001));
+        let [x1, y1, z1] = bounds.max.map(|v| (v - 0.001).ceil() as i32);
+        let water = |pos| {
+            let meta = registry.block_metadata(read(pos)?)?;
+            let (kind, height) = registry.fluid_properties(meta).ok()??;
+            (kind == "water").then_some(f64::from(height))
+        };
+        (x0..x1).any(|x| {
+            (z0..z1).any(|z| {
+                (y0..y1).any(|y| {
+                    water([x, y, z]).is_some_and(|height| {
+                        let height = if water([x, y + 1, z]).is_some() {
+                            1.
+                        } else {
+                            height
+                        };
+                        f64::from(y) + height >= bounds.min[1] + 0.001
+                    })
+                })
+            })
+        })
+    }
+
     pub(super) fn select(
         &mut self,
         avoid: Option<u8>,
@@ -149,7 +178,7 @@ impl Bullet {
     pub(super) fn step(
         &mut self,
         registry: &RegistrySnapshot,
-        chunks: &Chunks,
+        read: impl FnMut(Pos) -> Option<u32>,
         target: Option<&Target>,
         bodies: impl Iterator<Item = (i32, CollisionBox)>,
     ) -> Option<Contact> {
@@ -165,7 +194,7 @@ impl Bullet {
         }
         let motion = self.pose.motion;
         let end = std::array::from_fn(|i| start[i] + motion[i]);
-        let block_hit = clip_path(registry, start, end, |p| block(registry, chunks, p))?;
+        let block_hit = clip_path(registry, start, end, read)?;
         let to = block_hit.map_or(end, |b| b.location);
         let mut contact = if block_hit.is_some() {
             Contact::Block
@@ -236,4 +265,56 @@ impl Bullet {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn canvas_0108_underwater_bullet_tick_requests_bubbles() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let water = registry.default_block_state("minecraft:water").unwrap();
+    let air = registry.default_block_state("minecraft:air").unwrap();
+    for (enabled, fluid) in [(false, water), (true, air), (true, water)] {
+        let mut bullet = Bullet {
+            id: 1,
+            uuid: [1; 16],
+            owner: 0,
+            pose: EntityPose {
+                pos: [8., 64.25, 1.],
+                motion: [0.25, 0., 0.],
+                ..Default::default()
+            },
+            ticks: 0,
+            portal_cooldown: 0,
+            impulse_revision: 0,
+            last_deflector: None,
+            redirected_contact: None,
+            shooter: [2; 16],
+            target: None,
+            left_owner: false,
+            direction: None,
+            steps: 0,
+            delta: [0.; 3],
+            random: LegacyRandomSource::new(42),
+        };
+        let read = |_| Some(fluid);
+        let in_water = bullet.in_water(&registry, read);
+        assert_eq!(in_water, fluid == water);
+        assert!(matches!(
+            bullet.step(&registry, read, None, std::iter::empty()),
+            Some(Contact::Miss)
+        ));
+        assert_eq!(bullet.ticks, 1);
+        assert_eq!(bullet.pose.pos, [8.25, 64.21, 1.]);
+        let mut requests = Vec::new();
+        contact::bubble_requests(enabled, in_water, bullet.pose, &mut requests);
+        if enabled && in_water {
+            assert_eq!(
+                requests,
+                [("minecraft:bubble", [8.1875, 64.22, 1.], [0.25, -0.04, 0.]); 4]
+            );
+        } else {
+            assert!(requests.is_empty());
+        }
+    }
+    Ok(())
 }

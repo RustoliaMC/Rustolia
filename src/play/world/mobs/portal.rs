@@ -57,7 +57,7 @@ impl Drop for Hold {
 }
 
 pub(super) struct Routes {
-    queue: OnceLock<Queue>,
+    pub(super) queue: OnceLock<Queue>,
     pending: Manifest,
     flights: flight::Flights,
     objects: objects::Objects,

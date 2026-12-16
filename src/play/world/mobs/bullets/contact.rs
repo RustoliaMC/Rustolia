@@ -2,6 +2,39 @@
 use super::*;
 use crate::protocol::{Packet, put_varint};
 
+pub(super) fn bubble_requests(
+    enabled: bool,
+    in_water: bool,
+    pose: EntityPose,
+    local: &mut Vec<(&'static str, Point, Point)>,
+) {
+    if enabled && in_water {
+        let pos = std::array::from_fn(|i| pose.pos[i] - pose.motion[i] * 0.25);
+        local.extend([("minecraft:bubble", pos, pose.motion); 4]);
+    }
+}
+
+#[test]
+fn canvas_0108_bullet_bubbles_use_the_moved_position_and_velocity() {
+    let pose = EntityPose {
+        pos: [8., 64., 1.],
+        motion: [2., -0.5, 0.25],
+        ..Default::default()
+    };
+    for (enabled, in_water) in [(false, true), (true, false), (true, true)] {
+        let mut requests = Vec::new();
+        bubble_requests(enabled, in_water, pose, &mut requests);
+        if enabled && in_water {
+            assert_eq!(
+                requests,
+                [("minecraft:bubble", [7.5, 64.125, 0.9375], pose.motion); 4]
+            );
+        } else {
+            assert!(requests.is_empty());
+        }
+    }
+}
+
 impl Simulation {
     pub(super) fn hit_bullet_mob(
         &self,

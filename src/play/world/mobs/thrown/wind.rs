@@ -1,6 +1,97 @@
 use super::*;
 use crate::random::LegacyRandomSource;
 
+#[derive(Clone, Copy)]
+pub(in crate::play::world::mobs) struct Redirect {
+    id: i32,
+    uuid: [u8; 16],
+    rotation: [f32; 2],
+}
+
+impl Flight {
+    pub(in crate::play::world::mobs) fn can_redirect(&self) -> bool {
+        self.shot.kind.redirectable() && self.can_push(|_| true)
+    }
+
+    pub(in crate::play::world::mobs) fn redirect(&mut self, owner: Redirect) {
+        if self.can_redirect()
+            && self.shot.ticks >= self.deflect_at
+            && self.shot.last_deflector != Some(owner.uuid)
+        {
+            self.aim_redirect(owner);
+            self.ticket = None;
+            self.shot.last_deflector = Some(owner.uuid);
+        }
+    }
+
+    fn aim_redirect(&mut self, owner: Redirect) {
+        let [yaw, pitch] = owner.rotation;
+        let (sy, cy) = crate::physics::sin_cos_degrees(-yaw);
+        let (sp, cp) = crate::physics::sin_cos_degrees(pitch);
+        self.shot.pose.motion = [sy * cp, -sp, cy * cp].map(f64::from);
+        self.shot.impulse_revision = self.shot.impulse_revision.wrapping_add(1);
+        self.shot.acceleration_power = crate::thrown::FIREBALL_POWER;
+        self.shot.owner = owner.id;
+        if let ProjectileKind::LargeFireball { reflected, .. } = &mut self.shot.kind {
+            *reflected = true;
+        }
+        self.shooter = owner.uuid;
+    }
+}
+
+fn redirect_owner(cross_region: bool, local: bool, owner: Redirect) -> Option<Redirect> {
+    (cross_region || local).then_some(owner)
+}
+
+impl Simulation {
+    pub(in crate::play::world::mobs) fn projectile_redirect(
+        &self,
+        live: &TickWorld,
+        shooter: [u8; 16],
+    ) -> Option<Redirect> {
+        if shooter == [0; 16] {
+            return None;
+        }
+        let cross_region = self.projectiles.read().unwrap().cross_region_redirect;
+        if let Some(player) = self.players.get(shooter).filter(|p| !p.is_retired()) {
+            let id = i32::try_from(player.id()).ok()?;
+            let chunk = player.attached_chunk()?;
+            let rotation = self.players.state(id)?.location.rotation;
+            return redirect_owner(
+                cross_region,
+                live.owns(chunk),
+                Redirect {
+                    id,
+                    uuid: shooter,
+                    rotation,
+                },
+            );
+        }
+        // Read a published snapshot. Only the receiving projectile is
+        // changed, even when the shooter belongs to another tick thread.
+        let (id, pose) = self.mob_projectile_owner(shooter)?;
+        redirect_owner(
+            cross_region,
+            live.owns(pose.chunk()),
+            Redirect {
+                id,
+                uuid: shooter,
+                rotation: pose.rotation,
+            },
+        )
+    }
+
+    pub(super) fn mob_projectile_owner(&self, shooter: [u8; 16]) -> Option<(i32, EntityPose)> {
+        let state = self.state.lock().unwrap();
+        state
+            .by_chunk
+            .values()
+            .flat_map(|group| group.iter())
+            .find(|mob| mob.uuid == shooter && mob.health > 0.)
+            .map(|mob| (mob.id, mob.pose))
+    }
+}
+
 impl Simulation {
     pub(in crate::play::world::mobs) fn breeze_shot(
         &self,
@@ -193,18 +284,59 @@ impl World {
                 return Some((reply, false));
             }
             let flight = &mut Arc::make_mut(group)[index];
-            let [yaw, pitch] = rotation;
-            let (sy, cy) = crate::physics::sin_cos_degrees(-yaw);
-            let (sp, cp) = crate::physics::sin_cos_degrees(pitch);
-            flight.shot.pose.motion = [sy * cp, -sp, cy * cp].map(f64::from);
-            flight.shot.impulse_revision = flight.shot.impulse_revision.wrapping_add(1);
-            flight.shot.acceleration_power = crate::thrown::FIREBALL_POWER;
-            flight.shot.owner = player;
-            if let ProjectileKind::LargeFireball { reflected, .. } = &mut flight.shot.kind {
-                *reflected = true;
-            }
-            flight.shooter = uuid;
+            flight.aim_redirect(Redirect {
+                id: player,
+                uuid,
+                rotation,
+            });
             Some((reply, true))
         })
     }
+}
+
+#[test]
+fn canvas_0108_projectile_redirect_respects_shooter_region_and_grace() -> io::Result<()> {
+    let shot = Thrown::breeze_charge(
+        7,
+        2,
+        [0.; 3],
+        [1., 0., 0.],
+        2,
+        &mut LegacyRandomSource::new(42),
+    )?;
+    let owner = Redirect {
+        id: 9,
+        uuid: [9; 16],
+        rotation: [90., 0.],
+    };
+    for (enabled, local, redirects) in [
+        (false, false, false),
+        (false, true, true),
+        (true, false, true),
+        (true, true, true),
+    ] {
+        let mut flight = Flight::new(shot.clone(), [2; 16]);
+        let before = flight.shot.pose.motion;
+        if let Some(owner) = redirect_owner(enabled, local, owner) {
+            flight.redirect(owner);
+        }
+        if redirects {
+            assert_eq!(flight.shot.pose.motion, [-1., 0., 0.]);
+            assert_eq!((flight.shot.owner, flight.shooter), (9, [9; 16]));
+            assert_eq!(flight.shot.impulse_revision, 1);
+            flight.redirect(owner);
+            assert_eq!(flight.shot.impulse_revision, 1);
+        } else {
+            assert_eq!(flight.shot.pose.motion, before);
+            assert_eq!((flight.shot.owner, flight.shooter), (2, [2; 16]));
+        }
+    }
+    let mut flight = Flight::new(shot, [2; 16]);
+    flight.deflect_at = 1;
+    flight.redirect(owner);
+    assert_eq!(flight.shooter, [2; 16]);
+    flight.shot.ticks = 1;
+    flight.redirect(owner);
+    assert_eq!(flight.shooter, [9; 16]);
+    Ok(())
 }

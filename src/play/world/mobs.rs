@@ -47,6 +47,7 @@ pub(in crate::play) use boats::Boat;
 mod breeding;
 mod bullets;
 mod merchant;
+mod move_guard;
 mod vault;
 pub(in crate::play) use bullets::{Bullet, BulletHit};
 pub(super) mod cauldrons;
@@ -392,6 +393,8 @@ pub(super) struct Simulation {
     pub(super) campfire_events: Option<events::CampfireEvents>,
     mc30391: bool,
     mc227337: bool,
+    prevent_excessive_velocity_move_out_of_region: bool,
+    poi_loads: Arc<Mutex<village::PoiLoads>>,
     mc245394: bool,
     pub(super) visuals: crate::config::Visuals,
     sea_level: i32,
@@ -1098,6 +1101,8 @@ impl Simulation {
         knots: &mut leads::Knots,
     ) -> io::Result<()> {
         let fluids = flow.map(|s| s.tables.as_ref());
+        let guard_velocity = self.guard_velocity();
+        self.expire_poi_loads();
         self.tick_crystal_chain(chunks, live, ground, flow)?;
         self.restore_objects(chunks, live);
         self.tick_hooks(chunks, live, ground)?;
@@ -1973,22 +1978,28 @@ impl Simulation {
                             illagers.fly(&mut mob);
                         } else if sleeping {
                             mob.pose.motion = [0.; 3];
-                        } else if lid_boxes.is_empty() {
-                            mob.travel(&self.registry, fluids, &block, input, jump)?;
                         } else {
                             for &(strip, delta) in &lid_pushes {
                                 if mob.body(mob.pose.pos).intersects_entity(&strip) {
                                     mob.push_lid(&self.registry, &block, delta, &lid_boxes)?;
                                 }
                             }
-                            mob.travel_among_lids(
-                                &self.registry,
-                                fluids,
-                                &block,
-                                input,
-                                jump,
-                                &lid_boxes,
-                            )?;
+                            if !move_guard::reset(guard_velocity, &mut mob.pose, |min, max| {
+                                live.owns_area(min, max)
+                            }) {
+                                if lid_boxes.is_empty() {
+                                    mob.travel(&self.registry, fluids, &block, input, jump)?;
+                                } else {
+                                    mob.travel_among_lids(
+                                        &self.registry,
+                                        fluids,
+                                        &block,
+                                        input,
+                                        jump,
+                                        &lid_boxes,
+                                    )?;
+                                }
+                            }
                         }
                         if mob.kind == Kind::Rabbit
                             && mob.rabbit.jumps != source.rabbit.jumps
@@ -2084,14 +2095,18 @@ impl Simulation {
                             } else {
                                 [0., 1.]
                             };
-                            mob.travel_among_lids(
-                                &self.registry,
-                                fluids,
-                                &block,
-                                input,
-                                false,
-                                &lid_boxes,
-                            )?;
+                            if !move_guard::reset(guard_velocity, &mut mob.pose, |min, max| {
+                                live.owns_area(min, max)
+                            }) {
+                                mob.travel_among_lids(
+                                    &self.registry,
+                                    fluids,
+                                    &block,
+                                    input,
+                                    false,
+                                    &lid_boxes,
+                                )?;
+                            }
                             if !terrain.contains_key(&mob.pose.chunk()) {
                                 mob.pose = source.pose;
                             }
@@ -3094,6 +3109,9 @@ impl World {
             campfire_events: settings.campfire_events.clone(),
             mc30391: settings.mc30391,
             mc227337: settings.mc227337,
+            prevent_excessive_velocity_move_out_of_region: settings
+                .prevent_excessive_velocity_move_out_of_region,
+            poi_loads: Arc::default(),
             mc245394: settings.mc245394,
             visuals: settings.visuals.clone(),
             sea_level: if self.flat() {

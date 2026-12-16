@@ -7,6 +7,7 @@ use crate::mobs::Villager;
 use crate::random::RandomSource;
 
 mod acquire;
+pub(super) use acquire::PoiLoads;
 mod activity;
 mod bell;
 mod birth;

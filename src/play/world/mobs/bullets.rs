@@ -22,6 +22,7 @@ pub(in crate::play) struct Bullet {
     pub(super) portal_cooldown: i32,
     pub impulse_revision: u32,
     last_deflector: Option<[u8; 16]>,
+    redirected_contact: Option<i32>,
     shooter: [u8; 16],
     target: Option<[u8; 16]>,
     left_owner: bool,
@@ -47,6 +48,7 @@ impl Bullet {
         bullet.pose = pose;
         bullet.owner = 0;
         bullet.last_deflector = None;
+        bullet.redirected_contact = None;
         bullet.impulse_revision = 0;
         bullet
     }
@@ -119,6 +121,7 @@ impl Simulation {
             portal_cooldown: 0,
             impulse_revision: 0,
             last_deflector: None,
+            redirected_contact: None,
             shooter: mob.uuid,
             target: Some(player),
             left_owner: false,
@@ -167,11 +170,32 @@ impl Simulation {
         }
         groups.sort_unstable_by_key(|(key, _)| *key);
         let peaceful = self.difficulty() == Difficulty::Peaceful;
+        let water_bubbles = self
+            .reload
+            .get(self.vanilla_fixes.mc221257, |s| s.vanilla_fixes.mc221257);
+        // Level.addParticle is local on the server. Keep the requests within
+        // this tick, separately from bullet_feedback's broadcast particles.
+        let mut local_particles = Vec::new();
         let players = self.players.mob_targets();
         let logins = self.players.shot_owners();
         let mut next = HashMap::<ChunkPos, Vec<Bullet>>::new();
         let mut departures = Vec::new();
         for (key, group) in &groups {
+            let redirectable = {
+                let shots = self.shots.lock().unwrap();
+                grid(*key)
+                    .filter(|pos| {
+                        live.owns(*pos) && chunks.get(pos).is_some_and(|c| c.editable && !c.copied)
+                    })
+                    .filter_map(|pos| shots.get(&pos).map(|group| (pos, group)))
+                    .flat_map(|(pos, group)| {
+                        group
+                            .iter()
+                            .filter(|f| f.can_redirect())
+                            .map(move |f| (f.shot.id, (pos, f.shot.body())))
+                    })
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            };
             if peaceful {
                 continue;
             }
@@ -196,12 +220,18 @@ impl Simulation {
                     .filter(|mob| mob.health > 0. && local(&mob.pose.pos));
                 let owner = residents.clone().find(|mob| mob.uuid == bullet.shooter);
                 bullet.owner = owner.map_or(0, |mob| mob.id);
+                let redirected_contact = bullet.redirected_contact;
                 let bodies = players
                     .iter()
                     .filter(|p| local(&p.pos))
                     .map(|p| (p.id, p.body))
-                    .chain(residents.clone().map(|m| (m.id, m.body(m.pose.pos))));
-                let Some(mut contact) = bullet.step(&self.registry, chunks, target, bodies) else {
+                    .chain(residents.clone().map(|m| (m.id, m.body(m.pose.pos))))
+                    .chain(redirectable.iter().filter_map(|(&id, &(_, body))| {
+                        (Some(id) != redirected_contact).then_some((id, body))
+                    }));
+                let read = |pos| block(&self.registry, chunks, pos);
+                let in_water = water_bubbles && bullet.in_water(&self.registry, read);
+                let Some(mut contact) = bullet.step(&self.registry, read, target, bodies) else {
                     // A missing cell must never force a load or consume a turn.
                     next.entry(*key).or_default().push(original.clone());
                     continue;
@@ -213,12 +243,33 @@ impl Simulation {
                 if self.outside_world(bullet.pose.pos[1]) {
                     continue;
                 }
+                contact::bubble_requests(
+                    water_bubbles,
+                    in_water,
+                    bullet.pose,
+                    &mut local_particles,
+                );
                 // ShulkerBullet.tick processes a portal before even a
                 // terminal preHitTargetOrDeflectSelf on this step.
                 if let Some(request) = self.object_portal(&mut bullet, original.pose.pos, chunks) {
                     departures.push(request);
                     next.entry(bullet.pose.chunk()).or_default().push(bullet);
                     continue;
+                }
+                if let motion::Contact::Entity(id) = contact
+                    && let Some(&(pos, _)) = redirectable.get(&id)
+                {
+                    if let Some(owner) = self.projectile_redirect(live, bullet.shooter) {
+                        let mut shots = self.shots.lock().unwrap();
+                        if let Some(group) = shots.get_mut(&pos)
+                            && let Some(target) =
+                                Arc::make_mut(group).iter_mut().find(|f| f.shot.id == id)
+                        {
+                            target.redirect(owner);
+                        }
+                    }
+                    bullet.redirected_contact = Some(id);
+                    contact = motion::Contact::Miss;
                 }
                 if let motion::Contact::Entity(id) = &contact
                     && let Some(breeze) = residents

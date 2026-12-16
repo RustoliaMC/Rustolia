@@ -85,6 +85,13 @@ impl Falling {
         let [x, from, z] = self.block_pos();
         let mut speed = self.pose.motion;
         speed[1] -= 0.04;
+        if move_guard::blocked(sim.guard_velocity(), start, speed, |min, max| {
+            live.owns_area(min, max)
+        }) {
+            self.pose.motion = [0.; 3];
+            self.ticks += 1;
+            return Ok(Some(None));
+        }
         let sweep = body.swept(speed);
         let first = sweep.min.map(|n| n.floor() as i32 >> 4);
         let last = sweep.max.map(|n| (n.ceil() as i32 - 1) >> 4);

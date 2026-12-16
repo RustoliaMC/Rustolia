@@ -57,6 +57,9 @@ impl Worlds {
             next.mc30391 = next.vanilla_fixes.mc30391;
             next.mc136249 = next.vanilla_fixes.mc136249;
             next.mc227337 = next.vanilla_fixes.mc227337;
+            next.prevent_excessive_velocity_move_out_of_region = server
+                .region_scheduler
+                .prevent_excessive_velocity_move_out_of_region;
             next.mc245394 = next.vanilla_fixes.mc245394;
             next.drop_settings.mc206922 = next.vanilla_fixes.mc206922;
             next.autosave_players = server.autosave.autosave_players;
