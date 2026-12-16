@@ -81,7 +81,20 @@ if [[ "$fixture" == false && -f "$native" ]]; then
     export RUSTOLIA_PLUGIN_SAVE="$session/world"
     mkdir "$RUSTOLIA_PLUGIN_SAVE" "$session/plugins"
     echo "RUSTOLIA SESSION $session"
-    options=(--enable-native-access=ALL-UNNAMED -cp "$host_dir/*:$host_dir/lib/*")
+    if [[ -f "$host_dir/classpath.txt" ]]; then
+        classpath=
+        while IFS= read -r entry; do
+            [[ -n "$entry" ]] || continue
+            if [[ "$entry" == /* || "$entry" == *..* || ! -f "$host_dir/$entry" ]]; then
+                echo "Invalid or missing classpath entry in $host_dir/classpath.txt: $entry" >&2
+                exit 1
+            fi
+            classpath="${classpath:+${classpath}:}$host_dir/$entry"
+        done < "$host_dir/classpath.txt"
+    else
+        classpath="$host_dir/*:$host_dir/lib/*"
+    fi
+    options=(--enable-native-access=ALL-UNNAMED -cp "$classpath")
     if [[ -f "$host_dir/agent.txt" ]]; then
         agent_name=$(cat "$host_dir/agent.txt")
         if [[ "$agent_name" != *.jar || "$agent_name" == */* || ! -f "$host_dir/lib/$agent_name" ]]; then

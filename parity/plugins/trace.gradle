@@ -49,27 +49,32 @@ gradle.beforeProject { project ->
                     lib.mkdirs()
 
                     def dependencies = [:]
-                    def directories = []
+                    def classpathEntries = ['rustolia-plugin-host.jar']
+                    def seenEntries = new LinkedHashSet<String>(classpathEntries)
+                    def index = 0
                     host.get().classpath.each { entry ->
                         if (entry.isDirectory()) {
-                            directories.add(entry)
+                            def name
+                            do {
+                                name = "classes-dir-${++index}.jar".toString()
+                            } while (dependencies.containsKey(name))
+                            project.ant.zip(destfile: new File(lib, name), basedir: entry,
+                                whenempty: 'create', defaultexcludes: false)
+                            def rel = "lib/${name}".toString()
+                            if (seenEntries.add(rel)) {
+                                classpathEntries.add(rel)
+                            }
                         } else if (entry.isFile() && entry.name.endsWith('.jar')) {
                             dependencies.putIfAbsent(entry.name, entry)
+                            def rel = "lib/${entry.name}".toString()
+                            if (seenEntries.add(rel)) {
+                                classpathEntries.add(rel)
+                            }
                         }
                     }
                     def agentJar = agent.get().singleFile
                     dependencies[agentJar.name] = agentJar
 
-                    // Keep classpath directories separate so each JAR retains its own services.
-                    def index = 0
-                    directories.each { directory ->
-                        def name
-                        do {
-                            name = "classes-dir-${++index}.jar".toString()
-                        } while (dependencies.containsKey(name))
-                        project.ant.zip(destfile: new File(lib, name), basedir: directory,
-                            whenempty: 'create', defaultexcludes: false)
-                    }
                     project.copy {
                         from dependencies.values()
                         into lib
@@ -77,6 +82,7 @@ gradle.beforeProject { project ->
                     project.ant.jar(destfile: new File(staging, 'rustolia-plugin-host.jar'),
                         basedir: host.get().destinationDirectory.get().asFile)
                     new File(staging, 'agent.txt').setText(agentJar.name + '\n', 'UTF-8')
+                    new File(staging, 'classpath.txt').setText(classpathEntries.join('\n') + '\n', 'UTF-8')
 
                     // Synchronize the runtime JARs so stale dependencies cannot stay on the classpath.
                     project.sync {
@@ -84,7 +90,9 @@ gradle.beforeProject { project ->
                         into new File(output.get(), 'lib')
                     }
                     project.copy {
-                        from new File(staging, 'rustolia-plugin-host.jar'), new File(staging, 'agent.txt')
+                        from new File(staging, 'rustolia-plugin-host.jar'),
+                            new File(staging, 'agent.txt'),
+                            new File(staging, 'classpath.txt')
                         into output.get()
                     }
                 }

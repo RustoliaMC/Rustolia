@@ -1,5 +1,6 @@
 # Shared by the dedicated launcher and the JVM host entry points.
-RUSTOLIA_REGISTRY_FORMAT=10
+# Hex byte matching RegistrySnapshot format 10 (0x0a) in compatible_snapshot.
+RUSTOLIA_REGISTRY_FORMAT=0a
 
 # Inputs for play::assets::load and the registry it decodes against.
 gameplay_snapshots() {

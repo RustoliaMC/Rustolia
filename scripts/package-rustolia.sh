@@ -133,7 +133,7 @@ binary="$cargo_target/$profile/rustolia"
 [[ -f "$binary" ]] || die "Missing Rustolia binary at $binary."
 if [[ $plugin_host == true ]]; then
     [[ -f "$cargo_target/$profile/$native" ]] || die "Missing JVM library in $cargo_target/$profile."
-    [[ -f "$host_export/rustolia-plugin-host.jar" && -f "$host_export/agent.txt" ]] ||
+    [[ -f "$host_export/rustolia-plugin-host.jar" && -f "$host_export/agent.txt" && -f "$host_export/classpath.txt" ]] ||
         die "Missing Gradle plugin-host export at $host_export."
     agent=$(cat "$host_export/agent.txt")
     if [[ "$agent" != *.jar || "$agent" == */* || ! -f "$host_export/lib/$agent" ]]; then
@@ -164,7 +164,7 @@ if [[ $plugin_host == true ]]; then
     mkdir -p "$stage/plugin-host/lib"
     install -m 755 parity/plugins/launch.sh "$stage/plugin-host/launch.sh"
     cp "$cargo_target/$profile/$native" "$host_export/rustolia-plugin-host.jar" \
-        "$host_export/agent.txt" "$stage/plugin-host/"
+        "$host_export/agent.txt" "$host_export/classpath.txt" "$stage/plugin-host/"
     cp "$host_export"/lib/*.jar "$stage/plugin-host/lib/"
 fi
 
