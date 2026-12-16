@@ -233,6 +233,7 @@ def boot(root, server, env, label, checks, *flags, jvm=False, refused=False):
             expect("RUSTOLIA STOPPED" if jvm else "Stopping server and saving players and world")
             if jvm:
                 expect("Foundation disabled")
+                expect("Folia legacy scheduler cleanup verified")
                 expect("Workflow disabled with shutdown task cancelled")
         finally:
             # A failed assertion must not leave a listening server or a JVM.
@@ -299,6 +300,7 @@ def run(work, root, java_home):
         ("", "Workflow bootstrapped on Java 25"),
         ("", "Foundation loaded"),
         ("", "Foundation enabled"),
+        ("", "Folia server API verified"),
         ("", "Startup trace SchedulingProbe "),
         ("", "Startup trace PaperWorkflow "),
         ("", "Startup trace ServiceBase "),

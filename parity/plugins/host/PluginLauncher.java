@@ -100,8 +100,6 @@ public final class PluginLauncher extends LiveHost {
 
     @SuppressWarnings("deprecation")
     private void directory(org.bukkit.Server server, SimpleCommandMap map) {
-        var version = SharedConstants.getCurrentVersion().name();
-        when(server.getMinecraftVersion()).thenReturn(version);
         when(server.dispatchCommand(nullable(CommandSender.class), nullable(String.class)))
             .thenAnswer(call -> {
                 CommandSender sender = call.getArgument(0);
@@ -152,8 +150,6 @@ public final class PluginLauncher extends LiveHost {
         when(server.createInventory(nullable(holder), nullable(type), nullable(component))).thenCallRealMethod();
         when(server.createInventory(nullable(holder), nullable(type), nullable(String.class))).thenCallRealMethod();
         when(server.getOperators()).thenAnswer(call -> commands.operators.list());
-        var nameWithVersion = server.getName() + " (MC: " + version + ")";
-        when(server.getVersion()).thenReturn(nameWithVersion);
         doAnswer(call -> { stop.countDown(); return null; }).when(server).shutdown();
         doReturn(online).when(server).getOnlinePlayers();
         doAnswer(call -> advancements.get(call.getArgument(0)))
@@ -179,9 +175,8 @@ public final class PluginLauncher extends LiveHost {
             return null;
         }).when(server).unloadWorldAsync(nullable(org.bukkit.World.class), anyBoolean(), org.mockito.ArgumentMatchers.any());
         when(server.getWorld(any(UUID.class))).thenAnswer(call -> worlds.byUid(call.getArgument(0), server.getWorlds()));
-        // CraftServer handles exact, shortest-prefix and substring matches,
-        // permission subscriptions, and BroadcastMessageEvent on this view.
-        when(server.getPlayer(nullable(String.class))).thenCallRealMethod();
+        // CraftServer handles substring matches, permission subscriptions,
+        // and BroadcastMessageEvent on this view.
         when(server.matchPlayer(nullable(String.class))).thenCallRealMethod();
         when(server.broadcastMessage(anyString())).thenCallRealMethod();
         when(server.broadcast(anyString(), anyString())).thenCallRealMethod();

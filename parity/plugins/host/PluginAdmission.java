@@ -7,17 +7,16 @@ import java.lang.reflect.Proxy;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 import net.minecraft.core.UUIDUtil;
@@ -36,6 +35,7 @@ import static org.mockito.Mockito.*;
 final class PluginAdmission {
     private static final String DEFAULT_SOURCE = "(Unknown)";
     private static final long FOREVER_DATE = Instant.parse("1899-12-31T04:00:00Z").toEpochMilli();
+    private static final List<String> PLAYER_DATA_FOLDERS = List.of("playerdata", "players/data");
     private final LiveHost host;
     private final Path playerWorld;
 
@@ -53,15 +53,7 @@ final class PluginAdmission {
         var directory = Path.of(root);
         String level = System.getenv("RUSTOLIA_PLUGIN_LEVEL_NAME");
         if (level == null) {
-            var properties = new Properties();
-            try (var input = Files.newBufferedReader(directory.resolve("server.properties"))) {
-                properties.load(input);
-            } catch (NoSuchFileException ignored) {
-                // The native server uses the default level name without a properties file.
-            } catch (IOException error) {
-                throw new IllegalStateException("Could not read server.properties in " + directory, error);
-            }
-            level = properties.getProperty("level-name", "world");
+            level = PluginProbe.serverProperties(directory).getProperty("level-name", "world");
         }
         return directory.resolve(level);
     }
@@ -69,7 +61,7 @@ final class PluginAdmission {
     private FileTime savedLastPlayed(UUID uuid) {
         if (playerWorld == null) return null;
         String file = uuid + ".dat";
-        for (String folder : List.of("playerdata", "players/data")) {
+        for (String folder : PLAYER_DATA_FOLDERS) {
             try {
                 var attributes = Files.readAttributes(playerWorld.resolve(folder).resolve(file),
                     BasicFileAttributes.class);
@@ -131,6 +123,7 @@ final class PluginAdmission {
             throw new IllegalArgumentException("Unknown BanListType: " + type);
         });
         bindIp(server);
+        when(server.getOfflinePlayers()).thenAnswer(call -> offlinePlayers());
         when(server.getOfflinePlayer(nullable(UUID.class))).thenAnswer(call -> {
             UUID id = call.getArgument(0);
             Preconditions.checkArgument(id != null, "UUID cannot be null");
@@ -142,6 +135,29 @@ final class PluginAdmission {
             Preconditions.checkArgument(!name.isBlank(), "Name cannot be empty");
             return offline(named(name), true);
         });
+    }
+
+    private OfflinePlayer[] offlinePlayers() {
+        var players = new HashMap<UUID, OfflinePlayer>();
+        for (var player : host.onlinePlayers()) players.put(player.getUniqueId(), player);
+        if (playerWorld != null) {
+            for (String folder : PLAYER_DATA_FOLDERS) {
+                var files = playerWorld.resolve(folder).toFile().listFiles(
+                    file -> file.getName().endsWith(".dat") && file.isFile());
+                if (files == null) continue;
+                for (var file : files) {
+                    String name = file.getName();
+                    UUID id;
+                    try {
+                        id = UUID.fromString(name.substring(0, name.length() - 4));
+                    } catch (IllegalArgumentException ignored) {
+                        continue;
+                    }
+                    players.computeIfAbsent(id, uuid -> offline(new Identity(uuid, ""), true));
+                }
+            }
+        }
+        return players.values().toArray(OfflinePlayer[]::new);
     }
 
     private static void bindIp(Server server) {

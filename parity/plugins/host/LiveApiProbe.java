@@ -3937,6 +3937,7 @@ final class LiveApiProbe {
     }
 
     private static void verifyPluginQueries(LiveHost host, Player player, org.bukkit.Location location) {
+        if (Bukkit.getScheduler() == null) throw new AssertionError("Missing legacy scheduler");
         var world = location.getWorld();
         var loaded = new HashSet<org.bukkit.Chunk>();
         for (var chunk : world.getLoadedChunks()) {

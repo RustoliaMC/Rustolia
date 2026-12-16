@@ -16,10 +16,17 @@ import io.papermc.paper.threadedregions.scheduler.FoliaRegionScheduler;
 import io.papermc.paper.threadedregions.scheduler.RegionScheduler;
 import it.unimi.dsi.fastutil.objects.Reference2ReferenceOpenHashMap;
 import java.io.File;
+import java.io.IOException;
+import java.io.StringReader;
 import java.lang.foreign.Arena;
+import java.nio.charset.MalformedInputException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.FutureTask;
@@ -27,6 +34,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.jar.JarFile;
 import java.util.logging.Logger;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
@@ -50,6 +58,7 @@ import org.bukkit.permissions.PermissibleBase;
 import org.bukkit.craftbukkit.CraftChunk;
 import org.bukkit.craftbukkit.CraftServer;
 import org.bukkit.craftbukkit.CraftWorld;
+import org.bukkit.craftbukkit.scheduler.CraftScheduler;
 import org.bukkit.craftbukkit.util.CraftMagicNumbers;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
@@ -80,6 +89,19 @@ public final class PluginProbe {
     private record Traces(List<String> scheduling, List<String> services) {}
     private volatile Traces result;
 
+    private static final class FoliaBukkitScheduler extends CraftScheduler {
+        FoliaBukkitScheduler() {
+            // There is no legacy async queue to service.
+            super(true);
+        }
+
+        @Override public void cancelTask(int taskId) {}
+
+        @Override public void cancelTasks(Plugin plugin) {
+            if (plugin == null) throw new IllegalArgumentException("Cannot cancel tasks of null plugin");
+        }
+    }
+
     static void field(Object instance, String name, Object value) throws Exception {
         var field = instance.getClass().getDeclaredField(name);
         field.setAccessible(true);
@@ -93,12 +115,9 @@ public final class PluginProbe {
         when(server.getUnsafe()).thenReturn(unsafe);
         when(server.getLogger()).thenReturn(Logger.getLogger("Rustolia"));
         when(server.getWarningState()).thenReturn(org.bukkit.Warning.WarningState.DEFAULT);
-        when(server.getName()).thenReturn("Rustolia");
-        when(server.getBukkitVersion()).thenReturn("26.3");
-        var serverRoot = System.getenv("RUSTOLIA_PLUGIN_SERVER_ROOT");
-        when(server.getPluginsFolder()).thenReturn(
-                serverRoot == null ? new File("plugins") : new File(serverRoot, "plugins"));
+        bindServerDirectory();
         when(server.getPluginManager()).thenAnswer(call -> manager);
+        when(server.getScheduler()).thenReturn(new FoliaBukkitScheduler());
         when(server.getRegionScheduler()).thenAnswer(call -> scheduler);
         when(server.getGlobalRegionScheduler()).thenAnswer(call -> global);
         when(server.getAsyncScheduler()).thenReturn(mock(AsyncScheduler.class));
@@ -118,6 +137,7 @@ public final class PluginProbe {
             : live.onlinePlayers().stream().filter(p -> p.getUniqueId().equals(call.getArgument(0))).findFirst().orElse(null));
         when(server.getPlayerExact(anyString())).thenAnswer(call -> live == null ? null
             : live.onlinePlayers().stream().filter(p -> p.getName().equalsIgnoreCase(call.getArgument(0))).findFirst().orElse(null));
+        when(server.getPlayer(nullable(String.class))).thenCallRealMethod();
         when(server.isPrimaryThread()).thenAnswer(call -> {
             if (live != null) return live.isPrimaryThread();
             if (scheduler instanceof RustScheduler rust) return rust.isGlobal() || rust.owns(0, 0) || rust.owns(96, 0);
@@ -138,6 +158,54 @@ public final class PluginProbe {
         when(server.createBlockData(any(Material.class))).thenAnswer(call ->
             CraftMagicNumbers.getBlock((Material) call.getArgument(0)).defaultBlockState().asBlockData());
         doCallRealMethod().when(server).createBlockData(nullable(Material.class), nullable(String.class));
+    }
+
+    @SuppressWarnings("deprecation")
+    private void bindServerDirectory() {
+        var version = SharedConstants.getCurrentVersion().name();
+        when(server.getName()).thenReturn("Rustolia");
+        when(server.getVersion()).thenReturn("Rustolia (MC: " + version + ")");
+        when(server.getBukkitVersion()).thenReturn("26.3");
+        when(server.getMinecraftVersion()).thenReturn(version);
+
+        var dedicatedRoot = System.getenv("RUSTOLIA_PLUGIN_SERVER_ROOT");
+        var configRoot = dedicatedRoot == null ? System.getenv("RUSTOLIA_PLUGIN_CONFIG") : dedicatedRoot;
+        var root = Path.of(configRoot == null ? "." : configRoot).toAbsolutePath().normalize();
+        var plugins = new File(root.toFile(), "plugins");
+        when(server.getWorldContainer()).thenReturn(root.toFile());
+        when(server.getPluginsFolder()).thenReturn(plugins);
+        when(server.getUpdateFolder()).thenReturn("update");
+        when(server.getUpdateFolderFile()).thenReturn(new File(plugins, "update"));
+
+        var properties = dedicatedRoot == null ? new Properties() : serverProperties(root);
+        when(server.getIp()).thenReturn(properties.getProperty("server-ip", ""));
+        when(server.getOnlineMode()).thenReturn(Boolean.parseBoolean(
+            properties.getProperty("online-mode", dedicatedRoot == null ? "false" : "true")));
+        when(server.getAllowNether()).thenReturn(true);
+        when(server.getAllowEnd()).thenReturn(true);
+        var legacy = LegacyComponentSerializer.legacySection();
+        var motd = legacy.deserialize(properties.getProperty("motd", "A Minecraft Server"));
+        when(server.getMotd()).thenReturn(legacy.serialize(motd));
+        when(server.motd()).thenReturn(motd);
+    }
+
+    static Properties serverProperties(Path root) {
+        var file = root.resolve("server.properties");
+        var properties = new Properties();
+        try {
+            String contents;
+            try {
+                contents = Files.readString(file);
+            } catch (MalformedInputException ignored) {
+                contents = Files.readString(file, StandardCharsets.ISO_8859_1);
+            }
+            properties.load(new StringReader(contents));
+        } catch (NoSuchFileException ignored) {
+            // Use server defaults when there is no properties file.
+        } catch (IOException error) {
+            throw new IllegalStateException("Could not read server.properties in " + root, error);
+        }
+        return properties;
     }
 
     private boolean owns(World target, int x, int z) {
