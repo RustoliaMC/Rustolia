@@ -288,7 +288,7 @@ impl Publication {
                 .and_then(|spawner| spawner.update_tag())
                 .map(|tag| ("minecraft:mob_spawner", tag))
         } else {
-            None
+            loaded.chunk.read().unwrap().operator_update(pos, state)
         }
         .map(Arc::new);
         let change = || Change {

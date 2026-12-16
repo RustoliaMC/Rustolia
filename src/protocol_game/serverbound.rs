@@ -46,6 +46,7 @@ impl WireCodec for ServerboundCommandSuggestionPacket {
 }
 
 wire_struct!(ServerboundConfigurationAcknowledgedPacket {});
+wire_struct!(ServerboundPongPacket { id: i32 });
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServerboundDebugSubscriptionRequestPacket {
@@ -462,9 +463,6 @@ impl WireCodec for ServerboundSetStructureBlockPacket {
         let rotation = WireCodec::read(input)?;
         let data = input.string(128)?;
         let integrity = f32::from_bits(u32::read(input)?).clamp(0.0, 1.0);
-        if integrity.is_nan() {
-            return Err(invalid("NaN structure integrity"));
-        }
         let seed = input.var_long()?;
         let flags = WireCodec::read(input)?;
         Ok(Self {
@@ -494,7 +492,7 @@ impl WireCodec for ServerboundSetStructureBlockPacket {
         self.rotation.write(output)?;
         // Canvas applies the tighter metadata limit when decoding.
         self.data.write(output)?;
-        self.integrity.write(output)?;
+        self.integrity.to_bits().write(output)?;
         output.var_long(self.seed)?;
         self.flags.write(output)
     }

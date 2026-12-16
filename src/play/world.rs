@@ -17,6 +17,8 @@ mod barrels;
 mod block_data;
 mod bookshelf;
 pub(super) mod border;
+mod operator;
+pub(super) use operator::OperatorUpdate;
 mod pot;
 mod wooden_shelf;
 pub(super) use bookshelf::ShelfAction;

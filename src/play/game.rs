@@ -21,6 +21,7 @@ mod channels;
 mod chat;
 mod chorus;
 mod client_load;
+mod operator_packets;
 mod queries;
 mod shoulders;
 pub use chat::ChatEvents;
@@ -554,6 +555,7 @@ struct Player {
     last_move: Option<PlayerLocation>,
     teleport: u32,
     waiting: bool,
+    debug_subscriptions: std::collections::BTreeSet<crate::protocol_game::DebugSubscription>,
     selected: usize,
     inventory: [Option<Item>; 41],
     menus: containers::Containers,
@@ -595,6 +597,7 @@ impl Default for Player {
             last_move: None,
             teleport: 1,
             waiting: true,
+            debug_subscriptions: Default::default(),
             selected: 0,
             inventory: std::array::from_fn(|_| None),
             menus: Default::default(),
@@ -714,25 +717,23 @@ impl Player {
             }
             39 | SERVERBOUND_PUNCH | 54 | 62 => true, // Place recipe, punch, hotbar, sign
             63 => loaded && self.abilities.mode == GameMode::Spectator,
+            // The editor and debug handlers do not reset lastActionTime.
             _ => false,
         }
     }
 
     fn handle(&mut self, packet: Packet, session: &mut Session<'_>) -> io::Result<()> {
-        if matches!(packet.id, 21 | 22 | 50) {
-            return session.handle_channel(packet);
-        }
         let conn = &mut *session.conn;
         let registry = session.registry;
         let mut data = packet.payload.as_slice();
-        if self.life.sleeping.is_some() && !matches!(packet.id, 0 | 5..=15 | 30..=33 | 38 | 42 | 44)
-        {
-            return Ok(());
-        }
-        if self.dead() && !matches!(packet.id, 0 | 6 | 10..=15 | 38 | 44) {
-            return Ok(());
-        }
         match packet.id {
+            21 | 22 | 50 => return session.handle_channel(packet),
+            16 | 23 | 27 | 45 | 55 | 56 | 59 | 60 | 61 | 65 => {
+                self.operator_packet(session, packet.id, data)?;
+            }
+            id if self.life.sleeping.is_some()
+                && !matches!(id, 0 | 5..=15 | 30..=33 | 38 | 42 | 44) => {}
+            id if self.dead() && !matches!(id, 0 | 6 | 10..=15 | 38 | 44) => {}
             0 => {
                 let id = varint(&mut data, 5)?;
                 if id == self.teleport {
@@ -1009,8 +1010,9 @@ impl Player {
             }
             67 if !self.waiting => self.use_item(session, data)?,
             68 if !self.waiting => command::canvas::help::click(session, data)?,
-            // Other game packets are currently ignored by this isolated fixture.
-            1..=68 => (),
+            // Guarded actions above are ignored when the player's state disallows them.
+            1 | 3 | 5 | 7 | 8 | 9 | 17 | 18 | 20 | 24 | 26 | 36 | 37 | 38 | 39 | 42 | 43 | 49
+            | 52 | 53 | 57 | 58 | 62 | 63 | 64 | 67 | 68 => (),
             _ => return Err(invalid("unknown game packet")),
         }
         Ok(())
@@ -1556,8 +1558,11 @@ pub(super) fn run(
             } else {
                 let id = packet.id;
                 if player.watching_credits() && (id != 12 || packet.payload != [0]) {
+                    if player.operator_packet(&mut session, id, &packet.payload)? {
+                        continue;
+                    }
                     if id == 38 && packet.payload.len() == 8 {
-                        conn.send(63, &packet.payload)?;
+                        session.conn.send(63, &packet.payload)?;
                     }
                     continue;
                 }

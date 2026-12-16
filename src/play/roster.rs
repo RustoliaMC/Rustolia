@@ -1948,6 +1948,13 @@ impl Slot {
             .map(|ops| ops.level(self.profile_id).unwrap_or(0))
     }
 
+    pub(super) fn is_operator(&self) -> bool {
+        self.roster
+            .operators
+            .as_ref()
+            .is_some_and(|ops| ops.level(self.profile_id).is_some())
+    }
+
     pub fn register_saves(&self) -> checkpoint::Session<'_> {
         self.roster.checkpoints.register()
     }

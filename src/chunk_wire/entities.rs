@@ -134,6 +134,11 @@ pub(super) fn append(
             && let Ok(tag) = crate::protocol::sign::encoded_tag(&sign)
         {
             out.extend(tag);
+        } else if let Some((_, tag)) = chunk
+            .block(x, y, z)
+            .and_then(|state| crate::chunk::operator::update_tag(state, fields))
+        {
+            out.extend(write_network(&tag).map_err(|_| ChunkWireError::BlockEntities)?);
         } else {
             out.push(0);
         }

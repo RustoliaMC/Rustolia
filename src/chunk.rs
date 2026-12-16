@@ -32,6 +32,7 @@ mod palette;
 mod piston;
 pub(crate) use piston::MovingPiston;
 mod music;
+pub(crate) mod operator;
 mod post;
 mod section;
 mod shrieker;

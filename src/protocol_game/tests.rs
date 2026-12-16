@@ -542,3 +542,76 @@ fn listener_dispatch_distinguishes_packet_types_and_suppresses_server_errors() {
         Some(game_packet_types::SERVERBOUND_ATTACK)
     );
 }
+
+#[test]
+fn operator_packet_codecs_require_complete_bodies() {
+    fn check<P: WireCodec + PartialEq + std::fmt::Debug>(hex: &str) {
+        let mut body = bytes(hex);
+        let packet = P::decode(&body).unwrap();
+        assert_eq!(packet.encode().unwrap(), body);
+        for end in 0..body.len() {
+            assert!(P::decode(&body[..end]).is_err(), "accepted prefix of {hex}");
+        }
+        body.push(0);
+        assert!(P::decode(&body).is_err(), "accepted suffix of {hex}");
+    }
+
+    check::<ServerboundConfigurationAcknowledgedPacket>("");
+    check::<ServerboundDebugSubscriptionRequestPacket>("03 00 0a 0e");
+    check::<ServerboundJigsawGeneratePacket>("00 00 00 c0 00 00 6f f7 ff ff ff ff 0f 01");
+    check::<ServerboundPongPacket>("fe dc ba 98");
+    check::<ServerboundSetCommandBlockPacket>("00 00 00 c0 00 00 6f f7 01 61 02 07");
+    check::<ServerboundSetCommandMinecartPacket>("91 01 01 61 01");
+    check::<ServerboundSetJigsawBlockPacket>(
+        "00 00 00 00 00 00 00 00 03 61 3a 62 03 61 3a 63 03 61 3a 64 00 07 61 6c 69 67 6e 65 64 00 00",
+    );
+    check::<ServerboundSetStructureBlockPacket>(
+        "00 00 00 c0 00 00 6f f7 03 02 05 68 6f 75 73 65 d0 2f fd 00 30 25 02 03 06 6d 61 72 6b 65 72 3f 40 00 00 c4 fa ff ff ff ff ff ff ff 01 0f",
+    );
+    check::<ServerboundSetTestBlockPacket>("00 00 00 c0 00 00 6f f7 03 01 61");
+    check::<ServerboundTestInstanceBlockActionPacket>(
+        "00 00 00 c0 00 00 6f f7 06 01 0e 6d 69 6e 65 63 72 61 66 74 3a 74 65 73 74 0b 0c 0d 03 01 02 01 08 00 0a 74 65 73 74 20 65 72 72 6f 72",
+    );
+}
+
+#[test]
+fn operator_packet_codecs_validate_semantic_bounds() {
+    fn reject_at<P: WireCodec>(hex: &str, index: usize, value: u8) {
+        let mut body = bytes(hex);
+        body[index] = value;
+        assert!(P::decode(&body).is_err());
+    }
+    assert!(ServerboundDebugSubscriptionRequestPacket::decode(&[33]).is_err());
+    assert!(ServerboundDebugSubscriptionRequestPacket::decode(&[1, 16]).is_err());
+    assert_eq!(
+        ServerboundDebugSubscriptionRequestPacket::decode(&[2, 0, 0])
+            .unwrap()
+            .subscriptions
+            .len(),
+        1
+    );
+    reject_at::<ServerboundJigsawGeneratePacket>(
+        "00 00 00 00 00 00 00 00 ff ff ff ff 0f 01",
+        12,
+        16,
+    );
+    reject_at::<ServerboundSetCommandBlockPacket>("00 00 00 00 00 00 00 00 00 02 00", 9, 3);
+    reject_at::<ServerboundSetCommandMinecartPacket>("00 01 61 00", 2, 0xff);
+    reject_at::<ServerboundSetJigsawBlockPacket>(
+        "00 00 00 00 00 00 00 00 03 61 3a 62 03 61 3a 63 03 61 3a 64 00 00 00 00",
+        9,
+        b'A',
+    );
+    let structure = "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 3f 80 00 00 00 00";
+    for (index, ordinal) in [(8, 4), (9, 4), (17, 3), (18, 4)] {
+        reject_at::<ServerboundSetStructureBlockPacket>(structure, index, ordinal);
+    }
+    let mut oversized = bytes(structure);
+    oversized.splice(19..20, [0x81, 1].into_iter().chain([b'x'; 129]));
+    assert!(ServerboundSetStructureBlockPacket::decode(&oversized).is_err());
+    reject_at::<ServerboundSetTestBlockPacket>("00 00 00 00 00 00 00 00 03 00", 8, 4);
+    let instance = "00 00 00 00 00 00 00 00 06 00 01 02 03 03 01 02 00";
+    for (index, ordinal) in [(8, 7), (13, 4), (15, 3), (16, 1)] {
+        reject_at::<ServerboundTestInstanceBlockActionPacket>(instance, index, ordinal);
+    }
+}
