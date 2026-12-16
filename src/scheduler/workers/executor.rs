@@ -317,6 +317,13 @@ impl Executor {
         self.live.post_console(action, include_regions)
     }
 
+    pub(crate) fn poll_watchdog(
+        &self,
+        now: Instant,
+    ) -> Vec<crate::moonrise_paper::runtime::WatchdogReport> {
+        self.live.poll_watchdog(now)
+    }
+
     /// Report terminal states without joining workers or waiting on topology
     /// changes. A busy worker or a late tick is not evidence of failure.
     pub fn check_health(&self) -> io::Result<()> {
@@ -425,6 +432,9 @@ impl TickWorld {
             if !self.can_run_intermediate(deadline, start) {
                 return;
             }
+            let id = handle.data.owner();
+            let center = self.lock().world.regions.center_chunk(id);
+            let _watchdog = self.track_region_tick(id, center);
             let mut scope = QueueScope {
                 live: self,
                 data: &mut handle.data,

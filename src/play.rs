@@ -1089,8 +1089,33 @@ pub struct LocalServer {
     network: StatusService,
     executors: Vec<Executor>,
     worlds: Arc<dimensions::Worlds>,
+    // Fence asynchronous checkpoints before writing the final shutdown save.
+    region_save_io: Arc<Mutex<()>>,
     live_config: Mutex<crate::config::LiveServerConfig>,
     datapack_reload: Mutex<()>,
+}
+
+/// Receives progress and errors for an asynchronous operator checkpoint.
+/// Callbacks run on the save thread, or on the caller if the thread fails to start.
+pub trait SaveAllSink {
+    fn message(&mut self, message: &str);
+    fn failure(&mut self, message: &str, error: &io::Error);
+}
+
+#[must_use]
+pub struct SaveAllHandle(std::sync::mpsc::Receiver<io::Result<()>>);
+
+impl SaveAllHandle {
+    /// Dropping the handle leaves the checkpoint running.
+    pub fn wait(self) -> io::Result<()> {
+        if crate::scheduler::TickWorld::is_worker() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "cannot wait for save-all on a tick worker",
+            ));
+        }
+        self.0.recv().map_err(io::Error::other)?
+    }
 }
 
 impl LocalServer {
@@ -1322,6 +1347,15 @@ impl LocalServer {
         .load()?;
         let service = worlds.primary().clone();
         for mounted in &worlds.levels {
+            let suffix = match mounted.world.dimension() {
+                crate::level::BuiltinDimension::Overworld => "",
+                crate::level::BuiltinDimension::Nether => "_nether",
+                crate::level::BuiltinDimension::End => "_the_end",
+            };
+            mounted
+                .world
+                .live
+                .name_watchdog_world(format!("{}{suffix}", properties.level_name));
             mounted
                 .world
                 .live_anti_xray
@@ -1458,6 +1492,7 @@ impl LocalServer {
             network,
             executors,
             worlds,
+            region_save_io: Arc::default(),
             live_config: Mutex::new(live_config),
             datapack_reload: Mutex::new(()),
         })
@@ -1465,6 +1500,17 @@ impl LocalServer {
 
     pub fn world_access(&self) -> WorldAccess {
         self.world.access()
+    }
+
+    /// Collect live watchdog alerts from every mounted dimension.
+    pub fn poll_watchdog(
+        &self,
+        now: std::time::Instant,
+    ) -> Vec<crate::moonrise_paper::runtime::WatchdogReport> {
+        self.executors
+            .iter()
+            .flat_map(|executor| executor.poll_watchdog(now))
+            .collect()
     }
 
     pub fn reload_config(&self) -> io::Result<crate::config::ConfigReloadReport> {
@@ -1608,6 +1654,10 @@ impl LocalServer {
             );
         }
         after_workers();
+        let _save = self
+            .region_save_io
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         result
             .and(self.worlds.save(&self.time, PearlSave::All))
             .and(self.command_storage.save(&self.directory))

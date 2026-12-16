@@ -583,3 +583,287 @@ fn vendor_world_unload_dispatches_before_shutdown_and_palette_handles_alpha() {
         .unwrap();
     assert_eq!(output, [4, 0, 5, 0, 0]);
 }
+
+#[test]
+fn live_watchdog_reports_running_ticks_recovery_and_shutdown() {
+    use rustolia::moonrise_paper::runtime::FoliaWatchdogThread;
+    use rustolia::scheduler::Scheduler;
+    use std::sync::mpsc;
+
+    let mut scheduler = Scheduler::default();
+    let center = ChunkPos::new(-3, 8);
+    let region = scheduler.load(center).unwrap();
+    let (entered, running) = mpsc::channel();
+    let (release_region, region_release) = mpsc::channel();
+    let (release_global, global_release) = mpsc::channel();
+    let region_gate = Mutex::new(Some(region_release));
+    let global_gate = Mutex::new(Some(global_release));
+    let entered_region = entered.clone();
+    let (recovered, recovery) = mpsc::channel();
+    let recovered = Mutex::new(Some(recovered));
+    let timeout = Duration::from_secs(10);
+    let executor = scheduler
+        .start(
+            NonZeroUsize::new(2).unwrap(),
+            NonZeroUsize::new(32).unwrap(),
+            move |_, _, _| {
+                if let Some(release) = region_gate.lock().unwrap().take() {
+                    entered_region
+                        .send((Some(region), thread::current().id()))
+                        .unwrap();
+                    let _ = release.recv_timeout(timeout);
+                } else if let Some(recovered) = recovered.lock().unwrap().take() {
+                    let _ = recovered.send(());
+                }
+            },
+            move |_, _| {
+                if let Some(release) = global_gate.lock().unwrap().take() {
+                    entered.send((None, thread::current().id())).unwrap();
+                    let _ = release.recv_timeout(timeout);
+                }
+            },
+        )
+        .unwrap();
+    let workers: std::collections::HashMap<_, _> = (0..2)
+        .map(|_| running.recv_timeout(timeout).unwrap())
+        .collect();
+    let live = executor.handle();
+    let now = Instant::now();
+    assert!(live.poll_watchdog(now + Duration::from_secs(4)).is_empty());
+    let first = now + Duration::from_secs(6);
+    let alerts = live.poll_watchdog(first);
+    assert_eq!(alerts.len(), 2);
+    for alert in &alerts {
+        let id = alert.tick.live_region.as_ref().map(|region| {
+            assert_eq!(region.world.as_ref(), "overworld");
+            assert_eq!(region.center, Some(center));
+            region.id
+        });
+        assert_eq!(alert.tick.thread.id(), workers[&id]);
+        assert!(
+            alert
+                .tick
+                .thread
+                .name()
+                .unwrap()
+                .starts_with("Folia Region Scheduler Thread #")
+        );
+        let elapsed = alert.elapsed.as_secs_f64();
+        let expected = if id.is_some() {
+            format!(
+                "Tick region located in world 'overworld' around chunk '[-3, 8]' has not responded in {elapsed:.2}ss:"
+            )
+        } else {
+            format!("Global region has not responded in {elapsed:.2}ss:")
+        };
+        assert_eq!(alert.message(), expected);
+    }
+    assert_eq!(
+        FoliaWatchdogThread::BREAK_LINE,
+        "----------------------------------------------------------"
+    );
+    let boundary = first + Duration::from_secs(5);
+    assert!(live.poll_watchdog(boundary).is_empty());
+    let repeat_at = boundary + Duration::from_nanos(1);
+    let repeat = live.poll_watchdog(repeat_at);
+    assert_eq!(repeat.len(), 2);
+    assert!(repeat.iter().all(|alert| alert.elapsed.as_secs() >= 11));
+
+    release_region.send(()).unwrap();
+    recovery.recv_timeout(timeout).unwrap();
+    let after_recovery = live.poll_watchdog(repeat_at + Duration::from_secs(6));
+    assert_eq!(
+        after_recovery
+            .iter()
+            .filter(|alert| alerts
+                .iter()
+                .any(|old| old.tick.started == alert.tick.started))
+            .map(|alert| alert.tick.live_region.as_ref().map(|region| region.id))
+            .collect::<Vec<_>>(),
+        [None]
+    );
+    executor.request_stop();
+    assert!(
+        live.poll_watchdog(repeat_at + Duration::from_secs(30))
+            .is_empty()
+    );
+    release_global.send(()).unwrap();
+    executor.join().unwrap();
+}
+
+struct SaveMessages {
+    events: std::sync::mpsc::Sender<Result<String, (String, io::ErrorKind)>>,
+    begin: Option<std::sync::mpsc::Receiver<()>>,
+}
+
+impl rustolia::play::SaveAllSink for SaveMessages {
+    fn message(&mut self, message: &str) {
+        assert_eq!(thread::current().name(), Some("rustolia-save-all"));
+        self.events.send(Ok(message.into())).unwrap();
+        if message.starts_with("Saving ")
+            && let Some(begin) = self.begin.take()
+        {
+            begin.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+    }
+
+    fn failure(&mut self, message: &str, error: &io::Error) {
+        self.events
+            .send(Err((message.into(), error.kind())))
+            .unwrap();
+    }
+}
+
+#[test]
+fn async_save_all_propagates_tickets_and_deduplicates_in_flight_saves() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = Arc::new(
+        rustolia::registry::RegistrySnapshot::load(rustolia::registry::VANILLA_SNAPSHOT).unwrap(),
+    );
+    let server = rustolia::play::LocalServer::start(root.path(), 0, registry).unwrap();
+    let live = server.world_access().scheduler();
+    let first = live.load(ChunkPos::new(0, 0)).unwrap();
+    let second = live.load(ChunkPos::new(256, 0)).unwrap();
+    assert_ne!(first, second);
+    let retired = live.load(ChunkPos::new(512, 0)).unwrap();
+    live.unload(ChunkPos::new(512, 0)).unwrap();
+    let (events, messages) = std::sync::mpsc::channel();
+    let (resume, begin) = std::sync::mpsc::channel();
+    let save = server.save_all_async(
+        true,
+        false,
+        SaveMessages {
+            events,
+            begin: Some(begin),
+        },
+    );
+    let timeout = Duration::from_secs(10);
+    assert_eq!(
+        messages.recv_timeout(timeout).unwrap(),
+        Ok("Saved global data".into())
+    );
+    assert_eq!(
+        messages.recv_timeout(timeout).unwrap(),
+        Ok("Saving 2 regions".into())
+    );
+
+    let provider = server.region_save_provider();
+    for id in [first, second] {
+        let tick = live.region_tick_number(id).unwrap();
+        let deadline = Instant::now() + timeout;
+        while live.region_tick_number(id).unwrap() <= tick {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(provider(BuiltinDimension::Overworld, id, false).is_none());
+    }
+    assert!(provider(BuiltinDimension::Overworld, retired, false).is_none());
+    resume.send(()).unwrap();
+    let saved = messages.recv_timeout(timeout).unwrap().unwrap();
+    assert!(
+        saved.starts_with("Saved 2 regions in ") && saved.ends_with('s'),
+        "{saved}"
+    );
+    assert_eq!(
+        messages.recv_timeout(timeout).unwrap(),
+        Ok("Saved the game".into())
+    );
+    save.wait().unwrap();
+    for id in [first, second] {
+        assert!(provider(BuiltinDimension::Overworld, id, false).is_some());
+    }
+    server.shutdown().unwrap();
+}
+
+#[test]
+fn async_save_all_completes_with_no_regions() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = Arc::new(
+        rustolia::registry::RegistrySnapshot::load(rustolia::registry::VANILLA_SNAPSHOT).unwrap(),
+    );
+    let server = rustolia::play::LocalServer::start(root.path(), 0, registry).unwrap();
+    assert!(server.world_access().scheduler().region_ids().is_empty());
+    let (events, messages) = std::sync::mpsc::channel();
+    let save = server.save_all_async(
+        true,
+        true,
+        SaveMessages {
+            events,
+            begin: None,
+        },
+    );
+    for line in ["Saved global data", "No regions to save", "Saved the game"] {
+        assert_eq!(
+            messages.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Ok(line.into())
+        );
+    }
+    save.wait().unwrap();
+    server.shutdown().unwrap();
+}
+
+#[test]
+fn async_save_all_reports_each_region_error_and_can_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = Arc::new(
+        rustolia::registry::RegistrySnapshot::load(rustolia::registry::VANILLA_SNAPSHOT).unwrap(),
+    );
+    let server = rustolia::play::LocalServer::start(root.path(), 0, registry).unwrap();
+    let live = server.world_access().scheduler();
+    live.load(ChunkPos::new(0, 0)).unwrap();
+    live.load(ChunkPos::new(256, 0)).unwrap();
+    let broken = root.path().join("rustolia.items.dat");
+    fs::create_dir(&broken).unwrap();
+    let (events, messages) = std::sync::mpsc::channel();
+    let save = server.save_all_async(
+        false,
+        false,
+        SaveMessages {
+            events,
+            begin: None,
+        },
+    );
+    let timeout = Duration::from_secs(10);
+    assert_eq!(
+        messages.recv_timeout(timeout).unwrap(),
+        Ok("Saved global data".into())
+    );
+    assert_eq!(
+        messages.recv_timeout(timeout).unwrap(),
+        Ok("Saving 2 regions".into())
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            messages.recv_timeout(timeout).unwrap(),
+            Err((
+                "Could not save the game (is there enough space on the disk?)".into(),
+                io::ErrorKind::InvalidInput
+            )),
+        );
+    }
+    assert_eq!(save.wait().unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(
+        messages.recv_timeout(timeout),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+
+    fs::remove_dir(broken).unwrap();
+    let (events, messages) = std::sync::mpsc::channel();
+    let retry = server.save_all_async(
+        false,
+        false,
+        SaveMessages {
+            events,
+            begin: None,
+        },
+    );
+    for _ in 0..3 {
+        messages.recv_timeout(timeout).unwrap().unwrap();
+    }
+    assert_eq!(
+        messages.recv_timeout(timeout).unwrap(),
+        Ok("Saved the game".into())
+    );
+    retry.wait().unwrap();
+    server.shutdown().unwrap();
+}

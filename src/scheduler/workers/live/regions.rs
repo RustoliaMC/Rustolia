@@ -3,6 +3,38 @@
 //! a plugin enumerates regions, calls the scheduler or runs a callback.
 use super::*;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+
+pub(crate) struct SaveAllTicket {
+    live: Arc<TickWorld>,
+    id: RegionId,
+    ready: Receiver<()>,
+}
+
+impl SaveAllTicket {
+    /// A retired region completes its pending ticket without writing.
+    pub(crate) fn wait(&self) -> std::io::Result<bool> {
+        loop {
+            let ready = self.ready.recv_timeout(Duration::from_millis(250));
+            if self.live.is_stopped() {
+                return Err(std::io::Error::other("region save after server shutdown"));
+            }
+            match ready {
+                Ok(()) => return Ok(true),
+                Err(RecvTimeoutError::Disconnected) => return Ok(false),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+}
+
+impl Drop for SaveAllTicket {
+    fn drop(&mut self) {
+        let mut batch = self.live.batch.lock().unwrap_or_else(|e| e.into_inner());
+        batch.world.save_tickets.remove(&self.id);
+        batch.saving_regions.remove(&self.id);
+    }
+}
 
 impl Batch {
     pub(super) fn shutdown_owner(&self) -> Option<RegionId> {
@@ -93,18 +125,22 @@ impl TickWorld {
         self.lock().world.migration.take()
     }
 
-    pub(crate) fn save_ticket(&self, id: RegionId) -> Option<std::sync::mpsc::Receiver<()>> {
+    pub(crate) fn save_ticket(self: &Arc<Self>, id: RegionId) -> Option<SaveAllTicket> {
         let mut batch = self.lock();
-        if batch.stopped || batch.world.regions.state(id) == RegionState::Dead {
+        if batch.stopped
+            || batch.world.regions.state(id) == RegionState::Dead
+            || batch.world.regions.chunks(id).next().is_none()
+            || !batch.saving_regions.insert(id)
+        {
             return None;
         }
-        let entry = batch.world.save_tickets.entry(id);
-        let std::collections::hash_map::Entry::Vacant(entry) = entry else {
-            return None;
-        };
-        let (sender, receiver) = std::sync::mpsc::channel();
-        entry.insert(sender);
-        Some(receiver)
+        let (sender, ready) = mpsc::channel();
+        batch.world.save_tickets.insert(id, sender);
+        Some(SaveAllTicket {
+            live: self.clone(),
+            id,
+            ready,
+        })
     }
 
     pub fn region_ids(&self) -> Vec<RegionId> {

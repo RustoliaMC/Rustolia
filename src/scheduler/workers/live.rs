@@ -77,7 +77,10 @@ impl TickWorld {
 
     /// Stop dispatching new ticks. Already claimed ticks finish on their owners.
     pub fn request_stop(&self) {
-        self.batch.lock().unwrap_or_else(|e| e.into_inner()).stopped = true;
+        self.batch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stop(Ok(()));
         self.changed.notify_all();
     }
 

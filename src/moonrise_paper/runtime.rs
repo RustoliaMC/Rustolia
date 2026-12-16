@@ -1,15 +1,24 @@
 use super::region::{RegionKey, WorldId};
 use super::{ChunkPos, lock};
+use crate::region::RegionId;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
+pub struct WatchdogRegion {
+    pub id: RegionId,
+    pub world: Arc<str>,
+    pub center: Option<crate::region::ChunkPos>,
+}
+
+#[derive(Debug, Clone)]
 pub struct RunningTick {
     pub started: Instant,
     pub region: Option<(RegionKey, ChunkPos)>,
     pub thread: thread::Thread,
+    pub live_region: Option<WatchdogRegion>,
     last_print: Instant,
 }
 #[derive(Debug, Clone)]
@@ -17,11 +26,40 @@ pub struct WatchdogReport {
     pub tick: RunningTick,
     pub elapsed: Duration,
 }
+impl WatchdogReport {
+    /// Render the Canvas log line for a live TickWorld report.
+    pub fn message(&self) -> String {
+        let ns = self.elapsed.as_nanos();
+        let (unit, label) = match self.elapsed.as_secs() {
+            ..60 => (1_000_000_000, "s"),
+            60..3_600 => (60_000_000_000, " minute"),
+            3_600..86_400 => (3_600_000_000_000, " hour"),
+            _ => (86_400_000_000_000, " day"),
+        };
+        let decimal = (ns * 100 + unit / 2) / unit;
+        let plural = if label != "s" && ns != unit { "s" } else { "" };
+        // Canvas appends a literal 's' to the already unit-suffixed duration.
+        let elapsed = format!("{}.{:02}{label}{plural}s", decimal / 100, decimal % 100);
+        if let Some(region) = &self.tick.live_region {
+            let center = region
+                .center
+                .map_or_else(|| "null".into(), |p| format!("[{}, {}]", p.x, p.z));
+            format!(
+                "Tick region located in world '{}' around chunk '{center}' has not responded in {elapsed}:",
+                region.world
+            )
+        } else {
+            format!("Global region has not responded in {elapsed}:")
+        }
+    }
+}
 #[derive(Default)]
 pub struct FoliaWatchdogThread {
     ticks: Mutex<Vec<(u64, RunningTick)>>,
 }
 impl FoliaWatchdogThread {
+    pub const BREAK_LINE: &str = "----------------------------------------------------------";
+
     pub fn add_tick(
         &self,
         id: u64,
@@ -29,19 +67,38 @@ impl FoliaWatchdogThread {
         region: Option<(RegionKey, ChunkPos)>,
         thread: thread::Thread,
     ) -> bool {
-        let mut ticks = lock(&self.ticks);
-        if ticks.iter().any(|(key, _)| *key == id) {
-            return false;
-        }
-        ticks.push((
+        self.insert(
             id,
             RunningTick {
                 started,
                 thread,
                 region,
+                live_region: None,
                 last_print: started,
             },
-        ));
+        )
+    }
+
+    pub(crate) fn add_live_tick(&self, id: u64, region: Option<WatchdogRegion>) -> bool {
+        let started = Instant::now();
+        self.insert(
+            id,
+            RunningTick {
+                started,
+                thread: thread::current(),
+                region: None,
+                live_region: region,
+                last_print: started,
+            },
+        )
+    }
+
+    fn insert(&self, id: u64, tick: RunningTick) -> bool {
+        let mut ticks = lock(&self.ticks);
+        if ticks.iter().any(|(key, _)| *key == id) {
+            return false;
+        }
+        ticks.push((id, tick));
         true
     }
     pub fn remove_tick(&self, id: u64) -> bool {

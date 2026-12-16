@@ -1,5 +1,6 @@
 //! Dedicated console and autosaves run on the host thread, outside tick workers.
 
+use rustolia::moonrise_paper::runtime::FoliaWatchdogThread;
 use rustolia::play::LocalServer;
 use rustolia::scheduler::TickWorld;
 use std::io::{self, BufRead};
@@ -112,13 +113,13 @@ pub(super) fn run(
 
     let interval = interval.filter(|period| !period.is_zero());
     let mut last_save = Instant::now();
+    let mut last_health_check = last_save;
     loop {
         // Wake even when stdin is closed and periodic saves are disabled.
         // Only an observed executor failure or stop ends the service.
-        let wait = interval.map_or(HEALTH_CHECK_INTERVAL, |period| {
-            period
-                .saturating_sub(last_save.elapsed())
-                .min(HEALTH_CHECK_INTERVAL)
+        let health_wait = HEALTH_CHECK_INTERVAL.saturating_sub(last_health_check.elapsed());
+        let wait = interval.map_or(health_wait, |period| {
+            period.saturating_sub(last_save.elapsed()).min(health_wait)
         });
         let event = events.recv_timeout(wait);
         server.check_health()?;
@@ -139,6 +140,24 @@ pub(super) fn run(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(io::Error::other("console and signal handlers disconnected"));
+            }
+        }
+
+        let now = Instant::now();
+        if now.duration_since(last_health_check) >= HEALTH_CHECK_INTERVAL {
+            last_health_check = now;
+            for alert in server.poll_watchdog(now) {
+                let worker = &alert.tick.thread;
+                output.error(
+                    "",
+                    format_args!(
+                        "{}\n{}\nCurrent Thread: {}\n\tPID: {:?}",
+                        alert.message(),
+                        FoliaWatchdogThread::BREAK_LINE,
+                        worker.name().unwrap_or("<unnamed>"),
+                        worker.id(),
+                    ),
+                );
             }
         }
 

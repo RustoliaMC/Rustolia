@@ -4,10 +4,12 @@ mod live;
 mod overload;
 pub(super) mod policy;
 mod telemetry;
+mod watchdog;
 
 use super::work::WorldTask;
 use super::*;
 use crate::global::{GlobalQueue, GlobalTick};
+use crate::moonrise_paper::runtime::FoliaWatchdogThread;
 use crate::queue::QueueKind;
 pub use executor::Executor;
 use executor::WorkerPool;
@@ -15,7 +17,7 @@ pub use guard::{GuardError, GuardOutcome, TickGuard};
 pub use policy::{AffinityTuning, CpuAffinityPlan, SchedulerPolicy, resolve_cpu_affinity};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -41,13 +43,15 @@ struct TickSample {
 
 enum Job {
     Global(GlobalClock),
-    Region(Box<Handle>),
+    Region(Box<Handle>, Option<ChunkPos>),
     Intermediate(Box<Handle>, Option<i64>),
     World(GlobalClock, WorldTask),
 }
 
 struct Batch {
     world: Scheduler,
+    saving_regions: std::collections::HashSet<RegionId>,
+    watchdog_stopped: Arc<AtomicBool>,
     // Kept only for a live host after joining the last worker. No task,
     // queue or callback survives in this map.
     shutdown_ticks: Option<HashMap<RegionId, i64>>,
@@ -63,6 +67,7 @@ struct Batch {
 
 impl Batch {
     fn stop(&mut self, result: thread::Result<()>) {
+        self.watchdog_stopped.store(true, Ordering::Release);
         self.stopped = true;
         if self.result.is_ok() {
             self.result = result;
@@ -100,7 +105,7 @@ impl Batch {
         if let Some(left) = &mut handle.remaining {
             *left -= 1;
         }
-        Job::Region(handle)
+        Job::Region(handle, self.world.regions.center_chunk(id))
     }
 
     fn claim_region(&mut self, id: RegionId) -> Box<Handle> {
@@ -138,6 +143,9 @@ impl Batch {
 /// finishes before returning. An observed ID may retire before the next call.
 pub struct TickWorld {
     batch: Mutex<Batch>,
+    watchdog: FoliaWatchdogThread,
+    watchdog_stopped: Arc<AtomicBool>,
+    watchdog_world_name: OnceLock<Arc<str>>,
     policy: SchedulerPolicy,
     run_tasks_buffer_nanos: u64,
     pool: Option<Mutex<WorkerPool>>,
@@ -189,6 +197,7 @@ impl TickWorld {
             state: TickState::default(),
         });
         let queue_limit = limit.map_or(usize::MAX, NonZeroUsize::get);
+        let watchdog_stopped = Arc::new(AtomicBool::new(false));
         Self {
             epoch: world.epoch,
             policy: SchedulerPolicy::Edf,
@@ -203,8 +212,13 @@ impl TickWorld {
                 .map(|c| (GlobalQueue::new(queue_limit), c.state.sender())),
             tick_updates: std::sync::atomic::AtomicU64::new(0),
             extended_reports: std::sync::atomic::AtomicBool::new(false),
+            watchdog: FoliaWatchdogThread::default(),
+            watchdog_stopped: watchdog_stopped.clone(),
+            watchdog_world_name: OnceLock::new(),
             batch: Mutex::new(Batch {
                 world,
+                saving_regions: Default::default(),
+                watchdog_stopped,
                 shutdown_ticks: None,
                 shutdown_region: None,
                 global: clock,
@@ -285,11 +299,13 @@ impl TickWorld {
     fn region_tick(
         &self,
         mut handle: Box<Handle>,
+        center: Option<ChunkPos>,
         rate: TickRate,
         visit: &(impl Fn(Tick, &Self, RegionDataMut<'_>) + ?Sized),
     ) {
         let mut results = TickResults::default();
         let result = catch_unwind(AssertUnwindSafe(|| {
+            let _watchdog = self.track_region_tick(handle.data.owner(), center);
             if self
                 .extended_reports
                 .load(std::sync::atomic::Ordering::Relaxed)
@@ -325,6 +341,7 @@ impl TickWorld {
         rate: TickRate,
         visit: &(impl Fn(GlobalTick, &Self) + ?Sized),
     ) {
+        let watchdog = self.track_global_tick();
         let start = nanos(self.epoch);
         let control = clock.schedule.begin(
             &mut clock.state,
@@ -350,6 +367,7 @@ impl TickWorld {
         let end = nanos(self.epoch);
         let periods = clock.schedule.advance(start, end, control.interval_ns);
         clock.state.tick_end(end);
+        drop(watchdog);
         let mut batch = self.lock();
         if tick.runs_game_elements {
             batch.stats.game_time = batch.stats.game_time.wrapping_add(periods);
@@ -380,11 +398,13 @@ impl TickWorld {
                 match job {
                     Job::Intermediate(handle, deadline) => self.intermediate(handle, deadline),
                     Job::World(clock, task) => {
+                        let watchdog = self.track_global_tick();
                         task();
+                        drop(watchdog);
                         self.lock().global = Some(clock);
                     }
                     Job::Global(clock) => self.global_tick(clock, rate, global),
-                    Job::Region(handle) => self.region_tick(handle, rate, region),
+                    Job::Region(handle, center) => self.region_tick(handle, center, rate, region),
                 }
                 self.changed.notify_all();
             }
@@ -412,9 +432,12 @@ impl TickWorld {
         thread::scope(|scope| {
             for index in 0..workers.get() {
                 let (pool, retiring, visit) = (&pool, &retiring, &visit);
-                if let Err(error) = thread::Builder::new().spawn_scoped(scope, move || {
-                    pool.worker(index, retiring, visit, &|_, _| unreachable!())
-                }) {
+                if let Err(error) = thread::Builder::new()
+                    .name(format!("Folia Region Scheduler Thread #{}", index + 1))
+                    .spawn_scoped(scope, move || {
+                        pool.worker(index, retiring, visit, &|_, _| unreachable!())
+                    })
+                {
                     pool.lock().stop(Err(Box::new(error)));
                     pool.changed.notify_all();
                     break;

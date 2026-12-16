@@ -2118,6 +2118,30 @@
     "test": "tests/plugin_launcher.rs#per_player_ender_chest_permissions_and_hidden_rows"
   },
   {
+    "source": "canvas-server/minecraft-patches/base/0004-Region-Threading.patch::io/papermc/paper/threadedregions/FoliaWatchdogThread.java",
+    "kind": "integration",
+    "behavior": "Block live global and region visitors on two workers. Verify both report identities, watchdog text with parenthesized coordinates, thread metadata, strict five-second re-emission, region recovery and suppression during shutdown.",
+    "test": "tests/canvas_operations_integration.rs#live_watchdog_reports_running_ticks_recovery_and_shutdown"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/commands/SaveAllCommand.java",
+    "kind": "integration",
+    "behavior": "Verify global-first messages, two live ticket reservations held past acknowledgement, retired-region exclusion and async completion with flush.",
+    "test": "tests/canvas_operations_integration.rs#async_save_all_propagates_tickets_and_deduplicates_in_flight_saves"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/commands/SaveAllCommand.java",
+    "kind": "integration",
+    "behavior": "Verify global save, zero-region message and completion for a live world with no region owners.",
+    "test": "tests/canvas_operations_integration.rs#async_save_all_completes_with_no_regions"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/commands/SaveAllCommand.java",
+    "kind": "integration",
+    "behavior": "Force a checkpoint I/O error after global save, observe a failure for each ticket and a failed handle, then remove the fault and retry successfully.",
+    "test": "tests/canvas_operations_integration.rs#async_save_all_reports_each_region_error_and_can_retry"
+  },
+  {
     "source": "canvas-server/src/minecraft/java/net/minecraft/server/commands/SaveAllCommand.java",
     "kind": "integration",
     "behavior": "Check host-only save-all and flush on a live CLI server. Observe saved player and chunk data, two owners, a failed player write and a successful retry.",
