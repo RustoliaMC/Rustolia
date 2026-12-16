@@ -14,25 +14,42 @@ use std::time::{Duration, Instant};
 // The launcher tests build the same classpath and fixture JARs.
 static LAUNCHER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-struct Process(Child, PathBuf);
+struct Process(Child, PathBuf, Option<PathBuf>);
 
 impl Process {
     fn spawn(command: &mut Command, log: PathBuf) -> Self {
+        Self::spawn_with_stderr(command, log, None)
+    }
+
+    fn spawn_with_stderr(command: &mut Command, log: PathBuf, stderr: Option<PathBuf>) -> Self {
         let output = File::create(&log).unwrap();
+        let errors = match &stderr {
+            Some(path) => File::create(path).unwrap(),
+            None => output.try_clone().unwrap(),
+        };
         let child = command
             .stdin(Stdio::piped())
-            .stdout(output.try_clone().unwrap())
-            .stderr(output)
+            .stdout(output)
+            .stderr(errors)
             .spawn()
             .unwrap();
-        Self(child, log)
+        Self(child, log, stderr)
+    }
+
+    fn log(&self) -> String {
+        let mut log = String::from_utf8_lossy(&fs::read(&self.1).unwrap()).into_owned();
+        if let Some(stderr) = &self.2 {
+            log.push('\n');
+            log.push_str(&String::from_utf8_lossy(&fs::read(stderr).unwrap()));
+        }
+        log
     }
 
     fn wait(&mut self, expected: &[&str], exit: Option<bool>) -> String {
         let start = Instant::now();
         loop {
             let status = self.0.try_wait().unwrap();
-            let log = String::from_utf8_lossy(&fs::read(&self.1).unwrap()).into_owned();
+            let log = self.log();
             if status.map(|s| s.success()) == exit && expected.iter().all(|s| log.contains(s)) {
                 return log;
             }
@@ -52,7 +69,7 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            eprintln!("{}", fs::read_to_string(&self.1).unwrap_or_default());
+            eprintln!("{}", self.log());
         }
         self.close();
         if self.0.try_wait().unwrap().is_none() {
@@ -224,6 +241,38 @@ fn start_fixture(temp: &tempfile::TempDir, main: &str) -> (Process, Process, Pat
     (host, client, root)
 }
 
+const PAPER_WORKFLOW_REFUSAL: &str =
+    "Could not load plugin 'PaperWorkflow v1' as it is not marked as supporting Folia!";
+
+fn paper_workflow_gradle() -> Command {
+    let mut gradle = Command::new("./gradlew");
+    gradle.args([
+        "--quiet",
+        "--console=plain",
+        "--no-configuration-cache",
+        "--no-parallel",
+        "-I",
+        "parity/plugins/trace.gradle",
+    ]);
+    gradle
+}
+
+fn build_paper_workflow(gradle: &mut Command, options: &Path) -> PathBuf {
+    assert!(
+        gradle
+            .arg(format!("-PrustoliaHostOptions={}", options.display()))
+            .args([
+                ":canvas-server:rustoliaLauncher",
+                ":canvas-server:rustoliaPaperWorkflowJar",
+                ":canvas-server:rustoliaPaperWorkflowUnsupportedJar",
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::canonicalize("canvas-server/build/rustolia/jars").unwrap()
+}
+
 #[test]
 #[ignore = "requires JDK 25 and ./gradlew applyAllPatches"]
 fn paper_workflow_uses_public_apis_over_live_tcp() {
@@ -235,15 +284,7 @@ fn paper_workflow_uses_public_apis_over_live_tcp() {
     let options = root.join("jvm.args");
     let registry = PathBuf::from("target/registry/vanilla.bin");
     let targeting = registry.with_file_name("targets.bin");
-    let mut gradle = Command::new("./gradlew");
-    gradle.args([
-        "--quiet",
-        "--console=plain",
-        "--no-configuration-cache",
-        "--no-parallel",
-        "-I",
-        "parity/plugins/trace.gradle",
-    ]);
+    let mut gradle = paper_workflow_gradle();
     if !registry.exists() {
         gradle.args([
             "-I",
@@ -258,18 +299,7 @@ fn paper_workflow_uses_public_apis_over_live_tcp() {
             ":canvas-server:rustoliaTargetDump",
         ]);
     }
-    assert!(
-        gradle
-            .arg(format!("-PrustoliaHostOptions={}", options.display()))
-            .args([
-                ":canvas-server:rustoliaLauncher",
-                ":canvas-server:rustoliaPaperWorkflowJar",
-                ":canvas-server:rustoliaPaperWorkflowUnsupportedJar",
-            ])
-            .status()
-            .unwrap()
-            .success()
-    );
+    let jars = build_paper_workflow(&mut gradle, &options);
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap();
     assert!(
         Command::new(env!("CARGO"))
@@ -285,7 +315,6 @@ fn paper_workflow_uses_public_apis_over_live_tcp() {
         std::env::consts::DLL_SUFFIX
     )))
     .unwrap();
-    let jars = fs::canonicalize("canvas-server/build/rustolia/jars").unwrap();
     let registry = fs::canonicalize(registry).unwrap();
     let targeting = fs::canonicalize(targeting).unwrap();
     let world = root.join("world");
@@ -314,8 +343,7 @@ fn paper_workflow_uses_public_apis_over_live_tcp() {
     };
 
     let unsupported = "paper-workflow-unsupported.jar";
-    let refusal =
-        "Could not load plugin 'PaperWorkflow v1' as it is not marked as supporting Folia!";
+    let refusal = PAPER_WORKFLOW_REFUSAL;
     let mut canvas = Process::spawn(
         java("PaperWorkflowClient")
             .arg("canvas-rejection")
@@ -338,17 +366,95 @@ fn paper_workflow_uses_public_apis_over_live_tcp() {
     );
     let ready = "RUSTOLIA READY 127.0.0.1:";
     let startup = host.wait(&[ready], None);
-    let port: u16 = startup
-        .lines()
-        .find_map(|line| line.strip_prefix(ready))
-        .unwrap()
-        .parse()
-        .unwrap();
+    let port = workflow_port(&startup);
     let mut client = Process::spawn(
         java("PaperWorkflowClient").arg(port.to_string()),
         root.join("workflow-client.log"),
     );
     client.wait(&["CLIENT VERIFIED PAPER WORKFLOW"], Some(true));
+    verify_workflow_shutdown(&mut host, &world);
+}
+
+#[test]
+#[ignore = "requires JDK 25 and ./gradlew applyAllPatches"]
+fn server_cli_runs_unmodified_paper_plugin_over_live_tcp() {
+    let _guard = LAUNCHER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let jars = build_paper_workflow(&mut paper_workflow_gradle(), &root.join("jvm.args"));
+    let config = root.join("server config");
+    fs::create_dir(&config).unwrap();
+    fs::write(config.join("server.properties"), "server-port=0\n").unwrap();
+    let sessions = root.join("sessions");
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap();
+    let cli = |jar: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rustolia"));
+        command
+            .arg("server")
+            .arg(&config)
+            .arg("--plugins")
+            .arg(jars.join(jar))
+            .current_dir(root)
+            .env("CARGO_TARGET_DIR", target)
+            .env("RUSTOLIA_PLUGIN_TMPDIR", &sessions)
+            .env_remove("RUSTOLIA_PLUGIN_API_PROBE");
+        command
+    };
+
+    // With no bash or java on PATH, the exact refusal must come from native preflight.
+    let mut rejected = Process::spawn(
+        cli("paper-workflow-unsupported.jar").env("PATH", ""),
+        root.join("rejection.log"),
+    );
+    rejected.close();
+    let rejection = rejected.wait(&[PAPER_WORKFLOW_REFUSAL], Some(false));
+    assert!(
+        rejection
+            .lines()
+            .any(|line| line.ends_with(&format!("paper-plugin.yml: {PAPER_WORKFLOW_REFUSAL}\""))),
+        "{rejection}"
+    );
+    assert!(!rejection.contains("RUSTOLIA SESSION"), "{rejection}");
+    assert!(!rejection.contains("RUSTOLIA READY"), "{rejection}");
+    assert!(!sessions.exists());
+
+    let stdout = root.join("workflow-host.log");
+    let mut host = Process::spawn_with_stderr(
+        &mut cli("paper-workflow.jar"),
+        stdout.clone(),
+        Some(root.join("workflow-host.stderr.log")),
+    );
+    host.wait(&["RUSTOLIA SESSION ", "RUSTOLIA READY 127.0.0.1:"], None);
+    let startup = fs::read_to_string(stdout).unwrap();
+    let session = session(&startup);
+    assert_eq!(session.parent().unwrap(), sessions.canonicalize().unwrap());
+    let port = workflow_port(&startup);
+    let mut client = Process::spawn(
+        Command::new(java_binary())
+            .arg(format!("@{}", session.join("jvm.args").display()))
+            .arg("PaperWorkflowClient")
+            .arg(port.to_string())
+            .current_dir(root),
+        root.join("workflow-client.log"),
+    );
+    client.wait(&["CLIENT VERIFIED PAPER WORKFLOW"], Some(true));
+    verify_workflow_shutdown(&mut host, &session.join("world"));
+}
+
+fn workflow_port(startup: &str) -> u16 {
+    let port = startup
+        .lines()
+        .find_map(|line| line.strip_prefix("RUSTOLIA READY 127.0.0.1:"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_ne!(port, 0);
+    port
+}
+
+fn verify_workflow_shutdown(host: &mut Process, world: &Path) {
     host.close();
     let log = host.wait(
         &[
@@ -362,11 +468,14 @@ fn paper_workflow_uses_public_apis_over_live_tcp() {
         "Plugin command failed",
         "generated an exception",
         "Error occurred",
+        "Exception in thread",
+        "AssertionError",
+        "Plugin host shutdown timed out",
         "RUSTOLIA FAILED",
     ] {
         assert!(!log.contains(failure), "{log}");
     }
-    let mut region = RegionFile::open(&world, RegionPos { x: 0, z: 0 }).unwrap();
+    let mut region = RegionFile::open(world, RegionPos { x: 0, z: 0 }).unwrap();
     let chunk = region.read_chunk(ChunkPos::new(2, 2)).unwrap().unwrap();
     let edit = chunk.block(42, 63, 40).unwrap();
     assert_eq!(edit.name().to_string_lossy(), "minecraft:birch_log");

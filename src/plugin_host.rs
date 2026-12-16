@@ -154,22 +154,33 @@ fn parse_descriptor(
     yaml: &str,
     filename: &str,
 ) -> io::Result<(PluginMeta, bool, bool)> {
-    let parse = || {
-        let meta = PluginMeta::parse(kind, yaml)?;
-        meta.validate_for_canvas()?;
-        let options = serde_saphyr::options! {
-            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::LastWins,
-        };
-        let flags: SupportFlags = serde_saphyr::from_str_with_options(yaml, options)
-            .map_err(|error| MetadataError::InvalidYaml(error.to_string()))?;
-        let folia = SupportFlags::enabled(flags.folia);
-        let canvas = SupportFlags::enabled(flags.canvas);
-        if !folia && !canvas {
-            return Err(MetadataError::UnsupportedFolia(meta.name().to_owned()));
-        }
-        Ok((meta, folia, canvas))
+    let descriptor_error = |error| invalid(format!("{filename}: {error}"));
+    let meta = PluginMeta::parse(kind, yaml).map_err(descriptor_error)?;
+    let unsupported_folia = |error| match kind {
+        PluginKind::Paper => invalid(format!(
+            "{filename}: Could not load plugin '{} v{}' as it is not marked as supporting Folia!",
+            meta.name(),
+            meta.version()
+        )),
+        PluginKind::Spigot => descriptor_error(error),
     };
-    parse().map_err(|error| invalid(format!("{filename}: {error}")))
+    meta.validate_for_canvas().map_err(|error| match error {
+        MetadataError::UnsupportedFolia(_) => unsupported_folia(error),
+        other => descriptor_error(other),
+    })?;
+    let options = serde_saphyr::options! {
+        duplicate_keys: serde_saphyr::DuplicateKeyPolicy::LastWins,
+    };
+    let flags: SupportFlags = serde_saphyr::from_str_with_options(yaml, options)
+        .map_err(|error| descriptor_error(MetadataError::InvalidYaml(error.to_string())))?;
+    let folia = SupportFlags::enabled(flags.folia);
+    let canvas = SupportFlags::enabled(flags.canvas);
+    if !folia && !canvas {
+        return Err(unsupported_folia(MetadataError::UnsupportedFolia(
+            meta.name().to_owned(),
+        )));
+    }
+    Ok((meta, folia, canvas))
 }
 
 fn preflight(paths: &[PathBuf], phases: &[DependencyPhase]) -> io::Result<PluginPreflightPlan> {

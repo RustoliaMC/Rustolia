@@ -11194,5 +11194,89 @@
     "kind": "integration",
     "behavior": "Apply the parsed day and week spans to the startup log cleaner. Remove files strictly before the cutoff and retain files exactly at the cutoff.",
     "test": "src/config/log_cleaner.rs#startup_cleaner_uses_strict_day_and_week_cutoffs_and_skips_special_entries"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java",
+    "kind": "integration",
+    "behavior": "Remove a tracked sheep on its region owner, return absent on repeat removal, and send its ID to the client in the remove-entities packet. Off-owner removal is rejected.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
+    "kind": "integration",
+    "behavior": "Apply the four player vital setters through the player owner. Health updates reach the client, saturation is capped by food, and exhaustion reads back from the live player state. Reject non-finite values and health beyond the live maximum. The Java probe parity/plugins/host/LiveApiProbe.java#verify also checks the Bukkit setters off owner and uses getMaxHealth to verify the setter bound.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/entity/Entity.java",
+    "kind": "integration",
+    "behavior": "A scheduled owner task removes the live sheep through Bukkit. The plugin sees isDead true and isValid false, and the client receives removal for the tracked sheep.",
+    "test": "tests/plugin_launcher.rs#paper_workflow_uses_public_apis_over_live_tcp"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/entity/Player.java",
+    "kind": "integration",
+    "behavior": "Use public Bukkit setters for health, food level and saturation, read the values back on the player owner, and receive health 14, food 12 and saturation 3.5 on the connection.",
+    "test": "tests/plugin_launcher.rs#paper_workflow_uses_public_apis_over_live_tcp"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "A plain-item drop requires ownership and yields an item spawn with diamond stack metadata. Invalid stack sizes, invalid positions and off-owner requests are rejected. The Java probe parity/plugins/host/LiveApiProbe.java#verify checks exact coordinates for dropItem and bounded jitter for dropItemNaturally.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "Read the highest non-air Y on the resident owner, skipping cave and void air. Verify an edited column, a negative-Y surface, an empty column and rejection off owner. The Java probe parity/plugins/host/LiveApiProbe.java#verify checks coordinate and Location overloads of getHighestBlockYAt and getHighestBlockAt.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "Set Hard difficulty on the global region owner and send an unlocked difficulty update. Invalid values, an unsupported dimension and calls off the global owner are rejected.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/World.java",
+    "kind": "integration",
+    "behavior": "An unmodified plugin resolves the flat-world surface through getHighestBlockYAt, drops two emeralds at an exact location and sets Hard difficulty from the global scheduler. The client checks item spawn and stack metadata and the unlocked difficulty update.",
+    "test": "tests/plugin_launcher.rs#paper_workflow_uses_public_apis_over_live_tcp"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/Material.java",
+    "kind": "integration",
+    "behavior": "An unmodified plugin builds birch-log BlockData from the string [axis=x]. The client decodes the horizontal state and the same state is read back from Anvil after shutdown.",
+    "test": "tests/plugin_launcher.rs#paper_workflow_uses_public_apis_over_live_tcp"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/command/PluginIdentifiableCommand.java",
+    "kind": "integration",
+    "behavior": "Dispatch a registered PluginIdentifiableCommand from a real player connection. Its permission check passes and its public API edits reach that connection.",
+    "test": "tests/plugin_launcher.rs#paper_workflow_uses_public_apis_over_live_tcp"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/plugin/provider/type/paper/PaperPluginParent.java",
+    "kind": "differential",
+    "behavior": "The assembled Canvas Paper provider and the JVM plugin launcher report the same Folia-marker refusal for the unmarked PaperWorkflow v1 JAR. The rejected launcher emits no readiness marker.",
+    "test": "tests/plugin_launcher.rs#paper_workflow_uses_public_apis_over_live_tcp"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/plugin/provider/type/paper/PaperPluginParent.java",
+    "kind": "integration",
+    "behavior": "Load and enable the marked PaperWorkflow JAR through the JVM plugin host. Exercise its Bukkit workflow over live TCP and verify its shutdown task is cancelled during disable.",
+    "test": "tests/plugin_launcher.rs#paper_workflow_uses_public_apis_over_live_tcp"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/dedicated/DedicatedServer.java",
+    "kind": "integration",
+    "behavior": "The real rustolia server CLI starts the JVM plugin sidecar and announces its isolated session and ephemeral loopback port. A live client checks block, game-mode, offhand inventory, health, difficulty, spawn, entity-data and removal packets. EOF disables the plugin, stops the host and checkpoints the horizontal birch log to Anvil.",
+    "test": "tests/plugin_launcher.rs#server_cli_runs_unmodified_paper_plugin_over_live_tcp"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/plugin/provider/type/paper/PaperPluginParent.java",
+    "kind": "integration",
+    "behavior": "The real rustolia server CLI rejects the unmarked PaperWorkflow v1 JAR in native preflight with the Canvas refusal text. With an empty PATH, it exits unsuccessfully without creating a session or announcing readiness.",
+    "test": "tests/plugin_launcher.rs#server_cli_runs_unmodified_paper_plugin_over_live_tcp"
   }
 ]
