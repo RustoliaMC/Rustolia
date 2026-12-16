@@ -21,6 +21,7 @@ import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerAbilitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveMobEffectPacket;
+import net.minecraft.network.protocol.game.ClientboundSetDefaultSpawnPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetHealthPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
@@ -40,6 +41,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.storage.RegionFile;
 import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
+import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import org.bukkit.Difficulty;
@@ -50,9 +52,11 @@ import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Server;
+import org.bukkit.World;
 import org.bukkit.block.Furnace;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.PluginCommand;
 import org.bukkit.command.PluginIdentifiableCommand;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.entity.EntityType;
@@ -65,6 +69,7 @@ import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
 import org.bukkit.event.entity.EntityPotionEffectEvent.Action;
 import org.bukkit.event.weather.LightningStrikeEvent;
+import org.bukkit.event.world.SpawnChangeEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
@@ -83,7 +88,15 @@ final class LiveApiProbe {
     private static final String DENIED_BROADCAST = "Rust bridge denied broadcast";
     private static final String PLAYER_STATE_COMMAND = "bridgeplayerstate";
     private static final String POTION_VERIFIED = "Rust bridge potion effects verified";
+    private static final String COMMAND_ERROR = "An internal error occurred while attempting to perform this command";
     private static volatile boolean previewVerified;
+
+    private static final class SpawnProbe {
+        private static final List<LevelData.RespawnData> EXPECTED = List.of(
+            LevelData.RespawnData.of(Level.OVERWORLD, new BlockPos(41, 64, 40), -31.5f, 12.25f),
+            LevelData.RespawnData.of(Level.OVERWORLD, new BlockPos(42, 64, 40), 67.5f, 0),
+            LevelData.RespawnData.of(Level.OVERWORLD, new BlockPos(43, 64, 40), 0, 0));
+    }
 
     private static RuntimeException expectFailure(Class<? extends RuntimeException> expected, Runnable write) {
         try {
@@ -487,6 +500,109 @@ final class LiveApiProbe {
         }
     }
 
+    private static void verifyCommandDispatch(LiveHost host, Plugin plugin, Player player) {
+        var console = Bukkit.getConsoleSender();
+        expectFailureMessage(IllegalArgumentException.class, "sender cannot be null",
+            () -> Bukkit.dispatchCommand(null, "probe-cmd"));
+        expectFailureMessage(IllegalArgumentException.class, "commandLine cannot be null",
+            () -> Bukkit.dispatchCommand(console, null));
+        expectFailureMessage(IllegalArgumentException.class, "command cannot be null",
+            () -> player.performCommand(null));
+        CompletableFuture.runAsync(() -> expectFailureMessage(IllegalStateException.class, "Dispatching command async",
+            () -> player.performCommand("probe-cmd"))).join();
+        expectFailureMessage(IllegalStateException.class, "Dispatching command async",
+            () -> Bukkit.dispatchCommand(console, "probe-cmd"));
+        var unsupported = org.mockito.Mockito.mock(CommandSender.class);
+        expectFailureMessage(UnsupportedOperationException.class, "Dispatching command for " + unsupported,
+            () -> Bukkit.dispatchCommand(unsupported, "probe-cmd"));
+
+        PluginCommand probe;
+        try {
+            var constructor = PluginCommand.class.getDeclaredConstructor(String.class, Plugin.class);
+            constructor.setAccessible(true);
+            probe = constructor.newInstance("probe-cmd", plugin);
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError("Could not create the plugin command probe", failure);
+        }
+        var runs = new ArrayList<CommandSender>();
+        probe.setExecutor((sender, command, label, args) -> {
+            if (List.of(args).equals(List.of("fail"))) throw new IllegalStateException("Probe command failure");
+            if (!label.equals("probe-cmd") || !List.of(args).equals(List.of("one", "two"))) {
+                throw new AssertionError("Dispatch received unexpected label or arguments");
+            }
+            runs.add(sender);
+            return true;
+        });
+        Bukkit.getCommandMap().register("rustoliaprobe", probe);
+        probe.setPermission("bridge.missing");
+        if (!player.performCommand("probe-cmd one two") || !runs.isEmpty()) {
+            throw new AssertionError("PluginCommand permission check failed");
+        }
+        probe.setPermission(null);
+        if (!player.performCommand(" /probe-cmd\t one   two ") || !player.performCommand("probe-cmd fail")
+            || !runs.equals(List.of(player))
+            || player.performCommand("probe-unknown") || player.performCommand(" //probe-cmd one two")
+            || player.performCommand(" /   ")) {
+            throw new AssertionError("Player command dispatch did not match the registered plugin command");
+        }
+
+        var world = player.getWorld();
+        expectFailureMessage(IllegalArgumentException.class, "location", () -> world.setSpawnLocation((Location) null));
+        expectFailureMessage(IllegalStateException.class, "World spawn changes require the global region",
+            () -> world.setSpawnLocation(41, 64, 40));
+        Bukkit.getGlobalRegionScheduler().execute(plugin, () -> {
+            try {
+                if (!Bukkit.dispatchCommand(console, " PROBE-CMD   one\t two ") || !runs.equals(List.of(player, console))
+                    || Bukkit.dispatchCommand(console, "probe-unknown") || Bukkit.dispatchCommand(console, "  ")) {
+                    throw new AssertionError("Global console command dispatch failed");
+                }
+                verifySpawnLocations(host, plugin, world);
+            } finally {
+                probe.unregister(Bukkit.getCommandMap());
+                Bukkit.getCommandMap().getKnownCommands().values().removeIf(command -> command == probe);
+            }
+        });
+    }
+
+    private static void verifySpawnLocations(LiveHost host, Plugin plugin, World world) {
+        var listener = new Listener() {};
+        var previous = new ArrayList<Location>();
+        host.manager.registerEvent(SpawnChangeEvent.class, listener, EventPriority.NORMAL, (ignored, raw) -> {
+            var event = (SpawnChangeEvent) raw;
+            if (event.getWorld() != world || !Bukkit.isGlobalTickThread()) {
+                throw new AssertionError("Spawn change event used the wrong world or owner");
+            }
+            previous.add(event.getPreviousLocation());
+        }, plugin, false);
+        try {
+            var prior = world.getSpawnLocation();
+            var other = host.worlds.list().stream().filter(level -> level != world).findFirst()
+                .orElseGet(() -> org.mockito.Mockito.mock(World.class));
+            if (world.setSpawnLocation(new Location(other, 41, 64, 40))
+                || !previous.isEmpty() || !world.getSpawnLocation().equals(prior)) {
+                throw new AssertionError("Foreign-world spawn location changed the world");
+            }
+            for (int i = 0; i < SpawnProbe.EXPECTED.size(); i++) {
+                var spawn = SpawnProbe.EXPECTED.get(i);
+                var pos = spawn.pos();
+                boolean accepted = switch (i) {
+                    case 0 -> world.setSpawnLocation(new Location(world, pos.getX() + 0.75,
+                        pos.getY() + 0.25, pos.getZ() + 0.5, spawn.yaw(), spawn.pitch()));
+                    case 1 -> world.setSpawnLocation(pos.getX(), pos.getY(), pos.getZ(), spawn.yaw());
+                    default -> world.setSpawnLocation(pos.getX(), pos.getY(), pos.getZ());
+                };
+                var expected = new Location(world, pos.getX(), pos.getY(), pos.getZ(), spawn.yaw(), spawn.pitch());
+                if (!accepted || !expected.equals(world.getSpawnLocation()) || previous.size() != i + 1
+                    || !prior.equals(previous.get(i))) {
+                    throw new AssertionError("Spawn update or previous location differed for overload " + i);
+                }
+                prior = expected;
+            }
+        } finally {
+            HandlerList.unregisterAll(listener);
+        }
+    }
+
     static void verify(LiveHost host, Player player) {
         if (!previewVerified) throw new AssertionError("Missing live block placement preview");
         var api = host.api;
@@ -658,6 +774,7 @@ final class LiveApiProbe {
             @Override
             public boolean execute(CommandSender sender, String label, String[] args) {
                 if (sender != player) throw new AssertionError("Unexpected player state probe sender");
+                verifyCommandDispatch(host, plugin, player);
                 verifyMotionAndVisualMutators(player);
                 verifyPotionEffects(host, plugin, player);
                 if (api.playerSendMessage(id, POTION_VERIFIED) != 1) {
@@ -821,14 +938,21 @@ final class LiveApiProbe {
             var expectedBroadcasts = Set.of(BROADCAST, COMPONENT_BROADCAST, PERMITTED_BROADCAST, LEGACY_BROADCAST);
             var sheepSpawns = new HashSet<Integer>();
             var sheepRemovals = new HashSet<Integer>();
+            var spawnUpdates = new ArrayList<LevelData.RespawnData>();
+            boolean commandError = false;
             while (!changedMode || !oak || !birch || !cleared || !vitals || !hard || !sheepRemovals.contains(sheepId)
                 || !itemSpawns.contains(droppedId) || !itemSpawns.contains(naturalId)
                 || !lightningSpawns.contains(effectId) || !lightningSpawns.contains(strikeId)
                 || !broadcasts.containsAll(expectedBroadcasts) || destroyedBlocks.size() != 2 || fullDrops.size() != 2
                 || explosionPackets < 2 || flight.size() < 3 || !sawFireClear || !sawSignedAir || !sawOverMaxAir
                 || !sawFlySpeed || !sawWalkSpeed || !sawMovementSpeed || !motionMetadata.complete()
-                || !potionVerified || !potionMetadata.flagsComplete() || addedEffects.size() < expectedUpdates.size() || removedEffects.size() < expectedRemovals.size()) {
+                || !potionVerified || !potionMetadata.flagsComplete() || addedEffects.size() < expectedUpdates.size()
+                || removedEffects.size() < expectedRemovals.size()
+                || spawnUpdates.size() < SpawnProbe.EXPECTED.size() || !commandError) {
                 var packet = client.receivePlayPacket();
+                if (packet instanceof ClientboundSetDefaultSpawnPositionPacket spawnPacket && motionCommandSent) {
+                    spawnUpdates.add(spawnPacket.respawnData());
+                }
                 if (packet instanceof ClientboundPlayerAbilitiesPacket abilities) {
                     if (changedMode && (abilities.canFly() || !flight.isEmpty()) && flight.size() < 3) {
                         flight.add((abilities.canFly() ? 4 : 0) | (abilities.isFlying() ? 2 : 0));
@@ -922,6 +1046,7 @@ final class LiveApiProbe {
                     }
                     if (expectedBroadcasts.contains(message)) broadcasts.add(message);
                     potionVerified |= message.equals(POTION_VERIFIED);
+                    commandError |= message.equals(COMMAND_ERROR);
                     if (message.startsWith(MESSAGE + " ")) {
                         var ids = message.substring(MESSAGE.length() + 1).split(" ");
                         sheepId = Integer.parseInt(ids[0]);
@@ -955,6 +1080,9 @@ final class LiveApiProbe {
                 }
             }
             if (observedPlayer != playerId) throw new AssertionError("Observer tracked the wrong player");
+            if (!spawnUpdates.equals(SpawnProbe.EXPECTED)) {
+                throw new AssertionError("Unexpected world spawn packets " + spawnUpdates);
+            }
             var observerMetadata = new MotionMetadata();
             var observerPotions = new PotionMetadata();
             while (!observerMetadata.complete() || !observerPotions.flagsComplete() || !observerPotions.particlesComplete()) {

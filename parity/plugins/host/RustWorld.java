@@ -332,7 +332,7 @@ final class RustWorld {
             }
             case "getTime", "getFullTime", "getDefaultClock", "setTime", "setFullTime", "getGameTime",
                  "isClockPaused", "setClockPaused", "getClockRate", "setClockRate",
-                 "getSpawnLocation", "getSeed", "getUID" -> {
+                 "getSpawnLocation", "setSpawnLocation", "getSeed", "getUID" -> {
                 if (!live && method.getName().equals("getTime")) yield clock.get();
                 var snapshot = skipping.get();
                 if (snapshot != null && (args == null || snapshot.clock().equals(args[0]))) {

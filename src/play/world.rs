@@ -212,6 +212,8 @@ impl From<DataPackLoad> for DataPacks {
 pub struct WorldAccess {
     border: Weak<border::Live>,
     spawn: Weak<save::WorldSpawn>,
+    compass: Weak<save::Compass>,
+    copied: bool,
     seed: Option<i64>,
     uid: Option<[u8; 16]>,
     dimension: crate::level::BuiltinDimension,
@@ -1654,6 +1656,8 @@ impl World {
         WorldAccess {
             border: Arc::downgrade(&self.border),
             spawn: Arc::downgrade(&self.world_spawn),
+            compass: Arc::downgrade(&self.compass),
+            copied: self.save.is_copy(),
             seed: self.seed(),
             uid: self.save.uid(),
             dimension: self.dimension(),

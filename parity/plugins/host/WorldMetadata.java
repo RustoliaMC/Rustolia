@@ -1,3 +1,4 @@
+import com.google.common.base.Preconditions;
 import io.papermc.paper.world.PaperWorldClock;
 import io.papermc.paper.world.WorldClock;
 import java.lang.foreign.Arena;
@@ -18,13 +19,14 @@ import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.event.weather.ThunderChangeEvent;
 import org.bukkit.event.weather.WeatherChangeEvent;
 import org.bukkit.event.world.ClockTimeSkipEvent;
+import org.bukkit.event.world.SpawnChangeEvent;
 import org.bukkit.event.world.TimeSkipEvent;
 import static java.lang.foreign.ValueLayout.*;
 
 /** The live clock manager and the local level data have distinct lifetimes.
  * No native lock is held while a plugin handles a time skip. */
 final class WorldMetadata {
-    private final MethodHandle metadata, clock, weather;
+    private final MethodHandle metadata, setSpawn, clock, weather;
 
     WorldMetadata(SymbolLookup symbols) {
         var linker = Linker.nativeLinker();
@@ -32,6 +34,9 @@ final class WorldMetadata {
             JAVA_FLOAT, JAVA_FLOAT, JAVA_INT);
         metadata = linker.downcallHandle(symbols.findOrThrow("rustolia_live_world_metadata"),
             FunctionDescriptor.of(layout, JAVA_INT));
+        var spawnLayout = MemoryLayout.structLayout(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT);
+        setSpawn = linker.downcallHandle(symbols.findOrThrow("rustolia_live_world_set_spawn"),
+            FunctionDescriptor.of(spawnLayout, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT));
         weather = linker.downcallHandle(symbols.findOrThrow("rustolia_live_world_weather"),
             FunctionDescriptor.of(JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT));
         clock = linker.downcallHandle(symbols.findOrThrow("rustolia_live_world_clock"),
@@ -40,20 +45,47 @@ final class WorldMetadata {
 
     private record Level(long seed, UUID uid, Location spawn, int flags) {}
 
+    private static Location spawnLocation(World world, MemorySegment data, long offset) {
+        return new Location(world, data.get(JAVA_INT, offset), data.get(JAVA_INT, offset + 4),
+            data.get(JAVA_INT, offset + 8), data.get(JAVA_FLOAT, offset + 12), data.get(JAVA_FLOAT, offset + 16));
+    }
+
     private Level read(World world, int index) throws Throwable {
         try (var arena = Arena.ofConfined()) {
             var data = (MemorySegment) metadata.invokeExact((SegmentAllocator) arena, index);
             int flags = data.get(JAVA_INT, 44);
             if ((flags & 1) == 0) throw new IllegalStateException("Level data unavailable");
             var uid = (flags & 4) == 0 ? null : new UUID(data.get(JAVA_LONG, 8), data.get(JAVA_LONG, 16));
-            var spawn = new Location(world, data.get(JAVA_INT, 24), data.get(JAVA_INT, 28), data.get(JAVA_INT, 32),
-                data.get(JAVA_FLOAT, 36), data.get(JAVA_FLOAT, 40));
-            return new Level(data.get(JAVA_LONG, 0), uid, spawn, flags);
+            return new Level(data.get(JAVA_LONG, 0), uid, spawnLocation(world, data, 24), flags);
         }
     }
 
     UUID uid(World world, int index) throws Throwable {
         return read(world, index).uid();
+    }
+
+    private boolean setSpawnLocation(World world, int index, Object[] args) throws Throwable {
+        if (args.length == 1) {
+            var location = (Location) args[0];
+            Preconditions.checkArgument(location != null, "location");
+            if (!world.equals(location.getWorld())) return false;
+            return setSpawnLocation(world, index, location.getBlockX(), location.getBlockY(), location.getBlockZ(),
+                location.getYaw(), location.getPitch());
+        }
+        return setSpawnLocation(world, index, (int) args[0], (int) args[1], (int) args[2],
+            args.length == 4 ? (float) args[3] : 0.0f, 0.0f);
+    }
+
+    private boolean setSpawnLocation(World world, int index, int x, int y, int z, float yaw, float pitch) throws Throwable {
+        if (!Bukkit.isGlobalTickThread()) throw new IllegalStateException("World spawn changes require the global region");
+        Location previous;
+        try (var arena = Arena.ofConfined()) {
+            var data = (MemorySegment) setSpawn.invokeExact((SegmentAllocator) arena, index, x, y, z, yaw, pitch);
+            if (data.get(JAVA_INT, 20) == 0) return false;
+            previous = spawnLocation(world, data, 0);
+        }
+        new SpawnChangeEvent(world, previous).callEvent();
+        return true;
     }
 
     static String changeWeather(LiveHost host, byte[] data) {
@@ -140,6 +172,7 @@ final class WorldMetadata {
                 return level.seed();
             }
             case "getSpawnLocation" -> { return read(world, index).spawn(); }
+            case "setSpawnLocation" -> { return setSpawnLocation(world, index, args); }
             case "getDefaultClock" -> { return clockFor(index); }
             case "getGameTime" -> { return invoke(index, 0, 0, 0, 0); }
             case "getTime", "getFullTime" -> {

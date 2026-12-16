@@ -192,7 +192,11 @@ impl Disk {
             _ => Compound::new(),
         };
         fields.insert("dimension", Tag::String(save.dimension().id().into()));
-        fields.insert("spawn_order", Tag::Long(order));
+        if order == 0 {
+            fields.remove("spawn_order");
+        } else {
+            fields.insert("spawn_order", Tag::Long(order));
+        }
         fields.insert(
             "pos",
             Tag::IntArray(desired.pos.map(|v| v.floor() as i32).into()),
@@ -275,6 +279,64 @@ impl WorldSpawn {
 
     pub(in crate::play::world) fn get(&self) -> Pose {
         self.live.lock().unwrap().pose
+    }
+}
+
+impl WorldAccess {
+    /// Publish the level spawn on the server's global owner and return the
+    /// previous pose from the same journal transaction. The save worker
+    /// persists the journal and connection threads send its revisions.
+    pub fn plugin_set_spawn(
+        &self,
+        primary: &Self,
+        pos: [i32; 3],
+        rotation: [f32; 2],
+    ) -> Option<PlayerLocation> {
+        if !primary.live.owns_global()
+            || primary.live.is_stopped()
+            || self.live.is_stopped()
+            || !self.compass.ptr_eq(&primary.compass)
+        {
+            return None;
+        }
+        let desired = target(pos, rotation).ok()?;
+        if self.dimension != BuiltinDimension::Overworld
+            && !self.dimension.section_range().contains(&(pos[1] >> 4))
+        {
+            return None;
+        }
+        let spawn = self.spawn.upgrade()?;
+        let compass = self.compass.upgrade()?;
+        // Copied saves only accept full columns. The global owner can
+        // consult resident snapshots without loading anything from disk.
+        let full = if self.copied {
+            self.chunk_stores
+                .lock()
+                .ok()?
+                .values()
+                .filter_map(Weak::upgrade)
+                .any(|store| {
+                    store.try_lock().is_ok_and(|chunks| {
+                        chunks
+                            .get(&desired.chunk())
+                            .is_some_and(|column| column.editable)
+                    })
+                })
+        } else {
+            true
+        };
+        let mut local = spawn.live.lock().ok()?;
+        let previous = local.pose;
+        if !full && desired.chunk() != previous.chunk() {
+            return None;
+        }
+        let mut selected = compass.selected.lock().ok()?;
+        let order = local.order;
+        local.publish(desired, order);
+        if selected.dimension == self.dimension {
+            selected.pose = desired;
+        }
+        Some(previous.into())
     }
 }
 

@@ -11608,5 +11608,35 @@
     "kind": "unit",
     "behavior": "The native effect ABI rejects inactive sessions, missing visitors, unknown IDs and malformed edit arguments without panicking.",
     "test": "parity/jvm/src/api_bridge/tests.rs#effect_abi_rejects_inactive_sessions_and_malformed_calls"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftServer.java",
+    "kind": "integration",
+    "behavior": "The Java live TCP probe checks dispatchCommand nulls, unsupported senders, non-global console rejection, global console execution, whitespace and blank or unknown input.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
+    "kind": "integration",
+    "behavior": "The Java live TCP probe checks performCommand null and off-owner rejection, permission handling, leading slash and whitespace normalization, owner execution, return values and the command failure message on the wire.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/World.java",
+    "kind": "integration",
+    "behavior": "The Java live TCP probe exercises all three spawn setters, rejects null, foreign-world and off-global changes, and checks each prior SpawnChangeEvent location and the three Overworld spawn packets.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "The global-owner spawn ABI rejects malformed edits and returns the previous positions and angles for Nether and End. Opening the saves again restores both changes.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#mounted_world_api_uses_the_destination_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "unit",
+    "behavior": "The native world spawn setter reports an unavailable mutation without an active plugin session.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#world_spawn_abi_rejects_inactive_calls"
   }
 ]

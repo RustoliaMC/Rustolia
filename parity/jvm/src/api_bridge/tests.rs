@@ -238,6 +238,16 @@ fn spawn_abi_rejects_invalid_arguments_and_inactive_sessions() {
 }
 
 #[test]
+fn world_spawn_abi_rejects_inactive_calls() {
+    use crate::live::dimensions::rustolia_live_world_set_spawn as set_spawn;
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    assert_eq!(set_spawn(0, 40, 64, 40, 20., -15.), Default::default());
+    assert_eq!(set_spawn(-1, 40, 64, 40, 20., -15.), Default::default());
+    assert_eq!(set_spawn(0, 40, 64, 40, f32::NAN, 0.), Default::default());
+}
+
+#[test]
 fn world_abi_rejects_invalid_arguments_and_inactive_sessions() {
     use crate::plugins::{
         rustolia_plugin_api_drop_item as drop_item, rustolia_plugin_api_highest_block_y as highest,
@@ -1392,6 +1402,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
 #[test]
 #[ignore = "requires the Canvas registry and terrain snapshots"]
 fn mounted_world_api_uses_the_destination_owner() -> std::io::Result<()> {
+    use crate::live::dimensions::rustolia_live_world_set_spawn as set_spawn;
     use crate::plugins::{
         rustolia_plugin_api_block_set as set, rustolia_plugin_api_drop_item as drop_item,
         rustolia_plugin_api_highest_block_y as highest,
@@ -1442,13 +1453,13 @@ fn mounted_world_api_uses_the_destination_owner() -> std::io::Result<()> {
         )?;
         let registration = crate::live::register_server(
             &server,
-            registry,
+            registry.clone(),
             visit,
             (&rustolia::config::ServerConfig::default()).into(),
             None,
         )
         .unwrap();
-        let checks = (|| -> std::io::Result<()> {
+        let checks = (|| -> std::io::Result<[PlayerLocation; 2]> {
             let x = POSITION;
             let z = POSITION;
             let y = 200;
@@ -1519,32 +1530,90 @@ fn mounted_world_api_uses_the_destination_owner() -> std::io::Result<()> {
                 assert_eq!(wrong_world, i32::MIN);
                 assert_eq!(wrong_global, -2);
             }
+            let overworld = server.world_access();
+            let nether = server.dimension_access(Nether).unwrap();
+            let end = server.dimension_access(End).unwrap();
+            let expected_nether = PlayerLocation {
+                pos: [-12.5, 64., 80.5],
+                rotation: [37., -21.5],
+            };
+            let expected_end = PlayerLocation {
+                pos: [80.5, 72., -12.5],
+                rotation: [-180., 90.],
+            };
+            assert_eq!(set_spawn(1, -13, 64, 80, 37., -21.5), Default::default());
+            let original = [
+                overworld.world_spawn(),
+                nether.world_spawn(),
+                end.world_spawn(),
+            ];
             let (send, receive) = mpsc::channel();
-            server
-                .world_access()
+            overworld
                 .scheduler()
                 .schedule_global(1, None, move |_, _| {
-                    let _ = send.send([
-                        difficulty(-1, 1),
-                        difficulty(3, 1),
-                        difficulty(1, 3),
-                        crate::rules::rustolia_live_difficulty(),
-                        difficulty(2, 1),
-                        crate::rules::rustolia_live_difficulty(),
-                    ]);
+                    let _ = send.send((
+                        [
+                            difficulty(-1, 1),
+                            difficulty(3, 1),
+                            difficulty(1, 3),
+                            crate::rules::rustolia_live_difficulty(),
+                            difficulty(2, 1),
+                            crate::rules::rustolia_live_difficulty(),
+                        ],
+                        [
+                            set_spawn(-1, 0, 64, 0, 0., 0.),
+                            set_spawn(3, 0, 64, 0, 0., 0.),
+                            set_spawn(1, i32::MAX, 64, 0, 0., 0.),
+                            set_spawn(1, 0, 512, 0, 0., 0.),
+                            set_spawn(2, 0, 64, 0, f32::NAN, 0.),
+                            set_spawn(2, 0, 64, 0, 0., f32::INFINITY),
+                        ],
+                        [
+                            set_spawn(1, -13, 64, 80, 37., -21.5),
+                            set_spawn(2, 80, 72, -13, 540., 100.),
+                        ],
+                    ));
                 })
                 .map_err(std::io::Error::other)?;
-            assert_eq!(
-                receive
-                    .recv_timeout(Duration::from_secs(5))
-                    .map_err(std::io::Error::other)?,
-                [-1, -1, 0, 3, 0, 1]
+            let (difficulty_results, invalid, previous) = receive
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(std::io::Error::other)?;
+            assert_eq!(difficulty_results, [-1, -1, 0, 3, 0, 1]);
+            assert!(
+                invalid
+                    .into_iter()
+                    .all(|result| result == Default::default())
             );
-            Ok(())
+            for (result, before) in previous.into_iter().zip(&original[1..]) {
+                let before = before.unwrap();
+                assert_eq!(result.accepted, 1);
+                assert_eq!(result.pos, before.pos.map(|value| value.floor() as i32));
+                assert_eq!(result.rotation, before.rotation);
+            }
+            assert_eq!(
+                [
+                    overworld.world_spawn(),
+                    nether.world_spawn(),
+                    end.world_spawn()
+                ],
+                [original[0], Some(expected_nether), Some(expected_end)]
+            );
+            Ok([expected_nether, expected_end])
         })();
         let shutdown = server.shutdown();
         drop(registration);
-        checks.and(shutdown)
+        shutdown?;
+        let expected = checks?;
+        let reopened = LocalServer::with_properties(
+            DedicatedWorld::resolve(&root, &properties)?,
+            registry,
+            PlaySettings::default(),
+        )?;
+        let saved =
+            [Nether, End].map(|level| reopened.dimension_access(level).unwrap().world_spawn());
+        reopened.shutdown()?;
+        assert_eq!(saved, expected.map(Some));
+        Ok(())
     })();
     let cleanup = fs::remove_dir_all(root);
     result.and(cleanup)

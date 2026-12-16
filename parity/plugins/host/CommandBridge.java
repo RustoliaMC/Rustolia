@@ -18,7 +18,12 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.md_5.bungee.api.ChatMessageType;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.md_5.bungee.api.chat.BaseComponent;
+import org.apache.commons.lang3.StringUtils;
+import org.bukkit.Bukkit;
+import org.bukkit.command.Command;
 import org.bukkit.command.CommandException;
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.command.PluginIdentifiableCommand;
 import org.bukkit.command.SimpleCommandMap;
@@ -190,6 +195,11 @@ final class CommandBridge {
 
     void attach(Player player) {
         int id = player.getEntityId();
+        when(player.performCommand(nullable(String.class))).thenAnswer(call -> {
+            String command = call.getArgument(0);
+            Preconditions.checkArgument(command != null, "command cannot be null");
+            return Bukkit.getServer().dispatchCommand(player, command);
+        });
         attachPotionEffects(player, id);
         locations.attach(player);
         tags.attach(player, id);
@@ -293,6 +303,43 @@ final class CommandBridge {
 
     boolean active() {
         return sender.get() != null;
+    }
+
+    boolean dispatchCommand(CommandSender rawSender, String commandLine) {
+        Preconditions.checkArgument(rawSender != null, "sender cannot be null");
+        Preconditions.checkArgument(commandLine != null, "commandLine cannot be null");
+        if (rawSender instanceof Player player) {
+            if (!host.ownsEntity(player)) throw new IllegalStateException("Dispatching command async");
+        } else if (rawSender instanceof ConsoleCommandSender) {
+            if (!Bukkit.isGlobalTickThread()) throw new IllegalStateException("Dispatching command async");
+        } else {
+            throw new UnsupportedOperationException("Dispatching command for " + rawSender);
+        }
+
+        String body = StringUtils.normalizeSpace(commandLine.trim());
+        if (body.startsWith("/")) body = body.substring(1).trim();
+        var command = registeredCommand(body);
+        return command != null && execute(rawSender, body, command);
+    }
+
+    private Command registeredCommand(String body) {
+        if (body.isEmpty()) return null;
+        String label = body.split(" ", 2)[0].toLowerCase(Locale.ROOT);
+        var command = map.getCommand(label);
+        return command instanceof PluginIdentifiableCommand owned
+            && owned.getPlugin() != null && owned.getPlugin().isEnabled() ? command : null;
+    }
+
+    private boolean execute(CommandSender sender, String body, Command command) {
+        try {
+            // Legacy PluginCommand checks permissions during execute.
+            if (!(command instanceof PluginCommand) && !command.testPermission(sender)) return true;
+            return map.dispatch(sender, body);
+        } catch (CommandException error) {
+            ((PluginIdentifiableCommand) command).getPlugin().getLogger().log(Level.WARNING, "Plugin command failed", error);
+            sender.sendMessage("An internal error occurred while attempting to perform this command");
+            return true;
+        }
     }
 
     private static org.bukkit.Input movement(int bits) {
@@ -1236,19 +1283,11 @@ final class CommandBridge {
                 return 1;
             }
             String body = input(length);
-            String label = body.split(" ", 2)[0].toLowerCase(Locale.ROOT);
-            var command = map.getCommand(label);
-            if (!(command instanceof PluginIdentifiableCommand owned)
-                || owned.getPlugin() == null || !owned.getPlugin().isEnabled()) {
-                return 0;
-            }
+            var command = registeredCommand(body);
+            if (command == null) return 0;
             sender.set(player);
+            if (action == 2) return execute(player, body, command) ? 1 : 0;
             try {
-                if (action == 2) {
-                    // Legacy PluginCommand checks permissions during execute.
-                    if (!(command instanceof PluginCommand) && !command.testPermission(player)) return 1;
-                    return map.dispatch(player, body) ? 1 : 0;
-                }
                 if (action == 3) {
                     var values = map.tabComplete(player, body);
                     if (values != null) for (var value : values) line(value);
@@ -1256,8 +1295,7 @@ final class CommandBridge {
                 }
                 return 0;
             } catch (CommandException error) {
-                owned.getPlugin().getLogger().log(Level.WARNING, "Plugin command failed", error);
-                if (action == 2) player.sendMessage("An internal error occurred while attempting to perform this command");
+                ((PluginIdentifiableCommand) command).getPlugin().getLogger().log(Level.WARNING, "Plugin command failed", error);
                 return 1;
             }
         } catch (Throwable ex) {

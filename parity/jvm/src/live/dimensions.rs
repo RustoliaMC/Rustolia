@@ -205,6 +205,40 @@ pub extern "C" fn rustolia_live_world_metadata(dimension: i32) -> WorldMetadata 
     .unwrap_or_default()
 }
 
+#[derive(Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct PreviousWorldSpawn {
+    pub(crate) pos: [i32; 3],
+    pub(crate) rotation: [f32; 2],
+    pub(crate) accepted: i32,
+}
+
+// SAFETY: this library owns this symbol and returns a C struct by value.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_world_set_spawn(
+    dimension: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    yaw: f32,
+    pitch: f32,
+) -> PreviousWorldSpawn {
+    std::panic::catch_unwind(|| {
+        let live = live_access()?;
+        let previous =
+            live.dimension(dimension)?
+                .plugin_set_spawn(&live.world, [x, y, z], [yaw, pitch])?;
+        Some(PreviousWorldSpawn {
+            pos: previous.pos.map(|value| value.floor() as i32),
+            rotation: previous.rotation,
+            accepted: 1,
+        })
+    })
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
 // Each level has its own game time, including when configured to use the
 // primary clock manager for day time and time-driven timelines.
 // SAFETY: this library owns this symbol with this C ABI.

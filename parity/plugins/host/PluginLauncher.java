@@ -87,6 +87,13 @@ public final class PluginLauncher extends LiveHost {
     private void directory(org.bukkit.Server server) {
         var version = SharedConstants.getCurrentVersion().name();
         when(server.getMinecraftVersion()).thenReturn(version);
+        when(server.dispatchCommand(nullable(org.bukkit.command.CommandSender.class), nullable(String.class)))
+            .thenAnswer(call -> commands.dispatchCommand(call.getArgument(0), call.getArgument(1)));
+        var console = server.getConsoleSender();
+        doAnswer(call -> {
+            console.sendMessage(net.kyori.adventure.text.Component.text(call.<String>getArgument(0)));
+            return null;
+        }).when(console).sendMessage(anyString());
         when(server.createWorldBorder()).thenCallRealMethod();
         when(server.getOperators()).thenAnswer(call -> commands.operators.list());
         var nameWithVersion = server.getName() + " (MC: " + version + ")";
