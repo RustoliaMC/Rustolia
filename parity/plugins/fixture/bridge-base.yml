@@ -1,0 +1,5 @@
+name: BridgeBase
+main: fixture.BridgeBase
+version: '1'
+api-version: '26.3'
+folia-supported: true

@@ -49,6 +49,7 @@ public final class PluginLauncher extends LiveHost {
     private final CountDownLatch stop = new CountDownLatch(1);
     private final CountDownLatch finished = new CountDownLatch(1);
     private final PluginSet plugins;
+    private final boolean probeApi = "1".equals(System.getenv("RUSTOLIA_PLUGIN_API_PROBE"));
     private final PlayerStatistics statistics;
     final PlayerVisibility visibility;
     private final PlayerConnections connections;
@@ -64,7 +65,6 @@ public final class PluginLauncher extends LiveHost {
     PluginLauncher(Arena arena, Path library, PaperPluginManagerImpl manager, org.bukkit.command.SimpleCommandMap map)
             throws ReflectiveOperationException {
         super(arena, library, manager, map);
-        var symbols = java.lang.foreign.SymbolLookup.libraryLookup(library, arena);
         statistics = new PlayerStatistics(this, symbols);
         visibility = new PlayerVisibility(this, symbols);
         connections = commands.channels.connections;
@@ -74,7 +74,7 @@ public final class PluginLauncher extends LiveHost {
         warnings = new PlayerWarnings(this, symbols);
         teleports = new PlayerTeleports(this, symbols, arena);
         regions = new CanvasRegions(symbols, worlds);
-        plugins = new PluginSet(new RustApiBridge(symbols));
+        plugins = new PluginSet(api);
         worlds.bindRegions(regions);
         regions.bind(org.bukkit.Bukkit.getServer());
         when(org.bukkit.Bukkit.getServer().getAsyncScheduler()).thenReturn(async);
@@ -255,7 +255,10 @@ public final class PluginLauncher extends LiveHost {
         if (actor == null) return;
         if (event == Lifecycle.JOIN) roster.add(actor.player);
         try {
-            if (event == Lifecycle.JOIN) commands.channels.advertise(id);
+            if (event == Lifecycle.JOIN) {
+                if (probeApi) LiveApiProbe.verify(api, worlds, actor.player);
+                commands.channels.advertise(id);
+            }
             notifyPlayer(actor.player, event);
         } finally {
             if (event == Lifecycle.QUIT) {
@@ -323,6 +326,7 @@ public final class PluginLauncher extends LiveHost {
     private void startPlugins() {
         worlds.distances.attach(org.bukkit.Bukkit.getServer());
         limits.attach(org.bukkit.Bukkit.getServer());
+        if (probeApi) plugins.verifyActivePreflight();
         plugins.load(manager);
         plugins.enable(manager, PluginLoadOrder.STARTUP);
         worldVisible = true;

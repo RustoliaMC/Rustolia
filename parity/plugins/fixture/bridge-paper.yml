@@ -1,0 +1,15 @@
+name: BridgePaper
+main: fixture.BridgePaper
+bootstrapper: fixture.BridgePaper$Bootstrap
+version: '1'
+api-version: '26.3'
+canvas-supported: true
+dependencies:
+  server:
+    BridgeBase:
+      load: BEFORE
+      required: true
+      join-classpath: true
+permissions:
+  bridge.paper:
+    default: true

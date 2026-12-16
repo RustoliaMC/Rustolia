@@ -34,6 +34,10 @@ final class ApiBridgeProbe {
             absent:
               required: true
               load: BEFORE
+          server:
+            base:
+              required: true
+              load: BEFORE
         """;
 
     private static RustApiBridge.Descriptor bukkit(String yaml) {
@@ -65,8 +69,11 @@ final class ApiBridgeProbe {
             bukkit(BASE.replace("folia-supported: true\n", ""))), 1, List.of());
 
         byte[] paper = PAPER.getBytes(UTF_8);
+        var paperOnly = new RustApiBridge.Descriptor(paper, null);
+        check(bridge, "mixed dependency order", server, List.of(paperOnly, base), 0, List.of(1, 0));
+        check(bridge, "missing mixed dependency", server, List.of(paperOnly), 2, List.of());
         var dual = new RustApiBridge.Descriptor(paper, base.bukkit());
-        check(bridge, "dual descriptors", server, List.of(dual), 0, List.of(0));
+        check(bridge, "dual descriptors", server, List.of(dual, base), 0, List.of(1, 0));
         check(bridge, "invalid Bukkit metadata alongside Paper", server, List.of(
             new RustApiBridge.Descriptor(paper, "invalid: [".getBytes(UTF_8))), 1, List.of());
         check(bridge, "invalid Paper metadata alongside Bukkit", server, List.of(

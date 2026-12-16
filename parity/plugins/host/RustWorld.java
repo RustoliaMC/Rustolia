@@ -436,8 +436,18 @@ final class RustWorld {
         });
     }
 
-    private BlockState read(int x, int y, int z) throws Throwable {
-        int id = checked((int) get.invokeExact(x, y, z));
+    int stateIdAt(int x, int y, int z) {
+        try {
+            return checked((int) get.invokeExact(x, y, z));
+        } catch (RuntimeException | Error ex) {
+            throw ex;
+        } catch (Throwable ex) {
+            throw new AssertionError("Native block request failed", ex);
+        }
+    }
+
+    private BlockState read(int x, int y, int z) {
+        int id = stateIdAt(x, y, z);
         var state = net.minecraft.world.level.block.Block.stateById(id);
         if (net.minecraft.world.level.block.Block.getId(state) != id) {
             throw new AssertionError("Unknown block state ID " + id);

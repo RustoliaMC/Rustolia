@@ -106,6 +106,23 @@ fn preflight_validates_manifest_before_visiting_in_dependency_order() {
         (1, vec![])
     );
     assert_eq!(run(vec![[Some("invalid: ["), Some(PROVIDER)]]), (1, vec![]));
+    let mixed_paper = "name: PaperOnly
+main: test.Paper
+version: 1
+api-version: '26.3'
+canvas-supported: true
+dependencies:
+  server:
+    Base:
+      load: BEFORE
+      required: true
+      join-classpath: true
+";
+    assert_eq!(
+        run(vec![[Some(mixed_paper), None], provider]),
+        (0, vec![1, 0])
+    );
+    assert_eq!(run(vec![[Some(mixed_paper), None]]), (2, vec![]));
     assert!(lifecycle::Manifest::read(Some(canvas_paper), Some("invalid: [")).is_ok());
     assert!(lifecycle::Manifest::read(Some("broken: ["), Some(PROVIDER)).is_err());
     let descriptor = lifecycle::Manifest::read(None, Some(CONSUMER)).unwrap();
@@ -117,6 +134,125 @@ fn preflight_validates_manifest_before_visiting_in_dependency_order() {
             .as_slice(),
         [Rejection::Missing { .. }]
     ));
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn active_plugin_abi_queries_read_the_joining_players_owner() {
+    use crate::plugins::{
+        rustolia_plugin_api_block_at, rustolia_plugin_api_block_state,
+        rustolia_plugin_api_player_health, rustolia_plugin_api_registry_id,
+    };
+    use rustolia::{
+        play::{LocalServer, PlaySettings, PlayerEventKind},
+        protocol::Connection,
+    };
+    use std::{fs, net::TcpStream};
+
+    const STATE: &[u8] = b"minecraft:oak_log[axis=x]";
+    const REGISTRY: &[u8] = b"minecraft:block";
+    const ENTRY: &[u8] = b"minecraft:stone";
+    extern "C" fn visit(_: i64, _: i64) {}
+    extern "C" fn state_byte(offset: i32) -> i32 {
+        i32::from(STATE[offset as usize])
+    }
+    extern "C" fn registry_byte(key: i32, offset: i32) -> i32 {
+        i32::from([REGISTRY, ENTRY][key as usize][offset as usize])
+    }
+
+    let snapshot = std::env::var_os("RUSTOLIA_PLUGIN_REGISTRY")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            let direct = std::path::PathBuf::from(rustolia::registry::VANILLA_SNAPSHOT);
+            if direct.exists() {
+                direct
+            } else {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../..")
+                    .join(rustolia::registry::VANILLA_SNAPSHOT)
+            }
+        });
+    let registry = Arc::new(RegistrySnapshot::load(snapshot).unwrap());
+    let state = registry
+        .block_state_id("minecraft:oak_log", &[("axis", "x")])
+        .unwrap();
+    let ground = registry
+        .default_block_state("minecraft:grass_block")
+        .unwrap();
+    let stone = registry.id("minecraft:block", "minecraft:stone").unwrap();
+
+    let (send, receive) = mpsc::channel();
+    let settings = PlaySettings {
+        threshold: -1,
+        player_details: true,
+        player_events: Some(Arc::new(move |event| {
+            if event.kind == PlayerEventKind::Join {
+                let handle = entities::player_handle(event.uuid);
+                let queries = (
+                    handle.map(|handle| handle.id),
+                    rustolia_plugin_api_block_state(STATE.len() as i32, Some(state_byte)),
+                    rustolia_plugin_api_block_at(0, 40, 63, 40),
+                    rustolia_plugin_api_registry_id(
+                        REGISTRY.len() as i32,
+                        ENTRY.len() as i32,
+                        Some(registry_byte),
+                    ),
+                    rustolia_plugin_api_player_health(event.id),
+                );
+                let _ = send.send((event.id, queries));
+            }
+        })),
+        ..PlaySettings::default()
+    };
+    let world = std::env::temp_dir().join(format!("rustolia-bridge-test-{}", std::process::id()));
+    fs::create_dir(&world).unwrap();
+    let result = (|| -> std::io::Result<_> {
+        let server = LocalServer::with_settings(&world, 0, registry.clone(), settings)?;
+        let registration = crate::live::register_server(&server, registry, visit, false).unwrap();
+        let join = (|| -> std::io::Result<_> {
+            let socket = TcpStream::connect(server.address())?;
+            socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut client = Connection::new(socket);
+            let mut handshake = b"\x89\x06\x09localhost".to_vec();
+            handshake.extend(server.address().port().to_be_bytes());
+            handshake.push(2);
+            client.send(0, &handshake)?;
+            let mut hello = b"\x06Bridge".to_vec();
+            hello.extend([0; 16]);
+            client.send(0, &hello)?;
+            assert_eq!(client.receive()?.id, 2);
+            client.send(3, &[])?;
+            while client.receive()?.id != 15 {}
+            client.send(7, &[0])?;
+            while client.receive()?.id != 3 {}
+            client.send(3, &[])?;
+            let teleport = loop {
+                let packet = client.receive()?;
+                if packet.id == 73 {
+                    break packet.payload;
+                }
+            };
+            // Echo the teleport ID, position and rotation. Skip the velocity
+            // between position and rotation and the relative flags at the end.
+            let (id_and_position, velocity_and_rotation) = teleport.split_at(1 + 3 * 8);
+            let rotation = &velocity_and_rotation[3 * 8..3 * 8 + 2 * 4];
+            client.send(0, &[id_and_position, rotation].concat())?;
+            receive
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(std::io::Error::other)
+        })();
+        let shutdown = server.shutdown();
+        drop(registration);
+        shutdown?;
+        join
+    })();
+    fs::remove_dir_all(&world).unwrap();
+    let (id, queries) = result.unwrap();
+    assert_eq!(
+        queries,
+        (Some(id), state as i32, ground as i32, stone as i32, 20.0)
+    );
+    assert!(rustolia_plugin_api_player_health(id).is_nan());
 }
 
 #[test]

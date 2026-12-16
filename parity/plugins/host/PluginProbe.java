@@ -427,7 +427,7 @@ public final class PluginProbe {
         }
     }
 
-    private Traces run(Path path, List<Path> serviceJars, RegionScheduler region) throws Throwable {
+    private Traces run(Path path, List<Path> serviceJars, RegionScheduler region, RustApiBridge api) throws Throwable {
         result = null;
         setupManager();
         scheduler = region;
@@ -438,7 +438,7 @@ public final class PluginProbe {
         var unrelated = mock(Plugin.class);
         when(unrelated.isEnabled()).thenReturn(true);
         var ran = new AtomicInteger();
-        try (var jar = new JarFile(path.toFile()); var providers = new PluginSet()) {
+        try (var jar = new JarFile(path.toFile()); var providers = new PluginSet(api)) {
             providers.prepare(serviceJars);
             var plugin = load(path, jar);
             var edits = new BlockEvents(manager, plugin, unrelated, world,
@@ -494,7 +494,12 @@ public final class PluginProbe {
         // Supply the dependent JAR first to exercise actual host ordering.
         var serviceJars = List.of(Path.of(args[5]), Path.of(args[6]));
         System.out.println("The Java fixture intentionally triggers three Canvas TickThread ownership violations.");
-        var baseline = probe.run(jar, serviceJars, new FoliaRegionScheduler());
+        var library = Path.of(args[0]);
+        Traces baseline;
+        try (var arena = Arena.ofConfined()) {
+            var api = new RustApiBridge(java.lang.foreign.SymbolLookup.libraryLookup(library, arena));
+            baseline = probe.run(jar, serviceJars, new FoliaRegionScheduler(), api);
+        }
         System.out.println("Canvas plugin trace " + baseline.scheduling());
         Bootstrap.realStdoutPrintln("Canvas service trace " + baseline.services());
         var expected = List.of(
@@ -528,7 +533,8 @@ public final class PluginProbe {
             throw new AssertionError("Unexpected Canvas service trace " + baseline.services());
         }
         try (var arena = Arena.ofShared()) {
-            var rust = probe.run(jar, serviceJars, new RustScheduler(arena, Path.of(args[0]), probe.clock));
+            var api = new RustApiBridge(java.lang.foreign.SymbolLookup.libraryLookup(library, arena));
+            var rust = probe.run(jar, serviceJars, new RustScheduler(arena, library, probe.clock), api);
             if (!rust.equals(baseline)) throw new AssertionError("Rust plugin trace " + rust);
         }
         Bootstrap.realStdoutPrintln("Plugin class loading, native global callbacks, owner-checked block I/O, events, "

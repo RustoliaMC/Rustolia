@@ -871,19 +871,11 @@ pub extern "C" fn rustolia_live_run_debug(
         let server = start_server(directory, registry.clone(), settings)
             .inspect_err(|err| eprintln!("Live server start failed: {err}"))
             .ok()?;
-        let registration = register_live(
-            LiveAccess {
-                world: server.world_access(),
-                worlds: dimensions::mounts(&server),
-                tickets: regions::Tickets::new(&server),
-                teleports: teleports::Completions::default(),
-                players: server.player_entities(),
-                operators: server.operators(),
-                rules: crate::rules::mounts(&server),
-                registry,
-                machine_snapshots: config.server.tile_entity_snapshot_creation,
-            },
+        let registration = register_server(
+            &server,
+            registry,
             visit,
+            config.server.tile_entity_snapshot_creation,
         );
         let address = server.address();
         let status = if registration.is_some() && address.ip().is_loopback() {
@@ -911,6 +903,28 @@ pub extern "C" fn rustolia_live_run_debug(
         }
         (!failed.load(Ordering::Relaxed)).then_some(status)
     })
+}
+
+pub(super) fn register_server(
+    server: &LocalServer,
+    registry: Arc<RegistrySnapshot>,
+    visit: Visit,
+    machine_snapshots: bool,
+) -> Option<crate::plugins::Registration> {
+    register_live(
+        LiveAccess {
+            world: server.world_access(),
+            worlds: dimensions::mounts(server),
+            tickets: regions::Tickets::new(server),
+            teleports: teleports::Completions::default(),
+            players: server.player_entities(),
+            operators: server.operators(),
+            rules: crate::rules::mounts(server),
+            registry,
+            machine_snapshots,
+        },
+        visit,
+    )
 }
 
 fn load_gameplay(

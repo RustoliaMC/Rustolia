@@ -31,6 +31,8 @@ abstract class LiveHost {
     private final MethodHandle run, callbackWorld;
     final MethodHandle breakRewards;
     private final MemorySegment client, edit, tasks, lifecycle, finish, buckets, signals;
+    final SymbolLookup symbols;
+    final RustApiBridge api;
     final RustScheduler scheduler;
     final RustWorld blocks;
     final MountedWorlds worlds;
@@ -40,7 +42,8 @@ abstract class LiveHost {
             throws ReflectiveOperationException {
         this.manager = manager;
         var linker = Linker.nativeLinker();
-        var symbols = SymbolLookup.libraryLookup(library, arena);
+        symbols = SymbolLookup.libraryLookup(library, arena);
+        api = new RustApiBridge(symbols);
         callbackWorld = linker.downcallHandle(symbols.findOrThrow("rustolia_live_callback_dimension"),
             FunctionDescriptor.of(JAVA_INT));
         breakRewards = linker.downcallHandle(symbols.findOrThrow("rustolia_live_break_rewards"),
