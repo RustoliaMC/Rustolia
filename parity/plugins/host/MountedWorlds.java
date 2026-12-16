@@ -14,8 +14,8 @@ final class MountedWorlds {
     final WorldMetadata metadata;
     private final MethodHandle mask, player, owns;
 
-    MountedWorlds(SymbolLookup symbols, RustWorld primary) {
-        levels = new RustWorld[]{primary, RustWorld.live(symbols, 1), RustWorld.live(symbols, 2)};
+    MountedWorlds(SymbolLookup symbols, RustApiBridge api, RustWorld primary) {
+        levels = new RustWorld[]{primary, RustWorld.live(symbols, api, 1), RustWorld.live(symbols, api, 2)};
         distances = new ViewDistances(symbols);
         metadata = new WorldMetadata(symbols);
         for (int i = 0; i < levels.length; i++) {

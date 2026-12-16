@@ -4,12 +4,36 @@
 use std::any::Any;
 
 use rustolia::{
+    auxiliary::EntityPose,
     bukkit_api_entity as bukkit, bukkit_api_inventory as inventory,
     craftbukkit_entity_am::{self as am, EntityHost as _},
     craftbukkit_entity_nz as nz, craftbukkit_inventory as craft_inventory,
-    play::{PlayerControlState, PlayerDetails},
+    play::{PlayerControlState, PlayerDetails, PluginBlockError},
     player_data::Item,
 };
+
+pub fn spawn_live_entity(
+    dimension: i32,
+    entity_id: &str,
+    pos: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+) -> Result<i32, PluginBlockError> {
+    let live = crate::plugins::live_access().ok_or(PluginBlockError::Unavailable)?;
+    let world = live
+        .dimension(dimension)
+        .ok_or(PluginBlockError::Unavailable)?;
+    if crate::live::in_event_frame() {
+        let pose = EntityPose {
+            pos,
+            ..EntityPose::default()
+        };
+        if world.scheduler().owns(pose.chunk()) {
+            return Err(PluginBlockError::Unavailable);
+        }
+    }
+    world.plugin_spawn_entity(entity_id, pos, yaw, pitch)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PlayerHandle {

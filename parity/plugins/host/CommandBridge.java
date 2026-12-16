@@ -115,6 +115,15 @@ final class CommandBridge {
         when(player.getEnderChest()).thenReturn(personal);
         when(player.getCanPickupItems()).thenReturn(true);
         when(player.getGameMode()).thenAnswer(call -> org.bukkit.GameMode.getByValue((int) state(id) & 255));
+        doAnswer(call -> {
+            org.bukkit.GameMode mode = call.getArgument(0);
+            if (mode == null) throw new IllegalArgumentException("Game mode is required");
+            if (!host.ownsEntity(player)) throw new IllegalStateException("Game mode change requires the player owner");
+            if (host.api.playerSetGameMode(id, mode.getValue()) <= 0) {
+                throw new IllegalStateException("Game mode change is unavailable");
+            }
+            return null;
+        }).when(player).setGameMode(nullable(org.bukkit.GameMode.class));
         when(player.isSneaking()).thenAnswer(call -> (state(id) & (2L << 8)) != 0);
         when(player.isSprinting()).thenAnswer(call -> (state(id) & (8L << 8)) != 0);
         when(player.isSwimming()).thenAnswer(call -> (state(id) & (16L << 8)) != 0);

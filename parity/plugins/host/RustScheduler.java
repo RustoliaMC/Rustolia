@@ -94,14 +94,14 @@ final class RustScheduler extends FoliaGlobalRegionScheduler implements RegionSc
     private final ThreadLocal<Boolean> dispatching = ThreadLocal.withInitial(() -> false);
 
     RustScheduler(Arena arena, Path library, ThreadLocal<Long> clock) {
-        this(arena, SymbolLookup.libraryLookup(library, arena), clock);
+        this(arena, SymbolLookup.libraryLookup(library, arena), clock, null);
     }
 
-    static RustScheduler live(Arena arena, SymbolLookup symbols) {
-        return new RustScheduler(arena, symbols, null);
+    static RustScheduler live(Arena arena, SymbolLookup symbols, RustApiBridge api) {
+        return new RustScheduler(arena, symbols, null, api);
     }
 
-    private RustScheduler(Arena arena, SymbolLookup symbols, ThreadLocal<Long> clock) {
+    private RustScheduler(Arena arena, SymbolLookup symbols, ThreadLocal<Long> clock, RustApiBridge api) {
         this.arena = arena;
         services = new RustServices(symbols);
         run = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_run"), FunctionDescriptor.of(JAVA_INT, ADDRESS));
@@ -125,8 +125,8 @@ final class RustScheduler extends FoliaGlobalRegionScheduler implements RegionSc
             FunctionDescriptor.of(JAVA_INT, JAVA_INT));
         scheduleEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_schedule_entity"),
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_LONG));
-        blocks = clock == null ? RustWorld.live(symbols) : new RustWorld(symbols, clock);
-        worlds = clock == null ? new MountedWorlds(symbols, blocks) : null;
+        blocks = clock == null ? RustWorld.live(symbols, api, 0) : new RustWorld(symbols, clock);
+        worlds = clock == null ? new MountedWorlds(symbols, api, blocks) : null;
     }
 
     private static int call(MethodHandle method, Object... args) {

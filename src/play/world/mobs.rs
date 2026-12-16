@@ -22,6 +22,7 @@ mod protection;
 mod reinforcement;
 mod spyglass;
 mod summon;
+pub(in crate::play) use summon::SummonOutcome;
 mod view;
 mod waypoints;
 pub(in crate::play) use armor_stands::{ArmorStand, StandAction, StandReply};

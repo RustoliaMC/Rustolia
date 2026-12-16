@@ -50,7 +50,7 @@ abstract class LiveHost {
             FunctionDescriptor.of(JAVA_INT));
         breakRewards = linker.downcallHandle(symbols.findOrThrow("rustolia_live_break_rewards"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
-        scheduler = RustScheduler.live(arena, symbols);
+        scheduler = RustScheduler.live(arena, symbols, api);
         blocks = scheduler.blocks;
         worlds = scheduler.worlds;
         if (map != null) worlds.bindRules(new RuleBridge(this, symbols, arena));

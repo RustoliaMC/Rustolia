@@ -1,8 +1,10 @@
 import java.net.Socket;
+import java.util.HashSet;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
@@ -16,6 +18,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
+import org.bukkit.GameMode;
 import org.bukkit.Material;
 import org.bukkit.block.Furnace;
 import org.bukkit.entity.EntityType;
@@ -50,6 +53,10 @@ final class LiveApiProbe {
         }
         expectFailure(UnsupportedOperationException.class, () -> player.getWorld()
             .getBlockAt(EDIT.getX(), EDIT.getY(), EDIT.getZ()).setType(Material.STONE, false));
+        expectFailure(UnsupportedOperationException.class, () -> player.getWorld()
+            .spawnEntity(player.getLocation(), EntityType.SHEEP));
+        expectFailure(IllegalStateException.class, () -> player.getWorld()
+            .spawnEntity(player.getLocation().add(50_000, 0, 0), EntityType.SHEEP));
         previewVerified = true;
     }
 
@@ -83,6 +90,34 @@ final class LiveApiProbe {
         }
 
         var world = location.getWorld();
+        if (!world.getNearbyEntities(location, 4, 4, 4).contains(player)
+            || !world.getNearbyPlayers(location.clone().add(4, 0, 0), 4, 0, 0).contains(player)
+            || world.getNearbyPlayers(location.clone().add(0, 5, 0), 4, 4, 4).contains(player)) {
+            throw new AssertionError("Unexpected nearby player results");
+        }
+        expectFailure(IllegalArgumentException.class, () -> world.getNearbyEntities(null, 4, 4, 4));
+        expectFailure(IllegalArgumentException.class, () -> world.getNearbyPlayers(location, 4, Double.NaN, 4));
+        expectFailure(IllegalArgumentException.class, () -> world.getNearbyEntities(location, -1, 4, 4));
+        expectFailure(UnsupportedOperationException.class,
+            () -> world.getNearbyPlayers(location, 4, 4, 4, p -> true));
+        for (var otherWorld : worlds.list()) {
+            if (otherWorld == world) continue;
+            var otherLocation = new org.bukkit.Location(otherWorld, location.getX(), location.getY(), location.getZ());
+            if (otherWorld.getNearbyPlayers(otherLocation, 4, 4, 4).contains(player)) {
+                throw new AssertionError("Nearby player query crossed dimensions");
+            }
+            expectFailure(IllegalArgumentException.class, () -> world.getNearbyEntities(otherLocation, 4, 4, 4));
+        }
+        var spawnLocation = location.clone().add(1, 2, 0);
+        CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class,
+            () -> world.spawnEntity(spawnLocation, EntityType.SHEEP))).join();
+        var sheep = world.spawnEntity(spawnLocation, EntityType.SHEEP);
+        if (sheep.getEntityId() <= 0 || sheep.getType() != EntityType.SHEEP
+            || sheep.getWorld() != world || !spawnLocation.equals(sheep.getLocation())) {
+            throw new AssertionError("Unexpected live sheep handle");
+        }
+        expectFailure(UnsupportedOperationException.class, sheep::remove);
+
         var furnace = world.getBlockAt(FURNACE.getX(), FURNACE.getY(), FURNACE.getZ());
         var configured = (Furnace) furnace.getState();
         var captured = (Furnace) furnace.getState(true);
@@ -120,14 +155,17 @@ final class LiveApiProbe {
             || api.playerHasPermission(Integer.MAX_VALUE, "bridge.paper") >= 0
             || api.playerSendMessage(Integer.MAX_VALUE, MESSAGE) != 0
             || api.playerSendMessage(id, "é".repeat(4097)) >= 0
-            || api.playerSendMessage(id, MESSAGE) != 1
+            || api.playerSendMessage(id, MESSAGE + " " + sheep.getEntityId()) != 1
             || api.playerSetGameMode(Integer.MAX_VALUE, 0) != 0
             || api.playerSetGameMode(id, 4) >= 0
-            || api.playerSetGameMode(id, 2) != 1
             || api.playerSetItem(Integer.MAX_VALUE, SLOT, "minecraft:diamond", 3) != 0
             || api.playerSetItem(id, SLOT, "minecraft:diamond", 65) != -1) {
             throw new AssertionError("Unexpected live player API status");
         }
+        expectFailure(IllegalArgumentException.class, () -> player.setGameMode(null));
+        CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class,
+            () -> player.setGameMode(GameMode.ADVENTURE))).join();
+        player.setGameMode(GameMode.ADVENTURE);
         var inventory = player.getInventory();
         var diamonds = new ItemStack(Material.DIAMOND, 3);
         CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class,
@@ -157,11 +195,17 @@ final class LiveApiProbe {
                     if (client.receivePlayPacket() instanceof ClientboundBlockChangedAckPacket ack && ack.sequence() == 1) return;
                 }
             }
-            boolean delivered = false, changedMode = false, oak = false, birch = false, set = false, cleared = false;
-            while (!delivered || !changedMode || !oak || !birch || !cleared) {
+            boolean changedMode = false, oak = false, birch = false, set = false, cleared = false;
+            int sheepId = -1;
+            var sheepSpawns = new HashSet<Integer>();
+            while (!changedMode || !oak || !birch || !cleared || !sheepSpawns.contains(sheepId)) {
                 var packet = client.receivePlayPacket();
+                if (packet instanceof ClientboundAddEntityPacket add && add.getType() == EntityTypes.SHEEP && add.getId() > 0) {
+                    sheepSpawns.add(add.getId());
+                }
                 if (packet instanceof ClientboundSystemChatPacket chat && !chat.overlay()) {
-                    delivered |= chat.content().getString().equals(MESSAGE);
+                    var message = chat.content().getString();
+                    if (message.startsWith(MESSAGE + " ")) sheepId = Integer.parseInt(message.substring(MESSAGE.length() + 1));
                 }
                 if (packet instanceof ClientboundGameEventPacket event
                     && event.getEvent() == ClientboundGameEventPacket.CHANGE_GAME_MODE) {

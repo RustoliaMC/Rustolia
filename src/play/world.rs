@@ -1,6 +1,7 @@
 //! An active view holds a level-31 ticket. Each visible chunk's authoritative
 //! state and subscriptions move together when regions merge or split.
 use super::*;
+use crate::auxiliary::EntityPose;
 use crate::chunk::{BlockState, ChunkData, StorageGrid};
 use crate::config::GuardSeverity;
 use crate::data::DataKey;
@@ -224,6 +225,8 @@ pub struct WorldAccess {
     index: Index,
     chunk_stores: ChunkStores,
     dirty: Weak<Dirty>,
+    mobs: Weak<std::sync::OnceLock<mobs::Simulation>>,
+    ground: Weak<std::sync::OnceLock<ground::Ground>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -421,6 +424,77 @@ impl WorldAccess {
         dirty.mark(key, loaded);
         loaded.publish(pos, old, &new);
         Ok(true)
+    }
+
+    /// Publish an entity synchronously in a resident column on its tick owner.
+    /// Each connection's tracker pairs it with viewers of the column.
+    pub fn plugin_spawn_entity(
+        &self,
+        entity_id: &str,
+        pos: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+    ) -> Result<i32, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        if !game::allowed(pos)
+            || !yaw.is_finite()
+            || !pitch.is_finite()
+            || !self
+                .dimension
+                .build_range()
+                .contains(&(pos[1].floor() as i32))
+        {
+            return Err(Unavailable);
+        }
+        let pose = EntityPose {
+            pos,
+            rotation: [yaw, pitch],
+            ..EntityPose::default()
+        };
+        let key = pose.chunk();
+        self.guard_chunk(key, "Cannot spawn plugin entity async")
+            .map_err(|_| WrongOwner)?;
+        if !TickWorld::is_worker() || !self.live.owns(key) {
+            return Err(WrongOwner);
+        }
+        if !self.live.owns_full_columns(std::iter::once(key)) {
+            return Err(Unavailable);
+        }
+        let owner = self.live.local_data_owner().ok_or(Unavailable)?;
+        let store = self
+            .chunk_stores
+            .lock()
+            .unwrap()
+            .get(&owner)
+            .and_then(Weak::upgrade)
+            .ok_or(Unavailable)?;
+        let chunks = store.try_lock().map_err(|_| Unavailable)?;
+        chunks
+            .get(&key)
+            .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+            .ok_or(Unavailable)?;
+        let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+        let sim = mobs.get().ok_or(Unavailable)?;
+        let ground = self.ground.upgrade();
+        let canonical;
+        let entity_id = if entity_id.contains(':') {
+            entity_id
+        } else {
+            canonical = format!("minecraft:{entity_id}");
+            &canonical
+        };
+        sim.summon_record(
+            &chunks,
+            ground.as_ref().and_then(|ground| ground.get()),
+            entity_id,
+            pose,
+            crate::nbt::Compound::new(),
+        )
+        .ok()
+        .and_then(mobs::SummonOutcome::spawned)
+        .filter(|&id| id > 0)
+        .ok_or(Unavailable)
     }
 }
 
@@ -1385,6 +1459,8 @@ impl World {
             index: self.index.clone(),
             chunk_stores: self.chunk_stores.clone(),
             dirty: Arc::downgrade(&self.dirty),
+            mobs: Arc::downgrade(&self.mobs),
+            ground: Arc::downgrade(&self.ground),
         }
     }
 

@@ -640,6 +640,34 @@ pub extern "C" fn rustolia_plugin_api_block_set(
     )
 }
 
+/// Spawn on the destination tick owner with a synchronous UTF-8 entity ID reader.
+/// SAFETY: this library owns this symbol and never retains the reader.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_spawn_entity(
+    dimension: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f32,
+    pitch: f32,
+    length: i32,
+    read: Option<extern "C" fn(i32) -> i32>,
+) -> i32 {
+    use rustolia::play::PluginBlockError;
+    ffi(|| {
+        if length <= 0 {
+            return None;
+        }
+        let read = read?;
+        let entity_id = bridge_text(length, 256, |offset| read(offset))?;
+        match api_entities::spawn_live_entity(dimension, &entity_id, [x, y, z], yaw, pitch) {
+            Ok(id) => Some(id),
+            Err(PluginBlockError::WrongOwner) => Some(blocks::WRONG_OWNER),
+            Err(PluginBlockError::Unavailable) => None,
+        }
+    })
+}
+
 /// Resolve a Paper registry key and entry key to the live native ID.
 /// SAFETY: this library owns this symbol and never retains the reader.
 #[unsafe(no_mangle)]

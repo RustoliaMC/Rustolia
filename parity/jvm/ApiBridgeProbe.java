@@ -86,6 +86,9 @@ final class ApiBridgeProbe {
         if (bridge.blockStateAt(0, 1, 64, -1) != -1 || bridge.blockSet(0, 1, 64, -1, 0) != -1) {
             throw new AssertionError("Block position resolved without an active session");
         }
+        if (bridge.spawnEntity(0, "minecraft:sheep", 1.5, 64, -1, 0, 0) != -1) {
+            throw new AssertionError("Entity spawned without an active session");
+        }
         if (bridge.registryId("minecraft:block", "minecraft:stone") != -1) {
             throw new AssertionError("Registry ID resolved without an active session");
         }

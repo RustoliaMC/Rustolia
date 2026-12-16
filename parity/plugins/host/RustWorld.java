@@ -12,6 +12,8 @@ import java.lang.invoke.MethodHandles;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Supplier;
 import java.util.function.IntUnaryOperator;
 import net.minecraft.core.BlockPos;
@@ -23,12 +25,16 @@ import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.SpreadingSnowyBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import org.bukkit.Chunk;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.TileState;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.block.CraftBlockState;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Player;
 import org.bukkit.event.world.ClockTimeSkipEvent;
 import org.bukkit.event.world.TimeSkipEvent;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
@@ -81,20 +87,16 @@ final class RustWorld {
     }
 
     RustWorld(SymbolLookup symbols, ThreadLocal<Long> clock) {
-        this(symbols, clock, false, 0);
+        this(symbols, clock, null, 0);
     }
 
-    static RustWorld live(SymbolLookup symbols) {
-        return live(symbols, 0);
+    static RustWorld live(SymbolLookup symbols, RustApiBridge api, int dimension) {
+        return new RustWorld(symbols, null, api, dimension);
     }
 
-    static RustWorld live(SymbolLookup symbols, int dimension) {
-        return new RustWorld(symbols, null, true, dimension);
-    }
-
-    private RustWorld(SymbolLookup symbols, ThreadLocal<Long> clock, boolean live, int dimension) {
+    private RustWorld(SymbolLookup symbols, ThreadLocal<Long> clock, RustApiBridge api, int dimension) {
         var linker = Linker.nativeLinker();
-        this.live = live;
+        live = api != null;
         configFlags = live ? RustApiBridge.configFlagsHandle(symbols) : null;
         if (live) {
             chunkAt = MethodHandles.insertArguments(linker.downcallHandle(symbols.findOrThrow("rustolia_live_world_chunk_at"),
@@ -146,6 +148,24 @@ final class RustWorld {
                 if (entity instanceof org.bukkit.entity.Player player)
                     yield mounted != null && mounted.contains(dimension, player) ? player : null;
                 yield entity != null && entity.getWorld() == proxy ? entity : null;
+            }
+            case "spawnEntity" -> {
+                if (!live || args.length != 2) throw new UnsupportedOperationException(method.toString());
+                var at = worldLocation((Location) args[0]).clone();
+                var type = (EntityType) args[1];
+                if (type == null) throw new IllegalArgumentException("Entity type is required");
+                if (type == EntityType.UNKNOWN) throw new UnsupportedOperationException("Unknown entity type");
+                int id = api.spawnEntity(dimension, type.getKey().toString(),
+                    at.getX(), at.getY(), at.getZ(), at.getYaw(), at.getPitch());
+                if (id == -2) throw new IllegalStateException("Entity spawn requires the destination region owner");
+                if (id <= 0) throw new UnsupportedOperationException("Entity spawn is unavailable");
+                yield spawnedEntity(id, type, at);
+            }
+            case "getNearbyEntities", "getNearbyPlayers" -> {
+                if (!live || args.length != 4 || !(args[3] instanceof Double z)) {
+                    throw new UnsupportedOperationException(method.toString());
+                }
+                yield nearbyPlayers(worldLocation((Location) args[0]), (double) args[1], (double) args[2], z);
             }
             case "getWorldBorder" -> {
                 if (border == null) throw new UnsupportedOperationException(method.toString());
@@ -241,6 +261,61 @@ final class RustWorld {
                     yield InvocationHandler.invokeDefault(proxy, method, args == null ? new Object[0] : args);
                 throw new UnsupportedOperationException(method.toString());
             }
+        });
+    }
+
+    private Location worldLocation(Location location) {
+        if (location == null || location.getWorld() != world) {
+            throw new IllegalArgumentException("Location must be in this world");
+        }
+        return location;
+    }
+
+    private static boolean validRadius(double radius) {
+        return Double.isFinite(radius) && radius >= 0;
+    }
+
+    private List<Player> nearbyPlayers(Location center, double x, double y, double z) {
+        if (!validRadius(x) || !validRadius(y) || !validRadius(z)) {
+            throw new IllegalArgumentException("Radii must be finite and non-negative");
+        }
+        var nearby = new ArrayList<Player>();
+        for (var player : org.bukkit.Bukkit.getOnlinePlayers()) {
+            if (!player.isOnline()) continue;
+            Location at;
+            try {
+                at = player.getLocation();
+            } catch (IllegalStateException disconnected) {
+                // A login can retire between the roster and position reads.
+                continue;
+            }
+            if (at.getWorld() == world
+                && Math.abs(at.getX() - center.getX()) <= x
+                && Math.abs(at.getY() - center.getY()) <= y
+                && Math.abs(at.getZ() - center.getZ()) <= z) {
+                nearby.add(player);
+            }
+        }
+        return nearby;
+    }
+
+    private Entity spawnedEntity(int id, EntityType type, Location at) {
+        return adapter(Entity.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getEntityId" -> id;
+            case "getType" -> type;
+            case "getWorld" -> world;
+            case "getLocation" -> {
+                if (args == null) yield at.clone();
+                var output = (Location) args[0];
+                if (output != null) {
+                    output.setWorld(world);
+                    output.set(at.getX(), at.getY(), at.getZ());
+                    output.setYaw(at.getYaw());
+                    output.setPitch(at.getPitch());
+                }
+                yield output;
+            }
+            default -> throw new UnsupportedOperationException(method.toString());
         });
     }
 

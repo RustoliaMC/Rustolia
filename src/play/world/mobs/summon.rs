@@ -10,6 +10,26 @@ use crate::nbt::{Compound, Tag};
 use crate::player_data::{Item, StandAppearance};
 use crate::thrown::{Kind as Projectile, Thrown};
 
+pub(in crate::play) enum SummonOutcome {
+    Spawned(i32),
+    Cancelled(i32),
+}
+
+impl SummonOutcome {
+    pub(in crate::play) fn spawned(self) -> Option<i32> {
+        match self {
+            Self::Spawned(id) => Some(id),
+            Self::Cancelled(_) => None,
+        }
+    }
+
+    fn command_id(self) -> i32 {
+        match self {
+            Self::Spawned(id) | Self::Cancelled(id) => id,
+        }
+    }
+}
+
 fn number(value: &Tag) -> io::Result<f64> {
     let value = match *value {
         Tag::Byte(n) => f64::from(n),
@@ -364,14 +384,14 @@ impl Simulation {
         Ok(Some((mob, uuid)))
     }
 
-    fn summon_record(
+    pub(in crate::play) fn summon_record(
         &self,
         chunks: &Chunks,
         ground: Option<&ground::Ground>,
         name: &str,
         pose: EntityPose,
         mut fields: Compound,
-    ) -> io::Result<i32> {
+    ) -> io::Result<SummonOutcome> {
         let uuid = identity::take(&mut fields)?;
         let key = pose.chunk();
         if matches!(name, "minecraft:item" | "minecraft:experience_orb") {
@@ -385,6 +405,7 @@ impl Simulation {
                     uuid.map_or_else(identity::fresh, Ok)?,
                     fields,
                 )
+                .map(SummonOutcome::Spawned)
             });
         }
         if name == armor_stands::ID {
@@ -401,7 +422,7 @@ impl Simulation {
                     .entry(key)
                     .or_default()
                     .push(actor);
-                Ok(id)
+                Ok(SummonOutcome::Spawned(id))
             });
         }
         if let Some(mut kind) = Projectile::command(name) {
@@ -422,7 +443,7 @@ impl Simulation {
                 let mut groups = self.shots.lock().unwrap();
                 Arc::make_mut(groups.entry(key).or_default())
                     .push(thrown::Flight::new(shot, [0; 16]));
-                Ok(id)
+                Ok(SummonOutcome::Spawned(id))
             });
         }
         let mut passenger = self.passenger(pose.pos, &mut fields)?;
@@ -460,7 +481,7 @@ impl Simulation {
                 } else {
                     boats.entry(key).or_default().push(boat);
                 }
-                Ok(id)
+                Ok(SummonOutcome::Spawned(id))
             });
         }
         let kind = Kind::from_id(name)
@@ -476,7 +497,7 @@ impl Simulation {
         if !self.approve_slime(&mob, SlimeSpawnReason::Command, || {
             chunks[&key].chunk.read().unwrap().clone()
         }) {
-            return Ok(id);
+            return Ok(SummonOutcome::Cancelled(id));
         }
         self.publish_summon(ground, uuid, explicit, || {
             let mut state = self.state.lock().unwrap();
@@ -484,7 +505,7 @@ impl Simulation {
             if let Some((rider, _)) = passenger {
                 state.insert(rider);
             }
-            Ok(id)
+            Ok(SummonOutcome::Spawned(id))
         })
     }
 }
@@ -546,6 +567,7 @@ impl World {
                 .get()
                 .ok_or_else(|| invalid("mob simulation unavailable"))?;
             sim.summon_record(chunks, ground.get(), &name, pose, data)
+                .map(SummonOutcome::command_id)
         })?
     }
 }

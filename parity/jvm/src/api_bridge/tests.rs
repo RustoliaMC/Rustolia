@@ -189,6 +189,28 @@ fn mutator_abi_rejects_invalid_arguments_and_inactive_sessions() {
 }
 
 #[test]
+fn spawn_abi_rejects_invalid_arguments_and_inactive_sessions() {
+    use crate::plugins::rustolia_plugin_api_spawn_entity as spawn;
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    extern "C" fn sheep_byte(offset: i32) -> i32 {
+        i32::from(b"sheep"[offset as usize])
+    }
+    extern "C" fn invalid_utf8(_: i32) -> i32 {
+        0xff
+    }
+    for length in [-1, 0, 257] {
+        assert_eq!(
+            spawn(0, 40.5, 64., 40.5, 0., 0., length, Some(sheep_byte)),
+            -1
+        );
+    }
+    assert_eq!(spawn(0, 40.5, 64., 40.5, 0., 0., 1, Some(invalid_utf8)), -1);
+    assert_eq!(spawn(0, 40.5, 64., 40.5, 0., 0., 5, None), -1);
+    assert_eq!(spawn(0, 40.5, 64., 40.5, 0., 0., 5, Some(sheep_byte)), -1);
+}
+
+#[test]
 #[ignore = "requires the Canvas registry snapshot"]
 fn active_plugin_abi_queries_read_the_joining_players_owner() {
     let _serial = LIVE_API_TEST.lock().unwrap();
@@ -198,6 +220,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         rustolia_plugin_api_player_has_permission, rustolia_plugin_api_player_health,
         rustolia_plugin_api_player_send_message, rustolia_plugin_api_player_set_gamemode,
         rustolia_plugin_api_player_set_item as set_item, rustolia_plugin_api_registry_id,
+        rustolia_plugin_api_spawn_entity as spawn,
     };
     use rustolia::{
         chunk_wire::ChunkIds,
@@ -205,7 +228,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             ControlReply, GameModeCause, LocalServer, PlaySettings, PlayerControl, PlayerEventKind,
         },
         protocol::Connection,
-        protocol_game::{ClientboundGamePacket, ItemStack},
+        protocol_game::{ClientboundGamePacket, ItemStack, PacketReader},
         storage::RegionFile,
     };
     use std::{fs, net::TcpStream};
@@ -218,6 +241,9 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     const ITEM: &[u8] = b"diamond";
     const SLOT: i32 = 36;
     const EDIT: [i32; 3] = [42, 63, 40];
+    const SHEEP: &[u8] = b"minecraft:sheep";
+    const UNSUPPORTED: &[u8] = b"minecraft:player";
+    const SPAWN: [f64; 3] = [41.5, 66., 40.5];
     extern "C" fn visit(_: i64, _: i64) {}
     extern "C" fn state_byte(offset: i32) -> i32 {
         i32::from(STATE[offset as usize])
@@ -237,6 +263,15 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     extern "C" fn item_byte(offset: i32) -> i32 {
         i32::from(ITEM[offset as usize])
     }
+    extern "C" fn sheep_byte(offset: i32) -> i32 {
+        i32::from(SHEEP[offset as usize])
+    }
+    extern "C" fn unsupported_byte(offset: i32) -> i32 {
+        i32::from(UNSUPPORTED[offset as usize])
+    }
+    let spawn_sheep = |[x, y, z]: [f64; 3], yaw, pitch| {
+        spawn(0, x, y, z, yaw, pitch, SHEEP.len() as i32, Some(sheep_byte))
+    };
 
     let snapshot = std::env::var_os("RUSTOLIA_PLUGIN_REGISTRY")
         .map(std::path::PathBuf::from)
@@ -260,6 +295,9 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     let stone = registry.id("minecraft:block", "minecraft:stone").unwrap();
     let furnace = registry.default_block_state("minecraft:furnace").unwrap();
     let diamond = registry.id("minecraft:item", "minecraft:diamond").unwrap();
+    let sheep = registry
+        .id("minecraft:entity_type", "minecraft:sheep")
+        .unwrap();
 
     let (send, receive) = mpsc::channel();
     let (send_cause, receive_cause) = mpsc::channel();
@@ -330,7 +368,26 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     set_item(id, SLOT, 3, ITEM.len() as i32, Some(item_byte)),
                     set_item(id, SLOT, 0, 0, None),
                 ];
-                let _ = send.send((id, queries, operations, writes));
+                let [x, y, z] = SPAWN;
+                let spawn_failures = [
+                    spawn(
+                        0,
+                        x,
+                        y,
+                        z,
+                        0.,
+                        0.,
+                        UNSUPPORTED.len() as i32,
+                        Some(unsupported_byte),
+                    ),
+                    spawn_sheep([x, 320., z], 0., 0.),
+                    spawn_sheep([f64::NAN, y, z], 0., 0.),
+                    spawn_sheep(SPAWN, f32::INFINITY, 0.),
+                    spawn_sheep(SPAWN, 0., f32::NAN),
+                    spawn_sheep([x + 50_000., y, z], 0., 0.),
+                ];
+                let spawned = spawn_sheep(SPAWN, 90., 15.);
+                let _ = send.send((id, queries, operations, writes, spawn_failures, spawned));
             }
         })),
         ..PlaySettings::default()
@@ -389,12 +446,24 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             message.push(0);
             let [x, y, z] = EDIT;
             assert_eq!(block_set(0, x, y, z, state as i32), -2);
+            assert_eq!(spawn_sheep(SPAWN, 0., 0.), -2);
+            let spawned = outcome.5;
+            assert!(spawned > 0, "spawn returned {spawned}");
             let (mut delivered, mut changed_mode, mut changed_block) = (false, false, false);
             let (mut set, mut cleared) = (false, false);
-            while !delivered || !changed_mode || !changed_block || !cleared {
+            let mut saw_spawn = false;
+            while !delivered || !changed_mode || !changed_block || !cleared || !saw_spawn {
                 let packet = client.receive()?;
                 delivered |= packet.id == 124 && packet.payload == message;
                 changed_mode |= packet.id == 39 && packet.payload == [3, 64, 0, 0, 0];
+                if packet.id == 1 {
+                    let mut add = PacketReader::new(&packet.payload, None)?;
+                    if add.var_int()? == spawned {
+                        add.take(16)?; // UUID
+                        assert_eq!(add.var_int()? as u32, sheep);
+                        saw_spawn = true;
+                    }
+                }
                 if matches!(packet.id, 8 | 110) {
                     match ClientboundGamePacket::decode(packet.id as i32, &packet.payload)? {
                         ClientboundGamePacket::BlockUpdate(update) if update.pos == EDIT => {
@@ -435,7 +504,8 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         join
     })();
     fs::remove_dir_all(&world).unwrap();
-    let (id, queries, operations, writes) = result.unwrap();
+    let (id, queries, operations, writes, spawn_failures, _) = result.unwrap();
+    assert_eq!(spawn_failures, [-1, -1, -1, -1, -1, -2]);
     assert_eq!(
         queries,
         (Some(id), state as i32, ground as i32, stone as i32, 20.0)
