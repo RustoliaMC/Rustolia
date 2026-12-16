@@ -11344,5 +11344,41 @@
     "kind": "integration",
     "behavior": "Exercise StringValidation live through ServerConfig brand and WorldConfig projectile identifier validation during YAML and patch loading.",
     "test": "tests/config.rs#live_config_checks_use_canvas_validators"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/Style.java",
+    "kind": "unit",
+    "behavior": "Compile all Style instructions with Java ASCII whitespace splitting, UTF-16 line-width wrapping, negative limit clamping, and deferred enum descriptors evaluated in order.",
+    "test": "src/canvas_runtime/tests.rs#style_compiles_all_instructions_and_uses_java_regex_and_utf16_width"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/Style.java",
+    "kind": "unit",
+    "behavior": "Compute deferred enum descriptions in declaration order at Style compile time.",
+    "test": "src/canvas_runtime/tests.rs#style_enum_descriptions_are_computed_in_order_at_compile_time"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/Token.java",
+    "kind": "unit",
+    "behavior": "Preserve declared Token order, parent lookup, comment formatting, and recursive mapping comment injection while skipping undocumented and non-scalar keys.",
+    "test": "src/canvas_runtime/tests.rs#tokens_keep_declared_order_and_inject_only_documented_mapping_keys"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/NodeDiff.java",
+    "kind": "unit",
+    "behavior": "Validate root mapping nodes in Canvas order, order add/remove changes using last duplicate keys, and preserve existing values.",
+    "test": "src/canvas_runtime/tests.rs#node_diff_orders_changes_uses_last_duplicate_and_preserves_existing_values"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/NodeDiff.java",
+    "kind": "unit",
+    "behavior": "Track detached mapping parent identity across tuple position shifts during incremental NodeDiff application.",
+    "test": "src/canvas_runtime/tests.rs#node_diff_keeps_original_parents_when_earlier_changes_shift_tuple_positions"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/NodeDiff.java",
+    "kind": "unit",
+    "behavior": "Preserve existing comments and update the last duplicate tuple during nested configuration patching.",
+    "test": "src/canvas_runtime/tests.rs#patches_keep_comments_and_use_last_tuple_for_nested_updates"
   }
 ]
