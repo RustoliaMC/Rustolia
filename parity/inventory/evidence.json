@@ -12154,5 +12154,29 @@
     "kind": "unit",
     "behavior": "Verify the live spreadplayers position roller uses the seeded JDK stream and consumes no random word on a collapsed axis.",
     "test": "src/play/game/command/spread.rs#spread_rolls_use_canvas_fast_random_and_skip_collapsed_axes"
+  },
+  {
+    "source": "canvas-server/paper-patches/base/0002-Region-Threading.patch::src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java",
+    "kind": "unit",
+    "behavior": "Reject invalid targets, negative source IDs, non-finite or nonpositive damage and invalid or inactive mob-health requests at the FFM boundary.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#damage_and_mob_health_abi_reject_invalid_and_inactive_calls"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundDamageEventPacket.java",
+    "kind": "integration",
+    "behavior": "LiveApiProbe rejects off-owner hits before listener dispatch, preserves health and last damage cause on cancellation or zero final damage, and checks entity-attributed damage over TCP on the victim and tracking viewer, and the health packet on the victim.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/paper-patches/base/0002-Region-Threading.patch::src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java",
+    "kind": "integration",
+    "behavior": "LiveApiProbe checks a spawned cow’s maximum health and Canvas validation message, rejects off-owner health writes, decodes tracked health at 8 and 5, and checks lethal damage removal and direct zero-health death.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftServer.java",
+    "kind": "integration",
+    "behavior": "LiveApiProbe verifies the exact Folia region-threading refusal for both Bukkit unloadWorld overloads.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
   }
 ]

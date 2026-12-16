@@ -249,6 +249,7 @@ pub struct PluginEntityView {
     pub name: Option<String>,
     pub flags: u8,
     pub health: Option<f32>,
+    pub max_health: Option<(f32, f64)>,
     pub item: Option<crate::player_data::Item>,
 }
 
@@ -268,6 +269,7 @@ impl PluginEntityView {
             name: None,
             flags: 0,
             health: None,
+            max_health: None,
             item: None,
         }
     }
@@ -910,6 +912,14 @@ impl WorldAccess {
     }
 
     fn check_plugin_entity_owner(&self, key: ChunkPos) -> Result<(), PluginBlockError> {
+        self.with_plugin_entity_column(key, |_| Ok(()))
+    }
+
+    fn with_plugin_entity_column<T>(
+        &self,
+        key: ChunkPos,
+        apply: impl FnOnce(&Chunks) -> Result<T, PluginBlockError>,
+    ) -> Result<T, PluginBlockError> {
         use PluginBlockError::{Unavailable, WrongOwner};
 
         self.guard_chunk(key, "Cannot edit plugin entity async")
@@ -933,7 +943,7 @@ impl WorldAccess {
             .get(&key)
             .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
             .ok_or(Unavailable)?;
-        Ok(())
+        apply(&chunks)
     }
 }
 

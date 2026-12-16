@@ -28,7 +28,9 @@ import net.minecraft.network.protocol.game.ClientboundContainerClosePacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
 import net.minecraft.network.protocol.game.ClientboundOpenScreenPacket;
+import net.minecraft.network.protocol.game.ClientboundDamageEventPacket;
 import net.minecraft.network.protocol.game.ClientboundExplodePacket;
+import net.minecraft.network.protocol.game.ClientboundHurtAnimationPacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerAbilitiesPacket;
@@ -58,6 +60,7 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.inventory.ContainerInput;
@@ -109,6 +112,11 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockExplodeEvent;
+import org.bukkit.entity.Cow;
+import org.bukkit.entity.Entity;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryAction;
@@ -1525,6 +1533,193 @@ final class LiveApiProbe {
         }
     }
 
+    private static final class DamageProbe {
+        private final LiveHost host;
+        private final Plugin plugin;
+        private final Player player;
+        private Cow cow;
+
+        DamageProbe(LiveHost host, Plugin plugin, Player player) {
+            this.host = host;
+            this.plugin = plugin;
+            this.player = player;
+        }
+
+        @SuppressWarnings("removal")
+        void run(String step) {
+            var world = player.getWorld();
+            switch (step) {
+                case "spawn" -> {
+                    expectFailureMessage(UnsupportedOperationException.class, "Unsupported in region threading",
+                        () -> Bukkit.unloadWorld("fixture", false));
+                    expectFailureMessage(UnsupportedOperationException.class, "Unsupported in region threading",
+                        () -> Bukkit.unloadWorld(world, false));
+                    cow = (Cow) world.spawnEntity(player.getLocation().add(5, 0, 5), EntityType.COW);
+                    if (cow.getMaxHealth() != 10.0 || cow.getHealth() != 10.0) {
+                        throw new AssertionError("Unexpected spawned cow health");
+                    }
+                    player.sendMessage("Damage cow " + cow.getEntityId());
+                }
+                case "health" -> {
+                    for (double invalid : new double[] {-1.0, 999.0, Double.NaN}) {
+                        expectFailureMessage(IllegalArgumentException.class,
+                            "Health value (" + invalid + ") must be between 0 and 10.0. (attribute base value: 10.0)",
+                            () -> cow.setHealth(invalid));
+                    }
+                    CompletableFuture.runAsync(() -> expectFailureMessage(IllegalStateException.class,
+                        "Not on entity owner", () -> cow.setHealth(5.0))).join();
+                    cow.setHealth(8.0);
+                    if (cow.getHealth() != 8.0) throw new AssertionError("Cow health did not update immediately");
+                }
+                case "hit" -> verifyDamageEvents();
+                case "kill" -> {
+                    cow.damage(10.0);
+                    verifyDeadCow(cow);
+                    var direct = (Cow) world.spawnEntity(cow.getLocation(), EntityType.COW);
+                    direct.setHealth(0.0);
+                    verifyDeadCow(direct);
+                    player.sendMessage("Damage killed");
+                }
+                default -> throw new AssertionError("Unknown damage probe step " + step);
+            }
+        }
+
+        @SuppressWarnings("removal")
+        private void verifyDamageEvents() {
+            var events = new ArrayList<EntityDamageEvent>();
+            var listener = new Listener() {};
+            host.manager.registerEvent(EntityDamageEvent.class, listener, EventPriority.NORMAL, (ignored, raw) -> {
+                var event = (EntityDamageEvent) raw;
+                if (event.getEntity() != player && event.getEntity() != cow) return;
+                events.add(event);
+                if (event.getCause() == DamageCause.CUSTOM && event.getDamage() == 2.0) event.setCancelled(true);
+                if (event.getDamage() == 1.0) event.setDamage(0.0);
+                if (event.getEntity() == cow && event instanceof EntityDamageByEntityEvent) event.setDamage(3.0);
+            }, plugin);
+            try {
+                double health = player.getHealth();
+                var lastPlayer = player.getLastDamageCause();
+                var lastCow = cow.getLastDamageCause();
+                CompletableFuture.runAsync(() -> {
+                    expectFailureMessage(IllegalStateException.class, "Not on player owner", () -> player.damage(2.0));
+                    expectFailureMessage(IllegalStateException.class, "Not on player owner", () -> player.damage(3.0, cow));
+                    expectFailureMessage(IllegalStateException.class, "Not on entity owner", () -> cow.damage(2.0));
+                    expectFailureMessage(IllegalStateException.class, "Not on entity owner", () -> cow.damage(3.0, player));
+                }).join();
+                expectFailure(IllegalArgumentException.class, () -> player.damage(Double.NaN));
+                expectFailure(IllegalArgumentException.class, () -> cow.damage(Double.POSITIVE_INFINITY));
+                if (!events.isEmpty()) throw new AssertionError("Invalid damage reached listeners");
+                player.damage(2.0);
+                cow.damage(2.0);
+                player.damage(1.0, (Entity) null);
+                if (events.size() != 3 || events.stream().anyMatch(event ->
+                    event.getCause() != DamageCause.CUSTOM || event instanceof EntityDamageByEntityEvent)
+                    || player.getHealth() != health || cow.getHealth() != 8.0
+                    || player.getLastDamageCause() != lastPlayer || cow.getLastDamageCause() != lastCow) {
+                    throw new AssertionError("Cancelled or zero damage changed live state");
+                }
+
+                player.damage(3.0, cow);
+                cow.damage(4.0, player);
+                if (events.size() != 5 || !attackFrom(events.get(3), cow) || !attackFrom(events.get(4), player)
+                    || player.getHealth() != health - 3.0 || cow.getHealth() != 5.0
+                    || player.getLastDamageCause() != events.get(3) || cow.getLastDamageCause() != events.get(4)) {
+                    throw new AssertionError("Accepted damage did not reach the live entities");
+                }
+                player.sendMessage("Damage health " + (health - 3.0));
+            } finally {
+                HandlerList.unregisterAll(listener);
+            }
+        }
+
+        private static boolean attackFrom(EntityDamageEvent event, Entity source) {
+            return event instanceof EntityDamageByEntityEvent attack
+                && attack.getDamager() == source && attack.getCause() == DamageCause.ENTITY_ATTACK
+                && attack.getFinalDamage() == 3.0;
+        }
+
+        private static void verifyDeadCow(Cow cow) {
+            if (!cow.isDead() || cow.isValid() || cow.getHealth() != 0.0
+                || cow.getWorld().getEntitiesByClass(Cow.class).contains(cow)) {
+                throw new AssertionError("Dead cow remained live in world queries");
+            }
+        }
+    }
+
+    private static boolean mobHealth(Packet<?> packet, int id, float health) {
+        return packet instanceof ClientboundSetEntityDataPacket data && data.id() == id
+            && data.packedItems().stream().anyMatch(field -> field.id() == 9 && field.value().equals(health));
+    }
+
+    private static void verifyDamagePackets(LocalClient client, LocalClient observer, int playerId) throws Exception {
+        String command = PLAYER_STATE_COMMAND + " damage ";
+        client.command(command + "spawn");
+        int cowId;
+        while (true) {
+            var packet = client.receivePlayPacket();
+            if (packet instanceof ClientboundSystemChatPacket chat && chat.content().getString().startsWith("Damage cow ")) {
+                cowId = Integer.parseInt(chat.content().getString().substring("Damage cow ".length()));
+                break;
+            }
+        }
+        while (!(observer.receivePlayPacket() instanceof ClientboundAddEntityPacket add && add.getId() == cowId)) {
+            // Wait for the tracking viewer to pair the cow before changing health.
+        }
+        client.command(command + "health");
+        for (var viewer : List.of(client, observer)) {
+            while (!mobHealth(viewer.receivePlayPacket(), cowId, 8.0f)) {
+                // Observe the owner-written health before the next damage command.
+            }
+        }
+
+        client.command(command + "hit");
+        for (var viewer : List.of(client, observer)) {
+            boolean playerDamage = false, animation = false, cowDamage = false, cowHealth = false;
+            Float expectedHealth = null, actualHealth = null;
+            while (!playerDamage || !animation || !cowDamage || !cowHealth
+                || (viewer == client && (expectedHealth == null || actualHealth == null))) {
+                var packet = viewer.receivePlayPacket();
+                if (packet instanceof ClientboundDamageEventPacket hit) {
+                    if (hit.entityId() == playerId) {
+                        if (playerDamage || !hit.sourceType().is(DamageTypes.MOB_ATTACK)
+                            || hit.sourceCauseId() != cowId || hit.sourceDirectId() != cowId) throw new AssertionError(hit);
+                        playerDamage = true;
+                    } else if (hit.entityId() == cowId) {
+                        if (cowDamage || !hit.sourceType().is(DamageTypes.PLAYER_ATTACK)
+                            || hit.sourceCauseId() != playerId || hit.sourceDirectId() != playerId) throw new AssertionError(hit);
+                        cowDamage = true;
+                    }
+                }
+                if (packet instanceof ClientboundHurtAnimationPacket hurt && hurt.id() == playerId) animation = true;
+                if (packet instanceof ClientboundSetHealthPacket health && playerDamage) actualHealth = health.getHealth();
+                if (packet instanceof ClientboundSystemChatPacket chat && chat.content().getString().startsWith("Damage health ")) {
+                    expectedHealth = Float.parseFloat(chat.content().getString().substring("Damage health ".length()));
+                }
+                cowHealth |= mobHealth(packet, cowId, 5.0f);
+            }
+            if (viewer == client && !expectedHealth.equals(actualHealth)) {
+                throw new AssertionError("Wrong damage health packet " + actualHealth);
+            }
+        }
+
+        client.command(command + "kill");
+        for (var viewer : List.of(client, observer)) {
+            boolean killed = false, removed = false, verified = viewer != client;
+            while (!removed || !verified) {
+                var packet = viewer.receivePlayPacket();
+                killed |= packet instanceof ClientboundDamageEventPacket hit && hit.entityId() == cowId
+                    && hit.sourceType().is(DamageTypes.GENERIC);
+                if (packet instanceof ClientboundRemoveEntitiesPacket gone && gone.entityIds().contains(cowId)) {
+                    if (!killed) throw new AssertionError("Cow removed without lethal damage packet");
+                    removed = true;
+                }
+                if (packet instanceof ClientboundSystemChatPacket chat && chat.content().getString().equals("Damage killed")) {
+                    verified = true;
+                }
+            }
+        }
+    }
+
     static void verify(LiveHost host, Player player) {
         if (!previewVerified) throw new AssertionError("Missing live block placement preview");
         sendBossBars(player);
@@ -1714,6 +1909,7 @@ final class LiveApiProbe {
         player.setGameMode(GameMode.ADVENTURE);
         verifyFlightAndExposure(player);
         var plugin = host.manager.getPlugin("BridgePaper");
+        var damageProbe = new DamageProbe(host, plugin, player);
         class PlayerStateCommand extends Command implements PluginIdentifiableCommand {
             PlayerStateCommand() {
                 super(PLAYER_STATE_COMMAND);
@@ -1727,6 +1923,10 @@ final class LiveApiProbe {
             @Override
             public boolean execute(CommandSender sender, String label, String[] args) {
                 if (sender != player) throw new AssertionError("Unexpected player state probe sender");
+                if (args.length == 2 && args[0].equals("damage")) {
+                    damageProbe.run(args[1]);
+                    return true;
+                }
                 if (args.length == 1 && args[0].equals("velocityswing")) {
                     verifyVelocityAndSwing(host, plugin, player);
                     return true;
@@ -2131,6 +2331,7 @@ final class LiveApiProbe {
             verifyVelocityAndSwingPackets(client, playerId);
             verifyVelocityAndSwingPackets(observer, playerId);
             MenuProbe.verifyPackets(client);
+            verifyDamagePackets(client, observer, playerId);
             socket.shutdownOutput();
             MenuProbe.awaitDisconnect(observer);
         }

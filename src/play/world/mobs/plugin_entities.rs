@@ -89,6 +89,13 @@ impl Simulation {
                 mob.invulnerable,
             );
             view.health = Some(mob.health);
+            view.max_health = Some((
+                mob.max_health(),
+                mob.attributes.base(
+                    crate::attributes::Key::MaxHealth,
+                    f64::from(mob.base_health()),
+                ),
+            ));
             views.push(view);
         }
         for stand in self
@@ -378,6 +385,125 @@ fn metadata_flags(visible: bool, glowing: bool, silent: bool, invulnerable: bool
 }
 
 impl WorldAccess {
+    pub fn plugin_check_mob_owner(&self, id: i32) -> Result<(), PluginBlockError> {
+        self.with_plugin_mob(id, |_, _, _| Ok(()))
+    }
+
+    pub fn plugin_set_mob_health(&self, id: i32, health: f64) -> Result<(), PluginBlockError> {
+        if !health.is_finite() || health < 0. {
+            return Err(PluginBlockError::Unavailable);
+        }
+        self.edit_plugin_mob_health(id, health, None)
+    }
+
+    pub fn plugin_damage_mob(
+        &self,
+        id: i32,
+        amount: f64,
+        source: i32,
+        player: Option<[u8; 16]>,
+    ) -> Result<(), PluginBlockError> {
+        if !amount.is_finite() || amount <= 0. || source < 0 {
+            return Err(PluginBlockError::Unavailable);
+        }
+        self.edit_plugin_mob_health(id, amount, Some((source, player)))
+    }
+
+    fn with_plugin_mob<T>(
+        &self,
+        id: i32,
+        apply: impl FnOnce(&Simulation, &Chunks, Impact) -> Result<T, PluginBlockError>,
+    ) -> Result<T, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        if id <= 0 {
+            return Err(Unavailable);
+        }
+        if !TickWorld::is_worker() {
+            return Err(WrongOwner);
+        }
+        let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+        let sim = mobs.get().ok_or(Unavailable)?;
+        let Some((key, Group::Mob)) = sim.plugin_entity(id) else {
+            return Err(Unavailable);
+        };
+        self.with_plugin_entity_column(key, |chunks| {
+            let impact = sim
+                .state
+                .lock()
+                .unwrap()
+                .by_chunk
+                .get(&key)
+                .and_then(|group| {
+                    group
+                        .iter()
+                        .enumerate()
+                        .find(|(_, mob)| mob.id == id && mob.health > 0.)
+                        .map(|(index, mob)| Impact {
+                            pos: key,
+                            index,
+                            sequence: mob.damage_sequence,
+                            mob: mob.clone(),
+                        })
+                })
+                .ok_or(Unavailable)?;
+            apply(sim, chunks, impact)
+        })
+    }
+
+    fn edit_plugin_mob_health(
+        &self,
+        id: i32,
+        value: f64,
+        damage: Option<(i32, Option<[u8; 16]>)>,
+    ) -> Result<(), PluginBlockError> {
+        use PluginBlockError::Unavailable;
+
+        self.with_plugin_mob(id, |sim, chunks, mut impact| {
+            let mob = &mut impact.mob;
+            if let Some((source, player)) = damage {
+                mob.health = (f64::from(mob.health) - value).max(0.) as f32;
+                mob.damage_sequence = mob.damage_sequence.wrapping_add(1);
+                mob.hurt_ticks = 10;
+                mob.attacker = (source > 0).then_some(source);
+                mob.damage_projectile = None;
+                mob.damage_type = if player.is_some() {
+                    "minecraft:player_attack"
+                } else if source > 0 {
+                    "minecraft:mob_attack"
+                } else {
+                    "minecraft:generic"
+                };
+                if let Some(player) = player {
+                    mob.credit_player_hit(player);
+                }
+            } else {
+                if value > f64::from(mob.max_health()) {
+                    return Err(Unavailable);
+                }
+                mob.health = value as f32;
+            }
+
+            // Retain a lethal mob for the vanilla tracking death interval.
+            // World API queries already omit it once health reaches zero.
+            let ground = self.ground.upgrade();
+            let _death = if mob.health <= 0. {
+                let guard = sim.rewards.read().unwrap();
+                let ground = ground
+                    .as_ref()
+                    .and_then(|ground| ground.get())
+                    .ok_or(Unavailable)?;
+                sim.loot(chunks, ground, std::iter::once(&*mob), true)
+                    .map_err(|_| Unavailable)?;
+                Some(guard)
+            } else {
+                None
+            };
+            sim.publish_witnessed(chunks, vec![impact], Vec::new());
+            Ok(())
+        })
+    }
+
     /// Update the published entity. Connection trackers diff their metadata
     /// against this same state, including when viewers start tracking later.
     pub fn plugin_edit_entity(

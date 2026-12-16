@@ -42,6 +42,7 @@ import org.bukkit.block.TileState;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.block.CraftBlockState;
 import org.bukkit.entity.Entity;
+import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.LightningStrike;
@@ -594,7 +595,7 @@ final class RustWorld {
         if (pending.uuid == null) throw new IllegalStateException("Lightning identity is unavailable");
         double x = pending.at.getX(), y = pending.at.getY(), z = pending.at.getZ();
         return new RustApiBridge.EntityView(id, pending.uuid, "minecraft:lightning_bolt", pending.effect ? 16 : 0,
-            Float.NaN, x, y, z, 0, 0, x, y, z, x, y, z, null, new byte[0]);
+            Float.NaN, Float.NaN, Double.NaN, x, y, z, 0, 0, x, y, z, x, y, z, null, new byte[0]);
     }
 
     private Entity entityHandle(RustApiBridge.EntityView view) {
@@ -610,6 +611,7 @@ final class RustWorld {
             var entityType = type;
             Class<? extends Entity> entityClass = type.getEntityClass();
             if (entityClass == null) entityClass = Entity.class;
+            var lastDamage = new java.util.concurrent.atomic.AtomicReference<EntityDamageEvent>();
             handle = adapter(entityClass, (proxy, method, args) -> switch (method.getName()) {
                 case "getEntityId" -> view.id();
                 case "getUniqueId" -> view.uuid();
@@ -632,6 +634,45 @@ final class RustWorld {
                     float health = current == null ? view.health() : current.health();
                     if (Float.isNaN(health)) throw new UnsupportedOperationException(method.toString());
                     yield current == null ? 0.0 : (double) health;
+                }
+                case "getMaxHealth" -> {
+                    var current = currentOrInitial(view);
+                    if (Float.isNaN(current.maxHealth())) throw new UnsupportedOperationException(method.toString());
+                    yield (double) current.maxHealth();
+                }
+                case "setHealth" -> {
+                    checkEntityWrite(api.checkMobOwner(dimension, view.id()));
+                    var current = currentOrInitial(view);
+                    double health = (double) args[0];
+                    double max = current.maxHealth();
+                    if (!(health >= 0 && health <= max)) {
+                        throw new IllegalArgumentException("Health value (%s) must be between 0 and %s. (attribute base value: %s)"
+                            .formatted((float) health, max, current.baseHealth()));
+                    }
+                    checkEntityWrite(api.setMobHealth(dimension, view.id(), health));
+                    yield null;
+                }
+                case "getLastDamageCause" -> lastDamage.get();
+                case "setLastDamageCause" -> {
+                    lastDamage.set((EntityDamageEvent) args[0]);
+                    yield null;
+                }
+                case "damage" -> {
+                    if (args.length > 1 && method.getParameterTypes()[1] != Entity.class) {
+                        throw new UnsupportedOperationException(method.toString());
+                    }
+                    double amount = (double) args[0];
+                    if (!Double.isFinite(amount)) throw new IllegalArgumentException("Damage must be finite");
+                    checkEntityWrite(api.checkMobOwner(dimension, view.id()));
+                    Entity source = args.length == 1 ? null : (Entity) args[1];
+                    var event = CommandBridge.fireDamage(org.bukkit.Bukkit.getPluginManager(), (Entity) proxy, amount, source);
+                    double damage = event.getFinalDamage();
+                    if (!event.isCancelled() && Double.isFinite(damage) && damage > 0.0
+                        && currentEntity(view) != null) {
+                        checkEntityWrite(api.damageMob(dimension, view.id(), damage, source == null ? 0 : source.getEntityId()));
+                        lastDamage.set(event);
+                    }
+                    yield null;
                 }
                 case "getItemStack" -> {
                     var payload = currentOrInitial(view).item();

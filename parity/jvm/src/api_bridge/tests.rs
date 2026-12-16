@@ -497,6 +497,47 @@ fn vitals_abi_rejects_invalid_arguments_and_inactive_sessions() {
 }
 
 #[test]
+fn damage_and_mob_health_abi_reject_invalid_and_inactive_calls() {
+    use crate::{
+        rustolia_plugin_api_mob_check_owner as check_mob,
+        rustolia_plugin_api_mob_damage as damage_mob,
+        rustolia_plugin_api_mob_set_health as set_health,
+        rustolia_plugin_api_player_damage as damage_player,
+        rustolia_plugin_api_player_projected_health as player_health,
+    };
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    for (id, amount, source) in [
+        (0, 3., 0),
+        (-1, 3., 0),
+        (1, f64::NAN, 0),
+        (1, f64::INFINITY, 0),
+        (1, -1., 0),
+        (1, 0., 0),
+        (1, 3., -1),
+        (1, 3., 0),
+        (1, 3., 2),
+    ] {
+        assert_eq!(damage_player(id, amount, source), -1);
+        assert_eq!(damage_mob(0, id, amount, source), -1);
+    }
+    for (dimension, id, health) in [
+        (-1, 1, 5.),
+        (0, 0, 5.),
+        (0, -1, 5.),
+        (0, 1, f64::NAN),
+        (0, 1, f64::INFINITY),
+        (0, 1, -1.),
+        (0, 1, 0.),
+        (0, 1, 5.),
+    ] {
+        assert_eq!(set_health(dimension, id, health), -1);
+        assert_eq!(check_mob(dimension, id), -1);
+    }
+    assert!(player_health(1).is_nan());
+}
+
+#[test]
 fn remove_abi_rejects_invalid_arguments_and_inactive_sessions() {
     use crate::plugins::rustolia_plugin_api_remove_entity as remove;
 
@@ -1056,6 +1097,15 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     assert_eq!(edit_state(id, field, value), -1);
                 }
                 assert_invalid_velocity_and_swing(id);
+                assert_eq!(
+                    crate::rustolia_plugin_api_player_damage(id, f64::NAN, 0),
+                    -1
+                );
+                assert_eq!(crate::rustolia_plugin_api_player_damage(id, 3., -1), -1);
+                assert_eq!(
+                    crate::rustolia_plugin_api_player_damage(i32::MAX, 3., 0),
+                    -1
+                );
                 assert_eq!(edit_state(id, 4, 0), -1);
                 assert_eq!(edit_state(id, 0, -1), -1);
                 assert_eq!(edit_state(id, 1, 2), -1);
@@ -1093,6 +1143,23 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     spawn_sheep([x + 50_000., y, z], 0., 0.),
                 ];
                 let spawned = spawn_sheep(SPAWN, 90., 15.);
+                assert_eq!(crate::rustolia_plugin_api_mob_check_owner(0, spawned), 1);
+                assert_eq!(
+                    crate::rustolia_plugin_api_mob_set_health(0, spawned, f64::NAN),
+                    -1
+                );
+                assert_eq!(
+                    crate::rustolia_plugin_api_mob_set_health(0, spawned, 999.),
+                    -1
+                );
+                assert_eq!(
+                    crate::rustolia_plugin_api_mob_damage(0, spawned, f64::NAN, id),
+                    -1
+                );
+                assert_eq!(
+                    crate::rustolia_plugin_api_mob_damage(-1, spawned, 3., id),
+                    -1
+                );
                 assert_eq!(
                     crate::rustolia_plugin_api_entity_views(0, spawned, Some(container_word)),
                     1

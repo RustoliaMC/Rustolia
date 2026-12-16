@@ -118,6 +118,10 @@ public final class PluginLauncher extends LiveHost {
             if (name == null) throw new IllegalArgumentException("name cannot be null");
             return server.getWorlds().stream().filter(w -> name.equalsIgnoreCase(w.getName())).findFirst().orElse(null);
         }).when(server).getWorld(nullable(String.class));
+        doThrow(new UnsupportedOperationException("Unsupported in region threading"))
+            .when(server).unloadWorld(nullable(String.class), anyBoolean());
+        doThrow(new UnsupportedOperationException("Unsupported in region threading"))
+            .when(server).unloadWorld(nullable(org.bukkit.World.class), anyBoolean());
         when(server.getWorld(any(UUID.class))).thenAnswer(call -> {
             UUID id = call.getArgument(0);
             for (var world : server.getWorlds()) {

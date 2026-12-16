@@ -3,7 +3,7 @@ use crate::attributes::Key;
 use crate::drops::wire;
 use crate::effects::Kind;
 use crate::play::roster::PluginMetadata;
-use crate::play::roster::player_state::{Edit, EffectEdit, Pending, Snapshot, State};
+use crate::play::roster::player_state::{Damage, Edit, EffectEdit, Pending, Snapshot, State};
 use crate::player_data::{PlayerData, PlayerStore};
 use crate::registry::RegistrySnapshot;
 
@@ -45,6 +45,43 @@ impl Player {
             state: self.plugin_state(flags),
             effects: self.life.effects.clone(),
         }
+    }
+
+    pub(super) fn apply_plugin_damage(
+        &mut self,
+        session: &mut Session<'_>,
+        damage: Damage,
+    ) -> io::Result<()> {
+        let alive = !self.dead();
+        if alive {
+            self.life.state.health = damage.health_after(self.life.state.health);
+            self.life.sent = None;
+        }
+        session.slot.complete_plugin_damage(damage, self.details());
+        if !alive {
+            return Ok(());
+        }
+        session.publish(self);
+        let mut packet = wire::header(session.slot.id);
+        let kind = session
+            .registry
+            .id("minecraft:damage_type", damage.kind)
+            .ok_or_else(|| crate::protocol::invalid("missing plugin damage type"))?;
+        crate::protocol::put_varint(&mut packet, kind as usize);
+        let source = if damage.source == 0 {
+            0
+        } else {
+            damage.source as usize + 1
+        };
+        crate::protocol::put_varint(&mut packet, source);
+        crate::protocol::put_varint(&mut packet, source);
+        packet.push(0);
+        session.entity_event(25, &packet)?;
+
+        let mut animation = wire::header(session.slot.id);
+        animation.extend(0.0_f32.to_be_bytes());
+        session.entity_event(43, &animation)?;
+        self.sync_health(session)
     }
 
     pub(super) fn apply_plugin_effect(

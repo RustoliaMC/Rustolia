@@ -173,6 +173,49 @@ pub extern "C" fn rustolia_plugin_api_player_set_velocity(id: i32, x: f64, y: f6
     plugins::ffi(|| api_bridge::players::set_velocity(id, [x, y, z]))
 }
 
+/// Read health with pending owner damage applied to the live snapshot.
+// SAFETY: this library owns this symbol with this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_projected_health(id: i32) -> f64 {
+    std::panic::catch_unwind(|| api_bridge::players::health(id))
+        .ok()
+        .flatten()
+        .unwrap_or(f64::NAN)
+}
+
+/// Queue the final amount accepted by the Bukkit damage event.
+// SAFETY: this library owns this symbol with this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_damage(id: i32, amount: f64, source: i32) -> i32 {
+    plugins::ffi(|| api_bridge::players::damage(id, amount, source))
+}
+
+/// Check the simulation mob's region before dispatching a Bukkit event.
+// SAFETY: this library owns this symbol with this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_mob_check_owner(dimension: i32, id: i32) -> i32 {
+    plugins::ffi(|| api_bridge::entities::mob_check_owner(dimension, id))
+}
+
+/// Set a simulation mob's health in its owning region.
+// SAFETY: this library owns this symbol with this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_mob_set_health(dimension: i32, id: i32, health: f64) -> i32 {
+    plugins::ffi(|| api_bridge::entities::mob_set_health(dimension, id, health))
+}
+
+/// Apply the final amount accepted by the Bukkit damage event.
+// SAFETY: this library owns this symbol with this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_mob_damage(
+    dimension: i32,
+    id: i32,
+    amount: f64,
+    source: i32,
+) -> i32 {
+    plugins::ffi(|| api_bridge::entities::mob_damage(dimension, id, amount, source))
+}
+
 /// Queue the selected hand's swing on the current owner.
 // SAFETY: this library owns this symbol with this primitive-only C ABI.
 #[unsafe(no_mangle)]

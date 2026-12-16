@@ -91,6 +91,23 @@ impl EffectBatch {
 pub(in crate::play) enum Pending {
     State(Edit),
     Effect(EffectEdit),
+    Damage(Damage),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::play) struct Damage {
+    amount: u64,
+    pub source: i32,
+    pub kind: &'static str,
+}
+
+impl Damage {
+    pub fn health_after(self, health: f32) -> f32 {
+        // Keep lethal plugin hits within the live-player vitals invariant.
+        // The full combat death path owns respawn and inventory transitions.
+        let floor = health.min(f32::MIN_POSITIVE);
+        ((f64::from(health) - f64::from_bits(self.amount)) as f32).max(floor)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -155,6 +172,18 @@ impl Edit {
 }
 
 impl super::Staged {
+    fn projected_plugin_health(&self) -> Option<f32> {
+        let health = self.details.as_ref()?.vitals.health;
+        Some(
+            self.plugin_state_edits
+                .iter()
+                .fold(health, |health, edit| match edit {
+                    Pending::Damage(damage) => damage.health_after(health),
+                    _ => health,
+                }),
+        )
+    }
+
     fn projected_plugin_state(&self) -> Option<Snapshot> {
         let base = self.plugin_state.as_ref()?;
         let mut snapshot = Snapshot {
@@ -170,6 +199,7 @@ impl super::Staged {
                     edit.apply(&mut snapshot.effects).ok()?;
                     snapshot.sync_effect_flags();
                 }
+                Pending::Damage(_) => {}
             }
         }
         Some(snapshot)
@@ -177,6 +207,50 @@ impl super::Staged {
 }
 
 impl PlayerEntities {
+    pub fn plugin_player_health(&self, id: i32) -> Option<f32> {
+        let staged = self.staged(id)?;
+        let staged = staged.lock().ok()?;
+        staged.as_ref()?.in_view(self)?.projected_plugin_health()
+    }
+
+    pub fn plugin_damage_player(
+        &self,
+        id: i32,
+        amount: f64,
+        source: i32,
+    ) -> Result<bool, PluginBlockError> {
+        if id <= 0 || !amount.is_finite() || amount <= 0. || source < 0 {
+            return Err(Unavailable);
+        }
+        self.check_plugin_owner(id)?;
+        let kind = if source == 0 {
+            "minecraft:generic"
+        } else if self.plugin_player_uuid(source).is_some() {
+            "minecraft:player_attack"
+        } else {
+            "minecraft:mob_attack"
+        };
+        let staged = self.staged(id).ok_or(Unavailable)?;
+        let mut staged = staged.lock().map_err(|_| Unavailable)?;
+        let current = staged.as_mut().ok_or(Unavailable)?;
+        current.in_view(self).ok_or(Unavailable)?;
+        if current.projected_plugin_health().ok_or(Unavailable)? <= 0. {
+            return Ok(false);
+        }
+        let damage = Damage {
+            amount: amount.to_bits(),
+            source,
+            kind,
+        };
+        if self.plugin_command(id, mailbox::Request::PluginDamage(damage)) != Some(true) {
+            return Err(Unavailable);
+        }
+        current
+            .plugin_state_edits
+            .push_back(Pending::Damage(damage));
+        Ok(true)
+    }
+
     pub fn plugin_player_velocity(&self, id: i32) -> Option<[f64; 3]> {
         self.plugin_player_uuid(id)?;
         let staged = self.staged(id)?;
@@ -338,6 +412,20 @@ impl PlayerEntities {
 }
 
 impl Slot {
+    pub(in crate::play) fn complete_plugin_damage(
+        &self,
+        damage: Damage,
+        source: super::DetailSource<'_>,
+    ) {
+        if let Some(current) = self.staged.lock().unwrap().as_mut() {
+            let completed = current.plugin_state_edits.pop_front();
+            debug_assert!(completed == Some(Pending::Damage(damage)));
+            let mut details = source.snapshot(current.details.take());
+            super::xp::project(&current.xp_edits, &current.mends, &mut details);
+            current.details = Some(details);
+        }
+    }
+
     pub(in crate::play) fn refresh_plugin_state(&self, state: Snapshot) {
         if let Some(current) = self.staged.lock().unwrap().as_mut() {
             current.plugin_state = Some(state);

@@ -30,6 +30,23 @@ pub fn set_velocity(id: i32, velocity: [f64; 3]) -> Option<i32> {
     owner_action(|players| players.plugin_set_player_velocity(id, velocity))
 }
 
+pub fn health(id: i32) -> Option<f64> {
+    Some(f64::from(
+        crate::plugins::live_access()?
+            .players
+            .plugin_player_health(id)?,
+    ))
+}
+
+pub fn damage(id: i32, amount: f64, source: i32) -> Option<i32> {
+    let live = crate::plugins::live_access()?;
+    match live.players.plugin_damage_player(id, amount, source) {
+        Ok(applied) => Some(i32::from(applied)),
+        Err(WrongOwner) => Some(-2),
+        Err(Unavailable) => None,
+    }
+}
+
 pub fn swing(id: i32, hand: i32) -> Option<i32> {
     let offhand = match hand {
         0 => false,

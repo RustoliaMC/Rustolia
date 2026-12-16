@@ -29,7 +29,14 @@ import org.bukkit.command.PluginIdentifiableCommand;
 import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.craftbukkit.potion.CraftPotionEffectType;
 import org.bukkit.craftbukkit.potion.CraftPotionUtil;
+import org.bukkit.damage.DamageSource;
+import org.bukkit.damage.DamageType;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
+import org.bukkit.plugin.PluginManager;
 import org.bukkit.event.player.PlayerVelocityEvent;
 import org.bukkit.util.Vector;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
@@ -202,6 +209,32 @@ final class CommandBridge {
             .thenAnswer(call -> editEffect(player, RustApiBridge.EffectEdit.CLEAR, -1, null));
     }
 
+    @SuppressWarnings("removal")
+    static EntityDamageEvent fireDamage(PluginManager manager, Entity target, double amount, Entity source) {
+        var builder = DamageSource.builder(source == null ? DamageType.GENERIC
+            : source instanceof Player ? DamageType.PLAYER_ATTACK : DamageType.MOB_ATTACK);
+        if (source != null) builder.withCausingEntity(source).withDirectEntity(source);
+        var damageSource = builder.build();
+        var event = source == null
+            ? new EntityDamageEvent(target, DamageCause.CUSTOM, damageSource, amount)
+            : new EntityDamageByEntityEvent(source, target, DamageCause.ENTITY_ATTACK, damageSource, amount);
+        manager.callEvent(event);
+        return event;
+    }
+
+    @SuppressWarnings("removal")
+    private void damagePlayer(Player player, double amount, Entity source) {
+        Preconditions.checkArgument(Double.isFinite(amount), "Damage must be finite");
+        int id = player.getEntityId();
+        host.api.checkPlayerOwner(id);
+        var event = fireDamage(host.manager, player, amount, source);
+        double damage = event.getFinalDamage();
+        if (!event.isCancelled() && Double.isFinite(damage) && damage > 0.0
+            && host.api.damagePlayer(id, damage, source == null ? 0 : source.getEntityId())) {
+            player.setLastDamageCause(event);
+        }
+    }
+
     void attach(org.bukkit.craftbukkit.entity.CraftPlayer player) {
         int id = player.getEntityId();
         when(player.getVelocity()).thenAnswer(call -> {
@@ -243,6 +276,15 @@ final class CommandBridge {
         bossBars.attach(player);
         scoreboards.attach(player);
         inventory.attach(player, host);
+        doAnswer(call -> host.api.projectedPlayerHealth(id)).when(player).getHealth();
+        doAnswer(call -> {
+            damagePlayer(player, call.getArgument(0), null);
+            return null;
+        }).when(player).damage(anyDouble());
+        doAnswer(call -> {
+            damagePlayer(player, call.getArgument(0), call.getArgument(1));
+            return null;
+        }).when(player).damage(anyDouble(), nullable(Entity.class));
         menus.attach(player);
         var personal = ender.view(player, id);
         when(player.getEnderChest()).thenReturn(personal);

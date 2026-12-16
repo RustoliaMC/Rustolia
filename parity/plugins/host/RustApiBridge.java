@@ -37,6 +37,7 @@ final class RustApiBridge {
     private final Linker linker = Linker.nativeLinker();
     private final MethodHandle preflight, blockState, blockAt, blockSet, spawnEntity, registry, health;
     private final MethodHandle playerState, editPlayerState, playerEffects, editPlayerEffect;
+    private final MethodHandle projectedPlayerHealth, damagePlayer, checkMobOwner, setMobHealth, damageMob;
     private final MethodHandle playerVelocity, checkPlayerOwner, setPlayerVelocity, swingPlayer;
     private final MethodHandle receiveEffect, decideEffect;
     private final MethodHandle menuOpen, menuClose, menuWord;
@@ -67,6 +68,16 @@ final class RustApiBridge {
         containerWrite = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_container_write"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT,
                 JAVA_INT, ADDRESS));
+        projectedPlayerHealth = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_projected_health"),
+            FunctionDescriptor.of(JAVA_DOUBLE, JAVA_INT));
+        damagePlayer = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_damage"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_INT));
+        checkMobOwner = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_mob_check_owner"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
+        setMobHealth = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_mob_set_health"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_DOUBLE));
+        damageMob = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_mob_damage"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_INT));
         entityViews = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_entity_views"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         editEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_edit_entity"),
@@ -311,7 +322,31 @@ final class RustApiBridge {
         if (status < 0) throw new IllegalStateException("Unavailable live block inventory");
     }
 
-    record EntityView(int id, UUID uuid, String type, int flags, float health,
+    int checkMobOwner(int dimension, int id) {
+        try {
+            return (int) checkMobOwner.invokeExact(dimension, id);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust mob owner lookup failed", error);
+        }
+    }
+
+    int setMobHealth(int dimension, int id, double health) {
+        try {
+            return (int) setMobHealth.invokeExact(dimension, id, health);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust mob health edit failed", error);
+        }
+    }
+
+    int damageMob(int dimension, int id, double amount, int source) {
+        try {
+            return (int) damageMob.invokeExact(dimension, id, amount, source);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust mob damage failed", error);
+        }
+    }
+
+    record EntityView(int id, UUID uuid, String type, int flags, float health, float maxHealth, double baseHealth,
                       double x, double y, double z, float yaw, float pitch,
                       double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
                       String customName, byte[] item) {
@@ -332,7 +367,8 @@ final class RustApiBridge {
                 int id = buf.getInt();
                 var uuid = new UUID(buf.getLong(), buf.getLong());
                 int flags = Byte.toUnsignedInt(buf.get());
-                float health = buf.getFloat();
+                float health = buf.getFloat(), maxHealth = buf.getFloat();
+                double baseHealth = buf.getDouble();
                 double x = buf.getDouble(), y = buf.getDouble(), z = buf.getDouble();
                 double minX = buf.getDouble(), minY = buf.getDouble(), minZ = buf.getDouble();
                 double maxX = buf.getDouble(), maxY = buf.getDouble(), maxZ = buf.getDouble();
@@ -340,7 +376,7 @@ final class RustApiBridge {
                 String type = text(buf), name = text(buf);
                 var item = new byte[buf.remaining()];
                 buf.get(item);
-                views.add(new EntityView(id, uuid, type, flags, health, x, y, z, yaw, pitch,
+                views.add(new EntityView(id, uuid, type, flags, health, maxHealth, baseHealth, x, y, z, yaw, pitch,
                     minX, minY, minZ, maxX, maxY, maxZ, name, item));
             } catch (RuntimeException error) {
                 failure = error;
@@ -460,6 +496,29 @@ final class RustApiBridge {
             throw new IllegalStateException("Rust player owner lookup failed", error);
         }
         requirePlayerAction(status, "Player owner is unavailable");
+    }
+
+    double projectedPlayerHealth(int id) {
+        double result;
+        try {
+            result = (double) projectedPlayerHealth.invokeExact(id);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player health lookup failed", error);
+        }
+        if (Double.isNaN(result)) throw new IllegalStateException("No player status for " + id);
+        return result;
+    }
+
+    boolean damagePlayer(int id, double amount, int source) {
+        int status;
+        try {
+            status = (int) damagePlayer.invokeExact(id, amount, source);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player damage failed", error);
+        }
+        if (status == 0) return false;
+        requirePlayerAction(status, "Player damage is unavailable");
+        return true;
     }
 
     void setPlayerVelocity(int id, double x, double y, double z) {

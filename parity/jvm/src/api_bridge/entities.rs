@@ -69,6 +69,9 @@ pub(crate) fn entity_views(
         bytes.extend(view.uuid);
         bytes.push(view.flags);
         bytes.extend(view.health.unwrap_or(f32::NAN).to_be_bytes());
+        let (max, base) = view.max_health.unwrap_or((f32::NAN, f64::NAN));
+        bytes.extend(max.to_be_bytes());
+        bytes.extend(base.to_be_bytes());
         for value in view
             .pose
             .pos
@@ -104,6 +107,49 @@ pub(crate) fn entity_views(
         }
     }
     i32::try_from(views.len()).ok()
+}
+
+pub(crate) fn mob_check_owner(dimension: i32, id: i32) -> Option<i32> {
+    mob_action(dimension, id, |_, world| world.plugin_check_mob_owner(id))
+}
+
+pub(crate) fn mob_set_health(dimension: i32, id: i32, health: f64) -> Option<i32> {
+    if !health.is_finite() || health < 0. {
+        return None;
+    }
+    mob_action(dimension, id, |_, world| {
+        world.plugin_set_mob_health(id, health)
+    })
+}
+
+pub(crate) fn mob_damage(dimension: i32, id: i32, amount: f64, source: i32) -> Option<i32> {
+    if !amount.is_finite() || amount <= 0. || source < 0 {
+        return None;
+    }
+    mob_action(dimension, id, |live, world| {
+        let player = live.players.plugin_player_uuid(source);
+        world.plugin_damage_mob(id, amount, source, player)
+    })
+}
+
+fn mob_action(
+    dimension: i32,
+    id: i32,
+    run: impl FnOnce(
+        &crate::live::LiveAccess,
+        &rustolia::play::WorldAccess,
+    ) -> Result<(), PluginBlockError>,
+) -> Option<i32> {
+    // Event previews may borrow the same simulation column.
+    if id <= 0 || crate::live::in_event_frame() {
+        return None;
+    }
+    let live = crate::plugins::live_access()?;
+    match run(&live, live.dimension(dimension)?) {
+        Ok(()) => Some(1),
+        Err(PluginBlockError::WrongOwner) => Some(-2),
+        Err(PluginBlockError::Unavailable) => None,
+    }
 }
 
 pub(crate) type ReadName = extern "C" fn(i32) -> i32;
@@ -312,7 +358,8 @@ pub fn player(handle: PlayerHandle) -> Option<PlayerProjection> {
         return None;
     }
     let state = live.players.state(handle.id)?;
-    let details = live.players.details(handle.id)?;
+    let mut details = live.players.details(handle.id)?;
+    details.vitals.health = live.players.plugin_player_health(handle.id)?;
     let dimension = crate::live::dimensions::code(state.dimension);
     let world = live.dimension(i32::from(dimension))?.scheduler();
     let owner = world.local_data_owner()?;

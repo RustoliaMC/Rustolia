@@ -57,6 +57,7 @@ pub(in crate::play) enum Request {
     EnforceMode(crate::commands::GameMode),
     PluginMode(crate::commands::GameMode),
     PluginSetVital(PluginVital),
+    PluginDamage(crate::play::roster::player_state::Damage),
     PluginState(crate::play::roster::player_state::Edit),
     PluginSwing(bool),
     PluginEffects(Arc<crate::play::roster::player_state::EffectBatch>),
@@ -721,6 +722,7 @@ impl Player {
                     self.apply_game_mode(mode, session, GameModeCause::Plugin)?;
                 }
                 Request::PluginSetVital(vital) => self.apply_plugin_vital(session, vital)?,
+                Request::PluginDamage(damage) => self.apply_plugin_damage(session, damage)?,
                 Request::PluginEffects(batch) => {
                     for edit in batch.take() {
                         self.apply_plugin_effect(session, edit)?;
