@@ -1,11 +1,16 @@
 //! Configuration field metadata, ordered YAML nodes, comments, and load callbacks.
 
 mod node_diff;
+mod provider;
 mod style;
 pub mod validation;
+mod validator;
+mod yaml_document;
 
 pub use node_diff::{Change, ChangeType, NodeDiff};
+pub use provider::{ConfigurationCodec, ConfigurationProvider, PatchEvent, YamlDocument};
 pub use style::{Comment, EnumDescriptor, Style};
+pub use validator::{FieldKind, PartDescriptor, Validator, ValidatorError};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write};
@@ -123,6 +128,11 @@ pub trait Resolver<C> {
     fn on_diff_add(&mut self, _fully_qualified_name: &str) {}
     fn on_diff_remove(&mut self, _fully_qualified_name: &str) {}
     fn on_finish_load(&mut self, instance: &C);
+
+    fn resolve(&mut self, instance: C) -> Option<C> {
+        self.on_finish_load(&instance);
+        Some(instance)
+    }
 }
 
 impl<C, F: FnMut(&C)> Resolver<C> for F {
@@ -150,6 +160,14 @@ impl OptionDefinition {
         self
     }
 
+    pub fn comment_style(&self) -> Option<&Style> {
+        self.style.as_ref()
+    }
+
+    pub fn docs_text(&mut self, parts: &[&str]) -> &mut Self {
+        self.docs(Style::wrap(parts))
+    }
+
     pub fn validation(
         &mut self,
         validation: impl Fn(&YamlValue) -> Result<(), String> + Send + Sync + 'static,
@@ -164,6 +182,42 @@ impl OptionDefinition {
 
     pub fn string(&mut self, kind: validation::StringValidation) -> &mut Self {
         self.validation(move |value| kind.validate(value))
+    }
+
+    pub fn greater_than(&mut self, bound: f32) -> &mut Self {
+        self.number(validation::NumberComparison::GreaterThan(bound))
+    }
+
+    pub fn greater_than_or_equal_to(&mut self, bound: f32) -> &mut Self {
+        self.number(validation::NumberComparison::GreaterThanOrEqual(bound))
+    }
+
+    pub fn less_than(&mut self, bound: f32) -> &mut Self {
+        self.number(validation::NumberComparison::LessThan(bound))
+    }
+
+    pub fn less_than_or_equal_to(&mut self, bound: f32) -> &mut Self {
+        self.number(validation::NumberComparison::LessThanOrEqual(bound))
+    }
+
+    pub fn equals(&mut self, bound: f32) -> &mut Self {
+        self.number(validation::NumberComparison::Equal(bound))
+    }
+
+    pub fn between(&mut self, min: f32, max: f32) -> &mut Self {
+        self.number(validation::NumberComparison::Between(min, max))
+    }
+
+    pub fn greedy_string(&mut self) -> &mut Self {
+        self.string(validation::StringValidation::GreedyPhrase)
+    }
+
+    pub fn identifier(&mut self) -> &mut Self {
+        self.string(validation::StringValidation::Identifier)
+    }
+
+    pub fn word(&mut self) -> &mut Self {
+        self.string(validation::StringValidation::SingleWord)
     }
 
     pub fn validate(&self, value: &YamlValue) -> Result<(), String> {
@@ -195,7 +249,7 @@ impl<'a> Part<'a> {
         processor: impl Fn(&str, &mut OptionDefinition) + Send + Sync + 'static,
     ) -> Result<(), &'static str> {
         if self.processor.is_some() {
-            return Err("processor already set");
+            return Err("Value already set");
         }
         self.processor = Some(Box::new(processor));
         Ok(())
@@ -208,6 +262,40 @@ impl<'a> Part<'a> {
         let definition = self.overrides.entry(target.to_owned()).or_default();
         *definition = OptionDefinition::default();
         Ok(definition)
+    }
+
+    pub fn declared_fields(&self) -> &'a [Property<'a>] {
+        self.declared
+    }
+
+    pub fn documentation_exemption(&self, field: &Property<'a>) -> Option<Undocumented<'a>> {
+        field.undocumented.or(self.undocumented)
+    }
+
+    pub fn documentation_issues(&self, class_name: &str) -> Vec<String> {
+        self.declared
+            .iter()
+            .filter(|field| !field.is_static)
+            .filter_map(|field| self.documentation_issue(class_name, field))
+            .collect()
+    }
+
+    fn documentation_issue(&self, class_name: &str, field: &Property<'a>) -> Option<String> {
+        let name = field.name;
+        if let Some(Undocumented(reason)) = self.documentation_exemption(field) {
+            return reason.chars().all(validation::java_whitespace).then(|| format!(
+                "{class_name}.{name} is annotated with @Undocumented but has an empty \"because\" field"
+            ));
+        }
+        match self.overrides.get(name) {
+            None => Some(format!(
+                "{class_name}.{name} is missing the required option(\"{name}\") definition"
+            )),
+            Some(definition) if definition.style.is_none() => Some(format!(
+                "{class_name}.{name} is missing the required docs(...) documentation definition"
+            )),
+            Some(_) => None,
+        }
     }
 
     pub fn harvest(mut self) -> HashMap<String, OptionDefinition> {
@@ -226,9 +314,36 @@ impl<'a> Part<'a> {
         current: &YamlMapping,
         compose: impl FnOnce(&str) -> io::Result<YamlMapping>,
     ) -> io::Result<()> {
-        let mut file = compose(&fs::read_to_string(path)?)?;
-        file.merge(current);
-        fs::write(path, file.to_yaml())
+        Self::save_document(path, &YamlValue::Mapping(current.clone()), |source| {
+            if source.trim().is_empty() {
+                return Ok(None);
+            }
+            compose(source).map(|mapping| Some(YamlDocument::new(YamlValue::Mapping(mapping))))
+        })
+    }
+
+    pub fn save_document(
+        path: &Path,
+        current: &YamlValue,
+        compose: impl FnOnce(&str) -> io::Result<Option<YamlDocument>>,
+    ) -> io::Result<()> {
+        provider::ensure_parent(path)?;
+        if !path.try_exists()? {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Unable to save because save target doesn't exist. Deleted?",
+            ));
+        }
+        let mut file = compose(&fs::read_to_string(path)?)?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Composed file cannot be null. Did someone empty the config contents?",
+            )
+        })?;
+        if let (YamlValue::Mapping(file), YamlValue::Mapping(current)) = (&mut file.root, current) {
+            file.merge(current);
+        }
+        ConfigurationProvider::write(path, &file, true, &[])
     }
 }
 
@@ -339,6 +454,7 @@ pub struct YamlEntry {
     pub key: String,
     pub value: YamlValue,
     pub comments: Vec<String>,
+    pub inline_comment: Option<String>,
     complex_key: Option<Box<YamlValue>>,
 }
 
@@ -348,6 +464,7 @@ impl YamlEntry {
             key: key.into(),
             value,
             comments: Vec::new(),
+            inline_comment: None,
             complex_key: None,
         }
     }
@@ -360,6 +477,7 @@ impl YamlEntry {
             key: String::new(),
             value,
             comments: Vec::new(),
+            inline_comment: None,
             complex_key: Some(Box::new(key)),
         })
     }
@@ -387,18 +505,33 @@ impl YamlMapping {
     }
 
     pub fn merge(&mut self, patch: &Self) {
+        self.merge_with(patch, "", &mut |_, _| {});
+    }
+
+    fn merge_with(
+        &mut self,
+        patch: &Self,
+        prefix: &str,
+        report: &mut impl FnMut(PatchEvent, &str),
+    ) {
         for (_, new) in node_diff::index_by_key(patch) {
+            let name = if prefix.is_empty() {
+                new.key.clone()
+            } else {
+                format!("{prefix}.{}", new.key)
+            };
             let Some(entry) = self
                 .0
                 .iter_mut()
                 .rfind(|entry| entry.scalar_key() == Some(new.key.as_str()))
             else {
+                report(PatchEvent::UnknownKey, &name);
                 continue;
             };
             if let (YamlValue::Mapping(base), YamlValue::Mapping(patch)) =
                 (&mut entry.value, &new.value)
             {
-                base.merge(patch);
+                base.merge_with(patch, &name, report);
             } else {
                 for entry in self
                     .0
@@ -407,6 +540,7 @@ impl YamlMapping {
                 {
                     entry.value = new.value.clone();
                 }
+                report(PatchEvent::Override, &name);
             }
         }
     }
@@ -484,6 +618,17 @@ impl YamlMapping {
 
 impl YamlEntry {
     fn write(&self, indent: usize, out: &mut String) -> fmt::Result {
+        if let Some(comment) = &self.inline_comment {
+            let mut rendered = String::new();
+            self.write_body(indent, &mut rendered)?;
+            let first_line = rendered.find('\n').unwrap_or(rendered.len());
+            rendered.insert_str(first_line, comment);
+            return out.write_str(&rendered);
+        }
+        self.write_body(indent, out)
+    }
+
+    fn write_body(&self, indent: usize, out: &mut String) -> fmt::Result {
         if let Some(key) = self.complex_key() {
             out.write_char('?')?;
             key.write_after_prefix(indent, false, out)?;

@@ -177,7 +177,7 @@ impl<'file, 'schema> NodeDiff<'file, 'schema> {
     }
 }
 
-fn node_class(value: &YamlValue) -> &'static str {
+pub(super) fn node_class(value: &YamlValue) -> &'static str {
     match value {
         YamlValue::Mapping(_) => "MappingNode",
         YamlValue::Sequence(_) => "SequenceNode",

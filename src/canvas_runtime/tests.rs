@@ -1231,3 +1231,516 @@ mod utility_contracts {
         assert!(!TickGuard::is_inside_tick());
     }
 }
+
+mod configuration_provider_contracts {
+    use super::map;
+    use crate::canvas_runtime::configuration::{
+        ConfigurationCodec, ConfigurationProvider, FieldKind, Part, PartDescriptor, PatchEvent,
+        Property, Resolver, Style, Token, Undocumented, Validator, ValidatorError, YamlDocument,
+        YamlMapping, YamlValue,
+    };
+    use std::cell::{Cell, RefCell};
+    use std::fs;
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    struct MappingCodec {
+        decodes: Cell<usize>,
+        fail_decode: bool,
+    }
+
+    impl MappingCodec {
+        fn new() -> Self {
+            Self {
+                decodes: Cell::new(0),
+                fail_decode: false,
+            }
+        }
+    }
+
+    impl ConfigurationCodec<YamlMapping> for MappingCodec {
+        fn represent(&self, value: &YamlMapping) -> io::Result<YamlValue> {
+            Ok(YamlValue::Mapping(value.clone()))
+        }
+
+        fn decode(&self, source: &str, _: &YamlMapping) -> io::Result<YamlMapping> {
+            self.decodes.set(self.decodes.get() + 1);
+            if self.fail_decode {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "decode failed"));
+            }
+            match YamlDocument::compose(source)? {
+                Some(YamlDocument {
+                    root: YamlValue::Mapping(mapping),
+                    ..
+                }) => Ok(mapping),
+                _ => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "expected mapping",
+                )),
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Events {
+        entries: Vec<String>,
+        discard: bool,
+    }
+
+    impl Resolver<YamlMapping> for Events {
+        fn on_diff_add(&mut self, key: &str) {
+            self.entries.push(format!("+{key}"));
+        }
+
+        fn on_diff_remove(&mut self, key: &str) {
+            self.entries.push(format!("-{key}"));
+        }
+
+        fn on_finish_load(&mut self, _: &YamlMapping) {
+            self.entries.push("finish".into());
+        }
+
+        fn resolve(&mut self, instance: YamlMapping) -> Option<YamlMapping> {
+            self.on_finish_load(&instance);
+            (!self.discard).then_some(instance)
+        }
+    }
+
+    #[test]
+    fn part_replaces_definitions_then_harvests_in_declaration_order() {
+        let mut final_field = Property::field("constant");
+        final_field.is_final = true;
+        let fields = [
+            Property::field("firstOption"),
+            final_field,
+            Property::field("last"),
+        ];
+        let mut part = Part::new(&fields);
+        let invalid = part.option("inherited").err().unwrap();
+        assert_eq!(invalid, "Target 'inherited' doesn't exist");
+        part.option("firstOption")
+            .unwrap()
+            .docs_text(&["discarded"]);
+        part.option("firstOption")
+            .unwrap()
+            .docs_text(&["first"])
+            .greater_than(0.0);
+        part.option("constant")
+            .unwrap()
+            .docs_text(&["final remains in harvest"]);
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&order);
+        part.stream(move |name, definition| {
+            seen.lock().unwrap().push(name.to_owned());
+            if name == "firstOption" {
+                definition.docs_text(&["appended"]);
+            }
+        })
+        .unwrap();
+        assert_eq!(part.stream(|_, _| {}), Err("Value already set"));
+
+        let definitions = part.harvest();
+        assert_eq!(*order.lock().unwrap(), ["firstOption", "constant", "last"]);
+        assert_eq!(
+            definitions["firstOption"]
+                .comment_style()
+                .unwrap()
+                .compile(40),
+            ["first", "appended"]
+        );
+        assert_eq!(
+            definitions["firstOption"].validate(&YamlValue::Integer(0)),
+            Err("Expected value > 0.0, got 0.0".into())
+        );
+        assert!(definitions["last"].comment_style().is_none());
+    }
+
+    #[test]
+    fn undocumented_exemption_is_inherited_and_field_override_takes_priority() {
+        let inherited = Property::field("inherited");
+        let mut blank = Property::field("blank");
+        blank.undocumented = Some(Undocumented("\u{001c}\t"));
+        let mut justified = Property::field("justified");
+        justified.undocumented = Some(Undocumented("self describing"));
+        let fields = [inherited, blank, justified];
+        let mut part = Part::new(&fields);
+        part.undocumented = Some(Undocumented("class exemption"));
+        assert_eq!(part.documentation_exemption(&inherited), part.undocumented);
+        assert_eq!(
+            part.documentation_exemption(&justified),
+            justified.undocumented
+        );
+        assert_eq!(
+            part.documentation_issues("Config"),
+            ["Config.blank is annotated with @Undocumented but has an empty \"because\" field"]
+        );
+        let required = [Property::field("missing"), Property::field("noDocs")];
+        let mut part = Part::new(&required);
+        part.option("noDocs").unwrap().greedy_string();
+        assert_eq!(
+            part.documentation_issues("Config"),
+            [
+                "Config.missing is missing the required option(\"missing\") definition",
+                "Config.noDocs is missing the required docs(...) documentation definition",
+            ]
+        );
+    }
+
+    #[test]
+    fn validator_traverses_nested_parts_and_sequences_before_parent_callbacks() {
+        let root_fields = [Property::field("section"), Property::field("items")];
+        let child_fields = [Property::field("words")];
+        let mut child = Part::new(&child_fields);
+        let mut root = Part::new(&root_fields);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let record = |label| {
+            let events = Arc::clone(&events);
+            move |value: &YamlValue| {
+                events.lock().unwrap().push((label, value.clone()));
+                Ok(())
+            }
+        };
+        child
+            .option("words")
+            .unwrap()
+            .validation(record("word"))
+            .word();
+        root.option("section").unwrap().validation(record("parent"));
+        root.option("items").unwrap().validation(record("item"));
+        let mut child = PartDescriptor::new("Nested", child);
+        child.set_kind("words", FieldKind::Array).unwrap();
+        let mut root = PartDescriptor::new("Root", root);
+        root.set_kind("section", FieldKind::Nested(Box::new(child)))
+            .unwrap();
+        root.set_kind("items", FieldKind::List).unwrap();
+        let nested = YamlValue::Mapping(map([(
+            "words",
+            YamlValue::Sequence(vec![
+                YamlValue::String("one".into()),
+                YamlValue::String("two".into()),
+            ]),
+        )]));
+        let value = YamlValue::Mapping(map([
+            (
+                "items",
+                YamlValue::Sequence(vec![YamlValue::Integer(1), YamlValue::Null]),
+            ),
+            ("section", nested.clone()),
+        ]));
+        Validator::validate_object(root, &value).unwrap();
+        assert_eq!(
+            *events.lock().unwrap(),
+            [
+                ("word", YamlValue::String("one".into())),
+                ("word", YamlValue::String("two".into())),
+                ("parent", nested),
+                ("item", YamlValue::Integer(1)),
+                ("item", YamlValue::Null),
+            ]
+        );
+    }
+
+    #[test]
+    fn validator_skips_final_and_null_arrays_and_wraps_first_failed_element() {
+        let mut final_field = Property::field("constant");
+        final_field.is_final = true;
+        let fields = [
+            final_field,
+            Property::field("ignoredArray"),
+            Property::field("weights"),
+        ];
+        let mut part = Part::new(&fields);
+        part.option("constant")
+            .unwrap()
+            .validation(|_| panic!("final field"));
+        part.option("ignoredArray")
+            .unwrap()
+            .validation(|_| panic!("null array"));
+        part.option("weights")
+            .unwrap()
+            .between(1.0, 2.0)
+            .validation(|value| {
+                if *value == YamlValue::Integer(2) {
+                    panic!("second validation rejected value");
+                }
+                Ok(())
+            });
+        let mut descriptor = PartDescriptor::new("Config", part);
+        descriptor
+            .set_kind("ignoredArray", FieldKind::Array)
+            .unwrap();
+        descriptor.set_kind("weights", FieldKind::Array).unwrap();
+        let value = YamlValue::Mapping(map([
+            ("constant", YamlValue::Null),
+            ("ignored-array", YamlValue::Null),
+            (
+                "weights",
+                YamlValue::Sequence(vec![
+                    YamlValue::Integer(1),
+                    YamlValue::Integer(2),
+                    YamlValue::Integer(3),
+                ]),
+            ),
+        ]));
+        let error = Validator::validate_object(descriptor, &value).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Validation failed for field 'weights[1]': second validation rejected value"
+        );
+        assert_eq!(
+            error,
+            ValidatorError::Validation {
+                field: "weights[1]".into(),
+                cause: "second validation rejected value".into()
+            }
+        );
+        let descriptor = PartDescriptor::new("String", Part::new(&[]));
+        assert_eq!(
+            Validator::validate_object(descriptor, &YamlValue::Null)
+                .unwrap_err()
+                .to_string(),
+            "Object of class 'String' does not extend Part"
+        );
+    }
+
+    #[test]
+    fn yaml_composition_retains_order_duplicates_and_header_comments() {
+        let source =
+            "# header\n\n# first\nkey: 1\nkey: 2\nsection:\n  child: \"a # literal\"\n# tail\n";
+        let doc = YamlDocument::compose(source).unwrap().unwrap();
+        assert_eq!(doc.leading_comments, "# header\n\n");
+        assert_eq!(doc.trailing_comments, "# tail\n");
+        let YamlValue::Mapping(entries) = &doc.root else {
+            unreachable!()
+        };
+        assert_eq!(entries.0[0].comments, ["first"]);
+        assert_eq!(entries.0[0].value, YamlValue::Integer(1));
+        assert_eq!(entries.0[1].value, YamlValue::Integer(2));
+        assert_eq!(YamlDocument::compose(&doc.to_yaml()).unwrap().unwrap(), doc);
+        assert!(YamlDocument::compose("").unwrap().is_none());
+        assert!(YamlDocument::compose("a: 1\n---\nb: 2\n").is_err());
+    }
+
+    #[test]
+    fn solid_provider_floods_then_reconciles_and_reloads_the_written_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config").join("solid.yml");
+        let codec = MappingCodec::new();
+        let defaults = || {
+            map([
+                ("keep", YamlValue::Integer(1)),
+                ("new-key", YamlValue::Bool(true)),
+            ])
+        };
+        let tokens = [Token {
+            name: "newKey".into(),
+            style: Some(Style::wrap(&["new field"])),
+            children: vec![],
+        }];
+        let mut events = Events::default();
+        let first = ConfigurationProvider::build_solid_configuration(
+            &path,
+            defaults,
+            &tokens,
+            40,
+            Some(&mut events),
+            &["literal header"],
+            &codec,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(first, defaults());
+        assert_eq!(events.entries, ["finish"]);
+        assert_eq!(codec.decodes.get(), 0);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# literal header\n\nkeep: 1\n# new field\nnew-key: true\n"
+        );
+
+        fs::write(
+            &path,
+            "# edited header\n\n# edited field\nkeep: 9\nold: null\n",
+        )
+        .unwrap();
+        events.entries.clear();
+        events.discard = true;
+        let second = ConfigurationProvider::build_solid_configuration(
+            &path,
+            defaults,
+            &tokens,
+            40,
+            Some(&mut events),
+            &["never written"],
+            &codec,
+        )
+        .unwrap();
+        assert!(second.is_none());
+        assert_eq!(events.entries, ["+new-key", "-old", "finish"]);
+        assert_eq!(codec.decodes.get(), 1);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# edited header\n\n# edited field\nkeep: 9\n# new field\nnew-key: true\n"
+        );
+    }
+
+    #[test]
+    fn solid_provider_rejects_nonmapping_and_does_not_finish_on_decode_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("solid.yml");
+        let mut events = Events::default();
+        let codec = MappingCodec {
+            decodes: Cell::new(0),
+            fail_decode: true,
+        };
+        fs::write(&path, "- item\n").unwrap();
+        let error = ConfigurationProvider::build_solid_configuration(
+            &path,
+            YamlMapping::default,
+            &[],
+            80,
+            Some(&mut events),
+            &[],
+            &codec,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "File node must be a MappingNode, found SequenceNode"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "- item\n");
+        assert!(events.entries.is_empty());
+
+        fs::write(&path, "old: null\n").unwrap();
+        let error = ConfigurationProvider::build_solid_configuration(
+            &path,
+            YamlMapping::default,
+            &[],
+            80,
+            Some(&mut events),
+            &[],
+            &codec,
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "decode failed");
+        assert_eq!(events.entries, ["-old"]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{}\n");
+    }
+
+    #[test]
+    fn solid_provider_preserves_comment_only_files_when_defaults_cannot_be_applied() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("solid.yml");
+        let source = "# do not overwrite my notes\n\n";
+        fs::write(&path, source).unwrap();
+        let codec = MappingCodec::new();
+        let mut events = Events::default();
+        let error = ConfigurationProvider::build_solid_configuration(
+            &path,
+            || map([("default", YamlValue::Bool(true))]),
+            &[],
+            80,
+            Some(&mut events),
+            &[],
+            &codec,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+        assert!(events.entries.is_empty());
+    }
+
+    #[test]
+    fn patch_provider_creates_header_and_merges_only_existing_keys_without_writing() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("base.yml");
+        let patch = temp.path().join("dimension").join("patch.yml");
+        let mut events = Events::default();
+        let codec = MappingCodec::new();
+        let calls = Cell::new(0);
+        let defaults = || {
+            calls.set(calls.get() + 1);
+            YamlMapping::default()
+        };
+        let missing = ConfigurationProvider::build_patchable_configuration(
+            &patch,
+            &base,
+            defaults,
+            &mut events,
+            &[],
+            &codec,
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        assert_eq!(calls.get(), 0);
+        let base_text = "section:\n   keep: 5\n   replace: 1\n";
+        fs::write(&base, base_text).unwrap();
+        ConfigurationProvider::build_patchable_configuration(
+            &patch,
+            &base,
+            defaults,
+            &mut events,
+            &["patch header"],
+            &codec,
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&patch).unwrap(), "# patch header\n\n");
+        assert_eq!(calls.get(), 1);
+        let patch_text = "section:\n   replace: 2\n   extra: 3\n";
+        fs::write(&patch, patch_text).unwrap();
+        let report = RefCell::new(Vec::new());
+        let loaded = ConfigurationProvider::build_patchable_configuration(
+            &patch,
+            &base,
+            defaults,
+            &mut events,
+            &[],
+            &codec,
+            |kind, name| report.borrow_mut().push((kind, name.to_owned())),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(loaded.to_yaml(), "section:\n   keep: 5\n   replace: 2\n");
+        assert_eq!(calls.get(), 3);
+        assert_eq!(
+            report.into_inner(),
+            [
+                (PatchEvent::Override, "section.replace".into()),
+                (PatchEvent::UnknownKey, "section.extra".into()),
+            ]
+        );
+        assert_eq!(events.entries, ["finish", "finish"]);
+        assert_eq!(fs::read_to_string(&base).unwrap(), base_text);
+        assert_eq!(fs::read_to_string(&patch).unwrap(), patch_text);
+    }
+
+    #[test]
+    fn part_save_preserves_comments_unknown_keys_and_existing_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("nested").join("config.yml");
+        let live = YamlValue::Mapping(map([
+            ("keep", YamlValue::Integer(2)),
+            ("new", YamlValue::Null),
+        ]));
+        let error = Part::save_document(&path, &live, YamlDocument::compose).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Unable to save because save target doesn't exist. Deleted?"
+        );
+        assert!(path.parent().unwrap().is_dir());
+        fs::write(&path, "").unwrap();
+        assert!(
+            Part::save_document(&path, &live, YamlDocument::compose)
+                .unwrap_err()
+                .to_string()
+                .contains("Composed file cannot be null")
+        );
+        fs::write(&path, "# existing\nkeep: 1\nunknown: true\n").unwrap();
+        Part::save_document(&path, &live, YamlDocument::compose).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# existing\nkeep: 2\nunknown: true\n"
+        );
+    }
+}
