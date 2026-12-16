@@ -13024,5 +13024,65 @@
     "kind": "integration",
     "behavior": "The TCP inventory refresh carries all 46 player menu slots, the picked-up cursor item and an incremented state ID.",
     "test": "parity/jvm/src/api_bridge/tests.rs#live_biomes_item_cooldowns_and_inventory_refresh_over_tcp"
+  },
+  {
+    "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/IntList.java",
+    "kind": "unit",
+    "behavior": "IntList matches 4-slot doubling growth, swap-remove zeroing of vacated slots, and clear preserving raw backing slots.",
+    "test": "src/paper_components_moonrise/moonrise/collections.rs#int_list_raw_slots_survive_clear_and_zero_on_remove"
+  },
+  {
+    "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/ShortList.java",
+    "kind": "unit",
+    "behavior": "ShortList handles extreme i16 values, repairs swapped indices on removal, and preserves raw slots on clear.",
+    "test": "src/paper_components_moonrise/moonrise/collections.rs#short_list_handles_extreme_values_and_repairs_swapped_indices"
+  },
+  {
+    "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/ReferenceList.java",
+    "kind": "unit",
+    "behavior": "ReferenceList enforces reference identity membership, capacity-preserving copies, and iterator revisit after swap-removal.",
+    "test": "src/paper_components_moonrise/moonrise/collections.rs#reference_list_copy_and_iterator_removal_follow_identity"
+  },
+  {
+    "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/SortedList.java",
+    "kind": "unit",
+    "behavior": "SortedList appends comparator ties in order and removes the exact Java binary-search midpoint match.",
+    "test": "src/paper_components_moonrise/moonrise/collections.rs#sorted_list_appends_comparator_ties_and_removes_java_midpoint"
+  },
+  {
+    "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/list/IteratorSafeOrderedReferenceSet.java",
+    "kind": "unit",
+    "behavior": "IteratorSafeOrderedReferenceSet handles nested fixed and addition-aware iterators, raw cursors, re-add after removal, and deferred compaction.",
+    "test": "src/paper_components_moonrise/moonrise/collections.rs#ordered_reference_set_nested_iterators_readd_and_compact"
+  },
+  {
+    "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/map/Int2IntArraySortedMap.java",
+    "kind": "unit",
+    "behavior": "Int2IntArraySortedMap keeps zero values distinct from absent keys, doubles from 8 slots, and supports sorted bounds and floor lookup.",
+    "test": "src/paper_components_moonrise/moonrise/collections.rs#int2int_array_sorted_map_keeps_zero_values_and_sorted_bounds"
+  },
+  {
+    "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/map/Long2IntArraySortedMap.java",
+    "kind": "unit",
+    "behavior": "Long2IntArraySortedMap searches full signed i64 key bounds, evaluates floor lookups, and traverses entries in ascending key order.",
+    "test": "src/paper_components_moonrise/moonrise/collections.rs#long2int_array_sorted_map_searches_full_signed_key_range"
+  },
+  {
+    "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/map/Long2ObjectArraySortedMap.java",
+    "kind": "unit",
+    "behavior": "Long2ObjectArraySortedMap distinguishes absent keys from stored None values and supports floor lookup and independent copy.",
+    "test": "src/paper_components_moonrise/moonrise/collections.rs#long2object_array_sorted_map_distinguishes_absent_and_null_values"
+  },
+  {
+    "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/map/SynchronisedLong2BooleanMap.java",
+    "kind": "unit",
+    "behavior": "SynchronisedLong2BooleanMap rechecks after racing outside-lock producers, honors default return values, and evicts LRU entries.",
+    "test": "src/paper_components_moonrise/moonrise/collections.rs#synchronised_long2boolean_map_rechecks_after_racing_producers"
+  },
+  {
+    "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/map/SynchronisedLong2ObjectMap.java",
+    "kind": "unit",
+    "behavior": "SynchronisedLong2ObjectMap serializes cross-thread compute while permitting same-thread reentry, recovers on callback panic, and evicts LRU entries.",
+    "test": "src/paper_components_moonrise/moonrise/collections.rs#synchronised_long2object_map_serializes_compute_and_evicts_lru"
   }
 ]
