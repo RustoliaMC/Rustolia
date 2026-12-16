@@ -197,6 +197,8 @@ public final class SignalClient {
             client.next(ClientboundCommandsPacket.class);
             client.command("gamerule random_tick_speed 0");
             client.message(Component.translatable("commands.gamerule.set", "random_tick_speed", "0").getString());
+            client.command("gamerule random_tick_speed");
+            client.message(Component.translatable("commands.gamerule.query", "random_tick_speed", "0").getString());
             var sounds = client.enableLeverSounds();
             var source = new BlockPos(40, 64, 42);
             client.give(36, Items.LEVER, 1);

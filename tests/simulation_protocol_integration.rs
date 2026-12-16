@@ -82,6 +82,120 @@ fn protocol_777_round_trips_typed_play_packets_through_compressed_connections() 
 }
 
 #[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn protocol_777_operator_packets_match_canvas_registrations() {
+    use rustolia::chunk_wire::ChunkIds;
+    use rustolia::protocol_game::{
+        ClientboundBlockEntityDataPacket, ClientboundTestInstanceBlockStatus, CommandBlockFlags,
+        CommandBlockMode, Component, Rotation, ServerboundSetCommandBlockPacket,
+        ServerboundSetCommandMinecartPacket, ServerboundTestInstanceBlockActionPacket,
+        TestInstanceAction, TestInstanceData, TestInstanceStatus, Vec3i,
+    };
+    let registry = RegistrySnapshot::load(registry::VANILLA_SNAPSHOT).unwrap();
+    let pos = [41, 64, 40];
+    let context = GameProtocolContext {
+        has_infinite_materials: true,
+        can_use_command_blocks: true,
+    };
+    let size = Vec3i { x: 2, y: 1, z: 3 };
+    let status = Component::translatable("test_instance.description.no_test", vec![])
+        .with_color(rustolia::chat::TextColor::named("red").unwrap());
+    let cases = [
+        (
+            55,
+            ServerboundGamePacket::SetCommandBlock(ServerboundSetCommandBlockPacket {
+                pos,
+                command: "say hello".into(),
+                mode: CommandBlockMode::Redstone,
+                flags: CommandBlockFlags {
+                    track_output: true,
+                    conditional: false,
+                    automatic: false,
+                },
+            }),
+        ),
+        (
+            56,
+            ServerboundGamePacket::SetCommandMinecart(ServerboundSetCommandMinecartPacket {
+                entity_id: 7,
+                command: "say hello".into(),
+                track_output: true,
+            }),
+        ),
+        (
+            65,
+            ServerboundGamePacket::TestInstanceBlockAction(
+                ServerboundTestInstanceBlockActionPacket {
+                    pos,
+                    action: TestInstanceAction::Query,
+                    data: TestInstanceData {
+                        test: None,
+                        size: size.clone(),
+                        rotation: Rotation::None,
+                        ignore_entities: true,
+                        status: TestInstanceStatus::Cleared,
+                        error_message: None,
+                    },
+                },
+            ),
+        ),
+    ];
+    for (id, packet) in cases {
+        assert_eq!(packet.id(), id);
+        let body = packet.encode(context).unwrap();
+        assert_eq!(
+            ServerboundGamePacket::decode(id, &body, context, None).unwrap(),
+            packet
+        );
+    }
+
+    let block_entity = registry
+        .block_entity_id("minecraft:test_instance_block")
+        .unwrap();
+    let update = ClientboundGamePacket::BlockEntityData(ClientboundBlockEntityDataPacket {
+        pos,
+        block_entity_type_id: block_entity,
+        tag: nbt::snbt::compound(
+            "{data:{size:[I;2,1,3],rotation:none,ignore_entities:1b,status:cleared}}",
+        )
+        .unwrap(),
+    });
+    let mut sender = Connection::new(Cursor::new(Vec::new()));
+    sender.set_compression(8);
+    sender.send_game(&update).unwrap();
+    let responses = [None, Some(size)].map(|size| {
+        ClientboundGamePacket::TestInstanceBlockStatus(ClientboundTestInstanceBlockStatus {
+            status: status.clone(),
+            size,
+        })
+    });
+    for response in &responses {
+        assert_eq!(response.id(), 129);
+        sender.send_game(response).unwrap();
+    }
+    let mut receiver = Connection::new(Cursor::new(sender.into_inner().into_inner()));
+    receiver.set_compression(8);
+    assert_eq!(
+        receiver
+            .receive()
+            .unwrap()
+            .decode_clientbound_game()
+            .unwrap(),
+        update
+    );
+    for response in responses {
+        assert_eq!(
+            receiver
+                .receive()
+                .unwrap()
+                .decode_clientbound_game()
+                .unwrap(),
+            response
+        );
+    }
+}
+
+#[test]
 fn templates_heightmaps_and_gametests_use_native_chunk_states() {
     let mut states = [0; 4096];
     for column in states.as_chunks_mut::<16>().0 {

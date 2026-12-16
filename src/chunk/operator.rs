@@ -1,51 +1,43 @@
 use super::{BlockState, ChunkData};
 use crate::nbt::{Compound, Tag};
 use crate::protocol_game::{
-    CommandBlockMode, JigsawJoint, Mirror, Rotation, ServerboundSetCommandBlockPacket,
-    ServerboundSetJigsawBlockPacket, ServerboundSetStructureBlockPacket,
-    ServerboundSetTestBlockPacket, StructureMode, TestBlockMode,
+    JigsawJoint, Mirror, Rotation, ServerboundSetJigsawBlockPacket,
+    ServerboundSetStructureBlockPacket, ServerboundSetTestBlockPacket,
+    ServerboundTestInstanceBlockActionPacket, StructureMode, TestBlockMode, TestInstanceAction,
+    TestInstanceStatus,
 };
 use std::io;
 
-const COMMAND: &str = "minecraft:command_block";
-const REPEATING: &str = "minecraft:repeating_command_block";
-const CHAIN: &str = "minecraft:chain_command_block";
 const JIGSAW: &str = "minecraft:jigsaw";
 pub(crate) const STRUCTURE: &str = "minecraft:structure_block";
 const TEST: &str = "minecraft:test_block";
+pub(crate) const TEST_INSTANCE: &str = "minecraft:test_instance_block";
 
 pub(crate) type StructureArea = ([i32; 3], [i32; 3]);
 
 pub(crate) enum Edit {
-    Command(ServerboundSetCommandBlockPacket),
     Jigsaw(ServerboundSetJigsawBlockPacket),
     Structure(ServerboundSetStructureBlockPacket),
     Test(ServerboundSetTestBlockPacket),
+    TestInstance(Box<ServerboundTestInstanceBlockActionPacket>),
 }
 
 impl Edit {
     pub(crate) fn pos(&self) -> [i32; 3] {
         match self {
-            Self::Command(packet) => packet.pos,
             Self::Jigsaw(packet) => packet.pos,
             Self::Structure(packet) => packet.pos,
             Self::Test(packet) => packet.position,
+            Self::TestInstance(packet) => packet.pos,
         }
     }
 
     fn entity(&self, state: &BlockState) -> Option<&'static str> {
         let kind = match self {
-            Self::Command(_)
-                if [COMMAND, REPEATING, CHAIN]
-                    .iter()
-                    .any(|&id| *state.name() == id) =>
-            {
-                return Some(COMMAND);
-            }
-            Self::Command(_) => return None,
             Self::Jigsaw(_) => JIGSAW,
             Self::Structure(_) => STRUCTURE,
             Self::Test(_) => TEST,
+            Self::TestInstance(_) => TEST_INSTANCE,
         };
         (*state.name() == kind).then_some(kind)
     }
@@ -54,41 +46,9 @@ impl Edit {
         self,
         state: &BlockState,
         fields: &mut Compound,
-        scanned: Option<StructureArea>,
-    ) -> BlockState {
-        match self {
-            Self::Command(packet) => {
-                fields.insert("Command", string(packet.command));
-                fields.insert("SuccessCount", Tag::Int(0));
-                fields.insert("TrackOutput", flag(packet.flags.track_output));
-                fields.insert("auto", flag(packet.flags.automatic));
-                if !packet.flags.track_output {
-                    fields.remove("LastOutput");
-                }
-                let name = match packet.mode {
-                    CommandBlockMode::Sequence => CHAIN,
-                    CommandBlockMode::Auto => REPEATING,
-                    CommandBlockMode::Redstone => COMMAND,
-                };
-                state
-                    .clone()
-                    .with_name(name)
-                    .with_property(
-                        "facing",
-                        state
-                            .property("facing")
-                            .cloned()
-                            .unwrap_or_else(|| "north".into()),
-                    )
-                    .with_property(
-                        "conditional",
-                        if packet.flags.conditional {
-                            "true"
-                        } else {
-                            "false"
-                        },
-                    )
-            }
+        area: Option<StructureArea>,
+    ) -> io::Result<BlockState> {
+        Ok(match self {
             Self::Jigsaw(packet) => {
                 fields.insert("name", string(packet.name.as_str()));
                 fields.insert("target", string(packet.target.as_str()));
@@ -108,7 +68,7 @@ impl Edit {
             Self::Structure(packet) => {
                 fields.insert("name", string(packet.name));
                 fields.insert("metadata", string(packet.data));
-                let (offset, size) = scanned
+                let (offset, size) = area
                     .unwrap_or_else(|| (packet.offset.map(i32::from), packet.size.map(i32::from)));
                 for (key, value) in ["posX", "posY", "posZ"].into_iter().zip(offset) {
                     fields.insert(key, Tag::Int(value));
@@ -161,7 +121,49 @@ impl Edit {
                 fields.insert("message", string(packet.message));
                 state.clone().with_property("mode", mode)
             }
-        }
+            Self::TestInstance(packet) => {
+                let mut data = packet.data;
+                if packet.action == TestInstanceAction::Reset {
+                    data.status = TestInstanceStatus::Cleared;
+                    data.error_message = None;
+                    fields.remove("errors");
+                }
+                let [x, y, z] = [data.size.x, data.size.y, data.size.z];
+                let mut tag: Compound = [
+                    ("size", Tag::IntArray(vec![x, y, z])),
+                    (
+                        "rotation",
+                        string(
+                            crate::blocks_extra::transform::Rotation::from_id(data.rotation as i32)
+                                .serialized_name(),
+                        ),
+                    ),
+                    ("ignore_entities", flag(data.ignore_entities)),
+                    (
+                        "status",
+                        string(match data.status {
+                            TestInstanceStatus::Cleared => "cleared",
+                            TestInstanceStatus::Running => "running",
+                            TestInstanceStatus::Finished => "finished",
+                        }),
+                    ),
+                ]
+                .into_iter()
+                .collect();
+                if let Some(test) = data.test {
+                    tag.insert("test", string(test.as_str()));
+                }
+                if let Some(message) = data.error_message {
+                    tag.insert(
+                        "error_message",
+                        crate::chat::ComponentSerialization::to_nbt(&message)
+                            .map_err(io::Error::other)?,
+                    );
+                }
+                fields.insert("data", Tag::Compound(tag));
+                state.clone()
+            }
+        })
     }
 }
 
@@ -177,7 +179,7 @@ impl ChunkData {
     pub(crate) fn edit_operator_block(
         &mut self,
         edit: Edit,
-        scanned: Option<StructureArea>,
+        area: Option<StructureArea>,
     ) -> io::Result<Option<(BlockState, BlockState)>> {
         let pos @ [x, y, z] = edit.pos();
         let Some(old) = self.block(x, y, z).cloned() else {
@@ -192,7 +194,7 @@ impl ChunkData {
             .find_block_entity_id(pos, kind)?
             .ok_or_else(|| crate::protocol::invalid("missing operator block entity"))?;
         let mut fields = existing.clone();
-        let state = edit.apply(&old, &mut fields, scanned);
+        let state = edit.apply(&old, &mut fields, area)?;
         // Packet UTF limits count UTF-16 units, but saved NBT has a 16-bit
         // modified UTF-8 byte length. Avoid publishing an unsavable chunk.
         let record = Tag::Compound(fields);
@@ -252,6 +254,7 @@ pub(crate) fn update_tag(state: &BlockState, fields: &Compound) -> Option<(&'sta
             ],
         ),
         TEST => (TEST, &["mode", "message", "powered"]),
+        TEST_INSTANCE => (TEST_INSTANCE, &["data", "errors"]),
         _ => return None,
     };
     if !matches!(fields.get("id"), Some(Tag::String(id)) if *id == kind) {
@@ -274,9 +277,45 @@ impl ChunkData {
             JIGSAW => JIGSAW,
             STRUCTURE => STRUCTURE,
             TEST => TEST,
+            TEST_INSTANCE => TEST_INSTANCE,
             _ => return None,
         };
         let (_, fields) = self.find_block_entity_id(pos, kind).ok()??;
         update_tag(state, fields)
+    }
+}
+
+impl ChunkData {
+    pub(crate) fn place_structure_block(
+        &mut self,
+        pos @ [x, y, z]: [i32; 3],
+        state: BlockState,
+        entity: Option<Compound>,
+    ) -> io::Result<BlockState> {
+        let mut removed = false;
+        if let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") {
+            let before = entities.len();
+            entities.retain(|tag| {
+                let Tag::Compound(fields) = tag else {
+                    return true;
+                };
+                ["x", "y", "z"]
+                    .into_iter()
+                    .zip(pos)
+                    .any(|(axis, value)| fields.get(axis) != Some(&Tag::Int(value)))
+            });
+            removed = before != entities.len();
+        }
+        let replaced_entity = removed || entity.is_some();
+        if let Some(entity) = entity {
+            self.install_template_record(pos, entity)?;
+        }
+        let old = self
+            .set_block(x, y, z, state.clone())
+            .map_err(io::Error::other)?;
+        if old == state && replaced_entity {
+            self.block_revision = self.block_revision.wrapping_add(1);
+        }
+        Ok(old)
     }
 }

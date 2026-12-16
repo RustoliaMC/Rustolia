@@ -3,12 +3,11 @@ use super::{GameMode, Player, Session, invalid, world::OperatorUpdate};
 use crate::chunk::operator::Edit;
 use crate::nbt::Tag;
 use crate::protocol_game::{
-    Identifier, ServerboundConfigurationAcknowledgedPacket,
+    ClientboundGamePacket, ServerboundConfigurationAcknowledgedPacket,
     ServerboundDebugSubscriptionRequestPacket, ServerboundJigsawGeneratePacket,
     ServerboundPongPacket, ServerboundSetCommandBlockPacket, ServerboundSetCommandMinecartPacket,
     ServerboundSetJigsawBlockPacket, ServerboundSetStructureBlockPacket,
-    ServerboundSetTestBlockPacket, ServerboundTestInstanceBlockActionPacket, StructureUpdateType,
-    WireCodec,
+    ServerboundSetTestBlockPacket, ServerboundTestInstanceBlockActionPacket, WireCodec,
 };
 use std::io;
 
@@ -19,8 +18,8 @@ enum Feedback {
 
 enum Action {
     Debug(ServerboundDebugSubscriptionRequestPacket),
-    Edit(Edit, Option<Feedback>),
-    CommandMinecart,
+    Edit(Edit),
+    Disabled(&'static str),
     Unsupported,
     Pong,
 }
@@ -45,58 +44,21 @@ impl Action {
                 Self::Pong
             }
             55 => {
-                let packet = ServerboundSetCommandBlockPacket::decode(body)?;
-                let feedback = (!packet.command.is_empty()).then(|| {
-                    Feedback::Translated("advMode.setCommand.success", Some(packet.command.clone()))
-                });
-                Self::Edit(Edit::Command(packet), feedback)
+                ServerboundSetCommandBlockPacket::decode(body)?;
+                Self::Disabled("Command blocks are not enabled with region threading")
             }
             56 => {
                 ServerboundSetCommandMinecartPacket::decode(body)?;
-                Self::CommandMinecart
+                Self::Disabled("Command block minecarts are not enabled with region threading")
             }
-            59 => Self::Edit(
-                Edit::Jigsaw(ServerboundSetJigsawBlockPacket::decode(body)?),
-                None,
-            ),
-            60 => {
-                let mut packet = ServerboundSetStructureBlockPacket::decode(body)?;
-                let name = (!packet.name.is_empty())
-                    .then(|| packet.name.parse::<Identifier>().ok())
-                    .flatten();
-                let feedback = if let Some(name) = name {
-                    packet.name = name.to_string();
-                    match packet.update_type {
-                        StructureUpdateType::UpdateData => None,
-                        StructureUpdateType::SaveArea => Some(Feedback::Translated(
-                            "structure_block.save_failure",
-                            Some(packet.name.clone()),
-                        )),
-                        StructureUpdateType::LoadArea => Some(Feedback::Translated(
-                            "structure_block.load_not_found",
-                            Some(packet.name.clone()),
-                        )),
-                        StructureUpdateType::ScanArea => {
-                            Some(Feedback::Translated("structure_block.size_failure", None))
-                        }
-                    }
-                } else {
-                    let name = std::mem::take(&mut packet.name);
-                    Some(Feedback::Translated(
-                        "structure_block.invalid_structure_name",
-                        Some(name),
-                    ))
-                };
-                Self::Edit(Edit::Structure(packet), feedback)
-            }
-            61 => Self::Edit(
-                Edit::Test(ServerboundSetTestBlockPacket::decode(body)?),
-                None,
-            ),
-            65 => {
-                ServerboundTestInstanceBlockActionPacket::decode(body)?;
-                Self::Unsupported
-            }
+            59 => Self::Edit(Edit::Jigsaw(ServerboundSetJigsawBlockPacket::decode(body)?)),
+            60 => Self::Edit(Edit::Structure(ServerboundSetStructureBlockPacket::decode(
+                body,
+            )?)),
+            61 => Self::Edit(Edit::Test(ServerboundSetTestBlockPacket::decode(body)?)),
+            65 => Self::Edit(Edit::TestInstance(Box::new(
+                ServerboundTestInstanceBlockActionPacket::decode(body)?,
+            ))),
             _ => return Ok(None),
         };
         Ok(Some(action))
@@ -118,7 +80,8 @@ impl Player {
             return Ok(false);
         };
         let feedback = match action {
-            Action::Pong => None,
+            Action::Pong | Action::Unsupported => None,
+            Action::Disabled(message) => Some(Feedback::Literal(message)),
             Action::Debug(packet) => {
                 self.debug_subscriptions.clear();
                 if session.slot.is_operator() {
@@ -134,43 +97,27 @@ impl Player {
                 }
                 None
             }
-            action => {
+            Action::Edit(edit) => {
                 if self.waiting
                     || !self.client_load.ready()
                     || self.watching_credits()
                     || self.dead()
                     || self.life.sleeping.is_some()
+                    || !can_edit(self.abilities.mode, session.slot.operator_level())
                 {
                     return Ok(true);
                 }
-                if !can_edit(self.abilities.mode, session.slot.operator_level()) {
-                    if matches!(
-                        action,
-                        Action::Edit(Edit::Command(_), _) | Action::CommandMinecart
-                    ) {
-                        send_feedback(session, Feedback::Translated("advMode.notAllowed", None))?;
+                match session.world.edit_operator_block(&session.view, edit)? {
+                    OperatorUpdate::None => None,
+                    OperatorUpdate::Message(key, argument) => {
+                        Some(Feedback::Translated(key, argument))
                     }
-                    return Ok(true);
-                }
-                match action {
-                    Action::Edit(edit, feedback) => {
-                        let structure_name = match &edit {
-                            Edit::Structure(packet) => Some(packet.name.clone()),
-                            _ => None,
-                        };
-                        match session.world.edit_operator_block(&session.view, edit)? {
-                            OperatorUpdate::Ignored => None,
-                            OperatorUpdate::Updated => feedback,
-                            OperatorUpdate::SizeDetected => Some(Feedback::Translated(
-                                "structure_block.size_success",
-                                structure_name,
-                            )),
-                        }
+                    OperatorUpdate::TestStatus(status) => {
+                        session
+                            .conn
+                            .send_game(&ClientboundGamePacket::TestInstanceBlockStatus(*status))?;
+                        None
                     }
-                    Action::CommandMinecart => Some(Feedback::Literal(
-                        "Command block minecarts are not enabled with region threading",
-                    )),
-                    _ => None,
                 }
             }
         };

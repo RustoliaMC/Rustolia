@@ -1,12 +1,23 @@
 use super::*;
-use crate::chunk::operator::{Edit, STRUCTURE, StructureArea};
+use crate::chunk::operator::{Edit, STRUCTURE, StructureArea, TEST_INSTANCE};
 use crate::nbt::Tag;
-use crate::protocol_game::{StructureMode, StructureUpdateType};
+use crate::protocol_game::{
+    ClientboundTestInstanceBlockStatus, Component, StructureMode, StructureUpdateType,
+    TestInstanceAction, Vec3i,
+};
+
+mod templates;
 
 pub(in crate::play) enum OperatorUpdate {
-    Ignored,
-    Updated,
-    SizeDetected,
+    None,
+    Message(&'static str, Option<String>),
+    TestStatus(Box<ClientboundTestInstanceBlockStatus>),
+}
+
+fn editable(chunks: &Chunks, live: &TickWorld, key: ChunkPos) -> Option<()> {
+    let loaded = chunks.get(&key)?;
+    (live.owns(key) && !loaded.copied && loaded.editable && loaded.writing.strong_count() == 0)
+        .then_some(())
 }
 
 impl World {
@@ -21,48 +32,177 @@ impl World {
             || !self.dimension().build_range().contains(&y)
             || view.chunk(key).is_none()
         {
-            return Ok(OperatorUpdate::Ignored);
+            return Ok(OperatorUpdate::None);
         }
         let center = view.center;
         let live = self.live.clone();
         let dirty = self.dirty.clone();
+        let root = self.save.root().to_owned();
+        let range = self.dimension().build_range();
         self.dispatch(center, RequestMode::Resident, move |chunks| {
-            if !live.owns(key) {
-                return Ok(OperatorUpdate::Ignored);
+            if editable(chunks, &live, key).is_none() {
+                return Ok(OperatorUpdate::None);
             }
-            if !chunks.get(&key).is_some_and(|loaded| {
-                !loaded.copied && loaded.editable && loaded.writing.strong_count() == 0
-            }) {
-                return Ok(OperatorUpdate::Ignored);
-            }
-            let scanned = match &edit {
-                Edit::Structure(packet)
-                    if packet.mode == StructureMode::Save
-                        && packet.update_type == StructureUpdateType::ScanArea
-                        && !packet.name.is_empty() =>
+            let mut snapshot = chunks
+                .get(&key)
+                .unwrap()
+                .chunk
+                .read()
+                .unwrap()
+                .as_ref()
+                .clone();
+            if let Edit::TestInstance(packet) = &edit
+                && matches!(
+                    packet.action,
+                    TestInstanceAction::Query | TestInstanceAction::Init
+                )
+            {
+                if !snapshot
+                    .block(x, y, z)
+                    .is_some_and(|state| *state.name() == TEST_INSTANCE)
                 {
-                    scan(chunks, &live, packet.pos, &packet.name)
+                    return Ok(OperatorUpdate::None);
                 }
-                _ => None,
-            };
-            let Some(loaded) = chunks.get_mut(&key) else {
-                return Ok(OperatorUpdate::Ignored);
-            };
-            let mut snapshot = loaded.chunk.read().unwrap().as_ref().clone();
+                let mut tests = crate::gametest::TestInstanceRegistry::new();
+                crate::gametest::GameTestInstances::bootstrap(&mut tests);
+                let test = packet
+                    .data
+                    .test
+                    .as_ref()
+                    .and_then(|id| id.as_str().parse().ok())
+                    .and_then(|id| tests.get(&id));
+                let status = test.map_or_else(
+                    || {
+                        Component::translatable("test_instance.description.no_test", vec![])
+                            .with_color(crate::chat::TextColor::named("red").unwrap())
+                    },
+                    |test| test.describe(),
+                );
+                let size = if packet.action == TestInstanceAction::Query {
+                    test.and_then(|test| {
+                        let name = test.data().structure.as_str().parse().ok()?;
+                        let file = templates::TemplateFile::new(&root, name).ok()?;
+                        let template = file.read().ok()?;
+                        let [x, y, z] = template.size;
+                        Some(Vec3i { x, y, z })
+                    })
+                } else {
+                    None
+                };
+                return Ok(OperatorUpdate::TestStatus(Box::new(
+                    ClientboundTestInstanceBlockStatus { status, size },
+                )));
+            }
+
             let pos = edit.pos();
-            let Some((old, state)) = snapshot.edit_operator_block(edit, scanned)? else {
-                return Ok(OperatorUpdate::Ignored);
+            let Edit::Structure(mut packet) = edit else {
+                if let Some((old, state)) = snapshot.edit_operator_block(edit, None)? {
+                    publish(chunks, &dirty, key, snapshot, pos, &old, &state);
+                }
+                return Ok(OperatorUpdate::None);
             };
-            loaded.replace(Arc::new(snapshot));
-            dirty.mark(key, loaded);
-            loaded.publish(pos, &old, &state);
-            Ok(if scanned.is_some() {
-                OperatorUpdate::SizeDetected
+            if !snapshot
+                .block(x, y, z)
+                .is_some_and(|state| *state.name() == STRUCTURE)
+            {
+                return Ok(OperatorUpdate::None);
+            }
+
+            let raw_name = std::mem::take(&mut packet.name);
+            let file = raw_name
+                .parse()
+                .ok()
+                .and_then(|name| templates::TemplateFile::new(&root, name).ok());
+            let mut placement = None;
+            let mut area = None;
+            let requested_area = (packet.offset.map(i32::from), packet.size.map(i32::from));
+            let feedback = if let Some(file) = &file {
+                packet.name = file.name.to_string();
+                let key = match packet.update_type {
+                    StructureUpdateType::UpdateData | StructureUpdateType::SaveArea => None,
+                    StructureUpdateType::ScanArea => {
+                        if packet.mode == StructureMode::Save {
+                            area = scan(chunks, &live, pos, &packet.name);
+                        }
+                        Some(if area.is_some() {
+                            "structure_block.size_success"
+                        } else {
+                            "structure_block.size_failure"
+                        })
+                    }
+                    StructureUpdateType::LoadArea if packet.mode == StructureMode::Load => {
+                        Some(match file.read() {
+                            Ok(template) => {
+                                area = Some((requested_area.0, template.size));
+                                if template.size == requested_area.1 {
+                                    placement = Some(template);
+                                }
+                                "structure_block.load_prepare"
+                            }
+                            Err(_) => "structure_block.load_not_found",
+                        })
+                    }
+                    StructureUpdateType::LoadArea => Some("structure_block.load_not_found"),
+                };
+                key.map_or(OperatorUpdate::None, |key| {
+                    OperatorUpdate::Message(
+                        key,
+                        (key != "structure_block.size_failure").then(|| packet.name.clone()),
+                    )
+                })
             } else {
-                OperatorUpdate::Updated
-            })
+                OperatorUpdate::Message("structure_block.invalid_structure_name", Some(raw_name))
+            };
+            let Some((old, state)) =
+                snapshot.edit_operator_block(Edit::Structure(packet.clone()), area)?
+            else {
+                return Ok(OperatorUpdate::None);
+            };
+            publish(chunks, &dirty, key, snapshot, pos, &old, &state);
+
+            let origin = std::array::from_fn(|axis| pos[axis] + requested_area.0[axis]);
+            if let Some(file) = file.filter(|_| packet.update_type == StructureUpdateType::SaveArea)
+            {
+                let saved = packet.mode == StructureMode::Save
+                    && templates::save(chunks, &live, &range, &file, origin, requested_area.1)
+                        .is_ok();
+                Ok(OperatorUpdate::Message(
+                    if saved {
+                        "structure_block.save_success"
+                    } else {
+                        "structure_block.save_failure"
+                    },
+                    Some(packet.name),
+                ))
+            } else if let Some(template) = placement
+                && template
+                    .place(chunks, &live, &dirty, &range, origin, &packet)
+                    .is_ok()
+            {
+                Ok(OperatorUpdate::Message(
+                    "structure_block.load_success",
+                    Some(packet.name),
+                ))
+            } else {
+                Ok(feedback)
+            }
         })?
     }
+}
+
+fn publish(
+    chunks: &mut Chunks,
+    dirty: &Dirty,
+    key: ChunkPos,
+    snapshot: ChunkData,
+    pos: [i32; 3],
+    old: &BlockState,
+    state: &BlockState,
+) {
+    let loaded = chunks.get_mut(&key).unwrap();
+    loaded.replace(Arc::new(snapshot));
+    dirty.mark(key, loaded);
+    loaded.publish(pos, old, state);
 }
 
 fn scan(chunks: &Chunks, live: &TickWorld, origin: [i32; 3], name: &str) -> Option<StructureArea> {

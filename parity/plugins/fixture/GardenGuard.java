@@ -354,6 +354,8 @@ public final class GardenGuard extends JavaPlugin implements Listener {
                 event.setValue("4");
             } else {
                 if (!(event.getCommandSender() instanceof Player player)) throw new AssertionError("Missing actor");
+                // Keep the signal fixture free of random block updates while it checks packet order.
+                if (player.getName().equals("SignalTrial") && event.getValue().equals("0")) return;
                 // Allow the fixture to pause random ticks for edits and mining, then restore them.
                 if (player.getName().equals("Gardener") && (event.getValue().equals("0") || event.getValue().equals("5"))) return;
                 try {
