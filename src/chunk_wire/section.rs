@@ -1,6 +1,7 @@
 use super::{ChunkIds, ChunkWireError, put_varint};
 use crate::chunk::{BlockState, ChunkData, ChunkSection};
 use crate::nbt::NbtString;
+use crate::worldgen_core::heightmap::{HeightmapType, Opacity};
 
 // The only Heightmap.Types with CLIENT usage, in enum order.
 const HEIGHTMAPS: [(usize, &str); 3] = [
@@ -115,14 +116,21 @@ impl Flags {
     fn new(state: &BlockState, ids: &impl ChunkIds) -> Self {
         let nonempty = !ids.is_air(state);
         let fluid = ids.has_fluid(state);
+        let opacity = Opacity {
+            non_air: nonempty,
+            fluid,
+            blocks_motion: ids.blocks_motion(state),
+            blocks_motion_no_leaves: ids.blocks_motion_no_leaves(state),
+        };
         Self {
             nonempty,
             fluid,
             maps: [
-                nonempty,
-                fluid || ids.blocks_motion(state),
-                fluid || ids.blocks_motion_no_leaves(state),
-            ],
+                HeightmapType::WorldSurface,
+                HeightmapType::MotionBlocking,
+                HeightmapType::MotionBlockingNoLeaves,
+            ]
+            .map(|kind| opacity.matches(kind)),
         }
     }
 }

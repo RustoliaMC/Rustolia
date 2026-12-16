@@ -12340,5 +12340,59 @@
     "kind": "unit",
     "behavior": "The native admission ABI rejects invalid kinds, flags, callback arguments and payload lengths.",
     "test": "parity/jvm/src/api_bridge/tests.rs#admission_abi_rejects_invalid_arguments"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/FlowableFluidUtils.java",
+    "kind": "unit",
+    "behavior": "Verify that empty, flowing and two-source predictions apply distinct container eligibility rules.",
+    "test": "src/fluids/engine/post.rs#post_state_holding_distinguishes_empty_flowing_and_unfiltered"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/FlowableFluidUtils.java",
+    "kind": "unit",
+    "behavior": "Verify source short-circuiting, falling fluid precedence and water and lava drop-off boundaries.",
+    "test": "src/fluids/engine/post.rs#post_prediction_prioritizes_multiple_sources_then_falling_then_decay"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/version/CanvasVersionFetcher.java",
+    "kind": "unit",
+    "behavior": "Verify the pinned Canvas endpoint and response, including HTTP, transport and malformed-response errors.",
+    "test": "src/canvas_runtime/util/version.rs#canvas_latest_endpoint_parses_success_and_rejects_transport_and_body_errors"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/version/CanvasVersionFetcher.java",
+    "kind": "unit",
+    "behavior": "Verify release and local display metadata, styled hover and click actions, and cache transitions.",
+    "test": "src/canvas_runtime/util/version.rs#full_message_styles_runtime_metadata_links_and_cache_transitions"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/block/BlockTags.java",
+    "kind": "unit",
+    "behavior": "Verify the five independent bits, source and flowing fluid membership, and the precipitation block classes represented by the pinned registry.",
+    "test": "src/canvas_runtime/world/block.rs#block_tags_combine_independent_canvas_bits"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/CombinedHeightmapUpdate.java",
+    "kind": "unit",
+    "behavior": "Verify retrieval once per Y across section boundaries, distinct opacity matches, and neighboring column preservation.",
+    "test": "src/worldgen_core/heightmap.rs#heightmap_combined_removal_scans_each_y_once_across_sections"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/CombinedHeightmapUpdate.java",
+    "kind": "unit",
+    "behavior": "Verify non-straddling packed updates preserve adjacent columns and padding.",
+    "test": "src/worldgen_core/heightmap.rs#heightmap_packed_update_keeps_adjacent_slots_and_padding"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/NatureSpawnChunkMap.java",
+    "kind": "unit",
+    "behavior": "Verify every radius footprint and signed region boundaries.",
+    "test": "src/canvas_runtime/world/chunk_spawn.rs#natural_spawn_disks_cover_the_pinned_offsets_across_packed_regions"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/NatureSpawnChunkMap.java",
+    "kind": "unit",
+    "behavior": "Verify collection preserves input order, repeated chunks and existing output, and clearing removes prior coverage.",
+    "test": "src/canvas_runtime/world/chunk_spawn.rs#natural_spawn_collection_keeps_order_duplicates_and_existing_output"
   }
 ]

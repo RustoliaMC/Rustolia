@@ -1,6 +1,9 @@
 //! Live NaturalSpawner monster, creature and aquatic groups.
 //! Original creature generation is separate from this per-tick pass.
 use super::*;
+use crate::canvas_runtime::world::chunk_spawn::{
+    NatureSpawnChunkMap, SpawnRadiusEvent, default_spawn_radius,
+};
 use crate::drops::motion::Blocks;
 use crate::level::BuiltinDimension;
 use crate::mobs::Target;
@@ -169,14 +172,11 @@ impl Cap {
     }
 
     fn spawning_chunk(&self, cell: ChunkPos, range: i8) -> bool {
-        // Canvas NatureSpawnChunkMap uses a disk, clamped to view distance.
-        let Ok(range) = u32::try_from(range) else {
-            return false;
-        };
-        let radius = range.min(8).min(u32::from(self.view_radius));
-        let x = self.center.x.abs_diff(cell.x);
-        let z = self.center.z.abs_diff(cell.z);
-        x <= radius && z <= radius && x * x + z * z <= radius * radius
+        NatureSpawnChunkMap::in_range(
+            self.center,
+            cell,
+            default_spawn_radius(range, self.view_radius),
+        )
     }
 }
 
@@ -270,27 +270,45 @@ impl Simulation {
             let min = f64::from(n << 4);
             min >= center - half && min + 15. < center + half
         };
-        let mut keys: Vec<_> = chunks
+        let mut spawn_map = NatureSpawnChunkMap::default();
+        for cap in &caps {
+            spawn_map.add_player(
+                cap.center,
+                false, // spawn_targets has already excluded spectators.
+                Some(SpawnRadiusEvent {
+                    radius: default_spawn_radius(self.mob_spawn_range, cap.view_radius),
+                    cancelled: false,
+                }),
+            );
+        }
+        spawn_map.build();
+        let mut ticking: Vec<_> = chunks
             .iter()
             .filter_map(|(&key, loaded)| {
-                (loaded.editable
-                    && !loaded.copied
-                    && loaded.writing.strong_count() == 0
-                    && inside(border.center_x, key.x)
-                    && inside(border.center_z, key.z)
-                    && caps
-                        .iter()
-                        .any(|p| p.spawning_chunk(key, self.mob_spawn_range))
-                    && live
-                        .tick_readiness(key)
-                        .is_some_and(|state| state.status == FullChunkStatus::EntityTicking))
-                .then_some(key)
+                if !loaded.editable
+                    || loaded.copied
+                    || loaded.writing.strong_count() != 0
+                    || !inside(border.center_x, key.x)
+                    || !inside(border.center_z, key.z)
+                {
+                    return None;
+                }
+                let state = live.tick_readiness(key)?;
+                (state.status == FullChunkStatus::EntityTicking)
+                    .then_some((state.tick_activation, key))
             })
             .collect();
+        // The owner exposes activation IDs for ordering the visible holders.
+        ticking.sort_unstable();
+        let mut keys = Vec::new();
+        spawn_map.collect_spawning_chunks(
+            ticking.into_iter().map(|(_, key)| key),
+            |key| *key,
+            &mut keys,
+        );
         if keys.is_empty() {
             return Ok(());
         }
-        keys.sort_unstable();
         let groups = {
             let state = self.state.lock().unwrap();
             chunks

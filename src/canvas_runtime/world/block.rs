@@ -1,4 +1,69 @@
-//! Sleeping and time-gated block entity tick wrappers.
+//! Canvas block-state flags and block entity tick wrappers.
+
+use crate::fluids::Fluids;
+use crate::registry::{BlockMetadata, RegistrySnapshot};
+
+pub struct BlockTags;
+
+impl BlockTags {
+    pub const RANDOMLY_TICKING: u8 = 0x01;
+    pub const WATER: u8 = 0x02;
+    pub const LAVA: u8 = 0x04;
+    pub const CAN_HOLD_ANY_FLUID: u8 = 0x08;
+    pub const INTERACTS_WITH_PRECIPITATION: u8 = 0x10;
+    pub const FLUID: u8 = Self::WATER | Self::LAVA;
+
+    /// Classify a state from the pinned block and fluid snapshots.
+    pub fn init(registry: &RegistrySnapshot, fluids: &Fluids, state_id: u32) -> Option<u8> {
+        let state = registry.block_state(state_id)?;
+        let metadata = registry.block_metadata(state_id)?;
+        Some(Self::flags(
+            &state.name,
+            Self::contained_fluid(registry, metadata)?,
+            fluids.can_hold_any_fluid(state_id)?,
+            metadata.randomly_ticking,
+        ))
+    }
+
+    pub(crate) fn contained_fluid(
+        registry: &RegistrySnapshot,
+        metadata: &BlockMetadata,
+    ) -> Option<u8> {
+        if !metadata.has_fluid {
+            return Some(0);
+        }
+        Some(Self::fluid_flags(
+            &registry.fluid_state(metadata.fluid_state)?.name,
+        ))
+    }
+
+    fn fluid_flags(name: &str) -> u8 {
+        match name {
+            "minecraft:water" | "minecraft:flowing_water" => Self::WATER,
+            "minecraft:lava" | "minecraft:flowing_lava" => Self::LAVA,
+            _ => 0,
+        }
+    }
+
+    fn flags(block: &str, fluid: u8, can_hold_any_fluid: bool, randomly_ticking: bool) -> u8 {
+        fluid
+            | (u8::from(can_hold_any_fluid) * Self::CAN_HOLD_ANY_FLUID)
+            | (u8::from(randomly_ticking) * Self::RANDOMLY_TICKING)
+            | (u8::from(Self::interacts_with_precipitation(block))
+                * Self::INTERACTS_WITH_PRECIPITATION)
+    }
+
+    fn interacts_with_precipitation(block: &str) -> bool {
+        matches!(
+            block,
+            "minecraft:cauldron"
+                | "minecraft:water_cauldron"
+                | "minecraft:powder_snow_cauldron"
+                | "minecraft:water"
+                | "minecraft:lava"
+        )
+    }
+}
 
 pub trait BlockEntityTicker<E> {
     fn tick(&mut self, entity: &mut E);
@@ -200,6 +265,42 @@ impl<E: BlockEntity, T: BlockEntityTicker<E>> SleepingBlockEntity<E, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_tags_combine_independent_canvas_bits() {
+        for (name, expected) in [
+            ("minecraft:water", BlockTags::WATER),
+            ("minecraft:flowing_water", BlockTags::WATER),
+            ("minecraft:lava", BlockTags::LAVA),
+            ("minecraft:flowing_lava", BlockTags::LAVA),
+            ("minecraft:empty", 0),
+            ("example:water", 0),
+        ] {
+            assert_eq!(BlockTags::fluid_flags(name), expected);
+        }
+        let wet = BlockTags::flags("minecraft:oak_slab", BlockTags::WATER, true, true);
+        assert_eq!(wet, 0x0b);
+        assert_eq!(wet & BlockTags::FLUID, 0x02);
+        assert_eq!(BlockTags::flags("minecraft:stone", 0, false, false), 0);
+        for block in [
+            "cauldron",
+            "water_cauldron",
+            "powder_snow_cauldron",
+            "water",
+            "lava",
+        ] {
+            let block = format!("minecraft:{block}");
+            assert_eq!(BlockTags::flags(&block, 0, false, false), 0x10);
+        }
+        for block in [
+            "minecraft:lava_cauldron",
+            "minecraft:bubble_column",
+            "minecraft:kelp",
+            "example:cauldron",
+        ] {
+            assert!(!BlockTags::interacts_with_precipitation(block));
+        }
+    }
 
     struct Entity(i64, usize, bool);
 

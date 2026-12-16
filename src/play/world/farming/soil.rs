@@ -1,5 +1,6 @@
 //! FarmlandBlock and the two hoe transforms in BlockTransformers.
 use super::*;
+use crate::canvas_runtime::world::block::BlockTags as CanvasBlockTags;
 
 const FARMLAND: &str = "minecraft:farmland";
 
@@ -22,7 +23,7 @@ pub(super) fn moisture(state: &BlockState) -> u8 {
     }
 }
 
-// BlockTags.MAINTAINS_FARMLAND includes the fence_gates tag and moving
+// Vanilla BlockTags.MAINTAINS_FARMLAND includes the fence_gates tag and moving
 // pistons. These exceptions apply both to drying and to a new solid cover.
 fn maintains(above: &BlockState) -> bool {
     let name = above.name().to_string_lossy();
@@ -92,12 +93,9 @@ fn near_water(patch: &Patch<'_>, [x, y, z]: [i32; 3]) -> Option<bool> {
                     complete = false;
                     continue;
                 };
-                // Check the contained fluid, including waterlogged blocks.
-                if meta.has_fluid
-                    && matches!(
-                        patch.registry.fluid_state(meta.fluid_state)?.name.as_str(),
-                        "minecraft:water" | "minecraft:flowing_water"
-                    )
+                // Canvas's water bit includes contained water in waterlogged blocks.
+                if CanvasBlockTags::contained_fluid(patch.registry, meta)? & CanvasBlockTags::WATER
+                    != 0
                 {
                     return Some(true);
                 }
@@ -170,5 +168,47 @@ pub(super) fn till(
         ),
         "minecraft:coarse_dirt" => to_dirt(patch, pos),
         _ => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn soil_checks_farmland_cover_membership() {
+        for block in [
+            "minecraft:wheat",
+            "minecraft:torchflower",
+            "minecraft:attached_melon_stem",
+            "minecraft:moving_piston",
+            "minecraft:oak_fence_gate",
+        ] {
+            assert!(maintains(&BlockState::new(block)), "{block}");
+        }
+        for block in [
+            "minecraft:air",
+            "minecraft:water",
+            "minecraft:lava_cauldron",
+            "minecraft:oak_fence",
+            "minecraft:stone",
+        ] {
+            assert!(!maintains(&BlockState::new(block)), "{block}");
+        }
+    }
+
+    #[test]
+    fn soil_moisture_reads_the_full_state_property_range() {
+        let dry = BlockState::new(FARMLAND);
+        for expected in 0..=7 {
+            assert_eq!(
+                moisture(&dry.clone().with_property("moisture", expected.to_string())),
+                expected
+            );
+        }
+        assert_eq!(moisture(&dry), 0);
+        for invalid in ["", "8", "07", "-1"] {
+            assert_eq!(moisture(&dry.clone().with_property("moisture", invalid)), 0);
+        }
     }
 }

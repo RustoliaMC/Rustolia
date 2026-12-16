@@ -55,6 +55,70 @@ pub fn is_opaque(kind: HeightmapType, world: &dyn PredicateWorld, pos: BlockPos)
     }
 }
 
+/// Predicates derived from one block state's registry flags.
+#[derive(Clone, Copy)]
+pub struct Opacity {
+    pub non_air: bool,
+    pub fluid: bool,
+    pub blocks_motion: bool,
+    pub blocks_motion_no_leaves: bool,
+}
+
+impl Opacity {
+    pub fn matches(self, kind: HeightmapType) -> bool {
+        match kind {
+            HeightmapType::WorldSurfaceWg | HeightmapType::WorldSurface => self.non_air,
+            HeightmapType::OceanFloorWg | HeightmapType::OceanFloor => self.blocks_motion,
+            HeightmapType::MotionBlocking => self.blocks_motion || self.fluid,
+            HeightmapType::MotionBlockingNoLeaves => self.blocks_motion_no_leaves || self.fluid,
+        }
+    }
+}
+
+/// Refresh the four live maps after the block has been replaced. The caller
+/// supplies chunk-local X/Z and the actual block predicates from the chunk.
+pub fn update_heightmaps(
+    mut maps: [&mut Heightmap; 4],
+    [x, y, z]: BlockPos,
+    state: Opacity,
+    mut block_at: impl FnMut(BlockPos) -> Opacity,
+) {
+    let bottom = maps[0].min_y;
+    let mut pending = 0u8;
+    for (index, map) in maps.iter_mut().enumerate() {
+        let first = map.first_available(x, z);
+        if y.wrapping_add(2) <= first {
+            continue;
+        }
+        if state.matches(map.kind) {
+            if y >= first {
+                map.set_height(x, z, y + 1);
+            }
+        } else if first == y + 1 {
+            pending |= 1 << index;
+        }
+    }
+
+    for below in (bottom..y).rev() {
+        if pending == 0 {
+            return;
+        }
+        let state = block_at([x, below, z]);
+        for (index, map) in maps.iter_mut().enumerate() {
+            let bit = 1 << index;
+            if pending & bit != 0 && state.matches(map.kind) {
+                map.set_height(x, z, below + 1);
+                pending &= !bit;
+            }
+        }
+    }
+    for (index, map) in maps.iter_mut().enumerate() {
+        if pending & (1 << index) != 0 {
+            map.set_height(x, z, bottom);
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Heightmap {
     pub kind: HeightmapType,
@@ -168,5 +232,128 @@ impl Heightmap {
         } else {
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AIR: Opacity = Opacity {
+        non_air: false,
+        fluid: false,
+        blocks_motion: false,
+        blocks_motion_no_leaves: false,
+    };
+    const STONE: Opacity = Opacity {
+        non_air: true,
+        blocks_motion: true,
+        blocks_motion_no_leaves: true,
+        ..AIR
+    };
+    const LEAVES: Opacity = Opacity {
+        blocks_motion_no_leaves: false,
+        ..STONE
+    };
+    const WATER: Opacity = Opacity {
+        non_air: true,
+        fluid: true,
+        ..AIR
+    };
+    const PLANT: Opacity = Opacity {
+        non_air: true,
+        ..AIR
+    };
+
+    fn live_maps() -> [Heightmap; 4] {
+        [
+            HeightmapType::MotionBlocking,
+            HeightmapType::MotionBlockingNoLeaves,
+            HeightmapType::OceanFloor,
+            HeightmapType::WorldSurface,
+        ]
+        .map(|kind| Heightmap::new(kind, -64, 384))
+    }
+
+    #[test]
+    fn heightmap_combined_removal_scans_each_y_once_across_sections() {
+        let mut maps = live_maps();
+        for map in &mut maps {
+            map.set_height(15, 3, 18);
+            map.set_height(14, 3, 112);
+        }
+        let mut reads = Vec::new();
+        update_heightmaps(maps.each_mut(), [15, 17, 3], AIR, |pos| {
+            reads.push(pos);
+            match pos[1] {
+                16 => PLANT,
+                15 => LEAVES,
+                -16 => WATER,
+                _ => AIR,
+            }
+        });
+        assert_eq!(
+            reads,
+            (-16..17).rev().map(|y| [15, y, 3]).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            maps.each_ref().map(|map| map.first_available(15, 3)),
+            [16, -15, 16, 17]
+        );
+        assert_eq!(
+            maps.each_ref().map(|map| map.first_available(14, 3)),
+            [112; 4]
+        );
+    }
+
+    #[test]
+    fn heightmap_combined_raises_skips_and_resets_maps_independently() {
+        let mut maps = live_maps();
+        for (map, height) in maps.iter_mut().zip([7, 4, 5, 6]) {
+            map.set_height(2, 1, height);
+        }
+        update_heightmaps(maps.each_mut(), [2, 4, 1], WATER, |[_, y, _]| {
+            assert!((-64..4).contains(&y));
+            AIR
+        });
+        assert_eq!(
+            maps.each_ref().map(|map| map.first_available(2, 1)),
+            [7, 5, -64, 6]
+        );
+        update_heightmaps(maps.each_mut(), [2, 319, 1], STONE, |_| {
+            panic!("raising a map scans no blocks")
+        });
+        assert_eq!(
+            maps.each_ref().map(|map| map.first_available(2, 1)),
+            [320; 4]
+        );
+
+        let mut maps = live_maps();
+        for map in &mut maps {
+            map.set_height(2, 1, -63);
+        }
+        update_heightmaps(maps.each_mut(), [2, -64, 1], AIR, |_| {
+            panic!("no blocks below minimum Y")
+        });
+        assert_eq!(maps.each_ref().map(|map| map.highest_taken(2, 1)), [-65; 4]);
+    }
+
+    #[test]
+    fn heightmap_packed_update_keeps_adjacent_slots_and_padding() {
+        let mut maps = live_maps();
+        for map in &mut maps {
+            let mut raw = vec![0; 37];
+            raw[0] = 1 << 63;
+            map.set_raw_data(&raw).unwrap();
+            map.set_height(5, 0, 191);
+            map.set_height(7, 0, 192);
+        }
+        update_heightmaps(maps.each_mut(), [6, 319, 0], WATER, |_| {
+            panic!("no scan needed")
+        });
+        assert_eq!(maps[0].raw_data()[0], (1 << 63) | (384 << 54) | (255 << 45));
+        assert_eq!(maps[0].raw_data()[1], 256);
+        assert_eq!(maps[2].raw_data()[0], (1 << 63) | (255 << 45));
+        assert_eq!(maps[3].raw_data(), maps[0].raw_data());
     }
 }
