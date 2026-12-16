@@ -79,52 +79,6 @@ const OVERWORLD: &str = BuiltinDimension::Overworld.id();
 const NETWORK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const SERVERBOUND_PUNCH: u32 = 46;
 
-fn attack_animation(item: &Item) -> Swing {
-    use crate::nbt::Tag;
-
-    const ATTACK: &str = "minecraft:attack_animation";
-    let components = item.components();
-    if components.get("!minecraft:attack_animation").is_some() {
-        return Swing::DEFAULT;
-    }
-    // Older saved stacks may still have the component from before the
-    // attack and interaction animations were split.
-    let prototype;
-    let fields = match components
-        .get(ATTACK)
-        .or_else(|| components.get("minecraft:swing_animation"))
-    {
-        Some(Tag::Compound(fields)) => fields,
-        Some(_) => return Swing::DEFAULT,
-        None => {
-            let Some(fields) = crate::item_behaviors_inventory::ItemId::by_name(&item.id)
-                .and_then(|id| id.item().component(ATTACK))
-                .and_then(|value| crate::nbt::snbt::compound(value).ok())
-            else {
-                return Swing::DEFAULT;
-            };
-            prototype = fields;
-            &prototype
-        }
-    };
-    let animation = match fields.get("type") {
-        Some(Tag::String(name)) if name == &"none" => 0,
-        Some(Tag::String(name)) if name == &"stab" => 2,
-        _ => Swing::DEFAULT.animation,
-    };
-    let duration = match fields.get("duration") {
-        Some(Tag::Byte(value)) if *value >= 0 => i32::from(*value),
-        Some(Tag::Short(value)) if *value >= 0 => i32::from(*value),
-        Some(Tag::Int(value)) if *value >= 0 => *value,
-        _ => Swing::DEFAULT.duration,
-    };
-    Swing {
-        animation,
-        duration,
-        ..Swing::DEFAULT
-    }
-}
-
 fn spawn_info(player: &Player, world: &World, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
     dimension_info(
         player,
@@ -325,6 +279,7 @@ struct Session<'a> {
     last_tick_check: Instant,
     tick_updates: u64,
     last_book_edit: Option<Instant>,
+    interaction_swings: Option<[Swing; 2]>,
     recipe_watch: recipe_book::Watch,
     client_rules: rules::ClientFlags,
     sent_simulation_distance: u8,
@@ -383,6 +338,7 @@ impl<'a> Session<'a> {
             last_tick_check: Instant::now(),
             tick_updates: world.live.tick_updates(),
             last_book_edit: None,
+            interaction_swings: None,
             recipe_watch: Default::default(),
             client_rules: rules::ClientFlags::from(level_time.rules()),
             sent_simulation_distance: slot.simulation_distance(world),
@@ -742,6 +698,19 @@ impl Player {
     }
 
     fn handle(&mut self, packet: Packet, session: &mut Session<'_>) -> io::Result<()> {
+        // Capture the animation before an interaction can consume or replace the stack.
+        if matches!(packet.id, 26 | 66 | 67)
+            || (packet.id == 41 && packet.payload.first() == Some(&6))
+        {
+            session.interaction_swings =
+                Some([false, true].map(|offhand| self.item_swing(offhand, false)));
+        }
+        let result = self.handle_packet(packet, session);
+        session.interaction_swings = None;
+        result
+    }
+
+    fn handle_packet(&mut self, packet: Packet, session: &mut Session<'_>) -> io::Result<()> {
         let conn = &mut *session.conn;
         let registry = session.registry;
         let mut data = packet.payload.as_slice();
@@ -966,8 +935,7 @@ impl Player {
                 // originate from the corresponding item or entity interaction.
                 end(data)?;
                 if !self.waiting && self.abilities.mode != GameMode::Spectator {
-                    let animation = self.held_swing(false);
-                    self.swing_animation(session, animation, true, true)?;
+                    self.punch(session)?;
                 }
             }
             crate::menu::SELECT_TRADE if !self.waiting => self.select_trade(session, data)?,

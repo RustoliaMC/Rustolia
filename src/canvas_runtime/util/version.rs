@@ -336,6 +336,14 @@ fn build_number(response: (u16, String)) -> Option<i32> {
     Some(number)
 }
 
+/// Live Rustolia server identity. Canvas build metadata describes the upstream.
+pub(crate) fn rustolia_version_line() -> String {
+    format!(
+        "Rustolia (Canvas 26.3 implementation, Minecraft 26.3, Protocol {})",
+        crate::protocol::VERSION
+    )
+}
+
 pub struct CanvasVersionFetcher;
 
 impl CanvasVersionFetcher {

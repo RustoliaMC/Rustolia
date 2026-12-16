@@ -146,6 +146,10 @@ impl Cell {
     }
 }
 
+fn in_horizontal_bounds([x, _, z]: Pos) -> bool {
+    (-30_000_000..30_000_000).contains(&x) && (-30_000_000..30_000_000).contains(&z)
+}
+
 struct Scan<F> {
     bounds: Range<i32>,
     read: F,
@@ -153,7 +157,7 @@ struct Scan<F> {
 
 impl<F: FnMut(Pos) -> Option<BlockState>> Scan<F> {
     fn cell(&mut self, p: Pos) -> Result<Cell, Unavailable> {
-        if !self.bounds.contains(&p[1]) {
+        if !self.bounds.contains(&p[1]) || !in_horizontal_bounds(p) {
             return Ok(Cell::Other);
         }
         let state = (self.read)(p).ok_or(Unavailable(p))?;
@@ -199,7 +203,7 @@ impl<F: FnMut(Pos) -> Option<BlockState>> Scan<F> {
     }
 
     fn scan(&mut self, mut at: Pos, axis: Axis) -> Result<Option<(Frame, i32)>, Unavailable> {
-        if !self.bounds.contains(&at[1]) {
+        if !self.bounds.contains(&at[1]) || !in_horizontal_bounds(at) {
             return Ok(None);
         }
         let low = at[1].saturating_sub(LIMIT).max(self.bounds.start);

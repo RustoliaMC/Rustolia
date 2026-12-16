@@ -217,7 +217,9 @@ fn punches_and_offhand_interactions_reach_only_tracking_observers() {
     server
         .world_command("item replace entity SwingActor weapon.mainhand with minecraft:wooden_spear")
         .unwrap();
-    actor.send(PUNCH, &[]).unwrap();
+    thread::sleep(Duration::from_millis(750));
+    // ServerboundPlayerAction.STAB, BlockPos.ZERO, DOWN, sequence zero.
+    actor.send(41, &[8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
     expect_swing(&mut viewer, entity, 0, 2, 13);
     barrier(&mut actor, true);
     thread::sleep(Duration::from_millis(500));
@@ -250,6 +252,38 @@ fn punches_and_offhand_interactions_reach_only_tracking_observers() {
     barrier(&mut viewer, true);
 
     drop((actor, viewer));
+    server.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn predicted_block_placement_sends_protocol_777_swing_to_both_observers() {
+    let world = tempfile::tempdir().unwrap();
+    let server = start(&world);
+    let mut actor = connect(&server, "Builder");
+    let mut first = connect(&server, "FirstViewer");
+    let mut second = connect(&server, "SecondViewer");
+    let id = player_id(&server, "Builder");
+    expect_pairing(&mut first, id);
+    expect_pairing(&mut second, id);
+    server
+        .world_command("item replace entity Builder weapon.offhand with minecraft:stone")
+        .unwrap();
+
+    let mut use_on = vec![1]; // Offhand.
+    let clicked = (42_i64 << 38) | (40_i64 << 12) | 63;
+    use_on.extend(clicked.to_be_bytes());
+    use_on.push(1); // Up.
+    for fraction in [0.5_f32, 1., 0.5] {
+        use_on.extend(fraction.to_be_bytes());
+    }
+    use_on.extend([0, 0, 1]); // Inside, world border, sequence.
+    actor.send(66, &use_on).unwrap();
+    expect_swing(&mut first, id, 1, 1, 6);
+    expect_swing(&mut second, id, 1, 1, 6);
+    barrier(&mut actor, true);
+
+    drop((actor, first, second));
     server.shutdown().unwrap();
 }
 

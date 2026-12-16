@@ -2509,6 +2509,29 @@ impl Slot {
         self.notify_trackers(source, EntityUpdate::Packet(packet, data.to_vec(), None));
     }
 
+    pub(super) fn swing_event(&self, data: &[u8]) {
+        // Use actual entity pairings, like Canvas sendToTrackingPlayers.
+        // A tab entry or a chunk-distance estimate does not establish one.
+        let peers = self.roster.peers.lock().unwrap();
+        for (&id, peer) in peers.iter() {
+            if id != self.id
+                && !peer.quitting
+                && peer.dimension == self.dimension()
+                && peer.visibility.tracks(self.id, self.profile_id)
+                && peer.visibility.sees(self.id, &self.visibility)
+            {
+                let _ = peer.events.try_send(EntityEvent {
+                    source: self.id,
+                    update: EntityUpdate::Packet(
+                        crate::commands::view::Swing::PACKET_ID,
+                        data.to_vec(),
+                        None,
+                    ),
+                });
+            }
+        }
+    }
+
     pub(super) fn plugin_metadata(&self, source: ChunkPos, metadata: PluginMetadata) {
         self.notify_trackers(source, EntityUpdate::Metadata(metadata));
     }
@@ -2684,6 +2707,60 @@ impl Drop for Slot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swing_broadcast_uses_paired_viewers_and_protocol_777_body() -> io::Result<()> {
+        use crate::commands::view::Swing;
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap())?;
+        let roster = Roster::default();
+        let login = |name| -> io::Result<_> {
+            let offline = crate::protocol::Profile::offline(name)?;
+            Ok(roster
+                .reserve(
+                    &world,
+                    &Profile {
+                        id: offline.id,
+                        name: offline.name,
+                        properties: Vec::new(),
+                    },
+                )?
+                .unwrap())
+        };
+        let actor = login("Actor")?;
+        let first = login("FirstViewer")?;
+        let second = login("SecondViewer")?;
+        let unpaired = login("Unpaired")?;
+        for viewer in [&first, &second] {
+            viewer.visibility.track(actor.id, actor.profile_id);
+        }
+        let swing = Swing {
+            offhand: true,
+            animation: 2,
+            duration: 130,
+        };
+        actor.swing_event(&swing.body(actor.id));
+        for viewer in [&first, &second] {
+            let EntityEvent {
+                source,
+                update: EntityUpdate::Packet(packet, body, None),
+            } = viewer.notifications.try_recv().unwrap()
+            else {
+                panic!("expected a swing packet");
+            };
+            assert_eq!(source, actor.id);
+            assert_eq!(packet, 123);
+            let mut expected = Vec::new();
+            crate::protocol::put_varint(&mut expected, actor.id as usize);
+            expected.extend([1, 2, 0x82, 1]);
+            assert_eq!(body, expected);
+        }
+        assert!(actor.notifications.try_recv().is_err());
+        assert!(unpaired.notifications.try_recv().is_err());
+        drop((actor, first, second, unpaired));
+        executor.shutdown().unwrap();
+        Ok(())
+    }
 
     #[test]
     fn thrown_impacts_require_active_contact_and_expire_on_deactivation() -> io::Result<()> {

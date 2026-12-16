@@ -43,20 +43,20 @@ impl Player {
         let Some(destination) = session.resolve_world(to.id()) else {
             return Ok(false);
         };
-        self.cancel_use(session)?;
-        self.close_for_transfer(session)?;
-        session.world.save_chunks()?;
-        let detached = session.slot.detach_for_respawn(&session.world.live)?;
         let exit = if end.is_some() {
             destination::Exit::end(self, destination)?
         } else {
             self.portal_destination(session, destination, entry)?
         };
-        // A lost publication race or an unsupported area leaves the old
-        // watcher and dispatcher intact. Dropping the guard unpauses them.
+        // Keep the source dispatcher running until destination I/O and
+        // publication have finished and there is a landing to attach to.
         let Some(exit) = exit else {
             return Ok(false);
         };
+        self.cancel_use(session)?;
+        self.close_for_transfer(session)?;
+        session.world.save_chunks()?;
+        let detached = session.slot.detach_for_respawn(&session.world.live)?;
         let entered_at = self.pose.pos;
         self.complete_travel(
             session,

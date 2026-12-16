@@ -116,6 +116,8 @@ pub(crate) struct Swing {
 }
 
 impl Swing {
+    pub(crate) const PACKET_ID: u32 = 123;
+
     pub(crate) const DEFAULT: Self = Self {
         offhand: false,
         animation: 1,

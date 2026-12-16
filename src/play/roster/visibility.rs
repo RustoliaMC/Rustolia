@@ -42,6 +42,9 @@ impl Visibility {
     pub(super) fn forget(&self, id: i32) {
         self.inverted.lock().unwrap().remove(&id);
     }
+    pub(super) fn tracks(&self, id: i32, uuid: [u8; 16]) -> bool {
+        self.tracked.lock().unwrap().contains(&(id, uuid))
+    }
     pub(in crate::play) fn track(&self, id: i32, uuid: [u8; 16]) {
         self.tracked.lock().unwrap().insert((id, uuid));
     }
@@ -83,15 +86,9 @@ impl PlayerEntities {
             return false;
         };
         let peers = peers.lock().unwrap();
-        peers.get(&viewer).is_some_and(|peer| {
-            !peer.quitting
-                && peer
-                    .visibility
-                    .tracked
-                    .lock()
-                    .unwrap()
-                    .contains(&(id, uuid))
-        })
+        peers
+            .get(&viewer)
+            .is_some_and(|peer| !peer.quitting && peer.visibility.tracks(id, uuid))
     }
 
     fn presentation_for(&self, id: i32) -> Option<Arc<Visibility>> {

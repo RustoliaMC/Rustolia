@@ -29,14 +29,15 @@ impl Player {
                         session
                             .slot
                             .receive_spawnpoint(&mut self.life.respawn, false);
-                        if session.set_anchor_spawn(&mut self.life.respawn, pos)?
-                            && let Some(id) = session.registry.id(
+                        if session.set_anchor_spawn(&mut self.life.respawn, pos)? {
+                            if let Some(id) = session.registry.id(
                                 "minecraft:sound_event",
                                 "minecraft:block.respawn_anchor.set_spawn",
-                            )
-                        {
-                            session.world.effects.block_sound(pos, id, 1., 1., None);
-                            session.flush()?;
+                            ) {
+                                session.world.effects.block_sound(pos, id, 1., 1., None);
+                                session.flush()?;
+                            }
+                            self.swing_interaction(session, hand == 1, false)?;
                         }
                     }
                 } else if session
@@ -45,6 +46,7 @@ impl Player {
                 {
                     self.flush_blasts(session)?;
                     session.flush()?;
+                    self.swing_interaction(session, hand == 1, false)?;
                 }
                 return Ok(true);
             }
@@ -71,6 +73,7 @@ impl Player {
             session.publish(self);
         }
         session.flush()?;
+        self.swing_interaction(session, hand == 1, true)?;
         if consume {
             self.send_slot(session.conn, session.registry, index)?;
         }

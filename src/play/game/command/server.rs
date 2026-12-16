@@ -66,9 +66,10 @@ fn text(value: impl ToString) -> Arg {
 }
 
 /// Fixed build and pack fields come from the pinned server's version.json.
-pub(in crate::play) fn version() -> [Reply; 10] {
+pub(in crate::play) fn version() -> [Reply; 11] {
     let protocol = crate::protocol::VERSION;
     [
+        Reply::plain(crate::canvas_runtime::util::version::rustolia_version_line()),
         translated("commands.version.header", "Server version info:", []),
         translated("commands.version.id", "id = %s", [text("26.3")]),
         translated("commands.version.name", "name = %s", [text("26.3")]),
@@ -100,4 +101,43 @@ pub(in crate::play) fn version() -> [Reply; 10] {
         ),
         translated("commands.version.stable.yes", "stable = yes", []),
     ]
+}
+
+#[test]
+fn live_version_reports_rustolia_and_keeps_vanilla_fields() {
+    let [
+        brand,
+        header,
+        id,
+        name,
+        data,
+        series,
+        protocol,
+        time,
+        resource,
+        pack,
+        stable,
+    ] = version();
+    assert_eq!(
+        brand.console().unwrap(),
+        "Rustolia (Canvas 26.3 implementation, Minecraft 26.3, Protocol 777)"
+    );
+    assert_eq!(
+        [
+            header, id, name, data, series, protocol, time, resource, pack, stable
+        ]
+        .map(|reply| reply.console().unwrap()),
+        [
+            "Server version info:",
+            "id = 26.3",
+            "name = 26.3",
+            "data = 5023",
+            "series = main",
+            "protocol = 777 (0x309)",
+            "build_time = Tue Sep 15 11:20:48 UTC 2026",
+            "pack_resource = 97.1",
+            "pack_data = 121.0",
+            "stable = yes",
+        ]
+    );
 }

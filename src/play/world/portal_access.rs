@@ -119,6 +119,11 @@ impl World {
                 ));
             }
         }
+        // Serialize destination snapshots per world before reserving any
+        // tickets or file stripes. A return to the Overworld can decode
+        // hundreds of columns, then request FULL generation on a miss.
+        // Tick workers are rejected above, so contention stays off-owner.
+        let _load = self.nether_portal_load.lock().unwrap();
         let mut snapshot = self.portal_columns(ChunkPos::new(x >> 4, z >> 4), columns)?;
         snapshot.search = create.then_some(*search);
         Ok(snapshot)

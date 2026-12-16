@@ -47,6 +47,7 @@ struct Interaction {
 enum Action {
     Swap,
     Release,
+    Stab,
     Drop(bool),
     Break,
     Abort,
@@ -869,6 +870,7 @@ impl Player {
             );
         }
         let original = item.clone();
+        self.swing_interaction(session, hand == 1, true)?;
         if self.abilities.mode == GameMode::Survival {
             if snow_bucket {
                 self.stats
@@ -923,6 +925,7 @@ impl Player {
                 4 | 5 => Action::Drop(action == 4),
                 6 => Action::Release,
                 7 => Action::Swap,
+                8 => Action::Stab,
                 _ => Action::Ignored,
             }
         } else {
@@ -981,6 +984,12 @@ impl Player {
         }
         if matches!(action, Action::Swap) {
             return self.swap_hands(session);
+        }
+        if matches!(action, Action::Stab) {
+            if !self.waiting && self.abilities.mode != GameMode::Spectator {
+                self.stab_swing(session)?;
+            }
+            return Ok(());
         }
         let allowed = !self.waiting && self.abilities.mode.may_build();
         // UseItemOn names the clicked block. The placement candidate is its
@@ -1354,6 +1363,15 @@ impl Player {
                         world::SwitchUse::Consumed => {
                             if name == redstone::music::NOTE {
                                 self.stats.custom(session, "minecraft:tune_noteblock", 1);
+                            }
+                            // An already powered button consumes the click without a swing.
+                            if !matches!(redstone::kind(&name), Kind::Button(_))
+                                || !target
+                                    .as_ref()
+                                    .and_then(|state| state.property("powered"))
+                                    .is_some_and(|value| *value == "true")
+                            {
+                                self.swing_interaction(session, false, true)?;
                             }
                             true
                         }

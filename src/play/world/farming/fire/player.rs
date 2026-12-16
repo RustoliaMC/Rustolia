@@ -29,7 +29,10 @@ impl World {
         };
         let clicked = placement.against;
         let center = view.center;
-        if face >= 6
+        // A tick callback may reenter gameplay. This path waits on the
+        // region while holding save stripes, so admit only off-owner calls.
+        if TickWorld::is_worker()
+            || face >= 6
             || !visible(center, cell(clicked))
             || !Arc::ptr_eq(&self.live, &view.window.live)
             || actor.dimension() != self.dimension()

@@ -415,6 +415,7 @@ impl Player {
             BucketReply::Allow => Some(result),
             BucketReply::Replace(item) => item,
         };
+        self.swing_interaction(session, hand == 1, true)?;
         if let Some(sound) = sound {
             session.world.cauldron_sound(pos, sound);
             return self.exchange_container(session, slot, result);
@@ -443,6 +444,7 @@ impl Player {
         let original = self.inventory[slot]
             .clone()
             .ok_or_else(|| invalid("missing used stack"))?;
+        self.swing_interaction(session, slot == 40, true)?;
         self.exchange_container(session, slot, result)?;
         self.stats
             .increment(session, statistics::USED, &original.id, 1);

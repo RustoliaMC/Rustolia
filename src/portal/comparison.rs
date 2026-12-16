@@ -456,3 +456,28 @@ fn sparse_portal_view_requires_only_columns_that_can_win_or_tie_and_complete_the
         Err(Unavailable([16, 64, 8]))
     );
 }
+
+#[test]
+fn nether_frame_scan_bounds_open_air_and_rejects_out_of_world_origins() {
+    use crate::level::BuiltinDimension::Nether;
+
+    let mut reads = 0;
+    let air = BlockState::new("minecraft:air");
+    assert_eq!(
+        find_empty([0, 150, 0], Axis::X, Nether.build_range(), |_| {
+            reads += 1;
+            Some(air.clone())
+        }),
+        Ok(None)
+    );
+    // Both axes descend at most 21 blocks and check one floor and rim.
+    assert_eq!(reads, 2 * (21 + 2));
+    for pos in [[i32::MIN, 64, 0], [30_000_000, 64, 0], [0, 64, i32::MAX]] {
+        assert_eq!(
+            find_empty(pos, Axis::X, Nether.build_range(), |_| panic!(
+                "read outside the world"
+            )),
+            Ok(None)
+        );
+    }
+}

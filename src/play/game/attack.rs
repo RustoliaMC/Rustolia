@@ -80,6 +80,18 @@ pub(super) fn properties(id: &str) -> (f32, f32, u32) {
     };
     match tool {
         "sword" => (4. + bonus, -2.4, 1),
+        "spear" => {
+            let speed = match material {
+                "wooden" => -2.461_538_4,
+                "stone" => -2.666_666_6,
+                "copper" => -2.823_529_5,
+                "iron" | "golden" => -2.947_368_4,
+                "diamond" => -3.047_619,
+                "netherite" => -3.130_434_8,
+                _ => unreachable!(),
+            };
+            (1. + bonus, speed, 1)
+        }
         "shovel" => (2.5 + bonus, -3., 2),
         "pickaxe" => (2. + bonus, -2.8, 2),
         "hoe" => (1., (bonus - 3.).min(0.), 2),

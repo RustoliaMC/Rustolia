@@ -33,6 +33,80 @@ fn frame(world: &World, x: i32) -> io::Result<()> {
 }
 
 #[test]
+#[ignore = "requires the Canvas registry and generated terrain snapshots"]
+fn nether_ignition_publishes_complete_frame_across_a_chunk_seam() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let properties = ServerProperties::from_bytes(
+        b"server-port=0\nlevel-name=world\nonline-mode=false\nwhite-list=false\nlevel-seed=-123456771\n\
+          generate-structures=false\nview-distance=2\nsimulation-distance=2\n",
+    )?;
+    let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
+    let server = LocalServer::with_properties(
+        DedicatedWorld::resolve(root.path(), &properties)?,
+        registry,
+        PlaySettings::default(),
+    )?;
+    let world = &server.worlds.get(Nether).unwrap().world;
+    let roster = Roster::default();
+    let offline = Profile::offline("NetherIgniter")?;
+    let actor = roster
+        .reserve(
+            world,
+            &crate::protocol::online::AuthenticatedProfile {
+                id: offline.id,
+                name: offline.name,
+                properties: Vec::new(),
+            },
+        )?
+        .unwrap();
+    let center = ChunkPos::new(0, 0);
+    let (view, _) = world.watch(center)?;
+    actor.move_to(center)?;
+    let obsidian = BlockState::new("minecraft:obsidian");
+    let air = BlockState::new("minecraft:air");
+    let portal = BlockState::new("minecraft:nether_portal").with_property("axis", "x");
+    for (z, item) in [(5, "flint_and_steel"), (8, "fire_charge")] {
+        for x in 14..=17 {
+            for y in 149..=153 {
+                let state = if x == 14 || x == 17 || y == 149 || y == 153 {
+                    &obsidian
+                } else {
+                    &air
+                };
+                world.set_block(&view, [x, y, z], state.clone())?;
+            }
+        }
+        let against = [15, 149, z];
+        let placement = crate::play::BlockPlacement {
+            against,
+            hand: 0,
+            door: None,
+            item: crate::player_data::Item::new(item, 1)?,
+        };
+        assert!(matches!(
+            world.ignite(&view, obsidian.clone(), &actor, 1, placement)?,
+            world::Ignition::Lit { pos, .. } if pos == [15, 150, z]
+        ));
+        for y in 150..=152 {
+            for x in 15..=16 {
+                assert_eq!(view.block([x, y, z]), Some(portal.clone()));
+            }
+        }
+        assert!(
+            crate::portal::complete(
+                [15, 150, z],
+                crate::portal::Axis::X,
+                Nether.build_range(),
+                |pos| view.block(pos)
+            )
+            .unwrap()
+        );
+    }
+    drop((actor, view));
+    server.shutdown()
+}
+
+#[test]
 #[ignore = "requires Java 25, Canvas, registry and generated terrain snapshots"]
 fn canvas_nether_portal_roundtrip_retains_player_and_streams_each_view() -> io::Result<()> {
     roundtrip(false)

@@ -80,6 +80,7 @@ impl Player {
         }
         if held.count == 1 && self.abilities.mode != GameMode::Creative {
             let original = held.clone();
+            self.swing_interaction(session, slot == 40, true)?;
             self.inventory[slot] = Some(map);
             self.stats
                 .increment(session, statistics::USED, &original.id, 1);

@@ -292,6 +292,12 @@ impl World {
         eligible: bool,
         events: Option<PlayerControls>,
     ) -> io::Result<(Option<PortalEntry>, Vec<String>)> {
+        if TickWorld::is_worker() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "cannot wait for portal contact on a tick worker",
+            ));
+        }
         let actor = slot.entity_handle();
         let id = slot.id;
         let key = self.data_key.clone();
@@ -312,24 +318,28 @@ impl World {
                         && actor.attached_chunk().is_some_and(|p| live.owns(p))
                         && !actor.is_retired()
                     {
-                        let mut storage = data.get_or_create(&key).lock();
-                        let chunks = &mut *storage;
+                        let storage = data.get_or_create(&key);
                         let mut current = None;
                         for (pos, kind) in cells {
                             let p = cell(pos);
                             if !visible(center, p) || !live.owns(p) {
                                 continue;
                             }
-                            let Some(loaded) = chunks.get_mut(&p) else {
-                                continue;
+                            let snapshot = {
+                                let chunks = storage.lock();
+                                let Some(loaded) = chunks.get(&p) else {
+                                    continue;
+                                };
+                                loaded.chunk.read().unwrap().clone()
                             };
-                            let snapshot = loaded.chunk.read().unwrap().clone();
                             if snapshot
                                 .block(pos[0], pos[1], pos[2])
                                 .is_none_or(|b| *b.name() != kind.name())
                             {
                                 continue;
                             }
+                            // Callbacks can inspect owner data. Release the storage
+                            // lock before invoking them, then validate before entry.
                             if let Some(callback) = &events {
                                 let inside = callback(id, kind.inside(pos));
                                 messages.extend(inside.messages);
@@ -344,7 +354,11 @@ impl World {
                                 PortalBlock::Nether => PortalEntry::Nether(pos),
                                 PortalBlock::End => PortalEntry::End(pos),
                                 PortalBlock::Gateway => {
-                                    let Some(gate) = loaded.ready_gateway(&snapshot, pos) else {
+                                    let Some(gate) = storage
+                                        .lock()
+                                        .get_mut(&p)
+                                        .and_then(|loaded| loaded.ready_gateway(&snapshot, pos))
+                                    else {
                                         continue;
                                     };
                                     PortalEntry::Gateway(gate)
@@ -362,6 +376,23 @@ impl World {
                             {
                                 break;
                             }
+                            let chunks = storage.lock();
+                            let Some(loaded) = chunks.get(&p) else {
+                                continue;
+                            };
+                            let [x, y, z] = pos;
+                            let current_snapshot = loaded.chunk.read().unwrap();
+                            if current_snapshot.block(x, y, z) != snapshot.block(x, y, z) {
+                                continue;
+                            }
+                            if let PortalEntry::Gateway(gate) = &entry
+                                && loaded
+                                    .open_gateway(&current_snapshot, pos)
+                                    .is_none_or(|now| now.exit != gate.exit)
+                            {
+                                continue;
+                            }
+                            drop(current_snapshot);
                             if kind == PortalBlock::Gateway {
                                 loaded.enter_gateway(pos, &dirty);
                             }

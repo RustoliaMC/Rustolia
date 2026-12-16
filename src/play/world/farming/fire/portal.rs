@@ -68,10 +68,11 @@ pub(super) fn offer(
     let mut snapshots = HashMap::new();
     let mut blocks = Vec::new();
     for p in rim(frame).chain(frame.interior()) {
-        snapshots
-            .entry(cell(p))
-            .or_insert_with(|| terrain[&cell(p)].clone());
-        let old = terrain[&cell(p)]
+        let column = terrain
+            .get(&cell(p))
+            .ok_or_else(|| invalid("missing portal column"))?;
+        snapshots.entry(cell(p)).or_insert_with(|| column.clone());
+        let old = column
             .block(p[0], p[1], p[2])
             .cloned()
             .ok_or_else(|| invalid("missing portal cell"))?;
@@ -126,10 +127,15 @@ pub(super) fn create(
     // Level.notifyAndUpdatePhysics does nothing when the captured fire is
     // no longer the final block. Start from the predecessor snapshot so the
     // client sees one ordered set of changes with no temporary flame.
-    debug_assert_eq!(patch.batch.edits.len(), 1);
+    if !matches!(patch.batch.edits.as_slice(), [edit] if edit.pos == pos) {
+        return Err(invalid("unexpected captured edits during portal ignition"));
+    }
+    let loaded = chunks
+        .get(&cell(pos))
+        .ok_or_else(|| invalid("missing ignition column"))?;
     patch
         .terrain
-        .insert(cell(pos), chunks[&cell(pos)].chunk.read().unwrap().clone());
+        .insert(cell(pos), loaded.chunk.read().unwrap().clone());
     patch.batch.edits.clear();
     patch.batch.portal_ignition = Some(pos);
     for p in frame.interior() {
