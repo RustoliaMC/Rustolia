@@ -1,11 +1,22 @@
 //! Schema registration, Either, and dynamic serialization values.
+use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::hash::{Hash, Hasher};
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Either<L, R> {
     Left(L),
     Right(R),
+}
+
+impl<L: Hash, R: Hash> Hash for Either<L, R> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Left(value) => value.hash(state),
+            Self::Right(value) => value.hash(state),
+        }
+    }
 }
 
 impl<L, R> Either<L, R> {
@@ -129,6 +140,7 @@ pub struct DataFixerBuilder<S, F> {
     min_precache: i32,
     schemas: BTreeMap<i32, S>,
     fixes: Vec<(i32, F)>,
+    fixer_versions: BTreeSet<i32>,
 }
 
 impl<S, F> DataFixerBuilder<S, F> {
@@ -141,6 +153,7 @@ impl<S, F> DataFixerBuilder<S, F> {
             ),
             schemas: BTreeMap::new(),
             fixes: Vec::new(),
+            fixer_versions: BTreeSet::new(),
         }
     }
 
@@ -170,11 +183,23 @@ impl<S, F> DataFixerBuilder<S, F> {
             return false;
         }
         self.fixes.push((key, fix));
+        self.fixer_versions.insert(key);
         true
     }
 
     pub fn build(self) -> DataFixer<S, F> {
         DataFixer { builder: self }
+    }
+
+    pub fn build_optimized<E>(
+        self,
+        required: &BTreeSet<String>,
+        types: impl Fn(&S) -> Vec<String>,
+        rewrite: impl FnMut(&S, &str, i32, i32) -> Result<(), E>,
+    ) -> Result<DataFixer<S, F>, E> {
+        let fixer = self.build();
+        fixer.optimize(required, types, rewrite)?;
+        Ok(fixer)
     }
 }
 
@@ -211,23 +236,13 @@ impl<S, F> DataFixer<S, F> {
         to_version: i32,
         mut apply: impl FnMut(&F, T) -> Result<T, E>,
     ) -> Result<T, E> {
-        let Some(first) = self.builder.fixes.iter().map(|(key, _)| *key).min() else {
-            return Ok(value);
-        };
         if from_version >= to_version {
             return Ok(value);
         }
         let from = version_key(from_version, 0);
-        let baseline = self
-            .builder
-            .fixes
-            .iter()
-            .map(|(key, _)| *key)
-            .filter(|&key| key <= from)
-            .max()
-            .unwrap_or_else(|| first.wrapping_sub(1));
+        let baseline = self.builder.fixer_versions.range(..=from).next_back();
         for (key, fix) in &self.builder.fixes {
-            if baseline < *key && *key / 10 <= to_version {
+            if baseline.is_none_or(|baseline| baseline < key) && *key / 10 <= to_version {
                 value = apply(fix, value)?;
             }
         }
@@ -240,9 +255,12 @@ impl<S, F> DataFixer<S, F> {
         types: impl Fn(&S) -> Vec<String>,
         mut rewrite: impl FnMut(&S, &str, i32, i32) -> Result<(), E>,
     ) -> Result<usize, E> {
-        let keys: BTreeSet<_> = self.builder.fixes.iter().map(|(key, _)| *key).collect();
         let mut count = 0;
-        for key in keys.range(self.builder.min_precache..) {
+        for key in self
+            .builder
+            .fixer_versions
+            .range(self.builder.min_precache..)
+        {
             let schema = &self.builder.schemas[key];
             for name in types(schema) {
                 if required.contains(&name) {
@@ -280,6 +298,27 @@ pub enum Value {
     Longs(Vec<i64>),
 }
 
+impl Value {
+    fn into_list(self) -> Option<Vec<Self>> {
+        Some(match self {
+            Self::List(values) => values,
+            Self::Bytes(values) => values
+                .into_iter()
+                .map(|n| Self::Number(Number::Byte(n)))
+                .collect(),
+            Self::Ints(values) => values
+                .into_iter()
+                .map(|n| Self::Number(Number::Int(n)))
+                .collect(),
+            Self::Longs(values) => values
+                .into_iter()
+                .map(|n| Self::Number(Number::Long(n)))
+                .collect(),
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DataError<V> {
     pub message: String,
@@ -300,6 +339,10 @@ pub trait DynamicOps: Clone + PartialEq {
 
     fn unpack(&self, value: &Self::Value) -> Value;
     fn pack(&self, value: Value) -> Self::Value;
+
+    fn convert_to<P: DynamicOps>(&self, out_ops: &P, input: &Self::Value) -> P::Value {
+        out_ops.pack(self.unpack(input))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -351,15 +394,32 @@ impl<O: DynamicOps> Dynamic<O> {
     }
 
     pub fn cast(&self, ops: &O) -> DynamicResult<O, &O::Value> {
+        self.cast_typed(ops).map(Self::value)
+    }
+
+    pub fn cast_typed(&self, ops: &O) -> DynamicResult<O, &Self> {
         if &self.ops == ops {
-            Ok(&self.value)
+            Ok(self)
         } else {
             Err(DataError::new("Dynamic type doesn't match"))
         }
     }
 
-    pub fn convert<P: DynamicOps>(&self, ops: P) -> Dynamic<P> {
-        Dynamic::from_tree(ops, self.tree())
+    pub fn convert<P: DynamicOps + 'static>(&self, ops: P) -> Dynamic<P>
+    where
+        O: 'static,
+        O::Value: 'static,
+        P::Value: 'static,
+    {
+        let value = if (&ops as &dyn Any).downcast_ref::<O>() == Some(&self.ops) {
+            (&self.value as &dyn Any)
+                .downcast_ref::<P::Value>()
+                .expect("equal ops have the same value type")
+                .clone()
+        } else {
+            self.ops.convert_to(&ops, &self.value)
+        };
+        Dynamic::new(ops, value)
     }
 
     pub fn into<T>(self, action: impl FnOnce(Self) -> T) -> T {
@@ -404,22 +464,10 @@ impl<O: DynamicOps> Dynamic<O> {
     }
 
     pub fn as_stream(&self) -> DynamicResult<O, Vec<Self>> {
-        let values = match self.tree() {
-            Value::List(values) => values,
-            Value::Bytes(values) => values
-                .into_iter()
-                .map(|n| Value::Number(Number::Byte(n)))
-                .collect(),
-            Value::Ints(values) => values
-                .into_iter()
-                .map(|n| Value::Number(Number::Int(n)))
-                .collect(),
-            Value::Longs(values) => values
-                .into_iter()
-                .map(|n| Value::Number(Number::Long(n)))
-                .collect(),
-            _ => return Err(DataError::new("Not a list")),
-        };
+        let values = self
+            .tree()
+            .into_list()
+            .ok_or_else(|| DataError::new("Not a list"))?;
         Ok(values
             .into_iter()
             .map(|value| self.with_tree(value))
@@ -457,6 +505,18 @@ impl<O: DynamicOps> Dynamic<O> {
     }
 
     pub fn get_map_values(&self) -> DynamicResult<O, DynamicMap<O>> {
+        let values = self.as_map()?;
+        if values
+            .iter()
+            .enumerate()
+            .any(|(index, (key, _))| values[..index].iter().any(|(previous, _)| key == previous))
+        {
+            return Err(DataError::new("Multiple entries with the same key"));
+        }
+        Ok(values)
+    }
+
+    pub fn as_map(&self) -> DynamicResult<O, DynamicMap<O>> {
         let Value::Map(values) = self.tree() else {
             return Err(DataError::new("Not a map"));
         };
@@ -467,53 +527,63 @@ impl<O: DynamicOps> Dynamic<O> {
     }
 
     pub fn get(&self, key: &str) -> DynamicResult<O, Self> {
-        self.lookup(&Value::String(key.into()))
-            .map(|value| self.with_tree(value))
+        self.lookup(&Value::String(key.into()), || {
+            format!("key missing: {key} in {:?}", self.tree())
+        })
+        .map(|value| self.with_tree(value))
     }
 
     pub fn get_generic(&self, key: &O::Value) -> DynamicResult<O, O::Value> {
-        self.lookup(&self.ops.unpack(key))
-            .map(|value| self.ops.pack(value))
+        let key = self.ops.unpack(key);
+        self.lookup(&key, || {
+            format!("No element {key:?} in the map {:?}", self.tree())
+        })
+        .map(|value| self.ops.pack(value))
     }
 
     pub fn get_element(&self, key: &str) -> DynamicResult<O, O::Value> {
-        self.get_generic(&self.ops.pack(Value::String(key.into())))
+        self.get_element_generic(&self.ops.pack(Value::String(key.into())))
     }
 
-    pub fn as_map(&self) -> DynamicResult<O, DynamicMap<O>> {
-        self.get_map_values()
+    pub fn get_element_generic(&self, key: &O::Value) -> DynamicResult<O, O::Value> {
+        self.get_generic(key)
     }
 
-    fn lookup(&self, key: &Value) -> DynamicResult<O, Value> {
-        let Value::Map(values) = self.tree() else {
-            return Err(DataError::new("Not a map"));
-        };
-        values
+    fn lookup(&self, key: &Value, missing: impl FnOnce() -> String) -> DynamicResult<O, Value> {
+        self.get_map_values()?
             .into_iter()
-            .find(|(candidate, _)| candidate == key)
-            .map(|(_, value)| value)
-            .ok_or_else(|| {
-                DataError::new(match key {
-                    Value::String(key) => format!("key missing: {key}"),
-                    _ => format!("key missing: {key:?}"),
-                })
-            })
+            .find(|(candidate, _)| candidate.tree() == *key)
+            .map(|(_, value)| value.tree())
+            .ok_or_else(|| DataError::new(missing()))
     }
 
     pub fn merge(&self, value: &Self) -> DynamicResult<O, Self> {
         value.cast(&self.ops)?;
-        let mut list = match self.tree() {
-            Value::Empty => Vec::new(),
-            Value::List(values) => values,
-            _ => {
-                return Err(DataError {
+        let value = value.tree();
+        let merged = match (self.tree(), value) {
+            (Value::Empty, value) => Value::List(vec![value]),
+            (Value::Bytes(mut values), Value::Number(Number::Byte(value))) => {
+                values.push(value);
+                Value::Bytes(values)
+            }
+            (Value::Ints(mut values), Value::Number(Number::Int(value))) => {
+                values.push(value);
+                Value::Ints(values)
+            }
+            (Value::Longs(mut values), Value::Number(Number::Long(value))) => {
+                values.push(value);
+                Value::Longs(values)
+            }
+            (list, value) => {
+                let mut list = list.into_list().ok_or_else(|| DataError {
                     message: "Not a list".into(),
                     partial: Some(self.clone()),
-                });
+                })?;
+                list.push(value);
+                Value::List(list)
             }
         };
-        list.push(value.tree());
-        Ok(self.with_tree(Value::List(list)))
+        Ok(self.with_tree(merged))
     }
 
     pub fn merge_entry(&self, key: &Self, value: &Self) -> DynamicResult<O, Self> {
@@ -551,7 +621,11 @@ impl<O: DynamicOps> Dynamic<O> {
     }
 
     pub fn update(&self, key: &str, f: impl FnOnce(Self) -> Self) -> DynamicResult<O, Self> {
-        self.set_field_if_present(key, self.get(key).ok().map(f).as_ref())
+        let value = self
+            .get_element(key)
+            .ok()
+            .map(|value| f(Self::new(self.ops.clone(), value)));
+        self.set_field_if_present(key, value.as_ref())
     }
 
     pub fn update_generic(&self, key: &O::Value, f: impl FnOnce(O::Value) -> O::Value) -> Self {
@@ -577,7 +651,11 @@ impl<O: DynamicOps> Dynamic<O> {
             let (key, value) = f(key, value);
             key.cast(&self.ops)?;
             value.cast(&self.ops)?;
-            put(&mut result, key.tree(), value.tree());
+            let key = key.tree();
+            if result.iter().any(|(previous, _)| previous == &key) {
+                return Err(DataError::new("Multiple entries with the same key"));
+            }
+            result.push((key, value.tree()));
         }
         Ok(self.with_tree(Value::Map(result)))
     }
@@ -678,6 +756,30 @@ mod tests {
     }
 
     #[test]
+    fn either_only_invokes_the_selected_branch() {
+        let mut called = Vec::new();
+        let left = Either::<i32, i32>::Left(9)
+            .if_right(|_| panic!("right callback"))
+            .if_left(|value| called.push(*value));
+        assert_eq!(left.left(), Some(&9));
+        assert_eq!(left.right(), None);
+        assert_eq!(left.map(|value| value, |_| panic!("right map")), 9);
+        let right = left
+            .swap()
+            .if_left(|_| panic!("left callback"))
+            .if_right(|value| called.push(-value));
+        assert_eq!(
+            right
+                .map_left(|_| panic!("left map"))
+                .map_right(|v| v + 1)
+                .unwrap(),
+            10
+        );
+        assert_eq!(right.to_string(), "Right[9]");
+        assert_eq!(called, [9, -9]);
+    }
+
+    #[test]
     fn schemas_and_selected_precache() {
         let mut builder = DataFixerBuilder::new(12, Some(11));
         builder.add_schema(10, 0, |key, parent| {
@@ -711,13 +813,57 @@ mod tests {
     }
 
     #[test]
+    fn optimized_build_deduplicates_versions_and_propagates_rewrite_failure() {
+        let mut builder = DataFixerBuilder::new(20, Some(10));
+        builder.insert_schema(100, "older");
+        builder.insert_schema(125, "newer");
+        assert_eq!(
+            builder.add_schema(9, 0, |key, parent| {
+                assert_eq!((key, parent), (90, Some(&"older")));
+                "earliest"
+            }),
+            &"earliest"
+        );
+        builder.add_fixer(125, "first");
+        builder.add_fixer(100, "second");
+        builder.add_fixer(125, "third");
+        let required = BTreeSet::from(["level".into()]);
+        let mut seen = Vec::new();
+        let optimized = builder
+            .clone()
+            .build_optimized(
+                &required,
+                |_| vec!["level".into(), "chunk".into()],
+                |schema, _, from, to| {
+                    seen.push((*schema, from, to));
+                    Ok::<(), &str>(())
+                },
+            )
+            .unwrap();
+        assert_eq!(seen, [("older", 10, 20), ("newer", 12, 20)]);
+        assert_eq!(
+            optimized.update(Vec::new(), 8, 12, |fix, mut value| {
+                value.push(*fix);
+                Ok::<_, ()>(value)
+            }),
+            Ok(vec!["first", "second", "third"])
+        );
+        let error = builder.build_optimized(
+            &required,
+            |_| vec!["level".into()],
+            |_, _, _, _| Err("rewrite failed"),
+        );
+        assert_eq!(error.err(), Some("rewrite failed"));
+    }
+
+    #[test]
     fn dynamic_map_list_and_missing_keys() {
         let empty = Dynamic::empty(ValueOps);
         let number = empty.with_tree(Value::Number(Number::Long(7)));
         let input = empty.set("a", &number).unwrap();
         assert_eq!(
             input.get("missing").unwrap_err().message,
-            "key missing: missing"
+            "key missing: missing in Map([(String(\"a\"), Number(Long(7)))])"
         );
         let updated = input
             .rename_and_fix_field("a", "b", |d| d.map(|_| Value::Ints(vec![1, 2])))
@@ -739,5 +885,75 @@ mod tests {
             Some(number.clone())
         );
         assert_eq!(number.set("a", &number), Ok(number));
+    }
+
+    #[test]
+    fn dynamic_rejects_duplicate_map_keys_and_preserves_array_merges() {
+        let value = |value| Dynamic::from_tree(ValueOps, value);
+        let key = Value::String("key".into());
+        let invalid = value(Value::Map(vec![
+            (key.clone(), Value::Empty),
+            (key, Value::Bool(true)),
+        ]));
+        assert_eq!(invalid.as_map().unwrap().len(), 2);
+        assert!(invalid.get_map_values().is_err());
+        assert!(invalid.get("key").is_err());
+        assert_eq!(
+            invalid.update_map_values(|_, _| panic!("invalid input map")),
+            Ok(invalid)
+        );
+        let array = value(Value::Ints(vec![1, 2]));
+        let third = value(Value::Number(Number::Int(3)));
+        assert_eq!(
+            array.merge(&third).unwrap().value(),
+            &Value::Ints(vec![1, 2, 3])
+        );
+        assert!(
+            array
+                .merge(&value(Value::Bool(false)))
+                .unwrap()
+                .as_ints()
+                .is_err()
+        );
+        assert_eq!(
+            array.merge_entry(&third, &third).unwrap_err().partial,
+            Some(array)
+        );
+    }
+
+    #[test]
+    fn dynamic_convert_and_cast_preserve_the_original_for_equal_ops() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        struct TaggedOps(u8);
+
+        impl DynamicOps for TaggedOps {
+            type Value = (Value, u8);
+
+            fn unpack(&self, value: &Self::Value) -> Value {
+                value.0.clone()
+            }
+
+            fn pack(&self, value: Value) -> Self::Value {
+                (value, self.0)
+            }
+        }
+
+        let input = Dynamic::new(TaggedOps(1), (Value::Bool(true), 9));
+        assert!(std::ptr::eq(
+            input.cast_typed(&TaggedOps(1)).unwrap(),
+            &input
+        ));
+        assert_eq!(input.convert(TaggedOps(1)), input);
+        assert_eq!(input.convert(TaggedOps(2)).value(), &(Value::Bool(true), 2));
+        assert_eq!(input.convert(ValueOps).value(), &Value::Bool(true));
+        assert_eq!(
+            input.cast(&TaggedOps(2)).unwrap_err().message,
+            "Dynamic type doesn't match"
+        );
+        assert!(input.merge(&Dynamic::empty(TaggedOps(2))).is_err());
+        assert_eq!(
+            input.decode(|ops, value| Ok::<_, ()>((ops.0, value.clone()))),
+            Ok((1, (Value::Bool(true), 9)))
+        );
     }
 }

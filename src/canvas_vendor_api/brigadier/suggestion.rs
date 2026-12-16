@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::fmt;
 
 /// Brigadier positions are UTF-16 code unit offsets.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -11,6 +12,12 @@ pub struct StringRange {
 impl StringRange {
     pub const fn new(start: usize, end: usize) -> Self {
         Self { start, end }
+    }
+}
+
+impl fmt::Display for StringRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "StringRange{{start={}, end={}}}", self.start, self.end)
     }
 }
 
@@ -50,6 +57,29 @@ impl From<IntegerSuggestion> for Suggestion {
     }
 }
 
+impl fmt::Display for IntegerSuggestion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl fmt::Display for Suggestion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(value) = self.integer {
+            write!(f, "IntegerSuggestion{{value={value}, ")?;
+        } else {
+            f.write_str("Suggestion{")?;
+        }
+        write!(
+            f,
+            "range={}, text='{}', tooltip='{}'}}",
+            self.range,
+            self.text,
+            self.tooltip.as_deref().unwrap_or("null")
+        )
+    }
+}
+
 impl Suggestion {
     pub fn new(range: StringRange, text: impl Into<String>, tooltip: Option<String>) -> Self {
         Self {
@@ -61,29 +91,55 @@ impl Suggestion {
     }
 
     pub fn apply(&self, input: &str) -> Option<String> {
-        let mut input: Vec<_> = input.encode_utf16().collect();
-        input.get(self.range.start..self.range.end)?;
-        input.splice(self.range.start..self.range.end, self.text.encode_utf16());
-        Some(String::from_utf16_lossy(&input))
+        let input: Vec<_> = input.encode_utf16().collect();
+        Some(String::from_utf16_lossy(&self.apply_utf16(&input)?))
+    }
+
+    /// Preserves isolated surrogates produced when a range splits a surrogate pair.
+    pub fn apply_utf16(&self, input: &[u16]) -> Option<Vec<u16>> {
+        let mut result = input.get(..self.range.start)?.to_vec();
+        result.extend(self.text.encode_utf16());
+        if self.range.end < input.len() {
+            result.extend(&input[self.range.end..]);
+        }
+        Some(result)
     }
 
     pub fn compare(&self, other: &Self) -> Ordering {
-        self.compare_with(other, |a, b| a.encode_utf16().cmp(b.encode_utf16()))
+        match (self.integer, other.integer) {
+            (Some(left), Some(right)) => left.cmp(&right),
+            _ => self.text.encode_utf16().cmp(other.text.encode_utf16()),
+        }
     }
 
     pub fn compare_ignore_case(&self, other: &Self) -> Ordering {
-        self.compare_with(other, |a, b| {
-            a.chars().map(simple_fold).cmp(b.chars().map(simple_fold))
-        })
+        if self.integer.is_some() {
+            return self.compare(other);
+        }
+        self.text
+            .chars()
+            .map(simple_fold)
+            .cmp(other.text.chars().map(simple_fold))
     }
 
-    fn compare_with(&self, other: &Self, text: impl FnOnce(&str, &str) -> Ordering) -> Ordering {
-        match (self.integer, other.integer) {
-            (Some(a), Some(b)) => a.cmp(&b),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => text(&self.text, &other.text),
-        }
+    /// Java dispatches equality on the receiver, so mixed subtypes can compare
+    /// asymmetrically. Rust's equality remains symmetric for use in collections.
+    pub fn java_equals(&self, other: &Self) -> bool {
+        (self.integer.is_none() || self.integer == other.integer)
+            && self.range == other.range
+            && self.text == other.text
+            && self.tooltip == other.tooltip
+    }
+
+    pub fn java_hash_code(&self) -> i32 {
+        let range = java_hash([self.range.start as i32, self.range.end as i32]);
+        let suggestion = java_hash([
+            range,
+            java_string_hash(&self.text),
+            self.tooltip.as_deref().map_or(0, java_string_hash),
+        ]);
+        self.integer
+            .map_or(suggestion, |value| java_hash([suggestion, value]))
     }
 
     pub fn expand(&self, command: &str, range: StringRange) -> Option<Self> {
@@ -91,6 +147,16 @@ impl Suggestion {
             return Some(self.clone());
         }
         let command: Vec<_> = command.encode_utf16().collect();
+        let expanded = self.expand_text_utf16(&command, range)?;
+        Some(Self::new(
+            range,
+            String::from_utf16_lossy(&expanded),
+            self.tooltip.clone(),
+        ))
+    }
+
+    /// Returns the expanded replacement text as Java UTF-16 code units.
+    pub fn expand_text_utf16(&self, command: &[u16], range: StringRange) -> Option<Vec<u16>> {
         let mut expanded = Vec::new();
         if range.start < self.range.start {
             expanded.extend(command.get(range.start..self.range.start)?);
@@ -99,12 +165,20 @@ impl Suggestion {
         if range.end > self.range.end {
             expanded.extend(command.get(self.range.end..range.end)?);
         }
-        Some(Self::new(
-            range,
-            String::from_utf16_lossy(&expanded),
-            self.tooltip.clone(),
-        ))
+        Some(expanded)
     }
+}
+
+fn java_hash(values: impl IntoIterator<Item = i32>) -> i32 {
+    values.into_iter().fold(1_i32, |hash, value| {
+        hash.wrapping_mul(31).wrapping_add(value)
+    })
+}
+
+fn java_string_hash(value: &str) -> i32 {
+    value.encode_utf16().fold(0_i32, |hash, unit| {
+        hash.wrapping_mul(31).wrapping_add(i32::from(unit))
+    })
 }
 
 fn simple_fold(c: char) -> char {
@@ -118,9 +192,19 @@ fn simple_fold(c: char) -> char {
     {
         return c;
     }
-    let mut uppercase = c.to_uppercase();
-    let first = uppercase.next().unwrap();
-    let upper = if uppercase.next().is_none() { first } else { c };
+    let upper = match c {
+        '\u{1f80}'..='\u{1f87}' | '\u{1f90}'..='\u{1f97}' | '\u{1fa0}'..='\u{1fa7}' => {
+            char::from_u32(u32::from(c) + 8).unwrap()
+        }
+        '\u{1fb3}' => '\u{1fbc}',
+        '\u{1fc3}' => '\u{1fcc}',
+        '\u{1ff3}' => '\u{1ffc}',
+        _ => {
+            let mut uppercase = c.to_uppercase();
+            let first = uppercase.next().unwrap();
+            if uppercase.next().is_none() { first } else { c }
+        }
+    };
     if upper == '\u{130}' {
         'i'
     } else {
@@ -152,7 +236,23 @@ impl Suggestions {
             .filter_map(|value| value.expand(input, range))
             .filter(|value| seen.insert(value.clone()))
             .collect();
-        values.sort_by(Suggestion::compare_ignore_case);
+        if values.iter().any(|value| value.integer.is_some())
+            && values.iter().any(|value| value.integer.is_none())
+        {
+            // Java's mixed comparisons can form cycles. Use stable insertion
+            // ordering so Rust's total-order sort contract is respected.
+            for index in 1..values.len() {
+                let mut position = index;
+                while position > 0
+                    && values[position].compare_ignore_case(&values[position - 1]) == Ordering::Less
+                {
+                    values.swap(position, position - 1);
+                    position -= 1;
+                }
+            }
+        } else {
+            values.sort_by(Suggestion::compare_ignore_case);
+        }
         Self { range, values }
     }
 }
@@ -162,7 +262,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mixed_sort_is_numeric_then_case_insensitive_text() {
+    fn mixed_comparison_uses_text_and_integer_pairs_use_value() {
         let range = StringRange::new(0, 1);
         let i = |value| IntegerSuggestion::new(range, value, None);
         assert_eq!(i(-2).value(), -2);
@@ -174,6 +274,7 @@ mod tests {
                 Suggestion::new(range, "Beta", None),
                 i(-2).into(),
                 Suggestion::new(range, "alpha", None),
+                Suggestion::new(range, "!", None),
             ],
         );
         let texts: Vec<_> = suggestions
@@ -181,8 +282,10 @@ mod tests {
             .iter()
             .map(|value| value.text.as_str())
             .collect();
-        assert_eq!(texts, ["-2", "2", "10", "alpha", "Beta"]);
-        assert_eq!(suggestions.values[0].apply("xy").as_deref(), Some("-2y"));
+        assert_eq!(texts, ["!", "-2", "2", "10", "alpha", "Beta"]);
+        assert_eq!(suggestions.values[1].apply("xy").as_deref(), Some("-2y"));
+        let text = Suggestion::new(range, "1", None);
+        assert_eq!(i(10).as_suggestion().compare(&text), Ordering::Greater);
     }
 
     #[test]
@@ -213,5 +316,54 @@ mod tests {
         assert_eq!(expanded.text, "😀2");
         assert_eq!(expanded.apply("😀x tail").as_deref(), Some("😀2 tail"));
         assert_eq!(expanded.compare(value.as_suggestion()), Ordering::Greater);
+        assert_eq!(
+            value
+                .as_suggestion()
+                .expand("", value.as_suggestion().range),
+            Some(value.into())
+        );
+    }
+
+    #[test]
+    fn substring_operations_preserve_unpaired_utf16_units() {
+        let input = [0xd83d, 0xde00, 120];
+        let suggestion = Suggestion::new(StringRange::new(1, 2), "!", Some("tip".into()));
+        assert_eq!(suggestion.apply_utf16(&input), Some(vec![0xd83d, 33, 120]));
+        assert_eq!(
+            suggestion.expand_text_utf16(&input, StringRange::new(0, 3)),
+            Some(vec![0xd83d, 33, 120])
+        );
+        assert_eq!(
+            suggestion.expand_text_utf16(&input, StringRange::new(0, 4)),
+            None
+        );
+        assert_eq!(
+            Suggestion::new(StringRange::new(4, 5), "", None).apply_utf16(&input),
+            None
+        );
+        assert_eq!(
+            Suggestion::new(StringRange::new(1, 8), "!", None).apply_utf16(&input),
+            Some(vec![0xd83d, 33])
+        );
+    }
+
+    #[test]
+    fn java_equality_hash_and_display_include_range_and_tooltip() {
+        let range = StringRange::new(0, 1);
+        let text = Suggestion::new(range, "2", None);
+        let integer = IntegerSuggestion::new(range, 2, None);
+        assert!(text.java_equals(integer.as_suggestion()));
+        assert!(!integer.as_suggestion().java_equals(&text));
+        assert_eq!(text.java_hash_code(), 955_823);
+        assert_eq!(integer.as_suggestion().java_hash_code(), 29_631_476);
+        assert_eq!(
+            text.to_string(),
+            "Suggestion{range=StringRange{start=0, end=1}, text='2', tooltip='null'}"
+        );
+        assert_eq!(
+            integer.to_string(),
+            "IntegerSuggestion{value=2, range=StringRange{start=0, end=1}, text='2', tooltip='null'}"
+        );
+        assert!(!text.java_equals(&Suggestion::new(range, "2", Some("2".into()))));
     }
 }
