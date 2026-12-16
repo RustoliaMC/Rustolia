@@ -1,9 +1,11 @@
 //! Configuration field metadata, ordered YAML nodes, comments, and load callbacks.
 
+mod node_diff;
 mod style;
 pub mod validation;
 
-pub use style::{Comment, Style};
+pub use node_diff::{Change, ChangeType, NodeDiff};
+pub use style::{Comment, EnumDescriptor, Style};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write};
@@ -19,13 +21,18 @@ impl FieldOrderPropertyUtils {
         let mut previous: Option<char> = None;
         let mut chars = camel.chars().peekable();
         while let Some(ch) = chars.next() {
-            if ch.is_uppercase() {
+            // Canvas uses Character methods on single UTF-16 code units.
+            if ch.len_utf16() == 1 && ch.is_uppercase() {
                 if previous.is_some_and(|prev| {
-                    !prev.is_uppercase() || chars.peek().is_some_and(|next| next.is_lowercase())
+                    prev.len_utf16() != 1
+                        || !prev.is_uppercase()
+                        || chars
+                            .peek()
+                            .is_some_and(|next| next.len_utf16() == 1 && next.is_lowercase())
                 }) {
                     result.push('-');
                 }
-                result.extend(ch.to_lowercase());
+                result.push(ch.to_lowercase().next().unwrap());
             } else {
                 result.push(ch);
             }
@@ -249,17 +256,66 @@ impl Token {
             .collect()
     }
 
-    pub fn inject_comments(tokens: &[Self], mapping: &mut YamlMapping, limit: usize) {
+    /// Finds the parent by identity in the tree that owns this token.
+    pub fn parent_in<'a>(&self, roots: &'a [Self]) -> Option<&'a Self> {
+        for root in roots {
+            if root.children.iter().any(|child| std::ptr::eq(self, child)) {
+                return Some(root);
+            }
+            if let Some(parent) = self.parent_in(&root.children) {
+                return Some(parent);
+            }
+        }
+        None
+    }
+
+    /// A YAML block comment's value, excluding the leading comment marker.
+    pub fn to_comment_line(text: &str) -> String {
+        if text.is_empty() {
+            String::new()
+        } else {
+            format!(" {text}")
+        }
+    }
+
+    pub fn compile_style(style: &Style, limit: impl TryInto<usize>) -> Vec<String> {
+        style
+            .compile(limit)
+            .iter()
+            .map(|line| Self::to_comment_line(line))
+            .collect()
+    }
+
+    pub fn build_comment_lines(raw: &str, limit: impl TryInto<usize>) -> Vec<String> {
+        Self::compile_style(&Style::wrap(&[raw]), limit)
+    }
+
+    pub fn inject_node_comments(
+        tokens: &[Self],
+        node: &mut YamlValue,
+        limit: impl TryInto<usize>,
+    ) -> Result<(), &'static str> {
+        let YamlValue::Mapping(mapping) = node else {
+            return Err("Nodes that are not instanceof MappingNode are not supported");
+        };
+        Self::inject_comments(tokens, mapping, limit);
+        Ok(())
+    }
+
+    pub fn inject_comments(tokens: &[Self], mapping: &mut YamlMapping, limit: impl TryInto<usize>) {
+        let limit = limit.try_into().unwrap_or(0);
         let token_by_key: HashMap<_, _> = tokens
             .iter()
             .map(|token| (FieldOrderPropertyUtils::to_kebab_case(&token.name), token))
             .collect();
         for entry in &mut mapping.0 {
-            if let Some(token) = token_by_key.get(&entry.key) {
+            if let Some(token) = entry.scalar_key().and_then(|key| token_by_key.get(key)) {
                 if let Some(style) = &token.style {
                     entry.comments = style.compile(limit);
                 }
-                if let YamlValue::Mapping(nested) = &mut entry.value {
+                if !token.children.is_empty()
+                    && let YamlValue::Mapping(nested) = &mut entry.value
+                {
                     Self::inject_comments(&token.children, nested, limit);
                 }
             }
@@ -283,6 +339,7 @@ pub struct YamlEntry {
     pub key: String,
     pub value: YamlValue,
     pub comments: Vec<String>,
+    complex_key: Option<Box<YamlValue>>,
 }
 
 impl YamlEntry {
@@ -291,7 +348,28 @@ impl YamlEntry {
             key: key.into(),
             value,
             comments: Vec::new(),
+            complex_key: None,
         }
+    }
+
+    pub fn with_complex_key(key: YamlValue, value: YamlValue) -> Result<Self, &'static str> {
+        if !matches!(key, YamlValue::Mapping(_) | YamlValue::Sequence(_)) {
+            return Err("Complex keys must be mapping or sequence nodes");
+        }
+        Ok(Self {
+            key: String::new(),
+            value,
+            comments: Vec::new(),
+            complex_key: Some(Box::new(key)),
+        })
+    }
+
+    pub fn scalar_key(&self) -> Option<&str> {
+        self.complex_key.is_none().then_some(&self.key)
+    }
+
+    pub fn complex_key(&self) -> Option<&YamlValue> {
+        self.complex_key.as_deref()
     }
 }
 
@@ -309,13 +387,26 @@ impl YamlMapping {
     }
 
     pub fn merge(&mut self, patch: &Self) {
-        for entry in &mut self.0 {
-            let Some(new) = patch.0.iter().rfind(|new| new.key == entry.key) else {
+        for (_, new) in node_diff::index_by_key(patch) {
+            let Some(entry) = self
+                .0
+                .iter_mut()
+                .rfind(|entry| entry.scalar_key() == Some(new.key.as_str()))
+            else {
                 continue;
             };
-            match (&mut entry.value, &new.value) {
-                (YamlValue::Mapping(base), YamlValue::Mapping(patch)) => base.merge(patch),
-                (base, patch) => *base = patch.clone(),
+            if let (YamlValue::Mapping(base), YamlValue::Mapping(patch)) =
+                (&mut entry.value, &new.value)
+            {
+                base.merge(patch);
+            } else {
+                for entry in self
+                    .0
+                    .iter_mut()
+                    .filter(|entry| entry.scalar_key() == Some(new.key.as_str()))
+                {
+                    entry.value = new.value.clone();
+                }
             }
         }
     }
@@ -356,42 +447,18 @@ impl YamlMapping {
         limit: usize,
         resolver: &mut impl Resolver<C>,
     ) -> Self {
-        Token::inject_comments(tokens, &mut defaults, limit);
         if let Some(mut file) = file {
-            file.reconcile(&defaults, "", resolver);
+            let mut diff = NodeDiff::between(&mut file, &defaults, tokens, limit);
+            diff.apply_with(|kind, name| match kind {
+                ChangeType::Add => resolver.on_diff_add(name),
+                ChangeType::Remove => resolver.on_diff_remove(name),
+            })
+            .expect("computed diff has a tuple for every addition");
             file
         } else {
+            Token::inject_comments(tokens, &mut defaults, limit);
             defaults
         }
-    }
-
-    fn reconcile<C>(&mut self, defaults: &Self, prefix: &str, resolver: &mut impl Resolver<C>) {
-        for default in &defaults.0 {
-            let fqn = format!("{prefix}{}", default.key);
-            if let Some(existing) = self.0.iter_mut().rfind(|entry| entry.key == default.key) {
-                if let YamlValue::Mapping(schema) = &default.value {
-                    if let YamlValue::Mapping(section) = &mut existing.value {
-                        section.reconcile(schema, &format!("{fqn}."), resolver);
-                    } else {
-                        self.0.retain(|entry| entry.key != default.key);
-                        resolver.on_diff_remove(&fqn);
-                        self.0.push(default.clone());
-                        resolver.on_diff_add(&fqn);
-                    }
-                }
-            } else {
-                self.0.push(default.clone());
-                resolver.on_diff_add(&fqn);
-            }
-        }
-        let mut removed = HashSet::new();
-        self.0.retain(|entry| {
-            let keep = defaults.0.iter().any(|default| default.key == entry.key);
-            if !keep && removed.insert(entry.key.clone()) {
-                resolver.on_diff_remove(&format!("{prefix}{}", entry.key));
-            }
-            keep
-        });
     }
 
     pub fn to_yaml(&self) -> String {
@@ -417,13 +484,21 @@ impl YamlMapping {
 
 impl YamlEntry {
     fn write(&self, indent: usize, out: &mut String) -> fmt::Result {
+        if let Some(key) = self.complex_key() {
+            out.write_char('?')?;
+            key.write_after_prefix(indent, false, out)?;
+            write!(out, "{:indent$}:", "")?;
+            return self.value.write_after_prefix(indent, false, out);
+        }
         if plain_key(&self.key) {
             out.write_str(&self.key)?;
-        } else if self
-            .key
-            .chars()
-            .all(|ch| !ch.is_control() && !matches!(ch, '\u{2028}' | '\u{2029}'))
-        {
+        } else if self.key.chars().all(|ch| {
+            !ch.is_control()
+                && !matches!(
+                    ch,
+                    '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}'
+                )
+        }) {
             out.write_char('\'')?;
             for ch in self.key.chars() {
                 out.write_char(ch)?;
@@ -443,11 +518,7 @@ impl YamlEntry {
 fn write_comments(comments: &[String], indent: usize, out: &mut String) -> fmt::Result {
     for comment in comments {
         for line in comment.split('\n') {
-            write!(out, "{:indent$}#", "")?;
-            if !line.is_empty() {
-                write!(out, " {line}")?;
-            }
-            writeln!(out)?;
+            writeln!(out, "{:indent$}#{}", "", Token::to_comment_line(line))?;
         }
     }
     Ok(())
@@ -457,7 +528,9 @@ fn plain_key(key: &str) -> bool {
     (key.starts_with(|ch: char| ch.is_alphabetic() || ch == '_'))
         && !key.ends_with(char::is_whitespace)
         && !key.chars().any(char::is_control)
-        && !key.contains([',', '[', ']', '{', '}', '\u{2028}', '\u{2029}'])
+        && !key.contains([
+            ',', '[', ']', '{', '}', '\u{2028}', '\u{2029}', '\u{feff}', '\u{fffe}', '\u{ffff}',
+        ])
         && !key.contains(": ")
         && !key.ends_with(':')
         && !key.contains(" #")
@@ -529,11 +602,21 @@ fn quote(out: &mut String, text: &str) -> fmt::Result {
         match ch {
             '"' => out.write_str("\\\"")?,
             '\\' => out.write_str("\\\\")?,
-            '\n' => out.write_str("\\n")?,
-            '\r' => out.write_str("\\r")?,
+            '\0' => out.write_str("\\0")?,
+            '\u{07}' => out.write_str("\\a")?,
+            '\u{08}' => out.write_str("\\b")?,
             '\t' => out.write_str("\\t")?,
-            '\u{2028}' | '\u{2029}' => write!(out, "\\u{:04X}", u32::from(ch))?,
-            ch if ch.is_control() => write!(out, "\\u{:04X}", u32::from(ch))?,
+            '\n' => out.write_str("\\n")?,
+            '\u{0b}' => out.write_str("\\v")?,
+            '\u{0c}' => out.write_str("\\f")?,
+            '\r' => out.write_str("\\r")?,
+            '\u{1b}' => out.write_str("\\e")?,
+            '\u{85}' => out.write_str("\\N")?,
+            '\u{a0}' => out.write_str("\\_")?,
+            '\u{2028}' => out.write_str("\\L")?,
+            '\u{2029}' => out.write_str("\\P")?,
+            ch if ch.is_control() => write!(out, "\\x{:02X}", u32::from(ch))?,
+            '\u{feff}' | '\u{fffe}' | '\u{ffff}' => write!(out, "\\u{:04X}", u32::from(ch))?,
             ch => out.write_char(ch)?,
         }
     }
@@ -657,3 +740,7 @@ mod tests {
         assert_eq!(events.0, ["finished"]);
     }
 }
+
+#[cfg(test)]
+#[path = "../tests.rs"]
+mod parity_tests;
