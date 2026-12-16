@@ -135,6 +135,11 @@ pub(super) fn live_access() -> Option<Arc<LiveAccess>> {
     }
 }
 
+pub(super) fn install_login_events(events: rustolia::play::LoginEvents) -> bool {
+    live_access()
+        .is_some_and(|live| rustolia::play::install_login_events(&live.world.scheduler(), events))
+}
+
 pub(super) fn admission_access() -> Option<Option<Arc<rustolia::play::AdmissionAccess>>> {
     let live = live_access()?;
     Some(rustolia::play::AdmissionAccess::for_scheduler(

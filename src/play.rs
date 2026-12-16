@@ -2,7 +2,10 @@
 //! share one listener. Dedicated mode also loads the host's admission rules.
 mod admission;
 mod configure;
-pub use admission::{Admission, AdmissionAccess, BanRecord, BanTarget};
+pub use admission::{
+    Admission, AdmissionAccess, BanRecord, BanTarget, LoginDenial, LoginDenialKind, LoginEvent,
+    LoginEvents, LoginMessage, install_login_events,
+};
 pub use configure::{ConfigureEvent, ConfigureEvents};
 pub mod assets;
 mod autosave;
@@ -1090,7 +1093,7 @@ pub struct LocalServer {
     time: time::Time,
     roster: Roster,
     admission: Option<Arc<Admission>>,
-    _admission_mount: Option<admission::AdmissionMount>,
+    _admission_mount: admission::AdmissionMount,
     network: StatusService,
     worlds: Arc<dimensions::Worlds>,
     // Fence asynchronous checkpoints before writing the final shutdown save.
@@ -1392,6 +1395,9 @@ impl LocalServer {
             if dedicated { directory.parent() } else { None },
             settings.disable_chat_reporting,
         )?;
+        let admission_mount =
+            admission::AdmissionMount::new(&service.access().scheduler(), &roster);
+        let login_state = admission_mount.state.clone();
         let players = roster.clone();
         let rules = admission.clone();
         let login = move |stream: TcpStream, handshake: crate::status::Handshake| {
@@ -1408,13 +1414,30 @@ impl LocalServer {
                         access.login_denial(profile.id, operator, address)
                     })
                 };
-                if let Some(reason) = denied() {
-                    return disconnect(&mut conn, &reason);
+                let events = login_state.login_events.get();
+                let mut pre_login = None;
+                if let Some(events) = events {
+                    let connection = ConnectionInfo::from(crate::status::Handshake {
+                        host: handshake.host.clone(),
+                        ..handshake
+                    });
+                    let initial = denied().or_else(|| players.login_denial(&profile));
+                    if let Some(denial) = events(LoginEvent {
+                        profile: profile.clone(),
+                        connection: connection.clone(),
+                        player: None,
+                        denial: initial.clone(),
+                    })? {
+                        return disconnect_login(&mut conn, denial);
+                    }
+                    pre_login = Some((connection, initial));
+                } else if let Some(denial) = denied() {
+                    return disconnect_login(&mut conn, denial);
                 }
                 // Reserve the UUID before reading the saved world. A second
                 // login must never race the final save of the old session.
-                let Some(_claim) = destinations.claim(profile.id) else {
-                    return disconnect(&mut conn, "World full or name already connected");
+                let Some(claim) = destinations.claim(profile.id) else {
+                    return disconnect(&mut conn, RESERVATION_DENIED);
                 };
                 let saved = destinations.primary().players.load(profile.id)?;
                 let Some(destination) = destinations.for_player(saved.as_ref())? else {
@@ -1422,13 +1445,34 @@ impl LocalServer {
                 };
                 let world = &destination.world;
                 let settings = &destination.settings;
-                let Some(slot) = players.reserve_from(world, &profile, Some(handshake))? else {
-                    return disconnect(&mut conn, "World full or name already connected");
+                let Some((slot, full)) =
+                    players.reserve_from(world, &profile, Some(handshake), events.is_some())?
+                else {
+                    return disconnect(&mut conn, RESERVATION_DENIED);
                 };
-                // A ban published between the first lookup and reserve could
-                // not kick this login. Once reserved it is visible by UUID.
-                if let Some(reason) = denied() {
-                    return disconnect(&mut conn, &reason);
+                // Recheck after publishing the reservation. Preserve a pre-login
+                // override for the same denial and surface a new denial to login.
+                let current = denied().or(full);
+                let denial =
+                    if let (Some(events), Some((connection, initial))) = (events, pre_login) {
+                        let denial = current.filter(|denial| Some(denial) != initial.as_ref());
+                        slot.login(
+                            world,
+                            events.clone(),
+                            LoginEvent {
+                                profile: profile.clone(),
+                                connection,
+                                player: None,
+                                denial,
+                            },
+                        )?
+                    } else {
+                        current
+                    };
+                if let Some(denial) = denial {
+                    drop(slot);
+                    drop(claim);
+                    return disconnect_login(&mut conn, denial);
                 }
                 let login = settings
                     .configure_events
@@ -1497,8 +1541,6 @@ impl LocalServer {
                 Arc::new(login),
             )?
         };
-        let admission_mount =
-            admission::AdmissionMount::new(&service.access().scheduler(), &roster);
         Ok(Self {
             world: service,
             directory,
@@ -1702,6 +1744,18 @@ impl LocalServer {
                 .and(self.worlds.save(&self.time, PearlSave::All))
                 .and(self.command_storage.save(&self.directory))
         })
+    }
+}
+
+const RESERVATION_DENIED: &str = "World full or name already connected";
+
+fn disconnect_login(
+    conn: &mut Connection<transport::Transport>,
+    denial: LoginDenial,
+) -> io::Result<()> {
+    match denial.message {
+        LoginMessage::Text(reason) => disconnect(conn, &reason),
+        LoginMessage::Component(bytes) => conn.send(2, &bytes),
     }
 }
 

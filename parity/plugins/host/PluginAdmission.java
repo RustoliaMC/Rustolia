@@ -5,6 +5,7 @@ import io.papermc.paper.ban.BanListType;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -181,6 +182,47 @@ final class PluginAdmission {
         }).when(player).setWhitelisted(anyBoolean());
         when(player.isBanned()).thenAnswer(call -> banned(RustApiBridge.AdmissionList.PROFILE, target));
         when(player.getPlayerProfile()).thenAnswer(call -> profile(target));
+    }
+
+    static io.papermc.paper.connection.PlayerLoginConnection loginConnection(CraftPlayerProfile profile,
+            InetSocketAddress remote, InetSocketAddress virtualHost, boolean transferred) {
+        var connection = mock(io.papermc.paper.connection.PlayerLoginConnection.class, withSettings().stubOnly());
+        when(connection.getAuthenticatedProfile()).thenReturn(profile);
+        when(connection.getUnsafeProfile()).thenReturn(profile);
+        when(connection.getAddress()).thenReturn(remote);
+        when(connection.getClientAddress()).thenReturn(remote);
+        when(connection.getVirtualHost()).thenReturn(virtualHost);
+        when(connection.isConnected()).thenReturn(true);
+        when(connection.isTransferred()).thenReturn(transferred);
+        when(connection.retrieveCookie(any(org.bukkit.NamespacedKey.class)))
+            .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
+        return connection;
+    }
+
+    // Pending players can be inspected by admission listeners. The public
+    // online roster and gameplay adapters are initialized by the join hook.
+    Player loginPlayer(int id, CraftPlayerProfile profile, InetSocketAddress remote,
+            InetSocketAddress virtualHost, org.bukkit.World world) {
+        var player = mock(org.bukkit.craftbukkit.entity.CraftPlayer.class, withSettings().stubOnly());
+        var handle = mock(net.minecraft.server.level.ServerPlayer.class, withSettings().stubOnly());
+        when(handle.getBukkitEntity()).thenReturn(player);
+        when(handle.getId()).thenReturn(id);
+        when(handle.getUUID()).thenReturn(profile.getId());
+        when(player.getHandle()).thenReturn(handle);
+        when(player.getServer()).thenReturn(org.bukkit.Bukkit.getServer());
+        when(player.getEntityId()).thenReturn(id);
+        when(player.getName()).thenReturn(profile.getName());
+        when(player.getUniqueId()).thenReturn(profile.getId());
+        when(player.getPlayer()).thenReturn(player);
+        when(player.isConnected()).thenAnswer(call -> host.scheduler.findEntity(profile.getId()) == id);
+        when(player.getAddress()).thenReturn(remote);
+        when(player.getSocketAddress()).thenReturn(remote);
+        when(player.getVirtualHost()).thenReturn(virtualHost);
+        when(player.getWorld()).thenReturn(world);
+        when(player.getScheduler()).thenReturn(host.scheduler.entity(id));
+        bindPlayer(player);
+        when(player.getPlayerProfile()).thenReturn(profile);
+        return player;
     }
 
     private record Identity(UUID uuid, String name) {

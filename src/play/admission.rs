@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod bans;
@@ -64,6 +64,47 @@ type Uuid = [u8; 16];
 const BANNED: &str = "You are banned from this server";
 const UNLISTED: &str = "You are not whitelisted on this server!";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginDenialKind {
+    Ban,
+    Whitelist,
+    Ip,
+    Full,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoginMessage {
+    Text(String),
+    Component(Vec<u8>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginDenial {
+    pub kind: LoginDenialKind,
+    pub message: LoginMessage,
+}
+
+impl LoginDenial {
+    pub(super) fn text(kind: LoginDenialKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: LoginMessage::Text(message.into()),
+        }
+    }
+}
+
+/// A missing denial means ALLOWED. The player handle is present only on the
+/// region-owner dispatch, after the UUID and roster slot have been reserved.
+pub struct LoginEvent {
+    pub profile: crate::protocol::online::AuthenticatedProfile,
+    pub connection: super::ConnectionInfo,
+    pub player: Option<(i32, crate::region::ChunkPos)>,
+    pub denial: Option<LoginDenial>,
+}
+
+pub type LoginEvents = Arc<dyn Fn(LoginEvent) -> io::Result<Option<LoginDenial>> + Send + Sync>;
+
 pub struct Admission {
     root: PathBuf,
     whitelist_enabled: AtomicBool,
@@ -80,28 +121,46 @@ pub struct AdmissionAccess {
 }
 
 type Scheduler = crate::scheduler::TickWorld;
-static MOUNTS: LazyLock<Mutex<HashMap<usize, Weak<AdmissionAccess>>>> =
+static MOUNTS: LazyLock<Mutex<HashMap<usize, Weak<AdmissionState>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(super) struct AdmissionState {
+    access: Option<Arc<AdmissionAccess>>,
+    pub(super) login_events: OnceLock<LoginEvents>,
+}
 
 pub(super) struct AdmissionMount {
     key: usize,
-    _access: Arc<AdmissionAccess>,
+    pub(super) state: Arc<AdmissionState>,
     _scheduler: Weak<Scheduler>,
 }
 
 impl AdmissionMount {
-    pub(super) fn new(scheduler: &Arc<Scheduler>, roster: &Roster) -> Option<Self> {
-        let access = Arc::new(AdmissionAccess {
-            admission: roster.admission.clone()?,
-            roster: roster.clone(),
+    pub(super) fn new(scheduler: &Arc<Scheduler>, roster: &Roster) -> Self {
+        let state = Arc::new(AdmissionState {
+            access: roster.admission.clone().map(|admission| {
+                Arc::new(AdmissionAccess {
+                    admission,
+                    roster: roster.clone(),
+                })
+            }),
+            login_events: OnceLock::new(),
         });
         let key = Arc::as_ptr(scheduler) as usize;
-        MOUNTS.lock().unwrap().insert(key, Arc::downgrade(&access));
-        Some(Self {
+        MOUNTS.lock().unwrap().insert(key, Arc::downgrade(&state));
+        Self {
             key,
-            _access: access,
+            state,
             _scheduler: Arc::downgrade(scheduler),
-        })
+        }
+    }
+
+    fn lookup(scheduler: &Arc<Scheduler>) -> Option<Arc<AdmissionState>> {
+        MOUNTS
+            .lock()
+            .unwrap()
+            .get(&(Arc::as_ptr(scheduler) as usize))?
+            .upgrade()
     }
 }
 
@@ -111,13 +170,14 @@ impl Drop for AdmissionMount {
     }
 }
 
+/// Attach the host dispatch to the active server before publishing its port.
+pub fn install_login_events(scheduler: &Arc<Scheduler>, events: LoginEvents) -> bool {
+    AdmissionMount::lookup(scheduler).is_some_and(|state| state.login_events.set(events).is_ok())
+}
+
 impl AdmissionAccess {
     pub fn for_scheduler(scheduler: &Arc<Scheduler>) -> Option<Arc<Self>> {
-        MOUNTS
-            .lock()
-            .unwrap()
-            .get(&(Arc::as_ptr(scheduler) as usize))?
-            .upgrade()
+        AdmissionMount::lookup(scheduler)?.access.clone()
     }
 }
 
@@ -222,18 +282,21 @@ impl Admission {
         uuid: Uuid,
         operator: bool,
         address: std::net::IpAddr,
-    ) -> Option<String> {
+    ) -> Option<LoginDenial> {
         let rules = self.rules.read().unwrap();
         if let Some(reason) = rules.bans.denial(uuid) {
-            return Some(reason);
+            return Some(LoginDenial::text(LoginDenialKind::Ban, reason));
         }
         if self.whitelist_enabled.load(Ordering::Acquire)
             && !operator
             && !rules.whitelist.members.contains_key(&uuid)
         {
-            return Some(UNLISTED.into());
+            return Some(LoginDenial::text(LoginDenialKind::Whitelist, UNLISTED));
         }
-        rules.ips.denial(address)
+        rules
+            .ips
+            .denial(address)
+            .map(|reason| LoginDenial::text(LoginDenialKind::Ip, reason))
     }
 
     pub fn denied(&self, uuid: Uuid, operator: bool) -> Option<&'static str> {
@@ -384,6 +447,41 @@ pub(super) fn expiry(text: &str) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_denials_preserve_rule_priority_and_kind() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = Profile::offline("AdmissionProbe")?;
+        let uuid = super::super::operators::format_uuid(profile.id);
+        std::fs::write(
+            root.path().join("banned-players.json"),
+            serde_json::to_vec(&serde_json::json!([{
+                "uuid": uuid, "name": profile.name, "reason": "profile reason"
+            }]))?,
+        )?;
+        std::fs::write(
+            root.path().join("banned-ips.json"),
+            br#"[{"ip":"127.0.0.1","reason":"IP reason"}]"#,
+        )?;
+        let admission = Admission::load(root.path(), true)?;
+        let address = std::net::Ipv4Addr::LOCALHOST.into();
+        let classify = |uuid, operator, kind, text: &str| {
+            let denial = admission.login_denial(uuid, operator, address).unwrap();
+            assert_eq!(denial.kind, kind);
+            let LoginMessage::Text(message) = denial.message else {
+                panic!("native denial should contain text");
+            };
+            assert!(message.contains(text), "{message}");
+        };
+        classify(profile.id, false, LoginDenialKind::Ban, "profile reason");
+        classify([0; 16], false, LoginDenialKind::Whitelist, UNLISTED);
+        classify([0; 16], true, LoginDenialKind::Ip, "IP reason");
+        assert_eq!(
+            admission.login_denial([0; 16], true, std::net::Ipv6Addr::LOCALHOST.into()),
+            None
+        );
+        Ok(())
+    }
 
     #[test]
     fn ban_dates_validate_the_calendar_and_preserve_offsets() {

@@ -143,6 +143,9 @@ import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent.Reason;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerLoginEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerVelocityEvent;
 import org.bukkit.inventory.Inventory;
@@ -2811,6 +2814,8 @@ final class LiveApiProbe {
             return;
         }
 
+        if (port != 0) verifyLoginEvents(host, port);
+
         boolean whitelist = server.hasWhitelist();
         boolean enforced = server.isWhitelistEnforced();
         var date = new java.util.Date(System.currentTimeMillis() + 60_123);
@@ -2882,7 +2887,7 @@ final class LiveApiProbe {
                     server.unbanIP("127.0.0.1");
                 }
                 try (var socket = new Socket()) {
-                    verifyAdmissionAccepted(socket, port);
+                    verifyAdmissionAccepted(socket, port, ADMISSION_PLAYER);
                     Player player = null;
                     long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
                     while (player == null && System.nanoTime() < deadline && host.failure.get() == null) {
@@ -2905,6 +2910,131 @@ final class LiveApiProbe {
         }
     }
 
+    private static void verifyLoginEvents(LiveHost host, int port) throws Exception {
+        var playerName = "LoginEventProbe";
+        var uuid = net.minecraft.core.UUIDUtil.createOfflinePlayerUUID(playerName);
+        var server = org.bukkit.Bukkit.getServer();
+        var profiles = server.getBanList(io.papermc.paper.ban.BanListType.PROFILE);
+        var profile = server.getOfflinePlayer(uuid).getPlayerProfile();
+        var before = Component.text("Pre-login veto ✓", net.kyori.adventure.text.format.NamedTextColor.RED);
+        var during = Component.text("Login veto ✓", net.kyori.adventure.text.format.NamedTextColor.BLUE);
+        var sequence = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var attempt = new java.util.concurrent.atomic.AtomicInteger();
+        var listener = new org.bukkit.event.Listener() {};
+        var plugin = host.manager.getPlugin("BridgePaper");
+        boolean whitelist = server.hasWhitelist();
+        int maxPlayers = server.getMaxPlayers();
+        host.manager.registerEvent(AsyncPlayerPreLoginEvent.class, listener, EventPriority.NORMAL, (ignored, raw) -> {
+            var event = (AsyncPlayerPreLoginEvent) raw;
+            if (!event.getName().equals(playerName)) return;
+            if (!event.isAsynchronous() || host.isPrimaryThread() || !event.getUniqueId().equals(uuid)
+                || !event.getAddress().isLoopbackAddress() || !event.getRawAddress().equals(event.getAddress())
+                || !event.getHostname().equals("localhost:" + port)
+                || !event.getConnection().getAuthenticatedProfile().getId().equals(uuid)
+                || server.getPlayer(uuid) != null || host.scheduler.findEntity(uuid) >= 0) {
+                throw new AssertionError("Incorrect asynchronous login identity or thread");
+            }
+            var expected = switch (attempt.get()) {
+                case 2 -> AsyncPlayerPreLoginEvent.Result.KICK_WHITELIST;
+                case 5 -> AsyncPlayerPreLoginEvent.Result.KICK_FULL;
+                default -> AsyncPlayerPreLoginEvent.Result.ALLOWED;
+            };
+            if (event.getLoginResult() != expected) throw new AssertionError("Incorrect initial pre-login result");
+            sequence.add("pre");
+            switch (attempt.get()) {
+                case 0 -> event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, before);
+                // Publish a new policy between the two dispatches. The owner
+                // event must see it and be able to override it.
+                case 4 -> profiles.addBan(profile, "New login ban", (java.util.Date) null, "login probe");
+                case 2, 5 -> event.allow();
+                case 1, 3 -> {}
+                default -> throw new AssertionError("Unplanned pre-login attempt");
+            }
+        }, plugin);
+        host.manager.registerEvent(PlayerLoginEvent.class, listener, EventPriority.NORMAL, (ignored, raw) -> {
+            var event = (PlayerLoginEvent) raw;
+            var player = event.getPlayer();
+            if (!player.getName().equals(playerName)) return;
+            if (event.isAsynchronous() || !host.isPrimaryThread() || !host.scheduler.ownsEntity(player.getEntityId())
+                || !player.getUniqueId().equals(uuid) || !event.getHostname().equals("localhost:" + port)
+                || !event.getAddress().isLoopbackAddress() || !event.getRealAddress().equals(event.getAddress())
+                || server.getPlayer(uuid) != null) {
+                throw new AssertionError("Incorrect owner login identity or thread");
+            }
+            sequence.add("login");
+            if (attempt.get() == 4) {
+                if (event.getResult() != PlayerLoginEvent.Result.KICK_BANNED
+                    || !event.kickMessage().toString().contains("New login ban")) {
+                    throw new AssertionError("Owner login did not see the newly published ban");
+                }
+                event.allow();
+            } else {
+                if (attempt.get() == 0 || event.getResult() != PlayerLoginEvent.Result.ALLOWED) {
+                    throw new AssertionError("Incorrect initial owner login result");
+                }
+                if (attempt.get() == 1) event.disallow(PlayerLoginEvent.Result.KICK_OTHER, during);
+            }
+        }, plugin);
+        host.manager.registerEvent(PlayerJoinEvent.class, listener, EventPriority.NORMAL, (ignored, raw) -> {
+            var event = (PlayerJoinEvent) raw;
+            if (!event.getPlayer().getName().equals(playerName)) return;
+            sequence.add("join");
+        }, plugin);
+
+        try {
+            server.setWhitelist(false);
+            verifyLoginVeto(port, playerName, before);
+            if (!sequence.equals(List.of("pre"))) throw new AssertionError("Pre-login veto order: " + sequence);
+            attempt.incrementAndGet();
+            verifyLoginVeto(port, playerName, during);
+            if (!sequence.equals(List.of("pre", "pre", "login"))) throw new AssertionError("Login veto order: " + sequence);
+            profiles.pardon(profile);
+            for (int phase = 2; phase <= 5; phase++) {
+                server.setWhitelist(phase == 2);
+                if (phase == 5) {
+                    profiles.pardon(profile);
+                    server.setMaxPlayers(0);
+                }
+                attempt.set(phase);
+                sequence.clear();
+                try (var socket = new Socket()) {
+                    verifyAdmissionAccepted(socket, port, playerName);
+                    awaitWorldState(() -> sequence.contains("join"), "Allowed login did not reach join");
+                    if (!sequence.equals(List.of("pre", "login", "join"))) {
+                        throw new AssertionError("Allowed login order: " + sequence);
+                    }
+                }
+                awaitWorldState(() -> host.scheduler.findEntity(uuid) < 0, "Login probe player did not leave");
+            }
+            net.minecraft.server.Bootstrap.realStdoutPrintln("RUSTOLIA LIVE LOGIN EVENTS VERIFIED");
+        } finally {
+            org.bukkit.event.HandlerList.unregisterAll(listener);
+            profiles.pardon(profile);
+            server.setWhitelist(whitelist);
+            server.setMaxPlayers(maxPlayers);
+        }
+    }
+
+    private static void verifyLoginVeto(int port, String name, Component expected) throws Exception {
+        try (var socket = new Socket()) {
+            var in = openAdmissionLogin(socket, port, name);
+            byte[] response = readAdmissionFrame(in);
+            if (response[0] != 0 || response[1] != 2) throw new AssertionError("Missing login event disconnect");
+            var input = new net.minecraft.network.RegistryFriendlyByteBuf(
+                io.netty.buffer.Unpooled.wrappedBuffer(response, 2, response.length - 2),
+                org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry());
+            try {
+                var received = io.papermc.paper.adventure.PaperAdventure.asAdventure(
+                    net.minecraft.network.chat.ComponentSerialization.TRUSTED_STREAM_CODEC.decode(input));
+                if (!expected.equals(received) || input.isReadable() || in.read() != -1) {
+                    throw new AssertionError("Unexpected login event kick component: " + received);
+                }
+            } finally {
+                input.release();
+            }
+        }
+    }
+
     private static void expectAdmissionArgument(Runnable call, String message) {
         try {
             call.run();
@@ -2917,7 +3047,7 @@ final class LiveApiProbe {
 
     private static void verifyAdmissionDenied(int port, String reason) throws Exception {
         try (var socket = new Socket()) {
-            var in = openAdmissionLogin(socket, port);
+            var in = openAdmissionLogin(socket, port, ADMISSION_PLAYER);
             byte[] response = readAdmissionFrame(in);
             if (response[0] != 0 || response[1] != 2
                 || !new String(response, java.nio.charset.StandardCharsets.UTF_8).contains(reason)) {
@@ -2926,8 +3056,8 @@ final class LiveApiProbe {
         }
     }
 
-    private static void verifyAdmissionAccepted(Socket socket, int port) throws Exception {
-        var in = openAdmissionLogin(socket, port);
+    private static void verifyAdmissionAccepted(Socket socket, int port, String name) throws Exception {
+        var in = openAdmissionLogin(socket, port, name);
         var out = new java.io.DataOutputStream(socket.getOutputStream());
         byte[] brand = readAdmissionFrame(in);
         if (brand[0] != 0 || brand[1] != 1
@@ -2948,7 +3078,7 @@ final class LiveApiProbe {
         out.write(new byte[] { 2, 0, 44 }); // ServerboundPlayerLoaded
     }
 
-    private static java.io.DataInputStream openAdmissionLogin(Socket socket, int port) throws Exception {
+    private static java.io.DataInputStream openAdmissionLogin(Socket socket, int port, String name) throws Exception {
         socket.connect(new java.net.InetSocketAddress("127.0.0.1", port), 3000);
         socket.setSoTimeout(10_000);
         var in = new java.io.DataInputStream(new java.io.BufferedInputStream(socket.getInputStream()));
@@ -2958,10 +3088,10 @@ final class LiveApiProbe {
         out.writeBytes("localhost");
         out.writeShort(port);
         out.writeByte(2);
-        out.writeByte(18 + ADMISSION_PLAYER.length());
+        out.writeByte(18 + name.length());
         out.writeByte(0);
-        out.writeByte(ADMISSION_PLAYER.length());
-        out.writeBytes(ADMISSION_PLAYER);
+        out.writeByte(name.length());
+        out.writeBytes(name);
         out.write(new byte[16]);
         if (readAdmissionFrame(in)[0] != 3) throw new AssertionError("Missing login compression");
         byte[] login = readAdmissionFrame(in);

@@ -10,6 +10,36 @@ mod plugins;
 mod rules;
 mod services;
 
+#[path = "live/login.rs"]
+mod login;
+
+// SAFETY: These symbols use scalar arguments and a callback valid through
+// server shutdown. The active login exchange never exposes native pointers.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_login_events(callback: Option<login::Dispatch>) -> i32 {
+    plugins::ffi(|| {
+        Some(i32::from(plugins::install_login_events(login::events(
+            callback?,
+        ))))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_login_word(offset: i32) -> i64 {
+    login::word(offset)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_login_kick(
+    id: i32,
+    result: i32,
+    offset: i32,
+    word: i64,
+    count: i32,
+) -> i32 {
+    plugins::ffi(|| login::write(id, result, offset, word, count))
+}
+
 // SAFETY: this library owns these symbols with primitive-only arguments or
 // synchronous callbacks that are never retained.
 #[unsafe(no_mangle)]

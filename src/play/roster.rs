@@ -157,6 +157,8 @@ pub(super) enum Stance {
     Standing = 0,
     FallFlying = 1,
     Sleeping = 2,
+    // Canvas uses the same pose for swimming and forced crawling. The
+    // swimming bit in the shared entity flags tracks actual swimming.
     Swimming = 3,
     SpinAttack = 4,
     Crouching = 5,
@@ -234,6 +236,7 @@ pub(super) struct Metadata {
     pub frozen: i32,
     pub stance: Stance,
     pub scale_bits: u32,
+    // LivingEntity flags include ordinary item use and riptide spin.
     pub living: u8,
     pub dead: bool,
     pub arrow_count: i32,
@@ -1797,44 +1800,72 @@ impl Roster {
             .address
     }
 
-    #[cfg(test)]
-    pub fn reserve(&self, world: &World, profile: &Profile) -> io::Result<Option<Slot>> {
-        self.reserve_from(world, profile, None)
+    fn duplicate(peers: &BTreeMap<i32, Peer>, profile: &Profile) -> bool {
+        peers.values().any(|peer| {
+            peer.profile.id == profile.id || peer.profile.name.eq_ignore_ascii_case(&profile.name)
+        })
     }
 
-    pub(in crate::play) fn reserve_from(
+    fn capacity_state(&self, peers: &BTreeMap<i32, Peer>, uuid: [u8; 16]) -> (bool, bool) {
+        let counted = peers
+            .values()
+            .filter(|peer| peer.counted_against_limit)
+            .count();
+        let ordinary_slot = counted < self.limits.maximum();
+        let full = peers.len() >= self.limits.capacity()
+            || (!ordinary_slot
+                && !self
+                    .operators
+                    .as_ref()
+                    .is_some_and(|ops| ops.can_bypass_player_limit(uuid)));
+        (ordinary_slot, full)
+    }
+
+    pub(super) fn login_denial(&self, profile: &Profile) -> Option<super::LoginDenial> {
+        let peers = self.peers.lock().unwrap();
+        if Self::duplicate(&peers, profile) {
+            Some(super::LoginDenial::text(
+                super::LoginDenialKind::Other,
+                super::RESERVATION_DENIED,
+            ))
+        } else if self.capacity_state(&peers, profile.id).1 {
+            Some(Self::full_denial())
+        } else {
+            None
+        }
+    }
+
+    fn full_denial() -> super::LoginDenial {
+        super::LoginDenial::text(super::LoginDenialKind::Full, super::RESERVATION_DENIED)
+    }
+
+    #[cfg(test)]
+    pub fn reserve(&self, world: &World, profile: &Profile) -> io::Result<Option<Slot>> {
+        Ok(self
+            .reserve_from(world, profile, None, false)?
+            .map(|(slot, _)| slot))
+    }
+
+    pub(super) fn reserve_from(
         &self,
         world: &World,
         profile: &Profile,
         handshake: Option<crate::status::Handshake>,
-    ) -> io::Result<Option<Slot>> {
+        plugin_login: bool,
+    ) -> io::Result<Option<(Slot, Option<super::LoginDenial>)>> {
         let Some(_arrival) = world.mount.arrive() else {
             return Ok(None);
         };
         let mut peers = self.peers.lock().unwrap();
-        if peers.len() >= self.limits.capacity() {
+        if Self::duplicate(&peers, profile) {
             return Ok(None);
         }
-        // PlayerList.countConnection uses an ordinary slot first. A login
-        // admitted above the limit stays uncounted until it disconnects.
-        let mut counted = 0;
-        for peer in peers.values() {
-            if peer.profile.id == profile.id
-                || peer.profile.name.eq_ignore_ascii_case(&profile.name)
-            {
-                return Ok(None);
-            }
-            counted += usize::from(peer.counted_against_limit);
-        }
-        let counted_against_limit = counted < self.limits.maximum();
-        if !counted_against_limit
-            && !self
-                .operators
-                .as_ref()
-                .is_some_and(|ops| ops.can_bypass_player_limit(profile.id))
-        {
+        // Extra admissions stay uncounted for the life of the connection.
+        let (ordinary_slot, full) = self.capacity_state(&peers, profile.id);
+        if full && !plugin_login {
             return Ok(None);
         }
+        let counted_against_limit = ordinary_slot && !full;
         let (entity, region_samples) = world
             .live
             .spawn_player(world.spawn().chunk(), NonZeroUsize::new(32).unwrap())
@@ -2011,7 +2042,7 @@ impl Roster {
                 None,
             )
             .map_err(io::Error::other)?;
-        Ok(Some(slot))
+        Ok(Some((slot, full.then(Self::full_denial))))
     }
 }
 
@@ -2170,6 +2201,16 @@ impl Slot {
         if let Some(peer) = self.roster.peers.lock().unwrap().get_mut(&self.id) {
             peer.joining = false;
         }
+    }
+
+    pub(super) fn login(
+        &self,
+        world: &World,
+        events: super::LoginEvents,
+        mut event: super::LoginEvent,
+    ) -> io::Result<Option<super::LoginDenial>> {
+        event.player = Some((self.id, self.entity.chunk()));
+        self.on_owner(&world.live, move || events(event))?
     }
 
     pub fn join(&self, world: &World, events: &PlayerEvents) -> io::Result<()> {

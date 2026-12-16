@@ -1,3 +1,5 @@
+import com.destroystokyo.paper.profile.CraftPlayerProfile;
+import com.destroystokyo.paper.profile.ProfileProperty;
 import io.papermc.paper.event.player.PlayerClientLoadedWorldEvent;
 import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
 import java.lang.foreign.Arena;
@@ -7,6 +9,8 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -15,7 +19,9 @@ import java.util.UUID;
 import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 import org.bukkit.event.block.BlockRedstoneEvent;
+import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerLoginEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -30,7 +36,9 @@ abstract class LiveHost {
     final AtomicReference<Throwable> failure = new AtomicReference<>();
     private final MethodHandle run, callbackWorld;
     final MethodHandle breakRewards;
-    private final MemorySegment client, edit, tasks, lifecycle, finish, buckets, signals;
+    private final MemorySegment client, edit, tasks, lifecycle, finish, buckets, signals, loginEvents;
+    private final MethodHandle installLogin, loginWord;
+    private final ComponentWriter loginKick;
     final SymbolLookup symbols;
     final RustApiBridge api;
     final LiveAdvancements advancements;
@@ -78,6 +86,14 @@ abstract class LiveHost {
             stopped, arena);
         lifecycle = linker.upcallStub(lookup.findVirtual(LiveHost.class, "player", player.toMethodType()).bindTo(this),
             player, arena);
+        var login = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
+        loginEvents = linker.upcallStub(lookup.findVirtual(LiveHost.class, "login", login.toMethodType()).bindTo(this),
+            login, arena);
+        installLogin = linker.downcallHandle(symbols.findOrThrow("rustolia_live_login_events"),
+            FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        loginWord = linker.downcallHandle(symbols.findOrThrow("rustolia_live_login_word"),
+            FunctionDescriptor.of(JAVA_LONG, JAVA_INT));
+        loginKick = new ComponentWriter(symbols, "rustolia_live_login_kick", 256 * 1024);
         client = linker.upcallStub(lookup.findVirtual(LiveHost.class, "visit", play.toMethodType()).bindTo(this),
             play, arena);
         edit = linker.upcallStub(lookup.findVirtual(LiveHost.class, "dispatch", event.toMethodType()).bindTo(this),
@@ -209,6 +225,82 @@ abstract class LiveHost {
         }
     }
 
+    private static String loginText(ByteBuffer input, int length) {
+        var bytes = new byte[length];
+        input.get(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    private int login(int id, int x, int z, int initial, int length) {
+        boolean entered = false;
+        try {
+            var input = ByteBuffer.allocate(Math.ceilDiv(length, Long.BYTES) * Long.BYTES);
+            for (int offset = 0; offset < length; offset += Long.BYTES) {
+                input.putLong((long) loginWord.invokeExact(offset));
+            }
+            input.flip().limit(length);
+            var uuid = new UUID(input.getLong(), input.getLong());
+            var ip = new byte[Byte.toUnsignedInt(input.get())];
+            input.get(ip);
+            var address = InetAddress.getByAddress(ip);
+            var remote = new InetSocketAddress(address, Short.toUnsignedInt(input.getShort()));
+            int port = Short.toUnsignedInt(input.getShort());
+            boolean transferred = input.get() != 0;
+            String hostname = loginText(input, input.getInt());
+            String name = loginText(input, input.getInt());
+            var profile = new CraftPlayerProfile(uuid, name);
+            int properties = input.getInt();
+            for (int i = 0; i < properties; i++) {
+                String key = loginText(input, input.getInt());
+                String value = loginText(input, input.getInt());
+                int size = input.getInt();
+                profile.setProperty(new ProfileProperty(key, value, size < 0 ? null : loginText(input, size)));
+            }
+            var message = Component.text(loginText(input, input.getInt()));
+            var virtualHost = InetSocketAddress.createUnresolved(hostname, port);
+            var original = PlayerLoginEvent.Result.values()[initial];
+            String hostAndPort = hostname + ":" + port;
+            int result;
+            Component kick;
+            if (id == 0) {
+                var connection = PluginAdmission.loginConnection(profile, remote, virtualHost, transferred);
+                var event = new AsyncPlayerPreLoginEvent(name, address, remote, uuid, transferred, profile,
+                    hostAndPort, connection);
+                event.disallow(AsyncPlayerPreLoginEvent.Result.valueOf(original.name()), message);
+                manager.callEvent(event);
+                result = PlayerLoginEvent.Result.valueOf(event.getLoginResult().name()).ordinal();
+                kick = event.kickMessage();
+            } else {
+                if (!scheduler.enter()) return initial == 0 ? 0 : -1;
+                entered = true;
+                var world = worlds.player(id);
+                if (Thread.currentThread() == host || !owns(world, x, z)
+                    || scheduler.findEntity(uuid) != id || !scheduler.ownsEntity(id)) {
+                    throw new IllegalStateException("Unexpected login owner");
+                }
+                inEvent.set(true);
+                var player = commands.admission.loginPlayer(id, profile, remote, virtualHost, world);
+                var event = new PlayerLoginEvent(player, hostAndPort, address, remote);
+                event.disallow(original, message);
+                manager.callEvent(event);
+                result = event.getResult().ordinal();
+                kick = event.kickMessage();
+            }
+            if (result != 0 && !loginKick.send(id, result, null, kick)) {
+                throw new IllegalStateException("Could not encode login kick message");
+            }
+            return result;
+        } catch (Throwable error) {
+            failure.compareAndSet(null, error);
+            return -1;
+        } finally {
+            if (entered) {
+                inEvent.remove();
+                scheduler.leave();
+            }
+        }
+    }
+
     private int finishSession() {
         try {
             onStopped();
@@ -221,6 +313,9 @@ abstract class LiveHost {
 
     private int visit(int port) {
         try {
+            if (commands != null && (int) installLogin.invokeExact(loginEvents) != 1) {
+                throw new IllegalStateException("Could not register login events");
+            }
             onServer(port);
             return 0;
         } catch (Throwable ex) {
