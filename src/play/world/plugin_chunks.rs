@@ -112,7 +112,7 @@ impl World {
             return Ok(None);
         }
         let generated = self.generated_column(pos)?;
-        if !generated && (!generate || self.copied()) {
+        if !generated && (!generate || (self.copied() && self.save.generator().is_none())) {
             return Ok(None);
         }
         let activation = Activation::Plugin {

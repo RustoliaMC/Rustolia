@@ -218,6 +218,7 @@ pub struct WorldAccess {
     spawn: Weak<save::WorldSpawn>,
     compass: Weak<save::Compass>,
     copied: bool,
+    in_place_java: bool,
     barrel_rows: u8,
     seed: Option<i64>,
     uid: Option<[u8; 16]>,
@@ -518,9 +519,12 @@ impl WorldAccess {
             .ok_or(Unavailable)?;
         // Callbacks inside a terrain transaction cannot re-enter its store.
         let mut chunks = store.try_lock().map_err(|_| Unavailable)?;
+        let allow_mounted_write = self.in_place_java && inventory.is_none();
         let loaded = chunks
             .get_mut(&key)
-            .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+            .filter(|c| {
+                c.editable && (!c.copied || allow_mounted_write) && c.writing.strong_count() == 0
+            })
             .ok_or(Unavailable)?;
         let registry = loaded.registry.as_deref().ok_or(Unavailable)?;
         let state = registry.block_state(state_id).ok_or(Unavailable)?;
@@ -1998,6 +2002,7 @@ impl World {
             spawn: Arc::downgrade(&self.world_spawn),
             compass: Arc::downgrade(&self.compass),
             copied: self.save.is_copy(),
+            in_place_java: self.in_place_java(),
             barrel_rows: self.barrel_rows,
             seed: self.seed(),
             uid: self.uid.or_else(|| self.save.uid()),

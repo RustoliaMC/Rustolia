@@ -1202,3 +1202,71 @@ fn plugin_chunk_load_publishes_on_owner_and_reopens_saved_column() -> io::Result
     }
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn mounted_java_plugin_writes_blocks_on_owner_and_preserves_foreign_nbt() -> io::Result<()> {
+    use crate::level::MountedJava;
+    use crate::nbt::Tag;
+    use crate::registry::VANILLA_SNAPSHOT;
+    use crate::storage::{Compression, RegionChunk, RegionPos, replace_inline};
+
+    let directory = TestDir::new();
+    let region = java_world(&directory.0);
+    let pos = ChunkPos::new(-1, 0);
+    let region_pos = RegionPos::from(pos);
+    let mut fields = RegionFile::open(&region, region_pos)?
+        .read_chunk(pos)?
+        .unwrap()
+        .into_nbt();
+    fields.insert("foreign_chunk", Tag::Long(26));
+    replace_inline(
+        &region,
+        RegionChunk {
+            chunk: pos,
+            timestamp: 125,
+            compression: Compression::Gzip,
+            bytes: &crate::nbt::write_file(&fields).map_err(io::Error::other)?,
+        },
+    )?;
+
+    let (mut world, executor) = World::open_java(
+        MountedJava::primary(&directory.0)?,
+        &PlaySettings::default(),
+    )?;
+    let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
+    let material = "minecraft:diamond_block";
+    let state = registry.default_block_state(material).unwrap();
+    world.registry = Some(registry);
+    let world = Arc::new(world);
+    world.weak.set(Arc::downgrade(&world)).unwrap();
+    let block = [-6, 63, 8];
+    let access = world.access();
+    let owner = access.clone();
+    let (send, recv) = mpsc::channel();
+    access.load_chunk_async(pos, false, true, move |loaded| {
+        let written = loaded.then(|| owner.plugin_set_block(block, state));
+        let _ = send.send((loaded, owner.scheduler().owns(pos), written));
+    })?;
+    assert_eq!(
+        recv.recv_timeout(Duration::from_secs(12))
+            .map_err(io::Error::other)?,
+        (true, true, Some(Ok(true)))
+    );
+    world.stop_streaming()?;
+    world.save_chunks()?;
+    executor.shutdown().unwrap();
+    let saved = RegionFile::open(&region, region_pos)?
+        .read_chunk(pos)?
+        .unwrap();
+    assert_eq!(
+        *saved.block(block[0], block[1], block[2]).unwrap().name(),
+        material
+    );
+    assert_eq!(
+        saved.into_nbt().get("foreign_chunk"),
+        fields.get("foreign_chunk")
+    );
+    Ok(())
+}
