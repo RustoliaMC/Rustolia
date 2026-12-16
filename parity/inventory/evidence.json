@@ -12556,5 +12556,47 @@
     "kind": "integration",
     "behavior": "Exercise Chunk ticket add, remove and listing plus force-load delegation to the live World. Verify both the World and Chunk loaded queries on the pinned column in parity/plugins/host/LiveApiProbe.java#verifyMountedWorlds.",
     "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/FieldOrderPropertyUtils.java",
+    "kind": "unit",
+    "behavior": "FieldOrderPropertyUtils converts acronyms and UTF-16 code units between camelCase and kebab-case and sorts properties in hierarchy declaration order.",
+    "test": "src/canvas_runtime/tests.rs#field_properties_use_hierarchy_order_and_retain_alias_metadata"
+  },
+  {
+    "source": "canvas-api/src/main/java/io/canvasmc/canvas/Unsupported.java",
+    "kind": "unit",
+    "behavior": "Unsupported preserves its default and custom reason text and annotation targets.",
+    "test": "src/canvas_vendor_api/api.rs#unsupported_annotation_preserves_its_reason_and_targets"
+  },
+  {
+    "source": "canvas-api/src/main/java/io/canvasmc/canvas/WorldUnloadResult.java",
+    "kind": "unit",
+    "behavior": "WorldUnloadResult preserves all eight Canvas enum names, ordinals, predicates, and descriptions.",
+    "test": "src/canvas_vendor_api/api.rs#world_unload_names_ordinals_and_descriptions_follow_the_java_enum"
+  },
+  {
+    "source": "canvas-api/src/main/java/io/canvasmc/canvas/simd/SIMDDetection.java",
+    "kind": "unit",
+    "behavior": "SIMDDetection parses legacy single-digit and BMP-digit Java versions and checks element bits during initialize.",
+    "test": "src/canvas_vendor_api/simd.rs#java_versions_follow_legacy_single_digit_and_java_integer_rules"
+  },
+  {
+    "source": "canvas-api/src/main/java/io/canvasmc/canvas/simd/SIMDChecker.java",
+    "kind": "unit",
+    "behavior": "SIMDChecker validates element bits, preserves probe and logging order, and records test_run transitions.",
+    "test": "src/canvas_vendor_api/simd.rs#initialization_uses_element_bits_and_preserves_probe_and_logging_order"
+  },
+  {
+    "source": "canvas-api/src/main/java/io/canvasmc/canvas/simd/VectorMapPalette.java",
+    "kind": "unit",
+    "behavior": "VectorMapPalette matches float vector distance, exact scalar integer weights, alpha transparency, and final-block scalar tail.",
+    "test": "src/canvas_vendor_api/palette.rs#vector_blocks_leave_the_final_full_or_partial_block_to_scalar_matching"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/FoliaPlatformInfo.java",
+    "kind": "unit",
+    "behavior": "FoliaPlatformInfo exposes server platform type, brand, version, Minecraft version, and spark version metadata.",
+    "test": "src/canvas_runtime/spark/mod.rs#folia_platform_info_reports_server_values_and_fixed_spark_identity"
   }
 ]
