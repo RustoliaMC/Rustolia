@@ -2,6 +2,7 @@ use super::time;
 use super::*;
 use crate::chunk::BlockState;
 use crate::chunk_wire::{ChunkIds, LightPacket};
+use crate::commands::view::Swing;
 use crate::level::BuiltinDimension;
 use crate::protocol::{ClientInformation, ConfiguredClient, Packet, keepalive::Reply};
 use std::io::Read;
@@ -75,6 +76,53 @@ use super::world::View;
 type Socket = Connection<transport::Transport>;
 const OVERWORLD: &str = BuiltinDimension::Overworld.id();
 const NETWORK_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const SERVERBOUND_PUNCH: u32 = 46;
+
+fn punch_animation(item: &Item) -> Swing {
+    use crate::nbt::Tag;
+
+    const ATTACK: &str = "minecraft:attack_animation";
+    let components = item.components();
+    if components.get("!minecraft:attack_animation").is_some() {
+        return Swing::DEFAULT;
+    }
+    // Older saved stacks may still have the component from before the
+    // attack and interaction animations were split.
+    let prototype;
+    let fields = match components
+        .get(ATTACK)
+        .or_else(|| components.get("minecraft:swing_animation"))
+    {
+        Some(Tag::Compound(fields)) => fields,
+        Some(_) => return Swing::DEFAULT,
+        None => {
+            let Some(fields) = crate::item_behaviors_inventory::ItemId::by_name(&item.id)
+                .and_then(|id| id.item().component(ATTACK))
+                .and_then(|value| crate::nbt::snbt::compound(value).ok())
+            else {
+                return Swing::DEFAULT;
+            };
+            prototype = fields;
+            &prototype
+        }
+    };
+    let animation = match fields.get("type") {
+        Some(Tag::String(name)) if name == &"none" => 0,
+        Some(Tag::String(name)) if name == &"stab" => 2,
+        _ => Swing::DEFAULT.animation,
+    };
+    let duration = match fields.get("duration") {
+        Some(Tag::Byte(value)) if *value >= 0 => i32::from(*value),
+        Some(Tag::Short(value)) if *value >= 0 => i32::from(*value),
+        Some(Tag::Int(value)) if *value >= 0 => *value,
+        _ => Swing::DEFAULT.duration,
+    };
+    Swing {
+        animation,
+        duration,
+        ..Swing::DEFAULT
+    }
+}
 
 fn spawn_info(player: &Player, world: &World, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
     dimension_info(
@@ -664,7 +712,7 @@ impl Player {
                     .sum::<f64>()
                     > f64::from(1.0e-5_f32)
             }
-            39 | 46 | 54 | 62 => true, // Place recipe, punch, hotbar, sign
+            39 | SERVERBOUND_PUNCH | 54 | 62 => true, // Place recipe, punch, hotbar, sign
             63 => loaded && self.abilities.mode == GameMode::Spectator,
             _ => false,
         }
@@ -898,6 +946,17 @@ impl Player {
             41 | 66 => self.interact(packet.id, data, session)?,
             42 if !self.waiting => self.player_command(session, data)?,
             43 if !self.waiting => self.input(session, data)?,
+            SERVERBOUND_PUNCH => {
+                // Protocol 777 punches have no hand field. Offhand swings
+                // originate from the corresponding item or entity interaction.
+                end(data)?;
+                if !self.waiting && self.abilities.mode != GameMode::Spectator {
+                    let animation = self.inventory[self.selected]
+                        .as_ref()
+                        .map_or(Swing::DEFAULT, punch_animation);
+                    self.swing_animation(session, animation, true, true)?;
+                }
+            }
             crate::menu::SELECT_TRADE if !self.waiting => self.select_trade(session, data)?,
             53 if !self.waiting => self.select_beacon(session, data)?,
             54 => {
