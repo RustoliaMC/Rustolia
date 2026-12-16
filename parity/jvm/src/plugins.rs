@@ -657,3 +657,47 @@ pub extern "C" fn rustolia_plugin_api_player_health(id: i32) -> f64 {
     .flatten()
     .unwrap_or(f64::NAN)
 }
+
+/// Queue a UTF-8 system message for the active login.
+/// SAFETY: this library owns this symbol and never retains the reader.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_send_message(
+    id: i32,
+    length: i32,
+    read: Option<extern "C" fn(i32) -> i32>,
+) -> i32 {
+    ffi(|| {
+        let read = read?;
+        let text = bridge_text(length, 8192, |offset| read(offset))?;
+        api_entities::send_message(id, text).map(i32::from)
+    })
+}
+
+/// Query one Bukkit permission node for the active login.
+/// SAFETY: this library owns this symbol and never retains the reader.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_has_permission(
+    id: i32,
+    length: i32,
+    read: Option<extern "C" fn(i32) -> i32>,
+) -> i32 {
+    ffi(|| {
+        let read = read?;
+        let node = bridge_text(length, 256, |offset| read(offset))?;
+        api_entities::has_permission(id, &node).map(i32::from)
+    })
+}
+
+/// Queue a player mode change for Rust to apply on the owning region.
+/// SAFETY: this library owns this symbol and uses primitive parameters.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_set_gamemode(id: i32, mode: i32) -> i32 {
+    ffi(|| api_entities::set_gamemode(id, mode).map(i32::from))
+}
+
+/// Report the active Canvas host configuration.
+/// SAFETY: this library owns this symbol and returns a scalar bitmask.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_config_flags() -> i32 {
+    ffi(crate::api_bridge::services::config_flags)
+}

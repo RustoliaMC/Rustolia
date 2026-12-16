@@ -652,26 +652,57 @@ impl PlayerEntities {
 
     /// Queue callback replies for this login, even before the owner publishes
     /// its first pose. A reconnect gets a different ID and a separate inbox.
-    pub fn plugin_messages(&self, id: i32, messages: Vec<String>) {
-        if messages.is_empty() {
-            return;
-        }
-        let sender = self.peers.upgrade().and_then(|players| {
+    /// False means the login is absent. A hidden chat or unavailable inbox
+    /// yields None.
+    pub fn plugin_messages(&self, id: i32, messages: Vec<String>) -> Option<bool> {
+        let players = self.peers.upgrade()?;
+        let sender = {
             let peers = players.lock().ok()?;
-            let peer = self.peer(&peers, id)?;
-            (peer.chat_visibility != ChatVisibility::Hidden && peer.kick.get().is_none())
-                .then(|| peer.messages.clone())
-        });
-        let Some(sender) = sender else {
-            return;
+            let Some(peer) = self
+                .peer(&peers, id)
+                .filter(|peer| peer.kick.get().is_none())
+            else {
+                return Some(false);
+            };
+            if peer.chat_visibility == ChatVisibility::Hidden {
+                return None;
+            }
+            peer.messages.clone()
         };
         // Keep the roster unlocked. A full or closed inbox must never stall
         // a region or change the result of the action that sent the message.
         for message in messages {
             if message.len() <= 8192 && sender.try_send(message).is_err() {
-                break;
+                return None;
             }
         }
+        Some(true)
+    }
+
+    /// Find a login's operator identity without borrowing its world data.
+    pub fn plugin_player_uuid(&self, id: i32) -> Option<[u8; 16]> {
+        let players = self.peers.upgrade()?;
+        let peers = players.lock().ok()?;
+        let peer = self.peer(&peers, id)?;
+        (!peer.quitting && peer.kick.get().is_none()).then_some(peer.profile.id)
+    }
+
+    /// Queue a cancellable mode change on the login's current owner. False
+    /// means the login is absent. An unavailable mailbox yields None.
+    pub fn plugin_game_mode(&self, id: i32, mode: GameMode) -> Option<bool> {
+        let players = self.peers.upgrade()?;
+        let sender = {
+            let peers = players.lock().ok()?;
+            let Some(peer) = self
+                .peer(&peers, id)
+                .filter(|peer| !peer.quitting && peer.kick.get().is_none())
+            else {
+                return Some(false);
+            };
+            peer.command_send.clone()
+        };
+        sender.try_send(mailbox::Request::PluginMode(mode)).ok()?;
+        Some(true)
     }
 
     // Projectile.getOwner only exposes a player still on this tick

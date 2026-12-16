@@ -5,8 +5,8 @@
 
 use crate::plugins::ffi;
 use rustolia::play::{
-    BedEnterResult, ChatEvents, ControlReply, PlayerControl, PlayerControls, PlayerHands,
-    PluginCommand, PluginCommands, TeleportCause,
+    BedEnterResult, ChatEvents, ControlReply, GameModeCause, PlayerControl, PlayerControls,
+    PlayerHands, PluginCommand, PluginCommands, TeleportCause,
 };
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -355,12 +355,15 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
                 });
             }
             PlayerControl::HeldSlot { from, to } => (6, format!("{from} {to}")),
-            PlayerControl::GameMode {
-                from,
-                to,
-                switcher,
-                forced,
-            } => (7, format!("{} {} {switcher} {forced}", from.id(), to.id())),
+            PlayerControl::GameMode { from, to, cause } => {
+                let cause = match cause {
+                    GameModeCause::Command => "COMMAND",
+                    GameModeCause::Switcher => "GAMEMODE_SWITCHER",
+                    GameModeCause::Default => "DEFAULT_GAMEMODE",
+                    GameModeCause::Plugin => "PLUGIN",
+                };
+                (7, format!("{} {} {cause}", from.id(), to.id()))
+            }
         };
         // Direct player messages precede the decision record. A missing,
         // malformed, or incomplete response never authorizes an action.

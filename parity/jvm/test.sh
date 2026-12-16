@@ -28,6 +28,7 @@ if [[ -n "${RUSTOLIA_JVM_HOST_CLASSPATH:-}" ]]; then
     registry="$(realpath "$RUSTOLIA_PLUGIN_REGISTRY")"
     export RUSTOLIA_PLUGIN_REGISTRY="$registry"
     export RUSTOLIA_PLUGIN_TARGETING="$(realpath "${RUSTOLIA_PLUGIN_TARGETING:-$(dirname "$registry")/targets.bin}")"
+    export RUSTOLIA_PLUGIN_FURNACES="$(realpath "${RUSTOLIA_PLUGIN_FURNACES:-$(dirname "$registry")/furnace.json}")"
     cargo test --locked -p rustolia-jvm active_plugin_abi_queries_read_the_joining_players_owner -- --ignored
     native="$(realpath "$target/debug/librustolia_jvm.$extension")"
     session=$(mktemp -d)
@@ -41,7 +42,7 @@ if [[ -n "${RUSTOLIA_JVM_HOST_CLASSPATH:-}" ]]; then
     }
     trap cleanup EXIT
     fixture=parity/plugins/fixture
-    mkdir -p "$session"/{host,classes,base,paper,plugins,world}
+    mkdir -p "$session"/{host,classes,base,paper}
     javac --release 25 -cp "$RUSTOLIA_JVM_HOST_CLASSPATH" -d "$session/host" \
         parity/plugins/host/*.java parity/play/LocalClient.java parity/registry/RegistryDump.java
     javac --release 25 -cp "$RUSTOLIA_JVM_HOST_CLASSPATH" -d "$session/classes" \
@@ -52,39 +53,50 @@ if [[ -n "${RUSTOLIA_JVM_HOST_CLASSPATH:-}" ]]; then
     jar --create --file "$session/paper.jar" -C "$session/paper" paper-plugin.yml \
         -C "$session/classes" fixture/BridgePaper.class -C "$session/classes" 'fixture/BridgePaper$Bootstrap.class'
 
-    # Keep the console open until the player joins.
-    mkfifo "$session/console"
-    exec 3<>"$session/console"
     cp="$session/host:$RUSTOLIA_JVM_HOST_CLASSPATH"
-    : >"$session/host.log"
-    (
-        cd "$session"
-        unset RUSTOLIA_PLUGIN_GAMEPLAY RUSTOLIA_PLUGIN_SEED RUSTOLIA_PLUGIN_CONFIG
-        export RUSTOLIA_PLUGIN_API_PROBE=1 RUSTOLIA_PLUGIN_SAVE="$session/world"
-        exec java --enable-native-access=ALL-UNNAMED -cp "$cp" PluginLauncher \
-            "$native" "$session/paper.jar" "$session/base.jar" <&3 >"$session/host.log" 2>&1
-    ) &
-    host_pid=$!
-    port=
-    for ((i=0; i<300; i++)); do
-        port=$(sed -n 's/^RUSTOLIA READY 127\.0\.0\.1://p' "$session/host.log")
-        if [[ -n "$port" ]] || ! kill -0 "$host_pid" 2>/dev/null; then break; fi
-        sleep 0.1
+    for flags in 1 2; do
+        run="$session/config-$flags"
+        mkdir -p "$run"/{config,world}
+        if [[ "$flags" == 2 ]]; then
+            cat >"$run/config/canvas-server.yml" <<'YAML'
+cache-minecraft2-bukkit-entity-type-conversion: false
+tile-entity-snapshot-creation: true
+YAML
+        fi
+        # Keep the console open until both probe clients finish.
+        mkfifo "$run/console"
+        exec 3<>"$run/console"
+        : >"$run/host.log"
+        (
+            cd "$run"
+            unset RUSTOLIA_PLUGIN_GAMEPLAY RUSTOLIA_PLUGIN_SEED RUSTOLIA_PLUGIN_CONFIG
+            export RUSTOLIA_PLUGIN_API_PROBE=1 RUSTOLIA_PLUGIN_SAVE="$run/world"
+            exec java --enable-native-access=ALL-UNNAMED -Drustolia.probe.configFlags="$flags" \
+                -cp "$cp" PluginLauncher "$native" "$session/paper.jar" "$session/base.jar" <&3 >"$run/host.log" 2>&1
+        ) &
+        host_pid=$!
+        port=
+        for ((i=0; i<300; i++)); do
+            port=$(sed -n 's/^RUSTOLIA READY 127\.0\.0\.1://p' "$run/host.log")
+            if [[ -n "$port" ]] || ! kill -0 "$host_pid" 2>/dev/null; then break; fi
+            sleep 0.1
+        done
+        client_status=0
+        if [[ -z "$port" ]] || ! (
+            cd "$run"
+            java -cp "$cp" LiveApiProbe "$port" setup && java -cp "$cp" LiveApiProbe "$port"
+        ); then
+            client_status=1
+        fi
+        printf 'stop\n' >&3
+        if ! wait "$host_pid" || [[ "$client_status" != 0 ]] \
+            || ! grep -q 'Mixed Paper and Bukkit lifecycle verified' "$run/host.log" \
+            || ! grep -q '^RUSTOLIA LIVE API VERIFIED$' "$run/host.log"; then
+            cat "$run/host.log" >&2
+            exit 1
+        fi
+        host_pid=
+        exec 3>&-
+        echo "Mixed Paper and Bukkit lifecycle and active-session API passed with Canvas flags $flags."
     done
-    if [[ -z "$port" ]] || ! (cd "$session" && java -cp "$cp" LiveApiProbe "$port"); then
-        cat "$session/host.log" >&2
-        exit 1
-    fi
-    for ((i=0; i<100; i++)); do
-        if grep -q '^RUSTOLIA LIVE API VERIFIED$' "$session/host.log" || ! kill -0 "$host_pid" 2>/dev/null; then break; fi
-        sleep 0.1
-    done
-    printf 'stop\n' >&3
-    if ! wait "$host_pid" || ! grep -q 'Mixed Paper and Bukkit lifecycle verified' "$session/host.log" \
-        || ! grep -q '^RUSTOLIA LIVE API VERIFIED$' "$session/host.log"; then
-        cat "$session/host.log" >&2
-        exit 1
-    fi
-    host_pid=
-    echo 'Mixed Paper and Bukkit lifecycle and active-session API queries passed.'
 fi

@@ -652,6 +652,10 @@ public final class LocalClient {
         return packet instanceof ClientboundForgetLevelChunkPacket forget && fringeChunks.remove(forget.pos());
     }
 
+    Packet<?> receivePlayPacket() throws Exception {
+        return receive(client);
+    }
+
     private Packet<?> receiveGameplay() throws Exception {
         Packet<?> packet;
         do {

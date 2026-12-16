@@ -67,8 +67,11 @@ final class InteractEvents {
 
     // CraftChiseledBookshelf.getSlot projects the hit onto the facing side.
     static int slot(Block block, Vector point) {
-        var facing = ((Directional) block.getBlockData()).getFacing();
-        double x = switch (facing) {
+        return slot((Directional) block.getBlockData(), point);
+    }
+
+    static int slot(Directional data, Vector point) {
+        double x = switch (data.getFacing()) {
             case NORTH -> 1 - point.getX();
             case SOUTH -> point.getX();
             case WEST -> point.getZ();

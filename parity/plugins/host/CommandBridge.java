@@ -220,11 +220,7 @@ final class CommandBridge {
             line(event.isCancelled() ? "cancel" : "allow");
             return;
         }
-        var cause = fields.length > 3 && Boolean.parseBoolean(fields[3])
-            ? org.bukkit.event.player.PlayerGameModeChangeEvent.Cause.DEFAULT_GAMEMODE
-            : Boolean.parseBoolean(fields[2])
-            ? org.bukkit.event.player.PlayerGameModeChangeEvent.Cause.GAMEMODE_SWITCHER
-            : org.bukkit.event.player.PlayerGameModeChangeEvent.Cause.COMMAND;
+        var cause = org.bukkit.event.player.PlayerGameModeChangeEvent.Cause.valueOf(fields[2]);
         var event = new org.bukkit.event.player.PlayerGameModeChangeEvent(player,
             org.bukkit.GameMode.getByValue(to), cause, null);
         host.manager.callEvent(event);

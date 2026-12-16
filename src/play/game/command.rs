@@ -553,8 +553,13 @@ impl Player {
         session: &mut Session<'_>,
         switcher: bool,
     ) -> io::Result<()> {
+        let cause = if switcher {
+            GameModeCause::Switcher
+        } else {
+            GameModeCause::Command
+        };
         let reply = self
-            .apply_game_mode(mode, session, switcher, false)?
+            .apply_game_mode(mode, session, cause)?
             .unwrap_or_else(|| mailbox::mode::own(mode));
         session.command_reply(reply)
     }
@@ -563,8 +568,7 @@ impl Player {
         &mut self,
         mode: GameMode,
         session: &mut Session<'_>,
-        switcher: bool,
-        forced: bool,
+        cause: GameModeCause,
     ) -> io::Result<Option<team::Reply>> {
         if mode == self.abilities.mode {
             return Ok(Some(team::Reply::plain(String::new())));
@@ -575,8 +579,7 @@ impl Player {
         let event = session.control(PlayerControl::GameMode {
             from: self.abilities.mode,
             to: mode,
-            switcher,
-            forced,
+            cause,
         })?;
         if event.cancelled || !self.abilities.change_mode(mode, near_ground) {
             return Ok(Some(team::Reply::plain(event.command.unwrap_or_default())));

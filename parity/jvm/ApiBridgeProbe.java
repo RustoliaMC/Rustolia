@@ -92,6 +92,10 @@ final class ApiBridgeProbe {
         if (!Double.isNaN(bridge.playerHealth(1))) {
             throw new AssertionError("Player health resolved without an active session");
         }
+        if (bridge.playerSendMessage(1, "héllo") != -1 || bridge.playerHasPermission(1, "probe.use") != -1
+            || bridge.playerSetGameMode(1, 0) != -1 || bridge.configFlags() != -1) {
+            throw new AssertionError("Live player or configuration API resolved without an active session");
+        }
         System.out.println("Rust plugin API preflight and inactive-session sentinels passed.");
     }
 }

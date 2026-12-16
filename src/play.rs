@@ -118,9 +118,9 @@ pub use events::{WolfEvent, WolfEvents, WolfSitEvents};
 mod game;
 pub use game::{
     BedEnterResult, ChatEvents, CommandDamageActor, CommandDamageSource, ControlReply,
-    CreeperSource, EffectCause, FireworkSource, LifeChange, PlayerControl, PlayerControls,
-    PlayerDeath, PlayerHands, PluginCommand, PluginCommands, RaidBar, RespawnSource,
-    SpawnChangeCause, TeleportCause,
+    CreeperSource, EffectCause, FireworkSource, GameModeCause, LifeChange, PlayerControl,
+    PlayerControls, PlayerDeath, PlayerHands, PluginCommand, PluginCommands, RaidBar,
+    RespawnSource, SpawnChangeCause, TeleportCause,
 };
 mod ids;
 mod limits;

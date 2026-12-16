@@ -17,6 +17,28 @@ use rustolia::{
     paper_api_surfaces::{Key, persistence as paper},
 };
 
+#[derive(Clone, Copy)]
+pub(crate) struct HostConfig {
+    cache_entity_types: bool,
+    pub(crate) tile_entity_snapshot_creation: bool,
+}
+
+impl From<&rustolia::config::ServerConfig> for HostConfig {
+    fn from(config: &rustolia::config::ServerConfig) -> Self {
+        Self {
+            cache_entity_types: config.cache_minecraft2_bukkit_entity_type_conversion,
+            tile_entity_snapshot_creation: config.tile_entity_snapshot_creation,
+        }
+    }
+}
+
+pub fn config_flags() -> Option<i32> {
+    let flags = crate::plugins::live_access()?.host_config;
+    Some(
+        i32::from(flags.cache_entity_types) | (i32::from(flags.tile_entity_snapshot_creation) << 1),
+    )
+}
+
 pub fn permission(
     principal: &PermissibleBase,
     registry: &dyn PermissionRegistry,

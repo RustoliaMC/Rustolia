@@ -238,7 +238,7 @@ final class HopperEvents {
             if (phase == 7) {
                 var holder = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.get(input.readInt());
                 if (input.isReadable() || holder.isEmpty()) return "cancel";
-                var type = org.bukkit.craftbukkit.entity.CraftEntityType.minecraftToBukkit(holder.get().value());
+                var type = host.entityTypes.toBukkit(holder.get().value());
                 if (!type.isAlive()) return "cancel";
                 // EntityType.spawn selects DISPENSE_EGG only for the item-stack overload.
                 var reason = type == org.bukkit.entity.EntityType.ARMOR_STAND

@@ -15,6 +15,8 @@ import static java.lang.foreign.ValueLayout.JAVA_INT;
 
 /** Synchronous Java bindings for the Rust plugin API. */
 final class RustApiBridge {
+    static final int CACHE_ENTITY_TYPES = 1;
+    static final int TILE_ENTITY_SNAPSHOTS = 1 << 1;
     record Descriptor(byte[] paper, byte[] bukkit) {}
     record PreflightResult(int status, List<Integer> order) {}
 
@@ -25,6 +27,7 @@ final class RustApiBridge {
 
     private final Linker linker = Linker.nativeLinker();
     private final MethodHandle preflight, blockState, blockAt, registry, health;
+    private final MethodHandle sendMessage, hasPermission, setGameMode, configFlags;
     private final MethodHandle readDescriptor, visit, readKey;
 
     RustApiBridge(SymbolLookup symbols) throws ReflectiveOperationException {
@@ -38,6 +41,12 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         health = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_health"),
             FunctionDescriptor.of(JAVA_DOUBLE, JAVA_INT));
+        var playerText = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS);
+        sendMessage = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_send_message"), playerText);
+        hasPermission = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_has_permission"), playerText);
+        setGameMode = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_set_gamemode"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
+        configFlags = configFlagsHandle(symbols);
 
         var lookup = MethodHandles.lookup();
         readDescriptor = lookup.findVirtual(PreflightCallbacks.class, "read", READ_DESCRIPTOR.toMethodType());
@@ -159,5 +168,50 @@ final class RustApiBridge {
         } catch (Throwable error) {
             throw new IllegalStateException("Rust player health lookup failed", error);
         }
+    }
+
+    private int playerText(MethodHandle operation, int id, String text) {
+        var reader = new TextReader(text, null);
+        try (var arena = Arena.ofConfined()) {
+            var read = linker.upcallStub(MethodHandles.insertArguments(readKey.bindTo(reader), 0, 0), READ_BYTE, arena);
+            int status = (int) operation.invokeExact(id, reader.first.length, read);
+            if (reader.failure != null) throw reader.failure;
+            return status;
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player text call failed", error);
+        }
+    }
+
+    int playerSendMessage(int id, String message) {
+        return playerText(sendMessage, id, message);
+    }
+
+    int playerHasPermission(int id, String node) {
+        return playerText(hasPermission, id, node);
+    }
+
+    int playerSetGameMode(int id, int mode) {
+        try {
+            return (int) setGameMode.invokeExact(id, mode);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player game mode request failed", error);
+        }
+    }
+
+    static MethodHandle configFlagsHandle(SymbolLookup symbols) {
+        return Linker.nativeLinker().downcallHandle(symbols.findOrThrow("rustolia_plugin_api_config_flags"),
+            FunctionDescriptor.of(JAVA_INT));
+    }
+
+    static int configFlags(MethodHandle handle) {
+        try {
+            return (int) handle.invokeExact();
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust Canvas configuration lookup failed", error);
+        }
+    }
+
+    int configFlags() {
+        return configFlags(configFlags);
     }
 }

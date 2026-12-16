@@ -20,6 +20,14 @@ pub enum TeleportCause {
     Api(u8),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameModeCause {
+    Command,
+    Switcher,
+    Default,
+    Plugin,
+}
+
 /// The impact owner captures the source before queuing an effect on its
 /// recipient. A retired thrower cannot be replaced by a different login.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -650,8 +658,7 @@ pub enum PlayerControl {
     GameMode {
         from: GameMode,
         to: GameMode,
-        switcher: bool,
-        forced: bool,
+        cause: GameModeCause,
     },
 }
 

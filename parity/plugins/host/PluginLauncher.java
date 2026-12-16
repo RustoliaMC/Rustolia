@@ -256,7 +256,7 @@ public final class PluginLauncher extends LiveHost {
         if (event == Lifecycle.JOIN) roster.add(actor.player);
         try {
             if (event == Lifecycle.JOIN) {
-                if (probeApi) LiveApiProbe.verify(api, worlds, actor.player);
+                if (probeApi && name.equals("BridgeProbe")) LiveApiProbe.verify(this, actor.player);
                 commands.channels.advertise(id);
             }
             notifyPlayer(actor.player, event);

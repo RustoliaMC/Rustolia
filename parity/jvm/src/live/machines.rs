@@ -24,7 +24,7 @@ pub extern "C" fn rustolia_live_machine(x: i32, y: i32, z: i32) -> Machine {
 pub extern "C" fn rustolia_live_world_machine(dimension: i32, x: i32, y: i32, z: i32) -> Machine {
     std::panic::catch_unwind(|| {
         let mut result = Machine {
-            snapshot: i64::from(live_access()?.machine_snapshots),
+            snapshot: i64::from(live_access()?.host_config.tile_entity_snapshot_creation),
             ..Default::default()
         };
         result.state = read(

@@ -39,6 +39,24 @@ final class CampfireEvents {
             stopped[i] = bytes.readBoolean();
         }
         for (int i = 0; i < 4; i++) slots[i] = ItemStack.OPTIONAL_STREAM_CODEC.decode(bytes);
+        return view(block, progress, total, stopped, slots, false);
+    }
+
+    static Campfire detached(Block block, Campfire source) {
+        var slots = new ItemStack[source.getSize()];
+        int[] progress = new int[slots.length], total = new int[slots.length];
+        boolean[] stopped = new boolean[slots.length];
+        for (int i = 0; i < slots.length; i++) {
+            slots[i] = CraftItemStack.asNMSCopy(source.getItem(i));
+            progress[i] = source.getCookTime(i);
+            total[i] = source.getCookTimeTotal(i);
+            stopped[i] = source.isCookingDisabled(i);
+        }
+        return view(block, progress, total, stopped, slots, true);
+    }
+
+    private static Campfire view(Block block, int[] progress, int[] total, boolean[] stopped,
+            ItemStack[] slots, boolean detached) {
         return RustWorld.adapter(Campfire.class, (proxy, method, args) -> switch (method.getName()) {
             case "getBlock" -> block;
             case "getType" -> block.getType();
@@ -53,7 +71,7 @@ final class CampfireEvents {
             case "getSize" -> slots.length;
             case "getItem" -> {
                 var item = slots[(int) args[0]];
-                yield item.isEmpty() ? null : CraftItemStack.asBukkitMirror(item);
+                yield item.isEmpty() ? null : detached ? CraftItemStack.asBukkitCopy(item) : CraftItemStack.asBukkitMirror(item);
             }
             case "setItem" -> {
                 slots[(int) args[0]] = CraftItemStack.asNMSCopy((org.bukkit.inventory.ItemStack) args[1]);

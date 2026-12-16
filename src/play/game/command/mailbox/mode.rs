@@ -61,7 +61,7 @@ impl Change {
         if session.slot.id != self.id || session.slot.profile_id != self.uuid {
             return Ok(missing_player());
         }
-        if let Some(reply) = player.apply_game_mode(self.mode, session, false, false)? {
+        if let Some(reply) = player.apply_game_mode(self.mode, session, GameModeCause::Command)? {
             return Ok(reply);
         }
         if self.notify {

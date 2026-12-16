@@ -6,7 +6,7 @@ use super::{
     Player, Roster, Session, World, advancement, effect, enchant, recipe, sounds, team, title,
 };
 use crate::commands::{ExperienceAction, ExperienceUnit, RegionBar};
-use crate::player_data::BarPlacement;
+use crate::{play::GameModeCause, player_data::BarPlacement};
 use std::collections::VecDeque;
 use std::io;
 use std::sync::{Arc, Mutex, mpsc};
@@ -51,6 +51,7 @@ pub(in crate::play) enum Request {
     Camera(Option<i32>),
     Equip(Box<crate::play::world::farming::Wear>),
     EnforceMode(crate::commands::GameMode),
+    PluginMode(crate::commands::GameMode),
     TransferServer(Arc<[u8]>),
     Target(Action, Receipt),
     Teleport(Teleport),
@@ -665,7 +666,10 @@ impl Player {
                     session.conn.send(132, &payload)?;
                 }
                 Request::EnforceMode(mode) => {
-                    self.apply_game_mode(mode, session, false, true)?;
+                    self.apply_game_mode(mode, session, GameModeCause::Default)?;
+                }
+                Request::PluginMode(mode) => {
+                    self.apply_game_mode(mode, session, GameModeCause::Plugin)?;
                 }
                 Request::Whisper(packet) => super::message::receive(session, &packet)?,
                 Request::Teleport(request) => request.apply(self, session)?,

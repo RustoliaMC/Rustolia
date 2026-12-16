@@ -10,7 +10,6 @@ import net.minecraft.world.phys.Vec3;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.entity.CraftEntity;
-import org.bukkit.craftbukkit.entity.CraftEntityType;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
@@ -31,7 +30,7 @@ final class CommandDamage {
         int id = input.readInt();
         UUID uuid = input.readUUID();
         var entry = BuiltInRegistries.ENTITY_TYPE.get(input.readInt()).orElseThrow().value();
-        var type = CraftEntityType.minecraftToBukkit(entry);
+        var type = host.entityTypes.toBukkit(entry);
         var at = point(input);
         var contract = type.getEntityClass();
         if (id <= 0 || contract == null) throw new IllegalArgumentException("Unknown damage actor");

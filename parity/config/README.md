@@ -2,9 +2,10 @@
 
 The pinned Canvas YAML schema contains **136 settings**. The Rust loader
 reads all 63 server settings and all 73 world settings. A source review
-found **61 server settings and 69 world settings** that Rust reads in at
-least one runtime path. The other 6 stop at loading or validation.
-The 130 settings with runtime consumers include one redundant check.
+found **63 server settings and 69 world settings** that Rust or its JVM
+plugin host reads in at least one runtime path. The four remaining settings
+control client or local particle behavior.
+The 132 settings with runtime consumers include one redundant check.
 Both Java and Rust already exclude sprinting critical hits before the
 extra sprint guard. These counts measure configuration wiring only.
 
@@ -42,7 +43,7 @@ custom tags still need comparison.
 
 Each key links to one representative Java use at the [pinned revision](../../PORTING.md#target-and-scope).
 Generated Java links require applying the patches locally. Dots separate
-nested YAML keys. **Runtime** links to a Rust consumer. **Parsed** means
+nested YAML keys. **Runtime** links to a Rust or JVM host consumer. **Parsed** means
 the value is available to Rust but the corresponding runtime action
 remains open. A fixed default that happens to match Canvas does not count
 as a consumer. For each proposed check, compare an ordinary case and one
@@ -132,8 +133,8 @@ not read or write the Java pearl store.
 | [`networking.flush-location-while-knockback`](../../canvas-server/src/minecraft/java/net/minecraft/world/entity/player/Player.java#L1302) | [Runtime](../../src/play/game/life/strikes.rs) | Compare victim movement and velocity packet order and both channel flushes after player knockback. |
 | [`server-mod-name`](../../canvas-server/src/minecraft/java/net/minecraft/server/MinecraftServer.java#L1981) | [Runtime](../../src/play.rs#L390) | Compare the configured brand in configuration payloads and server list responses before and after reload. |
 | [`display-world-load-screen-for-cross-region-transfers`](../../canvas-server/src/minecraft/java/net/minecraft/world/entity/Entity.java#L5078) | [Runtime](../../src/play/game/controls.rs) | Compare respawn packets and terrain loading screens during cross-region teleports and portal transfers. |
-| [`cache-minecraft2-bukkit-entity-type-conversion`](../../paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntityType.java#L23) | Parsed | Compare registry lookup counts and returned Bukkit type identity across repeated conversions of the same entity type. |
-| [`tile-entity-snapshot-creation`](../../paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlock.java#L311) | Parsed | Read a chest state, change its live inventory and compare snapshot contents with explicit snapshot overrides. |
+| [`cache-minecraft2-bukkit-entity-type-conversion`](../../paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntityType.java#L23) | [Runtime](../plugins/host/EntityTypeConversion.java) | Compare registry lookup counts and returned Bukkit type identity across repeated conversions of the same entity type. |
+| [`tile-entity-snapshot-creation`](../../paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlock.java#L311) | [Runtime](../plugins/host/RustWorld.java) | Compare a furnace's default snapshot mode with explicit snapshot and live overrides. Read its timers before and after an owner tick. |
 | [`purpur-containers.barrel-rows`](../../canvas-server/src/minecraft/java/net/minecraft/world/level/block/entity/BarrelBlockEntity.java#L159) | [Runtime](../../src/play/game/containers.rs#L425) | Vary barrel rows from one through six and compare menu type, slot count and saved contents. |
 | [`purpur-containers.ender-chest-six-rows`](../../canvas-server/src/minecraft/java/net/minecraft/world/level/block/EnderChestBlock.java#L86) | [Runtime](../../src/menu.rs#L88) | With permission rows disabled, toggle six rows and compare 27 versus 54 visible Ender Chest slots. |
 | [`purpur-containers.ender-chest-permission-rows`](../../canvas-server/src/minecraft/java/net/minecraft/world/level/block/EnderChestBlock.java#L101) | [Runtime](../../src/menu.rs#L95) | Enable six rows and compare menu sizes with multiple grants, one grant and no grants. |

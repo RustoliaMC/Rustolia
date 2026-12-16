@@ -31,8 +31,8 @@ mod containers;
 mod controls;
 pub use controls::{
     BedEnterResult, CommandDamageActor, CommandDamageSource, ControlReply, CreeperSource,
-    EffectCause, FireworkSource, LifeChange, PlayerControl, PlayerControls, PlayerDeath,
-    PlayerHands, RespawnSource, SpawnChangeCause, TeleportCause,
+    EffectCause, FireworkSource, GameModeCause, LifeChange, PlayerControl, PlayerControls,
+    PlayerDeath, PlayerHands, RespawnSource, SpawnChangeCause, TeleportCause,
 };
 mod eating;
 mod effects;

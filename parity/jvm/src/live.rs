@@ -281,10 +281,11 @@ pub(super) struct LiveAccess {
     tickets: regions::Tickets,
     pub(super) teleports: teleports::Completions,
     pub(super) players: PlayerEntities,
-    operators: Option<Arc<rustolia::play::Operators>>,
+    pub(super) operators: Option<Arc<rustolia::play::Operators>>,
+    pub(super) permissions: Option<rustolia::play::PlayerPermissions>,
     pub(super) rules: [Option<rustolia::play::GameRuleAccess>; 3],
     pub(super) registry: Arc<RegistrySnapshot>,
-    machine_snapshots: bool,
+    pub(super) host_config: crate::api_bridge::services::HostConfig,
 }
 
 impl LiveAccess {
@@ -868,6 +869,7 @@ pub extern "C" fn rustolia_live_run_debug(
             .inspect_err(|err| eprintln!("Live Spigot or Paper configuration failed: {err}"))
             .ok()?;
         settings.config_root = config_root;
+        let permissions = settings.player_permissions.clone();
         let server = start_server(directory, registry.clone(), settings)
             .inspect_err(|err| eprintln!("Live server start failed: {err}"))
             .ok()?;
@@ -875,7 +877,8 @@ pub extern "C" fn rustolia_live_run_debug(
             &server,
             registry,
             visit,
-            config.server.tile_entity_snapshot_creation,
+            (&*config.server).into(),
+            permissions,
         );
         let address = server.address();
         let status = if registration.is_some() && address.ip().is_loopback() {
@@ -909,7 +912,8 @@ pub(super) fn register_server(
     server: &LocalServer,
     registry: Arc<RegistrySnapshot>,
     visit: Visit,
-    machine_snapshots: bool,
+    host_config: crate::api_bridge::services::HostConfig,
+    permissions: Option<rustolia::play::PlayerPermissions>,
 ) -> Option<crate::plugins::Registration> {
     register_live(
         LiveAccess {
@@ -919,9 +923,10 @@ pub(super) fn register_server(
             teleports: teleports::Completions::default(),
             players: server.player_entities(),
             operators: server.operators(),
+            permissions,
             rules: crate::rules::mounts(server),
             registry,
-            machine_snapshots,
+            host_config,
         },
         visit,
     )

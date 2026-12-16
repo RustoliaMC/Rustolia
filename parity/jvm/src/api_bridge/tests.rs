@@ -137,14 +137,43 @@ dependencies:
 }
 
 #[test]
+fn player_abi_rejects_calls_without_a_live_session() {
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    use crate::plugins::{
+        rustolia_plugin_api_config_flags, rustolia_plugin_api_player_has_permission,
+        rustolia_plugin_api_player_send_message, rustolia_plugin_api_player_set_gamemode,
+    };
+    extern "C" fn byte(_: i32) -> i32 {
+        i32::from(b'x')
+    }
+    assert_eq!(
+        rustolia_plugin_api_player_send_message(1, 1, Some(byte)),
+        -1
+    );
+    assert_eq!(
+        rustolia_plugin_api_player_has_permission(1, 1, Some(byte)),
+        -1
+    );
+    assert_eq!(rustolia_plugin_api_player_set_gamemode(1, 0), -1);
+    assert_eq!(rustolia_plugin_api_config_flags(), -1);
+}
+
+static LIVE_API_TEST: Mutex<()> = Mutex::new(());
+
+#[test]
 #[ignore = "requires the Canvas registry snapshot"]
 fn active_plugin_abi_queries_read_the_joining_players_owner() {
+    let _serial = LIVE_API_TEST.lock().unwrap();
     use crate::plugins::{
         rustolia_plugin_api_block_at, rustolia_plugin_api_block_state,
-        rustolia_plugin_api_player_health, rustolia_plugin_api_registry_id,
+        rustolia_plugin_api_config_flags, rustolia_plugin_api_player_has_permission,
+        rustolia_plugin_api_player_health, rustolia_plugin_api_player_send_message,
+        rustolia_plugin_api_player_set_gamemode, rustolia_plugin_api_registry_id,
     };
     use rustolia::{
-        play::{LocalServer, PlaySettings, PlayerEventKind},
+        play::{
+            ControlReply, GameModeCause, LocalServer, PlaySettings, PlayerControl, PlayerEventKind,
+        },
         protocol::Connection,
     };
     use std::{fs, net::TcpStream};
@@ -152,12 +181,23 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     const STATE: &[u8] = b"minecraft:oak_log[axis=x]";
     const REGISTRY: &[u8] = b"minecraft:block";
     const ENTRY: &[u8] = b"minecraft:stone";
+    const MESSAGE: &str = "Bridge says héllo";
+    const ALLOWED: &str = "bridge.allow";
     extern "C" fn visit(_: i64, _: i64) {}
     extern "C" fn state_byte(offset: i32) -> i32 {
         i32::from(STATE[offset as usize])
     }
     extern "C" fn registry_byte(key: i32, offset: i32) -> i32 {
         i32::from([REGISTRY, ENTRY][key as usize][offset as usize])
+    }
+    extern "C" fn message_byte(offset: i32) -> i32 {
+        i32::from(MESSAGE.as_bytes()[offset as usize])
+    }
+    extern "C" fn permission_byte(offset: i32) -> i32 {
+        i32::from(ALLOWED.as_bytes()[offset as usize])
+    }
+    extern "C" fn invalid_utf8(_: i32) -> i32 {
+        0xff
     }
 
     let snapshot = std::env::var_os("RUSTOLIA_PLUGIN_REGISTRY")
@@ -182,9 +222,18 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     let stone = registry.id("minecraft:block", "minecraft:stone").unwrap();
 
     let (send, receive) = mpsc::channel();
+    let (send_cause, receive_cause) = mpsc::channel();
+    let permissions: rustolia::play::PlayerPermissions = Arc::new(|_, node| Some(node == ALLOWED));
     let settings = PlaySettings {
         threshold: -1,
         player_details: true,
+        player_permissions: Some(permissions.clone()),
+        controls: Some(Arc::new(move |_, control| {
+            if let PlayerControl::GameMode { cause, .. } = control {
+                let _ = send_cause.send(cause);
+            }
+            ControlReply::default()
+        })),
         player_events: Some(Arc::new(move |event| {
             if event.kind == PlayerEventKind::Join {
                 let handle = entities::player_handle(event.uuid);
@@ -199,7 +248,32 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     ),
                     rustolia_plugin_api_player_health(event.id),
                 );
-                let _ = send.send((event.id, queries));
+                let id = event.id;
+                let operations = [
+                    rustolia_plugin_api_player_send_message(
+                        id,
+                        MESSAGE.len() as i32,
+                        Some(message_byte),
+                    ),
+                    rustolia_plugin_api_player_has_permission(
+                        id,
+                        ALLOWED.len() as i32,
+                        Some(permission_byte),
+                    ),
+                    rustolia_plugin_api_player_has_permission(id, 1, Some(permission_byte)),
+                    rustolia_plugin_api_player_set_gamemode(id, 2),
+                    rustolia_plugin_api_config_flags(),
+                    rustolia_plugin_api_player_send_message(i32::MAX, 1, Some(message_byte)),
+                    rustolia_plugin_api_player_has_permission(i32::MAX, 1, Some(permission_byte)),
+                    rustolia_plugin_api_player_set_gamemode(i32::MAX, 0),
+                    rustolia_plugin_api_player_send_message(id, 8193, Some(message_byte)),
+                    rustolia_plugin_api_player_send_message(id, 1, Some(invalid_utf8)),
+                    rustolia_plugin_api_player_send_message(id, 0, None),
+                    rustolia_plugin_api_player_has_permission(id, 257, Some(permission_byte)),
+                    rustolia_plugin_api_player_has_permission(id, 1, Some(invalid_utf8)),
+                    rustolia_plugin_api_player_set_gamemode(id, 4),
+                ];
+                let _ = send.send((id, queries, operations));
             }
         })),
         ..PlaySettings::default()
@@ -208,7 +282,19 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     fs::create_dir(&world).unwrap();
     let result = (|| -> std::io::Result<_> {
         let server = LocalServer::with_settings(&world, 0, registry.clone(), settings)?;
-        let registration = crate::live::register_server(&server, registry, visit, false).unwrap();
+        let config = rustolia::config::ServerConfig {
+            cache_minecraft2_bukkit_entity_type_conversion: false,
+            tile_entity_snapshot_creation: true,
+            ..Default::default()
+        };
+        let registration = crate::live::register_server(
+            &server,
+            registry,
+            visit,
+            (&config).into(),
+            Some(permissions),
+        )
+        .unwrap();
         let join = (|| -> std::io::Result<_> {
             let socket = TcpStream::connect(server.address())?;
             socket.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -237,9 +323,20 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             let (id_and_position, velocity_and_rotation) = teleport.split_at(1 + 3 * 8);
             let rotation = &velocity_and_rotation[3 * 8..3 * 8 + 2 * 4];
             client.send(0, &[id_and_position, rotation].concat())?;
-            receive
+            let outcome = receive
                 .recv_timeout(Duration::from_secs(5))
-                .map_err(std::io::Error::other)
+                .map_err(std::io::Error::other)?;
+            let mut message =
+                rustolia::nbt::write_network(&rustolia::nbt::Tag::String(MESSAGE.into()))
+                    .map_err(std::io::Error::other)?;
+            message.push(0);
+            let (mut delivered, mut changed_mode) = (false, false);
+            while !delivered || !changed_mode {
+                let packet = client.receive()?;
+                delivered |= packet.id == 124 && packet.payload == message;
+                changed_mode |= packet.id == 39 && packet.payload == [3, 64, 0, 0, 0];
+            }
+            Ok(outcome)
         })();
         let shutdown = server.shutdown();
         drop(registration);
@@ -247,11 +344,16 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         join
     })();
     fs::remove_dir_all(&world).unwrap();
-    let (id, queries) = result.unwrap();
+    let (id, queries, operations) = result.unwrap();
     assert_eq!(
         queries,
         (Some(id), state as i32, ground as i32, stone as i32, 20.0)
     );
+    assert_eq!(
+        operations,
+        [1, 1, 0, 1, 2, 0, -1, 0, -1, -1, -1, -1, -1, -1]
+    );
+    assert_eq!(receive_cause.try_recv().unwrap(), GameModeCause::Plugin);
     assert!(rustolia_plugin_api_player_health(id).is_nan());
 }
 

@@ -21,6 +21,45 @@ pub fn player_handle(uuid: [u8; 16]) -> Option<PlayerHandle> {
     crate::plugins::bridge_player(uuid)
 }
 
+pub fn send_message(id: i32, message: String) -> Option<bool> {
+    crate::plugins::live_access()?
+        .players
+        .plugin_messages(id, vec![message])
+}
+
+pub fn has_permission(id: i32, node: &str) -> Option<bool> {
+    if node.is_empty() || node.contains(['\r', '\n', '\0']) {
+        return None;
+    }
+    let live = crate::plugins::live_access()?;
+    let uuid = live.players.plugin_player_uuid(id)?;
+    if let Some(check) = &live.permissions {
+        if !live.players.owns_entity(id) {
+            return None;
+        }
+        return check(id, node);
+    }
+    Some(
+        live.operators
+            .as_ref()
+            .is_some_and(|ops| ops.level(uuid).is_some()),
+    )
+}
+
+pub fn set_gamemode(id: i32, mode: i32) -> Option<bool> {
+    use rustolia::commands::GameMode;
+    let mode = match mode {
+        0 => GameMode::Survival,
+        1 => GameMode::Creative,
+        2 => GameMode::Adventure,
+        3 => GameMode::Spectator,
+        _ => return None,
+    };
+    crate::plugins::live_access()?
+        .players
+        .plugin_game_mode(id, mode)
+}
+
 pub fn player(handle: PlayerHandle) -> Option<PlayerProjection> {
     let live = crate::plugins::bridge_access(handle.session)?;
     if !live.players.owns_entity(handle.id) {
