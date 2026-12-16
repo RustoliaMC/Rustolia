@@ -281,7 +281,8 @@ public final class ConsoleClient {
         expect("item <replace|fill|override|modify> <entity|block> <target> <slots> <with item [count]|from source slots [modifier]|modifier>");
         expect("loot <give|insert|replace|spawn> <target> ... <fish|loot|kill|mine> ...");
         expect("attribute <target> <attribute> <get [scale]|base get [scale]|base set value|base reset|modifier add id value operation|modifier remove id|modifier value get id [scale]>");
-        expect("datapack list [enabled]");
+        expect("reload-config | datapack list [enabled] | datapack reload");
+        expect("workers <count> | profiler (spark)");
         expect("recipe <give|take> <player|@a> <recipe|*>");
         expect("playsound <sound> <source> <targets> [x y z] [volume] [pitch] [minVolume]");
         expect("stopsound <targets> [source|*] [sound]");
