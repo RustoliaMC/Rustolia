@@ -3,7 +3,7 @@
 use super::loads::LoadTicket;
 use super::*;
 use crate::queue::{Priority, QueueKind, QueueTask};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 pub(super) type WorldTask = Box<dyn FnOnce() + Send + 'static>;
@@ -15,7 +15,7 @@ pub(super) struct Work {
     next: u64,
     pub(super) world: VecDeque<WorldTask>,
     completed: Receiver<(ChunkPos, Option<LoadTicket>)>,
-    release: Sender<(ChunkPos, Option<LoadTicket>)>,
+    pub(super) release: Sender<(ChunkPos, Option<LoadTicket>)>,
     pub(super) pending: usize,
 }
 

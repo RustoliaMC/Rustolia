@@ -1,6 +1,43 @@
 use super::*;
 use crate::entity::EntityHandle;
 use crate::queue::{Priority, QueueTask};
+use std::sync::{Arc, Weak, mpsc};
+
+pub(in crate::scheduler) struct OwnerCompletion {
+    world: Weak<TickWorld>,
+    chunk: ChunkPos,
+    release: Option<mpsc::Sender<(ChunkPos, Option<loads::LoadTicket>)>>,
+    origin: ChunkPos,
+}
+
+impl OwnerCompletion {
+    pub(in crate::scheduler) fn deliver(
+        mut self,
+        priority: Priority,
+        callback: impl FnOnce(RegionDataMut<'_>) + Send + 'static,
+    ) {
+        let Some(world) = self.world.upgrade() else {
+            return;
+        };
+        let mut batch = world.lock();
+        if !batch.stopped {
+            batch
+                .world
+                .submit_work(self.chunk, QueueKind::Chunk, priority, callback, None);
+            // The queued task now owns the reservation.
+            self.release = None;
+            world.changed.notify_all();
+        }
+    }
+}
+
+impl Drop for OwnerCompletion {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            let _ = release.send((self.origin, None));
+        }
+    }
+}
 
 mod columns;
 mod handoff;
@@ -357,6 +394,23 @@ impl TickWorld {
         drop(batch);
         self.changed.notify_all();
         Ok(())
+    }
+
+    pub(in crate::scheduler) fn reserve_owner_completion(
+        self: &Arc<Self>,
+        chunk: ChunkPos,
+    ) -> Result<OwnerCompletion, ScheduleError> {
+        let mut batch = self.admit_work()?;
+        batch.world.reserve_work(chunk);
+        let completion = OwnerCompletion {
+            world: Arc::downgrade(self),
+            chunk,
+            release: Some(batch.world.work.release.clone()),
+            origin: batch.world.regions.section_origin(chunk),
+        };
+        drop(batch);
+        self.changed.notify_all();
+        Ok(completion)
     }
 
     fn admit_work(&self) -> Result<MutexGuard<'_, Batch>, ScheduleError> {

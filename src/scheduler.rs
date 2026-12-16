@@ -10,6 +10,8 @@ pub use migration::RegionMigration;
 mod entities;
 mod loads;
 mod metrics;
+pub mod moonrise;
+pub mod profiler;
 mod work;
 pub use loads::ChunkTarget;
 mod workers;
@@ -21,14 +23,15 @@ pub use metrics::RegionMetrics;
 pub(crate) use metrics::RegionSamples;
 use metrics::Timings;
 use work::Work;
-pub use workers::{Executor, RuntimeStats, TickWorld};
+use workers::policy::ReadyQueue;
+pub use workers::{Executor, RuntimeStats, SchedulerPolicy, TickWorld};
 
 use crate::data::{RegionData, RegionDataMut};
 use crate::region::{ChunkPos, RegionChange, RegionError, RegionId, RegionState, Regionizer};
 use crate::task::{ScheduledTask, TaskHandle, TaskQueue};
 use crate::tick::{DEFAULT_OVERLOADED_LOG_MILLIS, TickRate, TickSender, TickStart, TickState};
 use crate::ticket::TicketManager;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroUsize;
 use std::time::Instant;
 
@@ -216,6 +219,7 @@ fn nanos(epoch: Instant) -> i64 {
 }
 
 struct InFlight {
+    deadline: i64,
     thread: std::thread::ThreadId,
     queue: RegionQueue,
     entities: Entities,
@@ -242,7 +246,7 @@ pub struct Scheduler {
     pending_tasks: usize,
     // A ticking handle lives on its worker. Its claim shares the task queues.
     in_flight: HashMap<RegionId, InFlight>,
-    ready: BTreeSet<(i64, RegionId)>,
+    ready: ReadyQueue,
     // None runs continuously. Some(0) leaves the scheduler idle.
     batch_ticks: Option<u32>,
 }
@@ -271,7 +275,7 @@ impl Scheduler {
             holds: HashMap::new(),
             pending_tasks: 0,
             in_flight: HashMap::new(),
-            ready: BTreeSet::new(),
+            ready: ReadyQueue::default(),
             batch_ticks: Some(0),
         }
     }

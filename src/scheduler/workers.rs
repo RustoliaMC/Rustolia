@@ -1,13 +1,18 @@
 mod executor;
 mod live;
 mod overload;
+pub(super) mod policy;
+mod telemetry;
 
 use super::work::WorldTask;
 use super::*;
 use crate::global::{GlobalQueue, GlobalTick};
 use crate::queue::QueueKind;
 pub use executor::Executor;
+use executor::WorkerPool;
+pub use policy::SchedulerPolicy;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
@@ -47,6 +52,7 @@ struct Batch {
     shutdown_region: Option<(thread::ThreadId, RegionId)>,
     global: Option<GlobalClock>,
     stats: RuntimeStats,
+    worker_target: usize,
     tps_start: TickSample,
     tps_next: TickSample,
     stopped: bool,
@@ -93,6 +99,7 @@ impl Batch {
             id,
             InFlight {
                 thread: thread::current().id(),
+                deadline: handle.schedule.next,
                 entities: Entities::default(),
                 players: handle.entities.players,
                 timings: handle.timings.clone(),
@@ -119,6 +126,8 @@ impl Batch {
 /// finishes before returning. An observed ID may retire before the next call.
 pub struct TickWorld {
     batch: Mutex<Batch>,
+    policy: SchedulerPolicy,
+    pool: Option<Mutex<WorkerPool>>,
     tick_updates: std::sync::atomic::AtomicU64,
     extended_reports: std::sync::atomic::AtomicBool,
     changed: Condvar,
@@ -168,6 +177,8 @@ impl TickWorld {
         let queue_limit = limit.map_or(usize::MAX, NonZeroUsize::get);
         Self {
             epoch: world.epoch,
+            policy: SchedulerPolicy::Edf,
+            pool: None,
             overloaded_log_millis: world.overloaded_log_millis,
             changed: Condvar::new(),
             queue_limit,
@@ -182,6 +193,7 @@ impl TickWorld {
                 shutdown_region: None,
                 global: clock,
                 stats: RuntimeStats::default(),
+                worker_target: 0,
                 tps_start: start,
                 tps_next: start,
                 stopped: false,
@@ -196,14 +208,28 @@ impl TickWorld {
 
     /// Wait without polling. All workers reconsider their deadline after a
     /// topology change, a stop request or the return of an in-flight handle.
-    fn take(&self) -> Option<(Job, TickRate)> {
+    fn take(&self, worker: usize, retiring: &AtomicBool) -> Option<(Job, TickRate)> {
         let mut batch = self.lock();
-        while !batch.stopped {
+        while !batch.stopped && !retiring.load(Ordering::Relaxed) {
             let next = batch.earliest();
             let now = nanos(self.epoch);
-            if let Some((deadline, target)) = next
+            if let Some((deadline, mut target)) = next
                 && deadline <= now
             {
+                if target.is_some() && self.policy != SchedulerPolicy::Edf {
+                    let interval = batch.world.rate.interval_ns();
+                    let (region_deadline, id) =
+                        batch.world.ready.select(worker, now, interval).unwrap();
+                    target = if batch
+                        .global
+                        .as_ref()
+                        .is_some_and(|clock| clock.schedule.next <= region_deadline)
+                    {
+                        None
+                    } else {
+                        Some(id)
+                    };
+                }
                 return Some((batch.claim(target), batch.world.rate));
             }
             if let Some(work) = batch.intermediate() {
@@ -266,7 +292,7 @@ impl TickWorld {
         &self,
         mut handle: Box<Handle>,
         rate: TickRate,
-        visit: &impl Fn(Tick, &Self, RegionDataMut<'_>),
+        visit: &(impl Fn(Tick, &Self, RegionDataMut<'_>) + ?Sized),
     ) {
         let mut results = TickResults::default();
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -302,7 +328,7 @@ impl TickWorld {
         &self,
         mut clock: GlobalClock,
         rate: TickRate,
-        visit: &impl Fn(GlobalTick, &Self),
+        visit: &(impl Fn(GlobalTick, &Self) + ?Sized),
     ) {
         let start = nanos(self.epoch);
         let control =
@@ -346,12 +372,14 @@ impl TickWorld {
 
     fn worker(
         &self,
-        region: &impl Fn(Tick, &Self, RegionDataMut<'_>),
-        global: &impl Fn(GlobalTick, &Self),
+        worker: usize,
+        retiring: &AtomicBool,
+        region: &(impl Fn(Tick, &Self, RegionDataMut<'_>) + ?Sized),
+        global: &(impl Fn(GlobalTick, &Self) + ?Sized),
     ) {
         WORKER.set(true);
         let result = catch_unwind(AssertUnwindSafe(|| {
-            while let Some((job, rate)) = self.take() {
+            while let Some((job, rate)) = self.take(worker, retiring) {
                 match job {
                     Job::Intermediate(handle) => self.intermediate(handle),
                     Job::World(clock, task) => {
@@ -382,11 +410,14 @@ impl TickWorld {
         visit: impl Fn(Tick, &Self, RegionDataMut<'_>) + Sync,
     ) -> thread::Result<()> {
         let pool = Self::new(std::mem::take(world), None);
+        pool.lock().worker_target = workers.get();
+        let retiring = AtomicBool::new(false);
         thread::scope(|scope| {
-            for _ in 0..workers.get() {
-                if let Err(error) = thread::Builder::new()
-                    .spawn_scoped(scope, || pool.worker(&visit, &|_, _| unreachable!()))
-                {
+            for index in 0..workers.get() {
+                let (pool, retiring, visit) = (&pool, &retiring, &visit);
+                if let Err(error) = thread::Builder::new().spawn_scoped(scope, move || {
+                    pool.worker(index, retiring, visit, &|_, _| unreachable!())
+                }) {
                     pool.lock().stop(Err(Box::new(error)));
                     pool.changed.notify_all();
                     break;
