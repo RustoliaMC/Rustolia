@@ -467,13 +467,15 @@ impl<'a> Session<'a> {
     }
 
     fn publish(&self, player: &Player) {
+        let metadata = player.metadata(&self.world.visual_settings());
         self.slot.publish(
             player.pose,
             player.equipment(),
             player.abilities.mode,
-            player.metadata(&self.world.visual_settings()),
+            metadata,
             self.player_details.then(|| player.details()),
-            self.player_details.then(|| player.plugin_state()),
+            self.player_details
+                .then(|| player.plugin_state(metadata.flags)),
         );
     }
 
@@ -534,6 +536,7 @@ struct Player {
     random: crate::random::XoroshiroRandomSource,
     abilities: PlayerAbilities,
     flight_override: Option<(GameMode, bool)>,
+    invisibility_override: Option<(bool, bool)>,
     mining: Option<mining::Dig>,
     attack: attack::AttackState,
     life: life::Life,
@@ -577,6 +580,7 @@ impl Default for Player {
             random: crate::random::XoroshiroRandomSource::new(0),
             abilities: PlayerAbilities::new(GameMode::Creative),
             flight_override: None,
+            invisibility_override: None,
             mining: None,
             attack: Default::default(),
             life: Default::default(),
@@ -1342,6 +1346,16 @@ pub(super) fn run(
                 }
                 player.push_lids(&mut session)?;
                 player.tick_life(&mut session, settings)?;
+                if let Some((false, had_effect)) = player.invisibility_override
+                    && had_effect
+                        != player
+                            .life
+                            .effects
+                            .get(crate::effects::Kind::Invisibility)
+                            .is_some()
+                {
+                    player.invisibility_override = None;
+                }
                 player.poll_shoulders(&mut session)?;
                 if player.ride.as_ref().is_some_and(|ride| ride.submerged) {
                     dismounted |= player.poll_ride(&mut session)?;
@@ -1391,7 +1405,8 @@ pub(super) fn run(
                 // absence of any client packets.
                 if session.player_details && !player.waiting {
                     slot.refresh_details(player.details());
-                    slot.refresh_plugin_state(player.plugin_state());
+                    let flags = player.metadata(&world.visual_settings()).flags;
+                    slot.refresh_plugin_state(player.plugin_state(flags));
                 }
                 session.flush()?;
                 if !player.waiting && player.client_load.ready() {

@@ -11548,5 +11548,41 @@
     "kind": "unit",
     "behavior": "Keep TickGuard scope thread-local and restore prior state cleanly when unwinding from a panic.",
     "test": "src/canvas_runtime/tests.rs#tick_guard_scope_is_thread_local_and_resets_after_unwinding"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/entity/Player.java",
+    "kind": "integration",
+    "behavior": "Read the default Bukkit speeds, check the exact range, NaN and off-owner errors, and round-trip live owner speed edits. The live Bukkit and TCP probe runs with Canvas flags 1 and 2.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
+    "kind": "integration",
+    "behavior": "Decode both updated ability speed floats and the SPIGOT-5833 movement speed attribute base on the connected player. The live Bukkit and TCP probe runs with Canvas flags 1 and 2.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/entity/Entity.java",
+    "kind": "integration",
+    "behavior": "Check the 140-tick threshold, exact negative-tick and off-owner errors, and both live visual flag setters and getters. The live Bukkit and TCP probe runs with Canvas flags 1 and 2.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java",
+    "kind": "integration",
+    "behavior": "Decode the frozen VarInt at index 7 and the glowing and invisible shared flags at index 0 on both the player and a tracking observer. The live Bukkit and TCP probe runs with Canvas flags 1 and 2.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
+    "kind": "unit",
+    "behavior": "Reject raw NaN, infinite and out-of-range speed encodings, negative freeze ticks, invalid visual flags and calls without an active FFM session.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#player_motion_abi_rejects_invalid_and_inactive_edits"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java",
+    "kind": "integration",
+    "behavior": "Reject malformed and off-owner native speed, freeze and visual flag edits against a connected player's login, and read its default speeds and freeze ticks.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
   }
 ]

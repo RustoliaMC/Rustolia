@@ -22,10 +22,12 @@ import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetHealthPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
+import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
 import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
@@ -44,6 +46,10 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Server;
 import org.bukkit.block.Furnace;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.PluginIdentifiableCommand;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.LightningStrike;
 import org.bukkit.entity.Player;
@@ -66,6 +72,7 @@ final class LiveApiProbe {
     private static final String LEGACY_BROADCAST = "Rust bridge legacy broadcast";
     private static final String CONSOLE_BROADCAST = "Rust bridge console broadcast";
     private static final String DENIED_BROADCAST = "Rust bridge denied broadcast";
+    private static final String PLAYER_STATE_COMMAND = "bridgeplayerstate";
     private static volatile boolean previewVerified;
 
     private static RuntimeException expectFailure(Class<? extends RuntimeException> expected, Runnable write) {
@@ -110,6 +117,77 @@ final class LiveApiProbe {
         player.setRemainingAir(410);
         if (player.getRemainingAir() != 410 || player.getMaximumAir() != 300) {
             throw new AssertionError("Remaining air above maximum did not round-trip");
+        }
+    }
+
+    private static void expectFailureMessage(Class<? extends RuntimeException> type, String message, Runnable write) {
+        var failure = expectFailure(type, write);
+        if (!message.equals(failure.getMessage())) throw new AssertionError("Unexpected player state rejection", failure);
+    }
+
+    private static void verifyMotionAndVisualMutators(Player player) {
+        if (player.getFlySpeed() != 0.1f || player.getWalkSpeed() != 0.2f
+            || player.getMaxFreezeTicks() != 140 || player.getFreezeTicks() != 0 || player.isFrozen()
+            || player.isGlowing() || player.isInvisible()) {
+            throw new AssertionError("Unexpected default player speed, freeze ticks or visual flags");
+        }
+        expectFailureMessage(IllegalArgumentException.class, "Speed value (1.5) need to be between -1 and 1",
+            () -> player.setFlySpeed(1.5f));
+        expectFailureMessage(IllegalArgumentException.class, "Speed value (-1.5) need to be between -1 and 1",
+            () -> player.setWalkSpeed(-1.5f));
+        expectFailureMessage(IllegalArgumentException.class, "Speed value (NaN) need to be between -1 and 1",
+            () -> player.setFlySpeed(Float.NaN));
+        expectFailureMessage(IllegalArgumentException.class, "Ticks (-1) cannot be less than 0",
+            () -> player.setFreezeTicks(-1));
+
+        CompletableFuture.runAsync(() -> {
+            for (Runnable write : java.util.List.<Runnable>of(
+                () -> player.setFlySpeed(0.4f), () -> player.setWalkSpeed(0.3f),
+                () -> player.setFreezeTicks(140), () -> player.setGlowing(true), () -> player.setInvisible(true))) {
+                expectFailureMessage(IllegalStateException.class, "Not on player owner", write);
+            }
+        }).join();
+
+        player.setFlySpeed(0.4f);
+        player.setWalkSpeed(0.3f);
+        if (player.getFlySpeed() != 0.4f || player.getWalkSpeed() != 0.3f) {
+            throw new AssertionError("Player speeds did not round-trip");
+        }
+        player.setFreezeTicks(140);
+        if (player.getFreezeTicks() != 140 || !player.isFrozen()) throw new AssertionError("Player did not freeze");
+        player.setFreezeTicks(20);
+        if (player.getFreezeTicks() != 20 || player.isFrozen()) throw new AssertionError("Player did not thaw");
+
+        player.setGlowing(true);
+        if (!player.isGlowing() || player.isInvisible()) throw new AssertionError("Glowing did not set");
+        player.setInvisible(true);
+        if (!player.isGlowing() || !player.isInvisible()) throw new AssertionError("Invisible did not set");
+        player.setGlowing(false);
+        if (player.isGlowing() || !player.isInvisible()) throw new AssertionError("Glowing did not clear");
+        player.setInvisible(false);
+        if (player.isGlowing() || player.isInvisible()) throw new AssertionError("Invisible did not clear");
+    }
+
+    private static final class MotionMetadata {
+        private static final int[] FREEZE_TICKS = {140, 20};
+        private static final int[] VISUAL_FLAGS = {0x40, 0x60, 0x20, 0};
+        private int freeze, flags;
+
+        void read(ClientboundSetEntityDataPacket data) {
+            for (var field : data.packedItems()) {
+                if (field.id() == 7 && field.value() instanceof Integer ticks
+                    && freeze < FREEZE_TICKS.length && ticks == FREEZE_TICKS[freeze]) {
+                    freeze++;
+                }
+                if (field.id() == 0 && field.value() instanceof Byte value
+                    && flags < VISUAL_FLAGS.length && (value & 0x60) == VISUAL_FLAGS[flags]) {
+                    flags++;
+                }
+            }
+        }
+
+        boolean complete() {
+            return freeze == FREEZE_TICKS.length && flags == VISUAL_FLAGS.length;
         }
     }
 
@@ -438,6 +516,25 @@ final class LiveApiProbe {
             () -> player.setGameMode(GameMode.ADVENTURE))).join();
         player.setGameMode(GameMode.ADVENTURE);
         verifyFlightAndExposure(player);
+        var plugin = host.manager.getPlugin("BridgePaper");
+        class PlayerStateCommand extends Command implements PluginIdentifiableCommand {
+            PlayerStateCommand() {
+                super(PLAYER_STATE_COMMAND);
+            }
+
+            @Override
+            public Plugin getPlugin() {
+                return plugin;
+            }
+
+            @Override
+            public boolean execute(CommandSender sender, String label, String[] args) {
+                if (sender != player) throw new AssertionError("Unexpected player state probe sender");
+                verifyMotionAndVisualMutators(player);
+                return true;
+            }
+        }
+        Bukkit.getCommandMap().register("rustoliaprobe", new PlayerStateCommand());
         var inventory = player.getInventory();
         var diamonds = new ItemStack(Material.DIAMOND, 3);
         CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class,
@@ -464,7 +561,6 @@ final class LiveApiProbe {
         player.setExhaustion(1.25f);
 
         // Let the tracker pair the sheep and the owner's mailbox apply the queued edits.
-        var plugin = host.manager.getPlugin("BridgePaper");
         expectFailure(IllegalArgumentException.class, () -> world.setDifficulty(null));
         expectFailure(IllegalStateException.class, () -> world.setDifficulty(Difficulty.HARD));
         host.scheduler.execute(plugin, () -> {
@@ -547,7 +643,7 @@ final class LiveApiProbe {
         boolean setup = args.length == 2 && args[1].equals("setup");
         int port = Integer.parseInt(args[0]);
         var spawn = new Vec3(40.5, 64, 40.5);
-        try (var socket = new Socket()) {
+        try (var socket = new Socket(); var observerSocket = new Socket()) {
             var client = new LocalClient(socket, port, setup ? "BridgeSetup" : "BridgeProbe", null);
             client.accept(client.join(spawn));
             if (setup) {
@@ -558,6 +654,19 @@ final class LiveApiProbe {
                     if (client.receivePlayPacket() instanceof ClientboundBlockChangedAckPacket ack && ack.sequence() == 1) return;
                 }
             }
+            var observer = new LocalClient(observerSocket, port, "BridgeObserver", client);
+            observer.accept(observer.join(spawn));
+            int observedPlayer;
+            while (true) {
+                if (observer.receivePlayPacket() instanceof ClientboundAddEntityPacket add
+                    && add.getType() == EntityTypes.PLAYER) {
+                    observedPlayer = add.getId();
+                    break;
+                }
+            }
+            boolean motionCommandSent = false;
+            boolean sawFlySpeed = false, sawWalkSpeed = false, sawMovementSpeed = false;
+            var motionMetadata = new MotionMetadata();
             boolean changedMode = false, oak = false, birch = false, set = false, cleared = false;
             boolean vitals = false, hard = false;
             boolean sawFire = false, sawFireClear = false, sawSignedAir = false, sawOverMaxAir = false;
@@ -578,13 +687,22 @@ final class LiveApiProbe {
                 || !itemSpawns.contains(droppedId) || !itemSpawns.contains(naturalId)
                 || !lightningSpawns.contains(effectId) || !lightningSpawns.contains(strikeId)
                 || !broadcasts.containsAll(expectedBroadcasts) || destroyedBlocks.size() != 2 || fullDrops.size() != 2
-                || explosionPackets < 2 || flight.size() < 3 || !sawFireClear || !sawSignedAir || !sawOverMaxAir) {
+                || explosionPackets < 2 || flight.size() < 3 || !sawFireClear || !sawSignedAir || !sawOverMaxAir
+                || !sawFlySpeed || !sawWalkSpeed || !sawMovementSpeed || !motionMetadata.complete()) {
                 var packet = client.receivePlayPacket();
-                if (packet instanceof ClientboundPlayerAbilitiesPacket abilities
-                    && changedMode && (abilities.canFly() || !flight.isEmpty())) {
-                    flight.add((abilities.canFly() ? 4 : 0) | (abilities.isFlying() ? 2 : 0));
+                if (packet instanceof ClientboundPlayerAbilitiesPacket abilities) {
+                    if (changedMode && (abilities.canFly() || !flight.isEmpty()) && flight.size() < 3) {
+                        flight.add((abilities.canFly() ? 4 : 0) | (abilities.isFlying() ? 2 : 0));
+                    }
+                    sawFlySpeed |= abilities.getFlyingSpeed() == 0.2f && abilities.getWalkingSpeed() == 0.1f;
+                    sawWalkSpeed |= sawFlySpeed && abilities.getFlyingSpeed() == 0.2f && abilities.getWalkingSpeed() == 0.15f;
+                }
+                if (packet instanceof ClientboundUpdateAttributesPacket attributes && attributes.getEntityId() == observedPlayer) {
+                    sawMovementSpeed |= attributes.getValues().stream().anyMatch(
+                        entry -> entry.attribute().equals(Attributes.MOVEMENT_SPEED) && entry.base() == (double) 0.15f);
                 }
                 if (packet instanceof ClientboundSetEntityDataPacket data && data.id() == playerId) {
+                    motionMetadata.read(data);
                     for (var field : data.packedItems()) {
                         if (field.id() == 0 && field.value() instanceof Byte flags) {
                             if ((flags & 1) != 0) sawFire = true;
@@ -673,6 +791,18 @@ final class LiveApiProbe {
                     if (!set && stack.is(Items.DIAMOND) && stack.getCount() == 3 && stack.getComponentsPatch().isEmpty()) set = true;
                     else if (set && !cleared && stack.isEmpty()) cleared = true;
                     else throw new AssertionError("Unexpected live slot update " + stack);
+                }
+                // Let the join edits drain before issuing another batch to the owner.
+                if (!motionCommandSent && vitals && sheepRemovals.contains(sheepId)) {
+                    client.command(PLAYER_STATE_COMMAND);
+                    motionCommandSent = true;
+                }
+            }
+            if (observedPlayer != playerId) throw new AssertionError("Observer tracked the wrong player");
+            var observerMetadata = new MotionMetadata();
+            while (!observerMetadata.complete()) {
+                if (observer.receivePlayPacket() instanceof ClientboundSetEntityDataPacket data && data.id() == playerId) {
+                    observerMetadata.read(data);
                 }
             }
             if (!flight.equals(java.util.List.of(4, 6, 0))) {

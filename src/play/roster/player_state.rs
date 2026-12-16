@@ -1,6 +1,10 @@
 use super::{PlayerEntities, Slot, mailbox};
 use crate::play::PluginBlockError::{self, Unavailable, WrongOwner};
 
+pub(in crate::play) const INVISIBLE: u8 = 0x20;
+pub(in crate::play) const GLOWING: u8 = 0x40;
+const MAX_FREEZE_TICKS: i32 = 140;
+
 #[derive(Clone, Copy)]
 pub(in crate::play) struct State {
     pub allow_flight: bool,
@@ -8,6 +12,11 @@ pub(in crate::play) struct State {
     pub fire: i32,
     pub air: i32,
     pub max_air: i32,
+    pub fly_speed: f32,
+    pub walk_speed: f32,
+    pub frozen: i32,
+    pub flags: u8,
+    pub glowing_effect: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -16,15 +25,27 @@ pub(in crate::play) enum Edit {
     Flying(bool),
     Fire(i32),
     Air(i32),
+    FlySpeed(u32),
+    WalkSpeed(u32),
+    Freeze(i32),
+    Glowing(bool),
+    Invisible(bool),
 }
 
 impl Edit {
     fn decode(field: i32, value: i32) -> Option<Self> {
+        let bits = value as u32;
+        let speed_is_valid = || (-1.0..=1.0).contains(&f32::from_bits(bits));
         Some(match (field, value) {
             (0, 0 | 1) => Self::AllowFlight(value == 1),
             (1, 0 | 1) => Self::Flying(value == 1),
             (2, _) => Self::Fire(value),
             (3, _) => Self::Air(value),
+            (5, _) if speed_is_valid() => Self::FlySpeed(bits),
+            (6, _) if speed_is_valid() => Self::WalkSpeed(bits),
+            (7, 0..) => Self::Freeze(value),
+            (9, 0 | 1) => Self::Glowing(value == 1),
+            (10, 0 | 1) => Self::Invisible(value == 1),
             _ => return None,
         })
     }
@@ -39,6 +60,16 @@ impl Edit {
             Self::Flying(value) => state.flying = value,
             Self::Fire(value) => state.fire = value,
             Self::Air(value) => state.air = value,
+            Self::FlySpeed(bits) => state.fly_speed = f32::from_bits(bits) / 2.0,
+            Self::WalkSpeed(bits) => state.walk_speed = f32::from_bits(bits) / 2.0,
+            Self::Freeze(value) => state.frozen = value,
+            Self::Glowing(value) => {
+                let glowing = value || state.glowing_effect;
+                state.flags = (state.flags & !GLOWING) | (u8::from(glowing) * GLOWING);
+            }
+            Self::Invisible(value) => {
+                state.flags = (state.flags & !INVISIBLE) | (u8::from(value) * INVISIBLE);
+            }
         }
         true
     }
@@ -66,6 +97,11 @@ impl PlayerEntities {
             2 => state.fire,
             3 => state.air,
             4 => state.max_air,
+            5 => (state.fly_speed * 2.0).to_bits() as i32,
+            6 => (state.walk_speed * 2.0).to_bits() as i32,
+            7 => state.frozen,
+            8 => MAX_FREEZE_TICKS,
+            11 => i32::from(state.flags),
             _ => return None,
         })
     }

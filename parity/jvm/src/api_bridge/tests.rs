@@ -331,6 +331,38 @@ fn player_state_abi_rejects_invalid_and_inactive_calls() {
     assert_eq!(edit_state(1, 1, 2), -1);
 }
 
+fn malformed_motion_edits() -> [(i32, i32); 8] {
+    [
+        (5, f32::NAN.to_bits() as i32),
+        (5, 1.5_f32.to_bits() as i32),
+        (6, (-1.5_f32).to_bits() as i32),
+        (6, f32::INFINITY.to_bits() as i32),
+        (7, -1),
+        (8, 140),
+        (9, 2),
+        (10, -1),
+    ]
+}
+
+#[test]
+fn player_motion_abi_rejects_invalid_and_inactive_edits() {
+    use crate::{
+        rustolia_plugin_api_player_edit_state as edit_state,
+        rustolia_plugin_api_player_state as player_state,
+    };
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    for (field, value) in malformed_motion_edits() {
+        assert_eq!(edit_state(1, field, value), -1);
+    }
+    for field in 5..=12 {
+        assert_eq!(player_state(1, field), i64::MIN);
+    }
+    for field in [5, 6, 7, 9, 10] {
+        assert_eq!(edit_state(1, field, 0), -1);
+    }
+}
+
 #[test]
 #[ignore = "requires the Canvas registry snapshot"]
 fn active_plugin_abi_queries_read_the_joining_players_owner() {
@@ -567,7 +599,14 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 assert_eq!(player_state(id, 0), 0);
                 assert_eq!(player_state(id, 1), 0);
                 assert_eq!(player_state(id, 4), 300);
-                assert_eq!(player_state(id, 5), i64::MIN);
+                assert_eq!(player_state(id, 5), i64::from(0.1_f32.to_bits()));
+                assert_eq!(player_state(id, 6), i64::from(0.2_f32.to_bits()));
+                assert_eq!(player_state(id, 7), 0);
+                assert_eq!(player_state(id, 8), 140);
+                assert_eq!(player_state(id, 13), i64::MIN);
+                for (field, value) in malformed_motion_edits() {
+                    assert_eq!(edit_state(id, field, value), -1);
+                }
                 assert_eq!(edit_state(id, 4, 0), -1);
                 assert_eq!(edit_state(id, 0, -1), -1);
                 assert_eq!(edit_state(id, 1, 2), -1);
@@ -711,7 +750,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             let outcome = receive
                 .recv_timeout(Duration::from_secs(5))
                 .map_err(std::io::Error::other)?;
-            for field in 0..4 {
+            for field in [0, 1, 2, 3, 5, 6, 7, 9, 10] {
                 assert_eq!(edit_state(outcome.0, field, 0), -2);
                 assert_eq!(edit_state(i32::MAX, field, 0), -1);
             }
@@ -997,7 +1036,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 }
             }
             let id = outcome.0;
-            let edit_on_owner = |value| -> std::io::Result<()> {
+            let edit_on_owner = |field, value| -> std::io::Result<()> {
                 let (send, receive) = mpsc::channel();
                 live.world
                     .scheduler()
@@ -1006,7 +1045,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                         1,
                         None,
                         move |_, _| {
-                            let _ = send.send(edit_state(id, 2, value));
+                            let _ = send.send(edit_state(id, field, value));
                         },
                     )
                     .map_err(std::io::Error::other)?;
@@ -1014,7 +1053,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 Ok(())
             };
             for (ticks, burning) in [(119, true), (0, false)] {
-                edit_on_owner(ticks)?;
+                edit_on_owner(2, ticks)?;
                 loop {
                     let packet = viewer.receive()?;
                     if packet.id == rustolia::drops::SET_ENTITY_DATA {
@@ -1023,6 +1062,68 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                             && data.take(2)? == [0, 0]
                             && (data.take(1)?[0] & 1 != 0) == burning
                         {
+                            break;
+                        }
+                    }
+                }
+            }
+            for (field, api_speed, expected) in
+                [(5, 0.4_f32, [0.2_f32, 0.1]), (6, 0.3, [0.2, 0.15])]
+            {
+                edit_on_owner(field, api_speed.to_bits() as i32)?;
+                loop {
+                    let packet = client.receive()?;
+                    if packet.id == 65 {
+                        let speeds = &packet.payload[1..];
+                        if speeds == expected.map(f32::to_be_bytes).concat() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let movement = registry
+                .id("minecraft:attribute", "minecraft:movement_speed")
+                .unwrap();
+            loop {
+                let packet = client.receive()?;
+                if packet.id == rustolia::armor::UPDATE_ATTRIBUTES {
+                    let mut data = PacketReader::new(&packet.payload, None)?;
+                    if data.var_int()? == id
+                        && data.var_int()? == 1
+                        && data.var_int()? as u32 == movement
+                    {
+                        assert_eq!(data.take(8)?, f64::from(0.15_f32).to_be_bytes());
+                        break;
+                    }
+                }
+            }
+            // Each write must reach both clients, even when freeze ticks
+            // are reduced by the next owner tick before a viewer samples them.
+            for (field, value, field_type, expected) in [
+                (7, 140, [7, 1], 140),
+                (7, 20, [7, 1], 20),
+                (9, 1, [0, 0], 0x40),
+                (10, 1, [0, 0], 0x60),
+                (9, 0, [0, 0], 0x20),
+                (10, 0, [0, 0], 0),
+            ] {
+                edit_on_owner(field, value)?;
+                for connection in [&mut client, &mut viewer] {
+                    loop {
+                        let packet = connection.receive()?;
+                        if packet.id != rustolia::drops::SET_ENTITY_DATA {
+                            continue;
+                        }
+                        let mut data = PacketReader::new(&packet.payload, None)?;
+                        if data.var_int()? != id || data.take(2)? != field_type {
+                            continue;
+                        }
+                        let value = if field_type[0] == 7 {
+                            data.var_int()?
+                        } else {
+                            i32::from(data.take(1)?[0] & 0x60)
+                        };
+                        if value == expected {
                             break;
                         }
                     }

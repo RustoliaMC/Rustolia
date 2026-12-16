@@ -22,7 +22,9 @@ pub(super) mod movement;
 use super::*;
 use crate::config::Visuals;
 use crate::effects::Kind;
-use crate::play::roster::{EffectAttributes, EffectParticles, Metadata, Pose, Slot, Stance};
+use crate::play::roster::{
+    EffectAttributes, EffectParticles, EntityUpdate, Metadata, Pose, Slot, Stance,
+};
 use std::collections::BTreeMap;
 
 pub(super) fn tab(conn: &mut Socket, profile: &Profile, mode: GameMode) -> io::Result<()> {
@@ -55,7 +57,12 @@ pub(super) fn mode(conn: &mut Socket, profile: [u8; 16], mode: GameMode) -> io::
 
 impl Player {
     pub(super) fn metadata(&self, visuals: &Visuals) -> Metadata {
-        let invisible = self.life.effects.level(Kind::Invisibility) > 0;
+        let has_invisibility = self.life.effects.get(Kind::Invisibility).is_some();
+        let invisible = match self.invisibility_override {
+            Some((true, _)) => true,
+            Some((false, had_effect)) if had_effect == has_invisibility => false,
+            _ => has_invisibility,
+        };
         // LivingEntity.updateGlowingStatus is independent of particle visibility.
         let glowing = self.life.glowing_tag || self.life.effects.get(Kind::Glowing).is_some();
         // Entity.baseTick masks only FLAG_ONFIRE. The duration and damage
@@ -430,7 +437,30 @@ impl Tracker {
         if let Some(header) = slot.visibility.take_header() {
             conn.send(125, &header)?;
         }
-        let peers = slot.listed_peers();
+        let (peers, updates) = slot.tracking_updates();
+        let mut events = Vec::new();
+        // An owner edit can be followed by thawing or another write before
+        // this viewer samples the roster. Deliver its metadata first and
+        // use the resulting cache as the base for the current snapshot.
+        for event in updates {
+            match event.update {
+                EntityUpdate::Metadata(change) => {
+                    if let Some(peer) = self
+                        .peers
+                        .get_mut(&event.source)
+                        .filter(|peer| peer.shown.is_some() && peers.contains_key(&event.source))
+                    {
+                        let mut next = peer.metadata;
+                        change.apply(&mut next);
+                        peer.metadata
+                            .sync_fields(conn, event.source, next, Some(registry))?;
+                    }
+                }
+                EntityUpdate::Packet(packet, data, knockback) => {
+                    events.push((event.source, packet, data, knockback));
+                }
+            }
+        }
         for (&id, old) in &self.peers {
             if !peers.contains_key(&id) {
                 if old.waypoint.is_some() {
@@ -598,31 +628,26 @@ impl Tracker {
                 }
             }
         }
-        for event in slot.notifications.try_iter() {
+        for (source, packet, data, knockback) in events {
             let Some(movement) = self
                 .peers
-                .get_mut(&event.source)
+                .get_mut(&source)
                 .and_then(|peer| peer.shown.as_mut())
             else {
                 continue;
             };
-            if let Some(update) = event.knockback {
+            if let Some(update) = knockback {
                 // A newer owner tick can arrive while synchronizing other
                 // peers. Read after dequeue so a delayed hit cannot rewind it.
-                if let Some((pose, tick)) = slot.tracked_pose(event.source)
+                if let Some((pose, tick)) = slot.tracked_pose(source)
                     && visible(pose)
                 {
-                    movement.knockback(
-                        event.source,
-                        pose,
-                        tick,
-                        update,
-                        &event.data,
-                        |kind, data| conn.send(kind, data),
-                    )?;
+                    movement.knockback(source, pose, tick, update, &data, |kind, data| {
+                        conn.send(kind, data)
+                    })?;
                 }
             } else {
-                conn.send(event.packet, &event.data)?;
+                conn.send(packet, &data)?;
             }
         }
         Ok(())

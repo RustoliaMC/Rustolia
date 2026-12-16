@@ -283,9 +283,28 @@ impl Default for Metadata {
 
 pub(super) struct EntityEvent {
     pub source: i32,
-    pub packet: u32,
-    pub data: Vec<u8>,
-    pub knockback: Option<Knockback>,
+    pub update: EntityUpdate,
+}
+
+#[derive(Clone)]
+pub(super) enum EntityUpdate {
+    Packet(u32, Vec<u8>, Option<Knockback>),
+    Metadata(PluginMetadata),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PluginMetadata {
+    Flags(u8),
+    Frozen(i32),
+}
+
+impl PluginMetadata {
+    pub(super) fn apply(self, metadata: &mut Metadata) {
+        match self {
+            Self::Flags(flags) => metadata.flags = flags,
+            Self::Frozen(ticks) => metadata.frozen = ticks,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2376,7 +2395,11 @@ impl Slot {
     }
 
     pub fn entity_event(&self, source: ChunkPos, packet: u32, data: &[u8]) {
-        self.notify_trackers(source, packet, data, None);
+        self.notify_trackers(source, EntityUpdate::Packet(packet, data.to_vec(), None));
+    }
+
+    pub(super) fn plugin_metadata(&self, source: ChunkPos, metadata: PluginMetadata) {
+        self.notify_trackers(source, EntityUpdate::Metadata(metadata));
     }
 
     pub(super) fn publish_glide(&self, source: ChunkPos, velocity: [f64; 3], filter: bool) {
@@ -2384,9 +2407,11 @@ impl Slot {
         if update.send_delta {
             self.notify_trackers(
                 source,
-                crate::drops::wire::SET_ENTITY_MOTION,
-                &crate::drops::wire::motion(self.id, velocity),
-                Some(update),
+                EntityUpdate::Packet(
+                    crate::drops::wire::SET_ENTITY_MOTION,
+                    crate::drops::wire::motion(self.id, velocity),
+                    Some(update),
+                ),
             );
         }
     }
@@ -2402,9 +2427,11 @@ impl Slot {
         let update = Knockback::new(&self.last_knockback, velocity, filter, sync_velocity);
         self.notify_trackers(
             source,
-            crate::drops::wire::SET_ENTITY_MOTION,
-            data,
-            Some(update),
+            EntityUpdate::Packet(
+                crate::drops::wire::SET_ENTITY_MOTION,
+                data.to_vec(),
+                Some(update),
+            ),
         );
     }
 
@@ -2418,14 +2445,16 @@ impl Slot {
         Some((peer.pose?.0, peer.pose_tick))
     }
 
-    fn notify_trackers(
-        &self,
-        source: ChunkPos,
-        packet: u32,
-        data: &[u8],
-        knockback: Option<Knockback>,
-    ) {
-        for (&id, peer) in self.roster.peers.lock().unwrap().iter() {
+    fn notify_trackers(&self, source: ChunkPos, update: EntityUpdate) {
+        let mut peers = self.roster.peers.lock().unwrap();
+        if let EntityUpdate::Metadata(change) = update
+            && let Some(peer) = peers.get_mut(&self.id)
+        {
+            // Keep this field current before queuing the transition. The
+            // next owner tick can still publish passive changes normally.
+            change.apply(&mut peer.metadata);
+        }
+        for (&id, peer) in peers.iter() {
             if id != self.id
                 && peer.dimension == self.dimension()
                 && peer.pose.is_some_and(|(pose, _)| {
@@ -2436,9 +2465,7 @@ impl Slot {
             {
                 let _ = peer.events.try_send(EntityEvent {
                     source: self.id,
-                    packet,
-                    data: data.to_vec(),
-                    knockback,
+                    update: update.clone(),
                 });
             }
         }
@@ -2451,7 +2478,7 @@ impl Slot {
     }
 
     pub fn others(&self) -> BTreeMap<i32, Peer> {
-        self.other_peers(true)
+        self.other_peers(&self.roster.peers.lock().unwrap(), true)
     }
 
     // Take only the IDs intersecting this step. Never hold the roster
@@ -2480,15 +2507,19 @@ impl Slot {
             .collect()
     }
 
+    #[cfg(test)]
     pub fn listed_peers(&self) -> BTreeMap<i32, Peer> {
-        self.other_peers(false)
+        self.other_peers(&self.roster.peers.lock().unwrap(), false)
     }
 
-    fn other_peers(&self, local: bool) -> BTreeMap<i32, Peer> {
-        self.roster
-            .peers
-            .lock()
-            .unwrap()
+    pub(super) fn tracking_updates(&self) -> (BTreeMap<i32, Peer>, Vec<EntityEvent>) {
+        let peers = self.roster.peers.lock().unwrap();
+        let events = self.notifications.try_iter().collect();
+        (self.other_peers(&peers, false), events)
+    }
+
+    fn other_peers(&self, peers: &BTreeMap<i32, Peer>, local: bool) -> BTreeMap<i32, Peer> {
+        peers
             .iter()
             .filter(|(id, peer)| {
                 **id != self.id

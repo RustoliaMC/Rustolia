@@ -295,7 +295,9 @@ final class RustApiBridge {
     }
 
     enum PlayerState {
-        ALLOW_FLIGHT(0), FLYING(1), FIRE_TICKS(2), REMAINING_AIR(3), MAXIMUM_AIR(4);
+        ALLOW_FLIGHT(0), FLYING(1), FIRE_TICKS(2), REMAINING_AIR(3), MAXIMUM_AIR(4),
+        FLY_SPEED(5), WALK_SPEED(6), FREEZE_TICKS(7), MAX_FREEZE_TICKS(8),
+        GLOWING(9), INVISIBLE(10), SHARED_FLAGS(11), CONTROL_STATE(12);
 
         private final int field;
         PlayerState(int field) { this.field = field; }
@@ -310,6 +312,22 @@ final class RustApiBridge {
         }
         if (result == Long.MIN_VALUE) throw new IllegalStateException("Player state is unavailable");
         return (int) result;
+    }
+
+    float playerSpeed(int id, PlayerState field) {
+        return Float.intBitsToFloat(playerState(id, field));
+    }
+
+    Void editPlayerSpeed(int id, PlayerState field, float value) {
+        if (!(value <= 1.0F && value >= -1.0F)) {
+            throw new IllegalArgumentException("Speed value (" + value + ") need to be between -1 and 1");
+        }
+        return editPlayerState(id, field, Float.floatToRawIntBits(value));
+    }
+
+    Void editFreezeTicks(int id, int ticks) {
+        if (ticks < 0) throw new IllegalArgumentException("Ticks (" + ticks + ") cannot be less than 0");
+        return editPlayerState(id, PlayerState.FREEZE_TICKS, ticks);
     }
 
     Void editPlayerState(int id, PlayerState field, int value) {

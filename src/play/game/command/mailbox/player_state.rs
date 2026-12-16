@@ -1,4 +1,7 @@
 use super::{Player, Session, io};
+use crate::attributes::Key;
+use crate::effects::Kind;
+use crate::play::roster::PluginMetadata;
 use crate::play::roster::player_state::{Edit, State};
 use crate::player_data::{PlayerData, PlayerStore};
 use crate::registry::RegistrySnapshot;
@@ -15,13 +18,18 @@ impl Player {
             .unwrap_or_else(|| self.abilities.mode.may_fly())
     }
 
-    pub(in crate::play::game) fn plugin_state(&self) -> State {
+    pub(in crate::play::game) fn plugin_state(&self, flags: u8) -> State {
         State {
             allow_flight: self.allows_flight(),
             flying: self.abilities.flying,
             fire: self.life.exposure.fire,
             air: self.life.exposure.air,
             max_air: self.life.exposure.max_air,
+            fly_speed: self.abilities.fly_speed,
+            walk_speed: self.abilities.walk_speed,
+            frozen: self.life.exposure.frozen,
+            flags,
+            glowing_effect: self.life.effects.get(Kind::Glowing).is_some(),
         }
     }
 
@@ -55,7 +63,9 @@ impl Player {
         session: &mut Session<'_>,
         edit: Edit,
     ) -> io::Result<()> {
-        let mut state = self.plugin_state();
+        let visuals = session.world.visual_settings();
+        let before = self.metadata(&visuals);
+        let mut state = self.plugin_state(before.flags);
         let was_flying = state.flying;
         let applied = edit.apply(&mut state);
         if applied {
@@ -68,20 +78,51 @@ impl Player {
                 Edit::Flying(_) => self.abilities.flying = state.flying,
                 Edit::Fire(value) => self.life.exposure.fire = value,
                 Edit::Air(value) => self.life.exposure.air = value,
+                Edit::FlySpeed(_) => self.abilities.fly_speed = state.fly_speed,
+                Edit::WalkSpeed(_) => {
+                    self.abilities.walk_speed = state.walk_speed;
+                    self.attributes
+                        .set(Key::MovementSpeed, f64::from(state.walk_speed));
+                    session.slot.remember_attributes(&self.attributes);
+                }
+                Edit::Freeze(value) => self.life.exposure.frozen = value,
+                Edit::Glowing(value) => self.life.glowing_tag = value,
+                Edit::Invisible(value) => {
+                    let effect = self.life.effects.get(Kind::Invisibility).is_some();
+                    self.invisibility_override = Some((value, effect));
+                }
             }
         }
         session.slot.complete_plugin_state(edit, state);
         if !applied {
             return Ok(());
         }
-        session.publish(self);
-        match edit {
-            Edit::AllowFlight(_) => self.send_plugin_abilities(session),
-            Edit::Flying(_) if was_flying != state.flying => self.send_plugin_abilities(session),
-            Edit::Fire(_) | Edit::Air(_) => {
-                let next = self.metadata(&session.world.visual_settings());
-                self.life.metadata.sync(session.conn, session.slot.id, next)
+        let next = self.metadata(&visuals);
+        let metadata = match edit {
+            Edit::Freeze(_) if before.frozen != next.frozen => {
+                Some(PluginMetadata::Frozen(next.frozen))
             }
+            Edit::Glowing(_) | Edit::Invisible(_) if before.flags != next.flags => {
+                Some(PluginMetadata::Flags(next.flags))
+            }
+            _ => None,
+        };
+        session.publish(self);
+        if let Some(metadata) = metadata {
+            session.slot.plugin_metadata(session.view.center, metadata);
+        }
+        match edit {
+            Edit::AllowFlight(_) | Edit::FlySpeed(_) => self.send_plugin_abilities(session),
+            Edit::WalkSpeed(_) => {
+                self.send_plugin_abilities(session)?;
+                self.publish_attributes(session)
+            }
+            Edit::Flying(_) if was_flying != state.flying => self.send_plugin_abilities(session),
+            Edit::Fire(_)
+            | Edit::Air(_)
+            | Edit::Freeze(_)
+            | Edit::Glowing(_)
+            | Edit::Invisible(_) => self.life.metadata.sync(session.conn, session.slot.id, next),
             Edit::Flying(_) => Ok(()),
         }
     }

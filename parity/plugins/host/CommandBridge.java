@@ -94,7 +94,9 @@ final class CommandBridge {
 
     private long state(int id) throws Throwable {
         long snapshot = (long) playerState.invokeExact(id);
-        if (snapshot == -1L) throw new IllegalStateException("No state for player " + id);
+        if (snapshot == -1L) {
+            return Integer.toUnsignedLong(host.api.playerState(id, RustApiBridge.PlayerState.CONTROL_STATE));
+        }
         return snapshot;
     }
 
@@ -129,8 +131,12 @@ final class CommandBridge {
         when(player.isSprinting()).thenAnswer(call -> (state(id) & (8L << 8)) != 0);
         when(player.isSwimming()).thenAnswer(call -> (state(id) & (16L << 8)) != 0);
         when(player.isGliding()).thenAnswer(call -> (state(id) & (128L << 8)) != 0);
-        when(player.isInvisible()).thenAnswer(call -> (state(id) & (32L << 8)) != 0);
-        when(player.isGlowing()).thenAnswer(call -> (state(id) & (64L << 8)) != 0);
+        when(player.isInvisible()).thenAnswer(call -> (host.api.playerState(id, RustApiBridge.PlayerState.SHARED_FLAGS) & 0x20) != 0);
+        when(player.isGlowing()).thenAnswer(call -> (host.api.playerState(id, RustApiBridge.PlayerState.SHARED_FLAGS) & 0x40) != 0);
+        doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.INVISIBLE,
+            call.<Boolean>getArgument(0) ? 1 : 0)).when(player).setInvisible(anyBoolean());
+        doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.GLOWING,
+            call.<Boolean>getArgument(0) ? 1 : 0)).when(player).setGlowing(anyBoolean());
         when(player.isRiptiding()).thenAnswer(call -> (living(id, 0) & 4) != 0);
         when(player.isInsideVehicle()).thenAnswer(call -> (living(id, 0) & 256) != 0);
         when(player.getArrowsInBody()).thenAnswer(call -> living(id, 1));
@@ -153,6 +159,16 @@ final class CommandBridge {
         when(player.getCurrentInput()).thenAnswer(call -> movement((int) (state(id) >>> 16) & 127));
         when(player.getAllowFlight()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.ALLOW_FLIGHT) == 1);
         when(player.isFlying()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.FLYING) == 1);
+        when(player.getFlySpeed()).thenAnswer(call -> host.api.playerSpeed(id, RustApiBridge.PlayerState.FLY_SPEED));
+        when(player.getWalkSpeed()).thenAnswer(call -> host.api.playerSpeed(id, RustApiBridge.PlayerState.WALK_SPEED));
+        doAnswer(call -> host.api.editPlayerSpeed(id, RustApiBridge.PlayerState.FLY_SPEED,
+            call.getArgument(0))).when(player).setFlySpeed(anyFloat());
+        doAnswer(call -> host.api.editPlayerSpeed(id, RustApiBridge.PlayerState.WALK_SPEED,
+            call.getArgument(0))).when(player).setWalkSpeed(anyFloat());
+        when(player.getFreezeTicks()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.FREEZE_TICKS));
+        when(player.getMaxFreezeTicks()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.MAX_FREEZE_TICKS));
+        when(player.isFrozen()).thenAnswer(call -> player.getFreezeTicks() >= player.getMaxFreezeTicks());
+        doAnswer(call -> host.api.editFreezeTicks(id, call.getArgument(0))).when(player).setFreezeTicks(anyInt());
         when(player.getFireTicks()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.FIRE_TICKS));
         when(player.getRemainingAir()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.REMAINING_AIR));
         when(player.getMaximumAir()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.MAXIMUM_AIR));
@@ -173,7 +189,6 @@ final class CommandBridge {
             case 5 -> org.bukkit.entity.Pose.SNEAKING;
             default -> throw new IllegalStateException("Unsupported player pose");
         });
-        when(player.getFreezeTicks()).thenAnswer(call -> (int) (state(id) >>> 48));
         org.mockito.stubbing.Answer<Void> messages = call -> {
             if (!player.isOnline()
                 || player.getClientOption(ClientOption.CHAT_VISIBILITY) == ClientOption.ChatVisibility.HIDDEN) return null;
