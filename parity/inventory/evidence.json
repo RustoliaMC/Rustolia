@@ -12766,5 +12766,41 @@
     "kind": "unit",
     "behavior": "The filtered post-processing path honors the cached fluid-holding flag independently of wall passage and fluid-specific holding behavior.",
     "test": "src/fluids/engine/post.rs#post_filter_distinguishes_passage_replacement_and_source_shortcuts"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/org/jline/utils/ShutdownHooks.java",
+    "kind": "unit",
+    "behavior": "ShutdownHooks removes one entry per duplicate, allows re-registration after shutdown, and isolates task failures in FIFO order.",
+    "test": "src/canvas_vendor_api/shutdown.rs#duplicate_tasks_remove_one_entry_and_can_be_registered_again"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/com/mojang/datafixers/util/Either.java",
+    "kind": "unit",
+    "behavior": "Either combinators invoke only the selected branch and preserve left/right mapping and swap semantics.",
+    "test": "src/canvas_vendor_api/datafixers.rs#either_only_invokes_the_selected_branch"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/com/mojang/serialization/Dynamic.java",
+    "kind": "unit",
+    "behavior": "Dynamic rejects duplicate map keys, preserves array merges, and keeps original values on equal-ops convert/cast.",
+    "test": "src/canvas_vendor_api/datafixers.rs#dynamic_rejects_duplicate_map_keys_and_preserves_array_merges"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/com/mojang/datafixers/DataFixerBuilder.java",
+    "kind": "unit",
+    "behavior": "DataFixerBuilder optimized builds deduplicate versions, propagate rewrite failures, and precache selected schemas.",
+    "test": "src/canvas_vendor_api/datafixers.rs#optimized_build_deduplicates_versions_and_propagates_rewrite_failure"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/com/mojang/brigadier/suggestion/Suggestion.java",
+    "kind": "unit",
+    "behavior": "Suggestion preserves unpaired UTF-16 surrogates, Java equality/hash/Display, and JDK 25 Unicode 16 case folding.",
+    "test": "src/canvas_vendor_api/brigadier/suggestion.rs#substring_operations_preserve_unpaired_utf16_units"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/com/mojang/brigadier/suggestion/IntegerSuggestion.java",
+    "kind": "unit",
+    "behavior": "IntegerSuggestion compares numerically against integers, lexically against text suggestions, and formats Java Display/hash.",
+    "test": "src/canvas_vendor_api/brigadier/suggestion.rs#mixed_comparison_uses_text_and_integer_pairs_use_value"
   }
 ]
