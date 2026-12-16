@@ -2900,7 +2900,7 @@
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/server/level/ServerPlayerGameMode.java",
     "kind": "integration",
-    "behavior": "A Java protocol peer places and switches dust, a lever and a stone button. The T crosses a chunk border at powers 15, 14 and 13. Reopening, lamp delay, bulb latch, click filtering, release sound and unsupported drops are checked.",
+    "behavior": "A Java protocol peer places and switches dust, a lever and a stone button. The T crosses a chunk border at powers 15, 14 and 13. Reopening, lamp delay, bulb latch, click filtering, release sound and unsupported drops are checked. The release assertion filters block updates to circuit positions so ambient ticks do not affect the trace.",
     "test": "tests/play_parity.rs#canvas_redstone_crosses_chunks_restarts_and_releases_the_button"
   },
   {
@@ -10516,5 +10516,209 @@
     "kind": "integration",
     "behavior": "Dispatch BOTTLE_FILL for a water cauldron after a bucket fill, allow the plugin to veto the bottle action and verify the saved water level remains two.",
     "test": "tests/plugin_launcher.rs#explicit_local_host_uses_folia_dependencies_and_real_tcp"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/plugin/provider/type/PluginFileType.java",
+    "kind": "integration",
+    "behavior": "Prefer Paper metadata in a dual-descriptor JAR and resolve a Bukkit hard dependency through a case-insensitive alias before constructing the ordered sidecar arguments.",
+    "test": "tests/plugin_sidecar_integration.rs#mixed_graph_prefers_paper_and_resolves_legacy_aliases_case_insensitively"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/LegacyPluginLoadingStrategy.java",
+    "kind": "integration",
+    "behavior": "Reject missing hard dependencies, cycles and case-insensitive collisions among plugin names and provided aliases.",
+    "test": "tests/plugin_sidecar_integration.rs#rejects_missing_dependencies_cycles_and_collisions"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/dependency/BootstrapMetaDependencyTree.java",
+    "kind": "integration",
+    "behavior": "Resolve server dependencies independently and reject an otherwise valid server plan when a required Paper bootstrap dependency is missing.",
+    "test": "tests/plugin_sidecar_integration.rs#paper_dependencies_use_the_requested_phase"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/plugin/provider/configuration/PaperPluginMeta.java",
+    "kind": "integration",
+    "behavior": "Validate both descriptors when both exist, including malformed YAML and missing support declarations, before preferring Paper metadata.",
+    "test": "tests/plugin_sidecar_integration.rs#every_present_descriptor_is_checked"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/plugin/provider/source/FileProviderSource.java",
+    "kind": "integration",
+    "behavior": "Reject oversized or inconsistent JAR descriptor entries during native preflight.",
+    "test": "tests/plugin_sidecar_integration.rs#rejects_oversized_and_inconsistent_zip_entries"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/plugin/provider/source/FileProviderSource.java",
+    "kind": "integration",
+    "behavior": "Accept the four MiB manifest budget at its boundary and count both descriptors in a dual-descriptor JAR against that budget.",
+    "test": "tests/plugin_sidecar_integration.rs#batch_budget_accepts_four_mib_and_counts_both_descriptors"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/plugin/provider/source/DirectoryProviderSource.java",
+    "kind": "integration",
+    "behavior": "Discover only top-level JARs in sorted order and leave an empty plan on the native path.",
+    "test": "tests/plugin_sidecar_integration.rs#discovery_is_top_level_sorted_and_empty_plans_stay_native"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/plugin/provider/source/DirectoryProviderSource.java",
+    "kind": "integration",
+    "behavior": "Accept a JAR symlink to a regular file on Unix and reject dangling links and links to directories.",
+    "test": "tests/plugin_sidecar_integration.rs#discovery_follows_only_jar_symlinks_to_regular_files"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/plugin/provider/type/spigot/SpigotPluginProvider.java",
+    "kind": "integration",
+    "behavior": "Run the CLI with an empty PATH, accept a Canvas-marked Bukkit JAR and reject a JAR without an enabled support flag.",
+    "test": "tests/plugin_sidecar_integration.rs#cli_preflight_accepts_supported_jars_and_rejects_unsupported_jars"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/plugin/PluginInitializerManager.java",
+    "kind": "integration",
+    "behavior": "Reach the native startup path by default and with empty discovery, reject an invalid batch before creating the server root, and pass a valid batch to the adapter in dependency order.",
+    "test": "tests/plugin_sidecar_integration.rs#server_hands_off_only_a_valid_non_empty_plan"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/plugin/provider/type/paper/PaperPluginParent.java",
+    "kind": "integration",
+    "behavior": "Native preflight accepts mixed Paper and Bukkit dependency order and rejects invalid dual metadata. The Java FFM probe parity/jvm/ApiBridgeProbe.java#run checks mixed and dual descriptors, bootstrap dependencies and inactive-session sentinels. The loopback probe parity/plugins/host/LiveApiProbe.java#main joins the mixed host while the fixture checks bootstrap before Paper load, Bukkit dependency availability at load and enable, and the Paper permission at enable.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#preflight_validates_manifest_before_visiting_in_dependency_order"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "Read the block state ID, actual block and block registry ID on the joining player's live owner. The Java client parity/plugins/host/LiveApiProbe.java#main triggers the fixture's owner-side comparisons through parity/plugins/host/LiveApiProbe.java#verify.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
+    "kind": "integration",
+    "behavior": "Resolve the joining player's native handle and read 20 health through the live ABI during the join callback. Health returns NaN after the session closes.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/GlobalConfiguration.java",
+    "kind": "integration",
+    "behavior": "Validate all six YAML documents before publishing one snapshot with derived dimension settings, Anti-Xray controllers and runtime settings. Invalid candidates retain the previous snapshot.",
+    "test": "tests/datapack_and_reload_integration.rs#reload_publishes_all_documents_and_derived_settings_in_one_generation"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/antixray/ChunkPacketBlockControllerAntiXray.java",
+    "kind": "integration",
+    "behavior": "Enable the live mode-one controller and update tick rate and overload threshold. Reject an invalid Paper world version while retaining the controller and both scheduler settings.",
+    "test": "tests/live_operations_integration.rs#local_reload_publishes_mode_one_and_rejects_an_invalid_generation"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/io/papermc/paper/threadedregions/RegionizedServer.java",
+    "kind": "integration",
+    "behavior": "Select the configured Affinity or Work-Stealing policy at startup in serve, play and server. Reload the overload threshold, resize to four and then one worker, reject invalid counts and read profiler output through both console names.",
+    "test": "tests/live_operations_integration.rs#live_console_reloads_overload_threshold_and_resizes_configured_schedulers"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/commands/ReloadCommand.java",
+    "kind": "integration",
+    "behavior": "Dispatch reload-config through the play and status consoles, including a leading slash, and report successful publication.",
+    "test": "tests/live_operations_integration.rs#live_console_dispatches_operations_in_play_and_serve"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/PackRepository.java",
+    "kind": "integration",
+    "behavior": "Combine directory and ZIP packs with vanilla, honor disabled packs and selection order, expose recipe, loot table, predicate and function resources, and resolve merged and replaced tags.",
+    "test": "tests/datapack_and_reload_integration.rs#directory_and_zip_packs_overlay_resources_and_merge_tags"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/tags/TagLoader.java",
+    "kind": "integration",
+    "behavior": "Resolve nested tag references after merging layers, honor replace, and reject a cyclic tag reference.",
+    "test": "tests/datapack_and_reload_integration.rs#directory_and_zip_packs_overlay_resources_and_merge_tags"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/PackRepository.java",
+    "kind": "integration",
+    "behavior": "Diagnose invalid metadata, incompatible format and invalid archives or resources without exposing any resource from the rejected pack.",
+    "test": "tests/datapack_and_reload_integration.rs#rejected_packs_leave_no_partial_resources"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/packs/repository/ServerPacksSource.java",
+    "kind": "integration",
+    "behavior": "Start a fresh world with a directory pack and publish recipe, tag and function resources as one overlay. Reload a changed pack, report a rejected pack and preserve the active overlay if rediscovery fails.",
+    "test": "tests/live_operations_integration.rs#local_startup_and_reload_publish_complete_data_pack_overlays"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/storage/LevelStorageSource.java",
+    "kind": "integration",
+    "behavior": "Refuse fresh-world initialization when a directory with data packs also contains unexpected entries or when the datapacks path is a file.",
+    "test": "tests/live_operations_integration.rs#datapacks_do_not_make_a_directory_with_unexpected_entries_fresh"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/commands/DataPackCommand.java",
+    "kind": "integration",
+    "behavior": "List and reload data packs through the play console on a reopened save, including slash-prefixed commands and repeated spaces.",
+    "test": "tests/live_operations_integration.rs#live_console_dispatches_operations_in_play_and_serve"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO.java",
+    "kind": "integration",
+    "behavior": "Drain bounded concurrent checkpoint submissions and reopen the saved Anvil chunks, updated block entity and entity data. Check progress counters and the Linux low-disk warning.",
+    "test": "tests/datapack_and_reload_integration.rs#async_region_checkpoint_drains_concurrent_submissions_and_round_trips"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO.java",
+    "kind": "integration",
+    "behavior": "Return the first write failure from flush and shutdown after draining a later valid save.",
+    "test": "tests/datapack_and_reload_integration.rs#async_barriers_return_the_first_error_after_draining_later_jobs"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/io/papermc/paper/threadedregions/TickRegionScheduler.java",
+    "kind": "integration",
+    "behavior": "Run EDF, Affinity and Work-Stealing through the same region merge and split and verify ownership, relative deadlines, location tasks and global task counts.",
+    "test": "tests/scheduler_policies_integration.rs#every_policy_preserves_ownership_tasks_and_inherited_deadlines"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/AffinitySchedulerThreadPool.java",
+    "kind": "integration",
+    "behavior": "Grow from two workers to six while claims are in flight and retire back to two without losing owner progress through a merge and split.",
+    "test": "tests/scheduler_policies_integration.rs#resize_grows_and_retires_workers_with_claims_in_flight"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkTaskScheduler.java",
+    "kind": "integration",
+    "behavior": "Honor priorities and promotion, cancel queued and running jobs, and deliver each result on the current region owner after ownership changes.",
+    "test": "tests/scheduler_policies_integration.rs#moonrise_prioritizes_cancels_and_delivers_on_the_current_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/ChunkLightTask.java",
+    "kind": "integration",
+    "behavior": "Use an instrumented chunk backend to check status progression and lighting before delivering the result on the owner.",
+    "test": "tests/scheduler_policies_integration.rs#moonrise_runs_ported_chunk_generation_and_lighting_before_owner_delivery"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/profiler/RegionProfiler.java",
+    "kind": "integration",
+    "behavior": "Read live worker and region snapshots, including ownership, loaded chunks, tick rates, tick duration and utilisation.",
+    "test": "tests/scheduler_policies_integration.rs#canvas_profiler_samples_real_region_and_spark_world_data"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/FoliaSparkPlugin.java",
+    "kind": "integration",
+    "behavior": "Expose native Spark-style worker and world telemetry, including scheduler policy, global TPS and per-region metrics.",
+    "test": "tests/scheduler_policies_integration.rs#canvas_profiler_samples_real_region_and_spark_world_data"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/block/RespawnAnchorBlock.java",
+    "kind": "integration",
+    "behavior": "Use a charged Overworld anchor over TCP and verify saved Anvil blocks show anchor removal, destruction and fire in the dry case and protected terrain beside a waterlogged block.",
+    "test": "tests/live_operations_integration.rs#dry_anchor_destroys_and_ignites_while_waterlogging_protects_terrain"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/block/RespawnAnchorBlock.java",
+    "kind": "integration",
+    "behavior": "Bind a player's spawn to a charged Nether anchor and verify death respawn leaves one of the original two charges in the saved chunk.",
+    "test": "tests/live_operations_integration.rs#charged_nether_anchor_binds_spawn_and_debits_after_death"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/level/ServerPlayer.java",
+    "kind": "integration",
+    "behavior": "Persist the anchor respawn point and the Nether dimension after a connected player's death and respawn.",
+    "test": "tests/live_operations_integration.rs#charged_nether_anchor_binds_spawn_and_debits_after_death"
   }
 ]

@@ -17,8 +17,12 @@ The launcher prepares the pinned server data, builds Rustolia in release mode an
 - The default is a seeded Overworld with a saved spawn. Set `level-type=flat`, `amplified` or `large_biomes` before generating the world to select another preset. Fresh seeded worlds include [monster rooms](parity/terrain/#monster-rooms) with loot chests even when `generate-structures=false`. Ordinary [spawners](parity/play/#mob-spawners) count down near a player and can spawn zombies, spiders and skeletons in the dark. The generator implements only part of vanilla terrain and structures. Reopening uses the saved seed and generation profile. A conflicting explicit seed fails before play.
 - `server` reads `config/canvas-server.yml`, `config/canvas-worlds.yml` and the selected world’s `canvas-patch.yml`. The [settings table](parity/config/) identifies which options affect the runtime. The default capacity of 20 has yet to be load-tested.
 - Try `status`, `list`, `op <player>`, `tick query`, `weather rain 30s` and `save-all flush` in the [host console](parity/console/). A closed stdin leaves the dedicated server running. The old `serve` command handles status only.
+- Use `reload-config` to validate configuration and apply supported settings live. Use `workers <count>` to resize the region worker pool and `profiler` (alias `spark`) to see the scheduler policy, worker and region counts, and tick metrics.
+- Place directory or ZIP packs in `<world>/datapacks/` before starting a fresh or existing world. Use `datapack list` to see loaded packs and diagnostics, and `datapack reload` to rescan and publish the supported resource overlays.
 
-The launcher reuses local snapshots under `target/registry/`. Use `--refresh` to regenerate them or `--prepare-only` to prepare them without starting a server. With the data ready, the equivalent direct command is `cargo run --locked --release -- server`. The standalone Rust process runs without a JVM.
+The launcher reuses local snapshots under `target/registry/`. Use `--refresh` to regenerate them or `--prepare-only` to prepare them without starting a server. With the data ready, `rustolia server [root] [--plugins <path>...]` runs as a standalone Rust process with zero JVMs by default.
+
+`rustolia preflight-plugins <path>...` validates plugin JARs or scans the top level of supplied directories without starting Java. Pass `--plugins` to opt into the experimental JVM plugin adapter in a separate loopback session. It supports compatible Folia or Canvas JARs with `plugin.yml` or `paper-plugin.yml`, including mixed dependency sets.
 
 ## Try a disposable world
 
