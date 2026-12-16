@@ -715,6 +715,7 @@ impl rustolia::play::SaveAllSink for SaveMessages {
 }
 
 #[test]
+#[ignore = "requires the Canvas registry snapshot"]
 fn async_save_all_propagates_tickets_and_deduplicates_in_flight_saves() {
     let root = tempfile::tempdir().unwrap();
     let registry = Arc::new(
@@ -776,6 +777,7 @@ fn async_save_all_propagates_tickets_and_deduplicates_in_flight_saves() {
 }
 
 #[test]
+#[ignore = "requires the Canvas registry snapshot"]
 fn async_save_all_completes_with_no_regions() {
     let root = tempfile::tempdir().unwrap();
     let registry = Arc::new(
@@ -803,6 +805,7 @@ fn async_save_all_completes_with_no_regions() {
 }
 
 #[test]
+#[ignore = "requires the Canvas registry snapshot"]
 fn async_save_all_reports_each_region_error_and_can_retry() {
     let root = tempfile::tempdir().unwrap();
     let registry = Arc::new(

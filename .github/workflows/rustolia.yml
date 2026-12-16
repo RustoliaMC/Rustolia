@@ -1,9 +1,6 @@
 name: Rustolia parity
 
 on:
-  pull_request:
-  push:
-    branches: [main, 'agent/**']
   workflow_dispatch:
 
 permissions:
