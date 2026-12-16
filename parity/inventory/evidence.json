@@ -242,7 +242,7 @@
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/RegionFile.java",
     "kind": "differential",
-    "behavior": "The Rust and Canvas region implementations read each other’s negative-coordinate region records and oversized external chunks.",
+    "behavior": "The Rust and Canvas region implementations read each other\u2019s negative-coordinate region records and oversized external chunks.",
     "test": "tests/storage.rs#anvil_streams_round_trip_through_canvas"
   },
   {
@@ -950,7 +950,7 @@
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/RecipeManager.java",
     "kind": "differential",
-    "behavior": "Compare vanilla recipe ordering, assembly and container remainders for 2×2 and 3×3 inputs, including shadowed recipes.",
+    "behavior": "Compare vanilla recipe ordering, assembly and container remainders for 2\u00d72 and 3\u00d73 inputs, including shadowed recipes.",
     "test": "tests/crafting_parity.rs#canvas_ordered_recipe_manager_assembly_and_remainders"
   },
   {
@@ -5012,7 +5012,7 @@
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/block/BaseFireBlock.java",
     "kind": "integration",
-    "behavior": "Burning the last fuel across a chunk edge invokes burn, spread, placement fade and source shape fade in order and reserves the short-lived flame’s successor.",
+    "behavior": "Burning the last fuel across a chunk edge invokes burn, spread, placement fade and source shape fade in order and reserves the short-lived flame\u2019s successor.",
     "test": "src/play/world/farming/fire/events.rs#burning_the_last_fuel_fades_the_new_fire_then_the_source"
   },
   {
@@ -5168,7 +5168,7 @@
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/block/FireBlock.java",
     "kind": "integration",
-    "behavior": "A checkpoint racing a veto during scheduled fire dispatch retains the fire and its 30–39 tick successor. The next checkpoint captures an approved fade and a new two-tick observer request in another region file. A reentrant save is refused.",
+    "behavior": "A checkpoint racing a veto during scheduled fire dispatch retains the fire and its 30\u201339 tick successor. The next checkpoint captures an approved fade and a new two-tick observer request in another region file. A reentrant save is refused.",
     "test": "src/play/world/tests/sapling_save.rs#checkpoint_during_fire_veto_persists_successor"
   },
   {
@@ -5588,7 +5588,7 @@
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/world/item/crafting/MapExtendingRecipe.java",
     "kind": "differential",
-    "behavior": "Seven accepted extensions and seven rejected grids cover 3×3 shapes, missing data and maximum scale. Compare menu previews and pickups.",
+    "behavior": "Seven accepted extensions and seven rejected grids cover 3\u00d73 shapes, missing data and maximum scale. Compare menu previews and pickups.",
     "test": "tests/maps_parity.rs#canvas_map_creation_crafting_and_saved_ids_across_restart"
   },
   {
@@ -10814,7 +10814,7 @@
   {
     "source": "canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/SchedulerRegistry.java",
     "kind": "unit",
-    "behavior": "Honor the configured delay before an idle Affinity worker steals another lane’s expired region.",
+    "behavior": "Honor the configured delay before an idle Affinity worker steals another lane\u2019s expired region.",
     "test": "src/scheduler/workers/policy.rs#affinity_waits_for_the_foreign_lane_threshold"
   },
   {
@@ -10868,7 +10868,7 @@
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/world/entity/projectile/ShulkerBullet.java",
     "kind": "unit",
-    "behavior": "Construct the MC-221257 bubble requests using the bullet’s moved position and velocity.",
+    "behavior": "Construct the MC-221257 bubble requests using the bullet\u2019s moved position and velocity.",
     "test": "src/play/world/mobs/bullets/contact.rs#canvas_0108_bullet_bubbles_use_the_moved_position_and_velocity"
   },
   {
@@ -10904,7 +10904,7 @@
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundDebugSubscriptionRequestPacket.java",
     "kind": "integration",
-    "behavior": "Reject a non-operator subscription and retain a request from an operator in the player’s subscription list.",
+    "behavior": "Reject a non-operator subscription and retain a request from an operator in the player\u2019s subscription list.",
     "test": "src/play/game/operator_packets/tests.rs#operator_packet_owner_permissions_and_persistence"
   },
   {
@@ -11114,7 +11114,7 @@
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/ping/ServerboundPingRequestPacket.java",
     "kind": "differential",
-    "behavior": "The assembled Canvas client writes a signed-long ping using its status codec and reads Rust’s matching pong.",
+    "behavior": "The assembled Canvas client writes a signed-long ping using its status codec and reads Rust\u2019s matching pong.",
     "test": "tests/status_parity.rs#canvas_codecs_read_rust_status_and_pong"
   },
   {
@@ -11840,7 +11840,7 @@
   {
     "source": "paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlock.java",
     "kind": "integration",
-    "behavior": "LiveApiProbe places a chest, trapped chest and barrel on the joining player’s owner and checks the default and explicit snapshot settings with Canvas flags 1 and 2.",
+    "behavior": "LiveApiProbe places a chest, trapped chest and barrel on the joining player\u2019s owner and checks the default and explicit snapshot settings with Canvas flags 1 and 2.",
     "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
   },
   {
@@ -11882,7 +11882,7 @@
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetEntityDataPacket.java",
     "kind": "integration",
-    "behavior": "LiveApiProbe decodes a tracked cow’s glowing bit, custom name, name visibility and silent flag after plugin edits.",
+    "behavior": "LiveApiProbe decodes a tracked cow\u2019s glowing bit, custom name, name visibility and silent flag after plugin edits.",
     "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
   },
   {
@@ -12170,7 +12170,7 @@
   {
     "source": "canvas-server/paper-patches/base/0002-Region-Threading.patch::src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java",
     "kind": "integration",
-    "behavior": "LiveApiProbe checks a spawned cow’s maximum health and Canvas validation message, rejects off-owner health writes, decodes tracked health at 8 and 5, and checks lethal damage removal and direct zero-health death.",
+    "behavior": "LiveApiProbe checks a spawned cow\u2019s maximum health and Canvas validation message, rejects off-owner health writes, decodes tracked health at 8 and 5, and checks lethal damage removal and direct zero-health death.",
     "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
   },
   {
@@ -12436,5 +12436,41 @@
     "kind": "integration",
     "behavior": "The native TCP fixture sees an absolute position for the same mob ID after a move across loaded columns. In parity/plugins/host/LiveApiProbe.java#verifySpawnedEntityPackets the TCP position also reflects the destination selected by the Bukkit listener.",
     "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/Part.java",
+    "kind": "unit",
+    "behavior": "Part replaces option definitions in place, harvests in declaration order, and preserves comments and unknown keys on save.",
+    "test": "src/canvas_runtime/tests.rs#part_save_preserves_comments_unknown_keys_and_existing_order"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/Undocumented.java",
+    "kind": "unit",
+    "behavior": "Undocumented exemptions inherit from the enclosing part, allow field overrides, and reject empty reasons.",
+    "test": "src/canvas_runtime/tests.rs#undocumented_exemption_is_inherited_and_field_override_takes_priority"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/Resolver.java",
+    "kind": "unit",
+    "behavior": "ConfigurationProvider runs Resolver diff callbacks and skips on_finish_load when decode fails.",
+    "test": "src/canvas_runtime/tests.rs#solid_provider_rejects_nonmapping_and_does_not_finish_on_decode_error"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/ConfigurationProvider.java",
+    "kind": "unit",
+    "behavior": "Solid and patchable providers flood defaults, reconcile diffs, create headers, and merge only existing patch keys.",
+    "test": "src/canvas_runtime/tests.rs#solid_provider_floods_then_reconciles_and_reloads_the_written_file"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/ConfigurationProvider.java",
+    "kind": "unit",
+    "behavior": "Patchable configuration provider creates header-only patch files and merges overrides without mutating the patch file.",
+    "test": "src/canvas_runtime/tests.rs#patch_provider_creates_header_and_merges_only_existing_keys_without_writing"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/Validator.java",
+    "kind": "unit",
+    "behavior": "Validator traverses nested parts and sequences before parent callbacks and skips final or null arrays.",
+    "test": "src/canvas_runtime/tests.rs#validator_traverses_nested_parts_and_sequences_before_parent_callbacks"
   }
 ]
