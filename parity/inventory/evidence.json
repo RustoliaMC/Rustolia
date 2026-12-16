@@ -13084,5 +13084,59 @@
     "kind": "unit",
     "behavior": "SynchronisedLong2ObjectMap serializes cross-thread compute while permitting same-thread reentry, recovers on callback panic, and evicts LRU entries.",
     "test": "src/paper_components_moonrise/moonrise/collections.rs#synchronised_long2object_map_serializes_compute_and_evicts_lru"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/alternate/current/wire/UpdateOrder.java",
+    "kind": "unit",
+    "behavior": "UpdateOrder matches all four Java neighbor notification sequences, clockwise rotations, and case-insensitive by_id lookup.",
+    "test": "src/world_subsystems/alternate_current.rs#update_order_matches_all_java_neighbor_sequences"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/alternate/current/wire/Node.java",
+    "kind": "unit",
+    "behavior": "Node caches reciprocal neighbor links and revalidates block types on invalidation.",
+    "test": "src/world_subsystems/alternate_current.rs#node_caches_reciprocal_neighbors_and_revalidates_block_type"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/alternate/current/wire/WireNode.java",
+    "kind": "unit",
+    "behavior": "WireNode tracks equal-power flow merging, discovery reset, survival breaks, and power state writes.",
+    "test": "src/world_subsystems/alternate_current.rs#wire_node_tracks_equal_flow_reset_and_power_write"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/alternate/current/wire/WireConnection.java",
+    "kind": "unit",
+    "behavior": "WireConnection distinguishes flat bidirectional links from one-way upper/lower slope connections based on adjacent conductors.",
+    "test": "src/world_subsystems/alternate_current.rs#wire_connection_distinguishes_bidirectional_and_one_way_slopes"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/alternate/current/wire/WireConnectionManager.java",
+    "kind": "unit",
+    "behavior": "WireConnectionManager builds flow masks, iterates direction groups in UpdateOrder sequence, and clears cleanly.",
+    "test": "src/world_subsystems/alternate_current.rs#wire_connection_manager_rebuilds_flow_mask_and_orders_direction_groups"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/alternate/current/wire/SimpleQueue.java",
+    "kind": "unit",
+    "behavior": "SimpleQueue maintains FIFO ordering and allows reuse after clear.",
+    "test": "src/world_subsystems/alternate_current.rs#simple_queue_is_fifo_and_clear_allows_reuse"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/alternate/current/wire/PriorityQueue.java",
+    "kind": "unit",
+    "behavior": "PriorityQueue orders all 16 priority buckets FIFO and reinserts reprioritized entries at the destination tail.",
+    "test": "src/world_subsystems/alternate_current.rs#priority_queue_orders_all_buckets_and_reinserts_at_new_tail"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/alternate/current/wire/LevelHelper.java",
+    "kind": "unit",
+    "behavior": "LevelHelper invokes the redstone event before writing, checks Y and section availability, and passes client update flags.",
+    "test": "src/world_subsystems/alternate_current.rs#level_helper_applies_event_then_checks_section_and_notifies"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/alternate/current/wire/WireHandler.java",
+    "kind": "unit",
+    "behavior": "WireHandler propagates power, discovers oriented roots, depowers loops across chunks, merges callbacks, and orders block and shape notifications.",
+    "test": "src/world_subsystems/alternate_current.rs#wire_handler_orders_block_notifications_by_flow_and_shapes_by_vanilla_order"
   }
 ]
