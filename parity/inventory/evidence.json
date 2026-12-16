@@ -12616,5 +12616,23 @@
     "kind": "unit",
     "behavior": "FoliaPlatformInfo exposes server platform type, brand, version, Minecraft version, and spark version metadata.",
     "test": "src/canvas_runtime/spark/mod.rs#folia_platform_info_reports_server_values_and_fixed_spark_identity"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/RegionResourceBar.java",
+    "kind": "unit",
+    "behavior": "RegionResourceBar compiles default and custom formats, gates on world config and 1s cadence, and updates local player displays.",
+    "test": "src/canvas_runtime/world/region_bar.rs#format_normalizes_only_exact_keys_and_compiles_static_runs_separately"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/RegionizedTpsBar.java",
+    "kind": "unit",
+    "behavior": "RegionizedTpsBar formats TPS, MSPT, utilization, and players with CommandUtil color thresholds and sprinting overrides.",
+    "test": "src/canvas_runtime/world/region_bar.rs#tps_formats_metrics_and_preserves_sprinting_and_unclamped_progress"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/RegionizedRamBar.java",
+    "kind": "unit",
+    "behavior": "RegionizedRamBar formats MiB used/Xmx/percent with zero-max guard and clamped bossbar progress.",
+    "test": "src/canvas_runtime/world/region_bar.rs#ram_formats_mib_and_percent_and_clamps_only_progress"
   }
 ]
