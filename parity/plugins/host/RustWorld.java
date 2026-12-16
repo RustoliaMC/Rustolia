@@ -43,8 +43,8 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * A narrow, fail-closed World adapter. Location objects contain coordinates,
  * never cached block data or an ownership token. Both downcalls recheck the
  * region on the Rust worker. Only loaded chunks and physics-free writes in
- * this probe are supported. The TCP route exposes read-only owner snapshots
- * and a temporary event preview. Machine timers come from placed blocks.
+ * this probe are supported. Owner snapshots and temporary event previews are
+ * read-only. Machine timers come from placed blocks.
  */
 final class RustWorld {
     private final MethodHandle chunkAt, get, set, action, machine, configFlags;
@@ -101,6 +101,8 @@ final class RustWorld {
                 FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT)), 0, dimension);
             get = MethodHandles.insertArguments(linker.downcallHandle(symbols.findOrThrow("rustolia_live_world_block_get"),
                 FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT)), 0, dimension);
+            set = MethodHandles.insertArguments(linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_block_set"),
+                FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT)), 0, dimension);
             machine = MethodHandles.insertArguments(linker.downcallHandle(symbols.findOrThrow("rustolia_live_world_machine"),
                 FunctionDescriptor.of(MemoryLayout.structLayout(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT,
                     JAVA_DOUBLE, JAVA_LONG), JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT)), 1, dimension);
@@ -109,10 +111,10 @@ final class RustWorld {
                 FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
             get = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_block_get"),
                 FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+            set = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_block_set"),
+                FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
             machine = null;
         }
-        set = live ? null : linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_block_set"),
-            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         action = live ? null : linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_block_action"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         var key = org.bukkit.NamespacedKey.minecraft(switch (dimension) {
@@ -468,15 +470,20 @@ final class RustWorld {
                     z + face.getModZ() * distance);
             }
             case "setType", "setBlockData" -> {
-                if (set == null) throw new UnsupportedOperationException("Read-only live event snapshot");
+                if (args[0] == null) {
+                    throw new IllegalArgumentException("Block state cannot be null");
+                }
                 if (args.length != 2 || (boolean) args[1]) {
-                    throw new UnsupportedOperationException("Physics outside fixture scope");
+                    throw new UnsupportedOperationException(live ? "Physics outside live FFM block-write scope"
+                        : "Physics outside fixture scope");
                 }
                 var state = args[0] instanceof Material material
                     ? CraftMagicNumbers.getBlock(material).defaultBlockState()
                     : ((CraftBlockData) args[0]).getState();
                 int id = net.minecraft.world.level.block.Block.getId(state);
-                checked((int) set.invokeExact(x, y, z, id));
+                int status = (int) set.invokeExact(x, y, z, id);
+                if (live && status == -1) throw new UnsupportedOperationException("Unavailable live block write");
+                checked(status);
                 yield null;
             }
             default -> throw new UnsupportedOperationException(method.toString());

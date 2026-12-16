@@ -44,7 +44,7 @@ final class CommandBridge {
         this.host = host;
         this.map = map;
         locations = new PlayerLocations(symbols, host.worlds);
-        inventory = new PlayerInventoryView(symbols);
+        inventory = new PlayerInventoryView(symbols, host.api);
         ender = new EnderInventory(symbols, arena);
         tags = new PlayerTags(host, symbols);
         presentation = new PlayerPresentation(host, symbols);

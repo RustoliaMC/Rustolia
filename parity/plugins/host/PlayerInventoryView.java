@@ -12,12 +12,14 @@ import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collections;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.world.entity.EntityEquipment;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.inventory.CraftInventoryPlayer;
+import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.EquipmentSlot;
@@ -30,10 +32,12 @@ import static org.mockito.Mockito.*;
  * copies cross into Java. Mutators cannot implicitly discard game state. */
 final class PlayerInventoryView {
     private final MethodHandle query, read, word, edit, mend;
+    private final RustApiBridge api;
     private static final int STORED = Inventory.SLOT_OFFHAND + 1;
     private static final int SIZE = Inventory.INVENTORY_SIZE + Inventory.EQUIPMENT_SLOT_MAPPING.size();
 
-    PlayerInventoryView(SymbolLookup symbols) {
+    PlayerInventoryView(SymbolLookup symbols, RustApiBridge api) {
+        this.api = api;
         var layout = MemoryLayout.structLayout(JAVA_FLOAT, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT,
             JAVA_FLOAT, JAVA_FLOAT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_INT);
         var linker = Linker.nativeLinker();
@@ -96,7 +100,40 @@ final class PlayerInventoryView {
         }
     }
 
-    private PlayerInventory view(Player player, int id) {
+    private int writeSlot(int id, Object slot) throws Throwable {
+        if (slot instanceof Integer index) {
+            if (index < 0 || index >= SIZE) throw new IndexOutOfBoundsException(index);
+            if (index >= STORED) throw new UnsupportedOperationException("Unsupported inventory slot " + index);
+            return index;
+        }
+        return switch ((EquipmentSlot) slot) {
+            case HAND -> status(id).selected();
+            case OFF_HAND -> 40;
+            case FEET -> 36;
+            case LEGS -> 37;
+            case CHEST -> 38;
+            case HEAD -> 39;
+            case BODY, SADDLE -> throw new UnsupportedOperationException("Unsupported equipment slot " + slot);
+        };
+    }
+
+    private void write(int id, int slot, org.bukkit.inventory.ItemStack stack) {
+        String itemId = "";
+        int count = 0;
+        if (stack != null && !stack.isEmpty() && !stack.getType().isAir() && stack.getAmount() != 0) {
+            var nms = CraftItemStack.asNMSCopy(stack);
+            if (!nms.getComponentsPatch().isEmpty()) {
+                throw new UnsupportedOperationException("Custom item components are not yet supported on live inventory writes");
+            }
+            itemId = BuiltInRegistries.ITEM.getKey(nms.getItem()).toString();
+            count = nms.getCount();
+        }
+        int result = api.playerSetItem(id, slot, itemId, count);
+        if (result == 0) throw new IllegalStateException("No active player inventory for " + id);
+        if (result < 0) throw new IllegalArgumentException("Live inventory write rejected for slot " + slot);
+    }
+
+    private PlayerInventory view(Player player, LiveHost host, int id) {
         return (PlayerInventory) Proxy.newProxyInstance(PlayerInventory.class.getClassLoader(),
             new Class<?>[]{PlayerInventory.class, org.bukkit.inventory.EntityEquipment.class},
             (proxy, method, args) -> switch (method.getName()) {
@@ -124,6 +161,28 @@ final class PlayerInventoryView {
                     var slot = (EquipmentSlot) args[0];
                     if (slot == EquipmentSlot.HAND) yield fetch(id, -1, 1).getItemInMainHand();
                     yield fetch(id, 36, 5).getItem(slot);
+                }
+                case "setItem", "clear", "setItemInMainHand", "setItemInHand", "setItemInOffHand",
+                     "setBoots", "setLeggings", "setChestplate", "setHelmet" -> {
+                    String name = method.getName();
+                    int supportedArgs = name.equals("setItem") ? 2 : 1;
+                    if (args == null || args.length != supportedArgs) {
+                        throw new UnsupportedOperationException(method.toString());
+                    }
+                    if (!host.ownsEntity(player)) throw new IllegalStateException("Not on player owner");
+                    int slot = switch (name) {
+                        case "setItem", "clear" -> writeSlot(id, args[0]);
+                        case "setItemInMainHand", "setItemInHand" -> status(id).selected();
+                        case "setItemInOffHand" -> 40;
+                        case "setBoots" -> 36;
+                        case "setLeggings" -> 37;
+                        case "setChestplate" -> 38;
+                        case "setHelmet" -> 39;
+                        default -> throw new AssertionError(name);
+                    };
+                    var stack = name.equals("clear") ? null : (org.bukkit.inventory.ItemStack) args[supportedArgs - 1];
+                    write(id, slot, stack);
+                    yield null;
                 }
                 case "getContents" -> fetch(id, 0, STORED).getContents();
                 case "getArmorContents" -> fetch(id, 36, 4).getArmorContents();
@@ -155,7 +214,7 @@ final class PlayerInventoryView {
         if (slot < 0) return amount;
         boolean finish = false;
         try {
-            var stack = org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(fetch(id, slot, 1).getItem(slot));
+            var stack = CraftItemStack.asNMSCopy(fetch(id, slot, 1).getItem(slot));
             if (stack.isEmpty()) return amount;
             int possible = (int) (amount * 2.0F);
             int repair = Math.min(possible, stack.getDamageValue());
@@ -181,7 +240,7 @@ final class PlayerInventoryView {
 
     void attach(Player player, LiveHost host) {
         int id = player.getEntityId();
-        var items = view(player, id);
+        var items = view(player, host, id);
         when(player.getInventory()).thenReturn(items);
         when(player.getEquipment()).thenReturn((org.bukkit.inventory.EntityEquipment) items);
         when(player.getItemInHand()).thenAnswer(call -> items.getItemInMainHand());
