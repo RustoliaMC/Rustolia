@@ -32,6 +32,8 @@ impl Hopper {
             || root.iter().any(|(key, value)| {
                 if *key == "components" {
                     !matches!(value, Tag::Compound(c) if c.is_empty())
+                } else if *key == super::PUBLIC_BUKKIT_VALUES {
+                    !matches!(value, Tag::Compound(_))
                 } else if *key == "keepPacked" {
                     !matches!(value, Tag::Byte(0))
                 } else if *key == "x" || *key == "y" || *key == "z" {
@@ -171,13 +173,16 @@ impl ChunkData {
             unreachable!()
         };
         if let Some((index, _)) = previous {
-            if let Tag::Compound(fields) = &entities[index]
-                && let Some(name) = fields.get("CustomName")
-            {
-                if !preserve_name {
-                    return Err(invalid("cannot replace a named hopper"));
+            if let Tag::Compound(fields) = &entities[index] {
+                if let Some(name) = fields.get("CustomName") {
+                    if !preserve_name {
+                        return Err(invalid("cannot replace a named hopper"));
+                    }
+                    next.insert("CustomName", name.clone());
                 }
-                next.insert("CustomName", name.clone());
+                if let Some(data) = fields.get(super::PUBLIC_BUKKIT_VALUES) {
+                    next.insert(super::PUBLIC_BUKKIT_VALUES, data.clone());
+                }
             }
             entities[index] = Tag::Compound(next);
         } else {
@@ -197,7 +202,8 @@ impl ChunkData {
         let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
             unreachable!()
         };
-        if matches!(&entities[index],Tag::Compound(fields) if fields.get("CustomName").is_some()) {
+        if matches!(&entities[index],Tag::Compound(fields) if fields.get("CustomName").is_some() || fields.get(super::PUBLIC_BUKKIT_VALUES).is_some())
+        {
             return Err(invalid("removing hopper would lose its name"));
         }
         entities.remove(index);

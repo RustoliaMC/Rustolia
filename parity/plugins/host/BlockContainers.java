@@ -2,6 +2,7 @@ import io.netty.buffer.Unpooled;
 import java.io.ByteArrayOutputStream;
 import java.util.HashMap;
 import java.util.Objects;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.level.block.state.BlockState;
@@ -27,6 +28,7 @@ final class BlockContainers {
     private final Block block;
     private final InventoryType type;
     private final SimpleContainer snapshot;
+    private final BlockTileData tile;
 
     BlockContainers(RustApiBridge api, int dimension, Block block, BlockState initial, boolean detached) {
         this.api = api;
@@ -43,6 +45,11 @@ final class BlockContainers {
         };
         size = type.getDefaultSize();
         snapshot = detached ? read() : null;
+        tile = new BlockTileData(api, dimension, block, stateId, detached);
+    }
+
+    LivePersistentData persistentData() {
+        return tile.persistentData;
     }
 
     static Class<? extends Container> stateType(Material type) {
@@ -66,8 +73,12 @@ final class BlockContainers {
     }
 
     boolean update(boolean force) {
-        var contents = snapshot == null ? read() : snapshot;
-        return write(ALL_SLOTS, force ? 1 : 0, payload(new CraftInventory(contents).getContents()));
+        if (snapshot == null) {
+            return write(ALL_SLOTS, force ? 1 : 0, payload(new CraftInventory(read()).getContents()));
+        }
+        var fields = new CompoundTag();
+        fields.putByteArray("inventory", payload(new CraftInventory(snapshot).getContents()));
+        return tile.update(force, true, fields);
     }
 
     private SimpleContainer read() {

@@ -1807,6 +1807,130 @@ final class LiveApiProbe {
         }
     }
 
+    private static final BlockPos TILE_SIGN = new BlockPos(40, 86, 42);
+
+    private static void verifyTileDataAndSigns(World world, int flags) {
+        var key = new org.bukkit.NamespacedKey("fixture", "tile");
+        var removed = new org.bukkit.NamespacedKey("fixture", "removed");
+        var integer = org.bukkit.persistence.PersistentDataType.INTEGER;
+        var materials = List.of(Material.CHEST, Material.TRAPPED_CHEST, Material.BARREL,
+            Material.HOPPER, Material.DISPENSER, Material.DROPPER);
+        for (int index = 0; index < materials.size(); index++) {
+            var block = world.getBlockAt(40 + index, 86, 43);
+            var material = materials.get(index);
+            block.setType(material, false);
+            var live = (org.bukkit.block.Container) block.getState(false);
+            var item = new ItemStack(Material.DIAMOND, 3);
+            live.getInventory().setItem(0, item);
+            var captured = (org.bukkit.block.Container) block.getState(true);
+            var data = captured.getPersistentDataContainer();
+            data.set(key, integer, 94);
+            data.set(removed, integer, 1);
+            data.remove(removed);
+            var direct = live.getPersistentDataContainer();
+            if (direct.has(key) || data.has(removed) || !data.has(key, integer)) {
+                throw new AssertionError("Detached PDC leaked or removal failed for " + material);
+            }
+            CompletableFuture.runAsync(() -> {
+                expectFailureMessage(IllegalStateException.class, "Wrong block owner", captured::update);
+                expectFailureMessage(IllegalStateException.class, "Wrong block owner", () -> direct.set(key, integer, 1));
+            }).join();
+            if (!captured.update() || direct.get(key, integer) != 94 || !item.equals(live.getInventory().getItem(0))) {
+                throw new AssertionError("Tile update failed for " + material);
+            }
+            direct.set(key, integer, 95);
+            if (captured.getPersistentDataContainer().get(key, integer) != 94
+                || ((org.bukkit.block.TileState) block.getState(true)).getPersistentDataContainer().get(key, integer) != 95) {
+                throw new AssertionError("Live and captured PDC did not stay independent for " + material);
+            }
+            direct.remove(key);
+            if (direct.has(key) || !item.equals(live.getInventory().getItem(0))) {
+                throw new AssertionError("Live PDC removal disturbed items for " + material);
+            }
+            direct.set(key, integer, 94);
+        }
+
+        var block = world.getBlockAt(TILE_SIGN.getX(), TILE_SIGN.getY(), TILE_SIGN.getZ());
+        block.setType(Material.OAK_SIGN, false);
+        var sign = (org.bukkit.block.Sign) block.getState(true);
+        var live = (org.bukkit.block.Sign) block.getState(false);
+        if (!sign.isSnapshot() || live.isSnapshot()
+            || ((org.bukkit.block.Sign) block.getState()).isSnapshot()
+                != ((flags & RustApiBridge.TILE_ENTITY_SNAPSHOTS) != 0)) {
+            throw new AssertionError("Unexpected sign snapshot mode");
+        }
+        var front = sign.getSide(org.bukkit.block.sign.Side.FRONT);
+        var back = sign.getSide(org.bukkit.block.sign.Side.BACK);
+        var decorated = net.kyori.adventure.text.Component.text("front", net.kyori.adventure.text.format.NamedTextColor.GOLD);
+        sign.line(0, decorated);
+        front.setLine(1, "§llegacy front");
+        back.line(0, net.kyori.adventure.text.Component.text("Adventure back"));
+        back.setLine(1, "legacy back");
+        sign.setColor(org.bukkit.DyeColor.BLUE);
+        sign.setGlowingText(true);
+        sign.setWaxed(true);
+        sign.getPersistentDataContainer().set(key, integer, 94);
+        if (!decorated.equals(sign.line(0)) || !sign.lines().equals(front.lines())
+            || !sign.getLine(1).equals(front.getLine(1)) || !java.util.Arrays.equals(sign.getLines(), front.getLines())
+            || !sign.isGlowingText() || sign.getColor() != org.bukkit.DyeColor.BLUE
+            || live.isWaxed() || live.getPersistentDataContainer().has(key)) {
+            throw new AssertionError("Sign front delegation or snapshot isolation failed");
+        }
+        expectFailure(IndexOutOfBoundsException.class, () -> back.getLine(4));
+        expectFailure(IllegalArgumentException.class, () -> sign.getSide(null));
+        CompletableFuture.runAsync(() ->
+            expectFailureMessage(IllegalStateException.class, "Wrong block owner", () -> sign.update(true))
+        ).join();
+        if (!sign.update()) throw new AssertionError("Sign update failed");
+        var fresh = (org.bukkit.block.Sign) block.getState();
+        if (!fresh.isWaxed() || !fresh.isGlowingText() || fresh.getColor() != org.bukkit.DyeColor.BLUE
+            || !decorated.equals(fresh.line(0)) || !front.lines().equals(fresh.lines())
+            || !back.lines().equals(fresh.getSide(org.bukkit.block.sign.Side.BACK).lines())
+            || fresh.getPersistentDataContainer().get(key, integer) != 94) {
+            throw new AssertionError("Updated sign text or tile data was lost");
+        }
+
+        for (var material : List.of(Material.OAK_WALL_SIGN, Material.OAK_HANGING_SIGN, Material.OAK_WALL_HANGING_SIGN)) {
+            var other = world.getBlockAt(46, 86, 43);
+            other.setType(material, false);
+            var otherSign = (org.bukkit.block.Sign) other.getState(false);
+            if ((otherSign instanceof org.bukkit.block.HangingSign) != material.name().contains("HANGING")) {
+                throw new AssertionError("Wrong sign type for " + material);
+            }
+            otherSign.getPersistentDataContainer().set(key, integer, 1);
+            otherSign.setLine(0, "live");
+            otherSign.setWaxed(true);
+            if (!((org.bukkit.block.Sign) other.getState(true)).isWaxed() || !otherSign.update(true, false)
+                || ((org.bukkit.block.Sign) other.getState()).getLine(0).isEmpty()) {
+                throw new AssertionError("Live sign update failed for " + material);
+            }
+            other.setType(Material.STONE, false);
+            if (otherSign.update() || otherSign.update(true) || other.getType() != Material.STONE) {
+                throw new AssertionError("Stale sign overwrote a changed block");
+            }
+        }
+    }
+
+    private static boolean tileSignPacket(Packet<?> packet) {
+        if (!(packet instanceof net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket data)
+            || !data.getPos().equals(TILE_SIGN) || !data.getTag().getBooleanOr("is_waxed", false)) return false;
+        var tag = data.getTag();
+        var front = net.minecraft.world.level.block.entity.SignText.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE,
+            tag.get("front_text")).getOrThrow();
+        var back = net.minecraft.world.level.block.entity.SignText.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE,
+            tag.get("back_text")).getOrThrow();
+        if (data.getType() != net.minecraft.world.level.block.entity.BlockEntityTypes.SIGN
+            || tag.contains("PublicBukkitValues") || !front.hasGlowingText()
+            || front.getColor() != net.minecraft.world.item.DyeColor.BLUE
+            || !front.getMessages(false).get(0).getString().equals("front")
+            || !front.getMessages(false).get(1).getString().equals("legacy front")
+            || !back.getMessages(false).get(0).getString().equals("Adventure back")
+            || !back.getMessages(false).get(1).getString().equals("legacy back")) {
+            throw new AssertionError("Invalid live sign packet " + tag);
+        }
+        return true;
+    }
+
     private static void verifyRayTraces(Player player) {
         var world = player.getWorld();
         var start = new Location(world, 40.5, 96.25, 46.5);
@@ -3072,6 +3196,7 @@ final class LiveApiProbe {
 
         verifyBlockContainers(world, flags);
         verifySmallBlockContainers(world, flags);
+        verifyTileDataAndSigns(world, flags);
 
         int editX = EDIT.getX(), editY = EDIT.getY(), editZ = EDIT.getZ();
         var editLocation = new Location(world, editX, editY, editZ);
@@ -3330,7 +3455,7 @@ final class LiveApiProbe {
             var potionMetadata = new PotionMetadata();
             var worldEffects = new WorldEffectsPackets();
             var bossPackets = new BossPackets();
-            boolean bossBarsVerified = false, scoreboardsVerified = false;
+            boolean bossBarsVerified = false, scoreboardsVerified = false, tileSignVerified = false;
             var scoreboardPackets = new ScoreboardPackets();
             var addedEffects = new ArrayList<>();
             var removedEffects = new ArrayList<>();
@@ -3369,8 +3494,9 @@ final class LiveApiProbe {
                 || !potionVerified || !potionMetadata.flagsComplete() || addedEffects.size() < expectedUpdates.size()
                 || removedEffects.size() < expectedRemovals.size()
                 || spawnUpdates.size() < SpawnProbe.EXPECTED.size() || !commandError || !worldEffects.complete
-                || !bossBarsVerified || !scoreboardsVerified) {
+                || !bossBarsVerified || !scoreboardsVerified || !tileSignVerified) {
                 var packet = client.receivePlayPacket();
+                tileSignVerified |= tileSignPacket(packet);
                 if (packet instanceof ClientboundContainerSetSlotPacket slot
                     && slot.getContainerId() == 0 && slot.getSlot() == 36 && slot.getItem().is(Items.DIAMOND_SWORD)) {
                     verifyExcalibur(slot.getItem());

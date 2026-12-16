@@ -12850,5 +12850,29 @@
     "kind": "integration",
     "behavior": "The Java TCP probe parity/plugins/host/LiveApiProbe.java#verifyPlayerTargets checks the player eye ray against a solid block and source water, validates distances and the null fluid argument, and checks default entity targeting, wall occlusion, ignoreBlocks and self exclusion over the TCP host. parity/jvm/test.sh runs the linked native owner fixture before the Java probe.",
     "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlockEntityState.java",
+    "kind": "unit",
+    "behavior": "Tile ABI rejects inactive reads and writes, missing callbacks and lengths outside the anonymous NBT envelope without calling Java.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#tile_abi_rejects_inactive_calls_and_payload_bounds"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlockEntityState.java",
+    "kind": "integration",
+    "behavior": "The native TCP fixture rejects malformed NBT, invalid tile coordinates and off-owner writes. Chest and barrel inventory and PublicBukkitValues are verified after Anvil reopen. LiveApiProbe.verifyTileDataAndSigns exercises detached and live PDC through Bukkit for all six supported storage blocks and signs.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#placed_tile_data_and_sign_packet_survive_tcp_session_and_anvil_reopen"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftSign.java",
+    "kind": "integration",
+    "behavior": "The native sign and hanging-sign fixture verifies front and back lines, dye, glow, wax and PublicBukkitValues through Anvil reopen. LiveApiProbe.verifyTileDataAndSigns also exercises Adventure and legacy lines, front delegates, snapshot flags, off-owner updates and stale material rejection through Bukkit.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#placed_tile_data_and_sign_packet_survive_tcp_session_and_anvil_reopen"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundBlockEntityDataPacket.java",
+    "kind": "integration",
+    "behavior": "The connected native client receives both sign entity types with their updated text, color, glow and wax fields. The packet omits PublicBukkitValues. LiveApiProbe.tileSignPacket decodes the sign packet from the Java host probe.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#placed_tile_data_and_sign_packet_survive_tcp_session_and_anvil_reopen"
   }
 ]

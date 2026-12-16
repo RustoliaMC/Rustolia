@@ -15,6 +15,16 @@ fn missing() -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, "missing block entity")
 }
 
+pub(crate) const PUBLIC_BUKKIT_VALUES: &str = "PublicBukkitValues";
+
+pub(crate) fn tile_data(record: &Compound) -> io::Result<Compound> {
+    match record.get(PUBLIC_BUKKIT_VALUES) {
+        None => Ok(Compound::new()),
+        Some(Tag::Compound(data)) => Ok(data.clone()),
+        _ => Err(invalid("invalid PublicBukkitValues")),
+    }
+}
+
 impl ChunkData {
     /// The template plan has already verified the block state against the
     /// registry. Never replace an inventory or orphaned saved record here.
@@ -190,6 +200,45 @@ impl ChunkData {
             found = Some((index, fields));
         }
         Ok(found)
+    }
+
+    pub(crate) fn tile_record(&self, pos: [i32; 3], kind: &str) -> io::Result<&Compound> {
+        Ok(self.find_block_entity_id(pos, kind)?.ok_or_else(missing)?.1)
+    }
+
+    pub(crate) fn set_tile_data(
+        &mut self,
+        pos: [i32; 3],
+        kind: &str,
+        data: Compound,
+    ) -> io::Result<bool> {
+        let previous = self.tile_record(pos, kind)?;
+        let current = tile_data(previous)?;
+        if current == data {
+            return Ok(false);
+        }
+        let mut replacement = previous.clone();
+        if data.is_empty() {
+            replacement.remove(PUBLIC_BUKKIT_VALUES);
+        } else {
+            replacement.insert(PUBLIC_BUKKIT_VALUES, Tag::Compound(data));
+        }
+        self.replace_tile_record(pos, kind, replacement)?;
+        Ok(true)
+    }
+
+    pub(crate) fn replace_tile_record(
+        &mut self,
+        pos: [i32; 3],
+        kind: &str,
+        replacement: Compound,
+    ) -> io::Result<()> {
+        let (index, _) = self.find_block_entity_id(pos, kind)?.ok_or_else(missing)?;
+        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+            return Err(missing());
+        };
+        entries[index] = Tag::Compound(replacement);
+        Ok(())
     }
 
     pub fn enchanting_table(&self, x: i32, y: i32, z: i32) -> io::Result<&Compound> {

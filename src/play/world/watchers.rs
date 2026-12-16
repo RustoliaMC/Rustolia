@@ -219,6 +219,16 @@ impl Publication {
         // same revision as the block packet. Never expose the saved tag.
         let entity_tag = if !block_entity {
             None
+        } else if sign.is_none()
+            && let Some(kind) = crate::chunk::Sign::entity_id(&state.name().to_string_lossy())
+        {
+            loaded
+                .chunk
+                .read()
+                .unwrap()
+                .sign_client_tag(pos, kind)
+                .ok()
+                .map(|tag| (kind, crate::nbt::Tag::Compound(tag)))
         } else if crate::chunk::skull(state) {
             loaded
                 .chunk

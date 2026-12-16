@@ -1240,6 +1240,347 @@ fn persistent_data_survives_tcp_session_and_world_reopen() -> std::io::Result<()
 }
 
 #[test]
+fn tile_abi_rejects_inactive_calls_and_payload_bounds() {
+    use crate::{rustolia_plugin_api_tile_read as read, rustolia_plugin_api_tile_write as write};
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    extern "C" fn word(_: i32, _: i32, _: i64) {
+        VISITS.with_borrow_mut(|visits| visits.push(1));
+    }
+    extern "C" fn input(_: i32) -> i64 {
+        VISITS.with_borrow_mut(|visits| visits.push(1));
+        0
+    }
+    VISITS.with_borrow_mut(Vec::clear);
+    assert_eq!(read(0, 40, 85, 40, 1, None), -1);
+    assert_eq!(read(0, 40, 85, 40, 1, Some(word)), -1);
+    assert_eq!(write(0, 40, 85, 40, 1, 0, 2, None), -1);
+    assert_eq!(write(0, 40, 85, 40, 1, 0, 2, Some(input)), -1);
+    for length in [
+        i32::MIN,
+        0,
+        1,
+        super::persistent_data::LIMIT as i32 + 1,
+        i32::MAX,
+    ] {
+        assert_eq!(write(0, 40, 85, 40, 1, 0, length, Some(input)), -1);
+    }
+    assert!(VISITS.take().is_empty());
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn placed_tile_data_and_sign_packet_survive_tcp_session_and_anvil_reopen() -> std::io::Result<()> {
+    use crate::{
+        plugins::rustolia_plugin_api_block_set as place, rustolia_plugin_api_tile_read as read,
+        rustolia_plugin_api_tile_write as write,
+    };
+    use rustolia::{
+        chunk::{Sign, StorageGrid},
+        chunk_wire::ChunkIds,
+        nbt::{self, Compound, Limits, Tag},
+        play::{LocalServer, PlaySettings},
+        protocol_game::PacketReader,
+        region::ChunkPos,
+        storage::RegionFile,
+    };
+    use std::{fs, io};
+
+    const SIGN: [i32; 3] = [41, 84, 40];
+    const CHEST: [i32; 3] = [42, 84, 40];
+    const BARREL: [i32; 3] = [43, 84, 40];
+    const HANGING: [i32; 3] = [44, 84, 40];
+    const COLUMN: ChunkPos = ChunkPos::new(2, 2);
+    const PDC: &str = "PublicBukkitValues";
+    thread_local! {
+        static READBACK: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+    extern "C" fn visit(_: i64, _: i64) {}
+    extern "C" fn word(length: i32, offset: i32, word: i64) {
+        READBACK.with_borrow_mut(|bytes| {
+            assert_eq!(bytes.len(), offset as usize);
+            bytes.extend_from_slice(&word.to_be_bytes()[..(length - offset).min(8) as usize]);
+        });
+    }
+    fn decode(bytes: &[u8]) -> Compound {
+        let Tag::Compound(data) = nbt::read_network(bytes, Limits::default()).unwrap() else {
+            panic!("expected tile compound");
+        };
+        data
+    }
+    fn get([x, y, z]: [i32; 3], id: i32) -> Compound {
+        READBACK.with_borrow_mut(Vec::clear);
+        let length = read(0, x, y, z, id, Some(word));
+        let bytes = READBACK.take();
+        assert!(length >= 2, "tile read returned {length} at {x}, {y}, {z}");
+        assert_eq!(length, bytes.len() as i32);
+        decode(&bytes)
+    }
+    fn set([x, y, z]: [i32; 3], id: i32, mode: i32, fields: Compound) -> i32 {
+        let payload = nbt::write_network(&Tag::Compound(fields)).unwrap();
+        let length = payload.len() as i32;
+        STACK_PAYLOAD.set(payload);
+        write(0, x, y, z, id, mode, length, Some(stack_word))
+    }
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    let snapshot = std::env::var_os("RUSTOLIA_PLUGIN_REGISTRY")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(rustolia::registry::VANILLA_SNAPSHOT)
+        });
+    let registry = Arc::new(RegistrySnapshot::load(snapshot)?);
+    let [sign, chest, barrel, hanging, stone] = [
+        "minecraft:oak_sign",
+        "minecraft:chest",
+        "minecraft:barrel",
+        "minecraft:oak_hanging_sign",
+        "minecraft:stone",
+    ]
+    .map(|name| registry.default_block_state(name).unwrap() as i32);
+    let data: Tag = Tag::Compound([("fixture:tile", Tag::Int(94))].into_iter().collect());
+    let mut edited = Sign::default();
+    edited.front.lines[0] = "front".into();
+    edited.front.color = "blue".into();
+    edited.front.glowing = true;
+    edited.back.lines[1] = "reverse".into();
+    edited.waxed = true;
+    let mut shown = edited.update_tag()?;
+    let Some(Tag::Compound(front)) = shown.get_mut("front_text") else {
+        unreachable!();
+    };
+    let Some(Tag::List(messages)) = front.get_mut("messages") else {
+        unreachable!();
+    };
+    messages[0] = Tag::Compound(
+        [
+            ("text", Tag::String("front".into())),
+            ("color", Tag::String("gold".into())),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    messages[2] = Tag::Compound(
+        [("sprite", Tag::String("minecraft:heart".into()))]
+            .into_iter()
+            .collect(),
+    );
+    let mut stored_sign = shown.clone();
+    stored_sign.insert(PDC, data.clone());
+    let item = Item::new("minecraft:diamond", 3)?;
+    let mut inventory = Vec::new();
+    let mut stack = Vec::new();
+    rustolia::menu::write_stack(&mut stack, &registry, Some(&item))?;
+    inventory.push(u8::try_from(stack.len()).unwrap());
+    inventory.extend(stack);
+    inventory.extend([1, 0].repeat(26));
+
+    let root = std::env::temp_dir().join(format!("rustolia-tiles-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let result = (|| -> io::Result<()> {
+        for reopen in [false, true] {
+            let server = LocalServer::with_settings(
+                &root,
+                0,
+                registry.clone(),
+                PlaySettings {
+                    threshold: -1,
+                    ..PlaySettings::default()
+                },
+            )?;
+            let registration = crate::live::register_server(
+                &server,
+                registry.clone(),
+                visit,
+                (&rustolia::config::ServerConfig::default()).into(),
+                None,
+            )
+            .unwrap();
+            let outcome = (|| -> io::Result<()> {
+                let mut client = connect_live_fixture(server.address(), "TileFixture")?;
+                loop {
+                    let packet = client.receive()?;
+                    if packet.id == 46 && packet.payload.starts_with(&[0, 0, 0, 2, 0, 0, 0, 2]) {
+                        break;
+                    }
+                }
+                assert_eq!(set(SIGN, sign, 0, stored_sign.clone()), -2);
+                assert_eq!(
+                    set(
+                        CHEST,
+                        chest,
+                        -1,
+                        [(PDC, data.clone())].into_iter().collect()
+                    ),
+                    -2
+                );
+                for [x, y, z] in [[30_000_000, 84, 40], [41, i32::MAX, 40], [41, 84, i32::MIN]] {
+                    assert_eq!(read(0, x, y, z, sign, Some(word)), -1);
+                    assert_eq!(write(0, x, y, z, sign, 0, 2, Some(stack_word)), -1);
+                }
+                let (send, receive) = mpsc::channel();
+                let saved = stored_sign.clone();
+                let data = data.clone();
+                let inventory = inventory.clone();
+                let scheduler = server.world_access().scheduler();
+                scheduler
+                    .schedule(COLUMN, 1, None, move |_, _| {
+                        if !reopen {
+                            for ([x, y, z], state) in [
+                                (SIGN, sign),
+                                (CHEST, chest),
+                                (BARREL, barrel),
+                                (HANGING, hanging),
+                            ] {
+                                assert_eq!(place(0, x, y, z, state), 1);
+                            }
+                            let [x, y, z] = SIGN;
+                            for invalid in [vec![10, 3], vec![10, 0, 0], vec![1, 0]] {
+                                let length = invalid.len() as i32;
+                                STACK_PAYLOAD.set(invalid);
+                                assert_eq!(
+                                    write(0, x, y, z, sign, 0, length, Some(stack_word)),
+                                    -1
+                                );
+                            }
+                            assert_eq!(write(0, x, y, z, sign, 4, 2, Some(stack_word)), -1);
+                            assert_eq!(read(0, x, y, z, i32::MAX, Some(word)), -1);
+                            assert_eq!(
+                                set(SIGN, sign, -1, [(PDC, Tag::Int(10))].into_iter().collect()),
+                                -1
+                            );
+                            let mut invalid = saved.clone();
+                            invalid.insert("front_text", Tag::Byte(1));
+                            assert_eq!(set(SIGN, sign, 0, invalid), -1);
+                            let mut invalid = saved.clone();
+                            let Some(Tag::Compound(front)) = invalid.get_mut("front_text") else {
+                                unreachable!();
+                            };
+                            let Some(Tag::List(lines)) = front.get_mut("messages") else {
+                                unreachable!();
+                            };
+                            lines[0] = Tag::Compound([("text", Tag::Int(1))].into_iter().collect());
+                            assert_eq!(set(SIGN, sign, 0, invalid), -1);
+                            assert_eq!(
+                                get(SIGN, sign).get(PDC),
+                                Some(&Tag::Compound(Compound::new()))
+                            );
+                            assert_eq!(set(SIGN, sign, 0, saved.clone()), 1);
+                            assert_eq!(set(HANGING, hanging, 1, saved.clone()), 1);
+                            for (pos, id) in [(CHEST, chest), (BARREL, barrel)] {
+                                let fields = [
+                                    (PDC, data.clone()),
+                                    ("inventory", Tag::ByteArray(inventory.clone())),
+                                ]
+                                .into_iter()
+                                .collect();
+                                assert_eq!(set(pos, id, 0, fields), 1);
+                                assert_eq!(
+                                    set(
+                                        pos,
+                                        id,
+                                        -1,
+                                        [(PDC, Tag::Compound(Compound::new()))]
+                                            .into_iter()
+                                            .collect()
+                                    ),
+                                    1
+                                );
+                                assert_eq!(
+                                    set(pos, id, -1, [(PDC, data.clone())].into_iter().collect()),
+                                    1
+                                );
+                            }
+                            assert_eq!(place(0, 45, 84, 40, stone), 1);
+                            assert_eq!(set([45, 84, 40], sign, 0, saved.clone()), 0);
+                            assert_eq!(set([45, 84, 40], sign, 1, saved.clone()), 0);
+                        }
+                        assert_eq!(get(SIGN, sign), saved);
+                        assert_eq!(get(HANGING, hanging), saved);
+                        assert_eq!(get(CHEST, chest).get(PDC), Some(&data));
+                        assert_eq!(get(BARREL, barrel).get(PDC), Some(&data));
+                        send.send(()).unwrap();
+                    })
+                    .map_err(io::Error::other)?;
+                receive
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(io::Error::other)?;
+                if !reopen {
+                    let mut sign_packets = BTreeMap::new();
+                    while sign_packets.len() < 2 {
+                        let packet = client.receive()?;
+                        if packet.id != rustolia::protocol::sign::BLOCK_ENTITY_DATA {
+                            continue;
+                        }
+                        let mut body = PacketReader::new(&packet.payload, None)?;
+                        let packed = i64::from_be_bytes(body.take(8)?.try_into().unwrap());
+                        let pos = [
+                            (packed >> 38) as i32,
+                            ((packed << 52) >> 52) as i32,
+                            ((packed << 26) >> 38) as i32,
+                        ];
+                        let kind = body.var_int()? as u32;
+                        let expected_kind = match pos {
+                            SIGN => "minecraft:sign",
+                            HANGING => "minecraft:hanging_sign",
+                            _ => continue,
+                        };
+                        let tag = decode(body.take(body.remaining())?);
+                        if tag.get("is_waxed") == Some(&Tag::Byte(1)) {
+                            assert_eq!(Some(kind), registry.block_entity_id(expected_kind));
+                            assert_eq!(tag, shown);
+                            sign_packets.insert(pos, kind);
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            let shutdown = server.shutdown();
+            drop(registration);
+            outcome.and(shutdown)?;
+            let chunk = RegionFile::open(&root, COLUMN.into())?
+                .read_chunk(COLUMN)?
+                .unwrap();
+            for pos in [SIGN, HANGING, CHEST, BARREL] {
+                let entity = chunk
+                    .block_entities()
+                    .map_err(io::Error::other)?
+                    .iter()
+                    .find_map(|entry| match entry {
+                        Tag::Compound(root)
+                            if ["x", "y", "z"]
+                                .into_iter()
+                                .zip(pos)
+                                .all(|(key, v)| root.get(key) == Some(&Tag::Int(v))) =>
+                        {
+                            Some(root)
+                        }
+                        _ => None,
+                    })
+                    .expect("saved tile");
+                assert_eq!(entity.get(PDC), Some(&data));
+                if pos == SIGN || pos == HANGING {
+                    for (key, value) in shown.iter() {
+                        assert_eq!(entity.get(&key.to_string_lossy()), Some(value));
+                    }
+                }
+            }
+            for (pos, grid) in [
+                (CHEST, StorageGrid::SINGLE_CHEST),
+                (BARREL, StorageGrid::barrel(3)?),
+            ] {
+                let items = grid.read(&chunk, pos, &registry)?;
+                assert_eq!(items[0].as_ref(), Some(&item));
+                assert!(items[1..].iter().all(Option::is_none));
+            }
+        }
+        Ok(())
+    })();
+    result.and(fs::remove_dir_all(root))
+}
+
+#[test]
 #[ignore = "requires the Canvas registry snapshot"]
 fn active_plugin_abi_queries_read_the_joining_players_owner() {
     let _serial = LIVE_API_TEST.lock().unwrap();

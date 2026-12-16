@@ -133,6 +133,36 @@ pub extern "C" fn rustolia_plugin_api_pdc_write(
     plugins::ffi(|| api_bridge::persistent_data::write(kind, dimension, x, z, length, read))
 }
 
+/// Read the selected fields of a supported placed tile as anonymous NBT.
+/// SAFETY: this library owns this symbol and never retains the visitor.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_tile_read(
+    dimension: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    state_id: i32,
+    visit: Option<api_bridge::containers::VisitWord>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::tiles::read(dimension, [x, y, z], state_id, visit?))
+}
+
+/// Commit a bounded tile update on its chunk owner.
+/// SAFETY: this library owns this symbol and never retains the reader.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_tile_write(
+    dimension: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    state_id: i32,
+    update: i32,
+    length: i32,
+    read: Option<api_bridge::menus::ReadWord>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::tiles::write(dimension, [x, y, z], state_id, update, length, read))
+}
+
 /// Stream a container's 27 stacks to a synchronous word visitor.
 /// SAFETY: this library owns this symbol and never retains the visitor.
 #[unsafe(no_mangle)]

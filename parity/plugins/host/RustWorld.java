@@ -1213,6 +1213,8 @@ final class RustWorld {
         var beacon = detached && view == org.bukkit.block.Beacon.class ? BeaconEvents.snapshot(target) : null;
         var container = BlockContainers.supports(initial.getBukkitMaterial())
             ? new BlockContainers(api, dimension, target, initial, detached) : null;
+        var sign = org.bukkit.block.Sign.class.isAssignableFrom(view)
+            ? new BlockSigns(api, dimension, target, initial, detached) : null;
         return adapter(view, (proxy, method, args) -> switch (method.getName()) {
             case "getX" -> target.getX();
             case "getY" -> target.getY();
@@ -1227,9 +1229,22 @@ final class RustWorld {
                 if (container == null) throw new UnsupportedOperationException(method.toString());
                 yield container.inventory((org.bukkit.block.Container) proxy, method.getName().equals("getSnapshotInventory"));
             }
-            case "update" -> {
+            case "getPersistentDataContainer" -> {
+                if (sign != null) yield sign.persistentData();
                 if (container == null) throw new UnsupportedOperationException(method.toString());
-                yield container.update(args != null && (boolean) args[0]);
+                yield container.persistentData();
+            }
+            case "getSide" -> sign.side((org.bukkit.block.sign.Side) args[0]);
+            case "isWaxed" -> sign.isWaxed();
+            case "setWaxed" -> {
+                sign.setWaxed((boolean) args[0]);
+                yield null;
+            }
+            case "update" -> {
+                boolean force = args != null && (boolean) args[0];
+                if (sign != null) yield sign.update(force, args == null || args.length < 2 || (boolean) args[1]);
+                if (container == null) throw new UnsupportedOperationException(method.toString());
+                yield container.update(force);
             }
             case "getTier", "getPrimaryEffect", "getSecondaryEffect", "getEffectRange" -> {
                 var current = detached ? beacon : BeaconEvents.snapshot(target);
@@ -1252,7 +1267,10 @@ final class RustWorld {
                 else state.setBlockData((org.bukkit.block.data.BlockData) args[0]);
                 yield null;
             }
-            default -> throw new UnsupportedOperationException(method.toString());
+            default -> {
+                if (sign != null && method.isDefault()) yield InvocationHandler.invokeDefault(proxy, method, args);
+                throw new UnsupportedOperationException(method.toString());
+            }
         });
     }
 
@@ -1340,6 +1358,10 @@ final class RustWorld {
                             () -> LecternEvents.snapshot(target), detach);
                         if (lectern != null) yield lectern;
                     }
+                    var sign = BlockSigns.stateType(state);
+                    if (sign != null) {
+                        yield snapshot(target, state, false, sign, detach, null);
+                    }
                     var storage = BlockContainers.stateType(state.getBukkitMaterial());
                     if (storage != null) {
                         yield snapshot(target, state, false, storage, detach, null);
@@ -1387,7 +1409,9 @@ final class RustWorld {
                     : ((CraftBlockData) args[0]).getState();
                 if ((args.length != 2 || (boolean) args[1])
                     && !(live && (BlockContainers.supports(state.getBukkitMaterial())
-                        || BlockContainers.supports(read(x, y, z).getBukkitMaterial())))) {
+                        || BlockSigns.stateType(state) != null
+                        || BlockContainers.supports(read(x, y, z).getBukkitMaterial())
+                        || BlockSigns.stateType(read(x, y, z)) != null))) {
                     throw new UnsupportedOperationException(live ? "Physics outside live FFM block-write scope"
                         : "Physics outside fixture scope");
                 }

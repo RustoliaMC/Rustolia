@@ -1,6 +1,6 @@
-//! Plain ordinary and hanging signs. Unrecognized block entities and rich
-//! components stay opaque in ChunkData. Never resolve a command or event.
-use super::{ChunkData, Compound, Tag};
+//! Ordinary and hanging signs with literal player editing and NBT-backed
+//! plugin text. Never resolve a command or event in Rust.
+use super::{ChunkData, Compound, PUBLIC_BUKKIT_VALUES, Tag, tile_data};
 use crate::player_data::DYE_COLORS;
 use crate::protocol::invalid;
 use std::io;
@@ -166,6 +166,24 @@ impl SignText {
     }
 }
 
+fn component(tag: &Tag) -> bool {
+    match tag {
+        Tag::String(text) => String::from_utf16(text.as_utf16()).is_ok(),
+        Tag::Compound(data) => {
+            let content = ["text", "translate", "selector", "keybind", "nbt", "sprite"]
+                .iter()
+                .any(|key| matches!(data.get(key), Some(Tag::String(_))))
+                || matches!(data.get("score"), Some(Tag::Compound(_)))
+                || matches!(data.get("player"), Some(Tag::String(_) | Tag::Compound(_)));
+            content && data.get("extra").is_none_or(|tag| {
+                matches!(tag, Tag::List(parts) if !parts.is_empty() && parts.iter().all(component))
+            })
+        }
+        Tag::List(parts) => !parts.is_empty() && parts.iter().all(component),
+        _ => false,
+    }
+}
+
 impl Sign {
     /// Standing and ordinary wall signs only.
     pub fn is_sign(id: &str) -> bool {
@@ -209,6 +227,15 @@ impl Sign {
 
     /// The caller supplies the entity type derived from the block palette.
     pub fn from_nbt_for(fields: &Compound, kind: &str) -> io::Result<Self> {
+        Self::validate_record(fields, kind)?;
+        Ok(Self {
+            front: SignText::read(fields.get("front_text"))?,
+            back: SignText::read(fields.get("back_text"))?,
+            waxed: flag(fields.get("is_waxed"))?,
+        })
+    }
+
+    fn validate_record(fields: &Compound, kind: &str) -> io::Result<()> {
         if !matches!(kind, SIGN | HANGING_SIGN)
             || !matches!(fields.get("id"), Some(Tag::String(id)) if *id == kind)
             || ["x", "y", "z"]
@@ -217,6 +244,8 @@ impl Sign {
             || fields.iter().any(|(key, value)| {
                 if *key == "components" {
                     !matches!(value, Tag::Compound(data) if data.is_empty())
+                } else if *key == PUBLIC_BUKKIT_VALUES {
+                    !matches!(value, Tag::Compound(_))
                 } else if *key == "keepPacked" || *key == "allow_op_features" {
                     !matches!(value, Tag::Byte(0))
                 } else {
@@ -232,11 +261,52 @@ impl Sign {
         {
             return Err(invalid("unsupported sign block entity"));
         }
-        Ok(Self {
-            front: SignText::read(fields.get("front_text"))?,
-            back: SignText::read(fields.get("back_text"))?,
-            waxed: flag(fields.get("is_waxed"))?,
-        })
+        Ok(())
+    }
+
+    pub(crate) fn client_tag(fields: &Compound, kind: &str) -> io::Result<Compound> {
+        if let Ok(sign) = Self::from_nbt_for(fields, kind) {
+            return sign.update_tag();
+        }
+        Self::validate_record(fields, kind)?;
+        Self::plugin_tag(fields)
+    }
+
+    /// Validate the sign envelope while keeping Adventure components in their
+    /// vanilla NBT representation. Player edits still require literal text.
+    pub(crate) fn plugin_tag(fields: &Compound) -> io::Result<Compound> {
+        let mut tag = Compound::new();
+        for key in ["front_text", "is_waxed", "back_text"] {
+            if key == "is_waxed" {
+                tag.insert(key, Tag::Byte(flag(fields.get(key))?.into()));
+                continue;
+            }
+            let default;
+            let value = if let Some(value) = fields.get(key) {
+                value
+            } else {
+                default = SignText::default().encode()?;
+                &default
+            };
+            let Tag::Compound(side) = value else {
+                return Err(invalid("invalid sign side"));
+            };
+            let mut literal = side.clone();
+            for messages in ["messages", "filtered_messages"] {
+                if let Some(lines) = side.get(messages) {
+                    let Tag::List(lines) = lines else {
+                        return Err(invalid("invalid sign messages"));
+                    };
+                    if lines.len() != 4 || !lines.iter().all(component) {
+                        return Err(invalid("invalid sign component list"));
+                    }
+                    literal.insert(messages, Tag::List(vec![Tag::String("".into()); 4]));
+                }
+            }
+            SignText::read(Some(&Tag::Compound(literal)))?;
+            tag.insert(key, value.clone());
+        }
+        Ok(tag)
     }
 
     /// SignBlockEntity.getUpdateTag uses saveCustomOnly. Preserve the
@@ -339,6 +409,21 @@ impl ChunkData {
         Ok(())
     }
 
+    pub(crate) fn sign_client_tag(&self, pos: [i32; 3], kind: &str) -> io::Result<Compound> {
+        let fields = self.tile_record(pos, kind)?;
+        Sign::client_tag(fields, kind)
+    }
+
+    pub(crate) fn remove_plugin_sign(&mut self, pos: [i32; 3], kind: &str) -> io::Result<()> {
+        let (index, fields) = self.find_block_entity_id(pos, kind)?.ok_or_else(missing)?;
+        Sign::client_tag(fields, kind)?;
+        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+            return Err(missing());
+        };
+        entries.remove(index);
+        Ok(())
+    }
+
     fn find_sign(&self, pos @ [x, y, z]: [i32; 3]) -> io::Result<SignSlot> {
         let kind = self
             .block(x, y, z)
@@ -364,7 +449,16 @@ impl ChunkData {
         if previous.as_ref().is_some_and(|(_, old)| old == sign) {
             return Ok(());
         }
-        let next = Tag::Compound(sign.to_nbt_for(pos, kind)?);
+        let mut next = sign.to_nbt_for(pos, kind)?;
+        if previous.is_some() {
+            let root = self.tile_record(pos, kind)?;
+            for key in [PUBLIC_BUKKIT_VALUES, "allow_op_features"] {
+                if let Some(value) = root.get(key) {
+                    next.insert(key, value.clone());
+                }
+            }
+        }
+        let next = Tag::Compound(next);
         if self.fields.get("block_entities").is_none() {
             self.fields.insert("block_entities", Tag::List(Vec::new()));
         }
@@ -380,7 +474,12 @@ impl ChunkData {
     }
 
     pub fn remove_sign(&mut self, x: i32, y: i32, z: i32) -> io::Result<Sign> {
-        let (index, value) = self.find_sign([x, y, z])?.entry.ok_or_else(missing)?;
+        let pos = [x, y, z];
+        let SignSlot { kind, entry } = self.find_sign(pos)?;
+        let (index, value) = entry.ok_or_else(missing)?;
+        if !tile_data(self.tile_record(pos, kind)?)?.is_empty() {
+            return Err(invalid("removing sign would discard persistent data"));
+        }
         let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
             unreachable!()
         };
@@ -506,7 +605,11 @@ mod tests {
         custom.insert("PublicBukkitValues", Tag::Compound(Compound::new()));
         let mut op = plain;
         op.insert("allow_op_features", Tag::Byte(1));
-        for opaque in [rich, custom, op] {
+        chunk
+            .fields
+            .insert("block_entities", Tag::List(vec![Tag::Compound(custom)]));
+        assert_eq!(chunk.sign(-2, 64, 1).unwrap(), sign);
+        for opaque in [rich, op] {
             chunk
                 .fields
                 .insert("block_entities", Tag::List(vec![Tag::Compound(opaque)]));

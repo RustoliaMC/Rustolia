@@ -130,8 +130,8 @@ pub(super) fn append(
             && let Some(kind) = chunk
                 .block(x, y, z)
                 .and_then(|state| Sign::entity_id(&state.name().to_string_lossy()))
-            && let Ok(sign) = Sign::from_nbt_for(fields, kind)
-            && let Ok(tag) = crate::protocol::sign::encoded_tag(&sign)
+            && let Ok(tag) = Sign::client_tag(fields, kind)
+            && let Ok(tag) = write_network(&Tag::Compound(tag))
         {
             out.extend(tag);
         } else if let Some((_, tag)) = chunk

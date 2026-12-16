@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtException;
@@ -18,26 +20,30 @@ import org.bukkit.craftbukkit.persistence.CraftPersistentDataTypeRegistry;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
 
-/** A CraftBukkit container view backed by a Rust holder on every operation. */
+/** A CraftBukkit container view backed by a live holder or a captured compound. */
 final class LivePersistentData extends CraftPersistentDataContainer {
     private static final CraftPersistentDataTypeRegistry REGISTRY = new CraftPersistentDataTypeRegistry();
 
-    private final RustApiBridge api;
-    private final RustApiBridge.PersistentHolder holder;
-    private final int dimension, x, z;
+    private final Supplier<CompoundTag> read;
+    private final Consumer<CompoundTag> write;
 
     LivePersistentData(RustApiBridge api, RustApiBridge.PersistentHolder holder, int dimension, int x, int z) {
+        this(() -> decode(api.persistentData(holder, dimension, x, z)),
+            tag -> api.setPersistentData(holder, dimension, x, z, encode(tag)));
+    }
+
+    LivePersistentData(Supplier<CompoundTag> read, Consumer<CompoundTag> write) {
         super(REGISTRY);
-        this.api = api;
-        this.holder = holder;
-        this.dimension = dimension;
-        this.x = x;
-        this.z = z;
+        this.read = read;
+        this.write = write;
     }
 
     @Override
     public CompoundTag toTagCompound() {
-        var bytes = api.persistentData(holder, dimension, x, z);
+        return read.get();
+    }
+
+    static CompoundTag decode(byte[] bytes) {
         try (var input = new DataInputStream(new ByteArrayInputStream(bytes))) {
             if (NbtIo.readAnyTag(input, NbtAccounter.create(2L * RustApiBridge.PDC_LIMIT)) instanceof CompoundTag tag
                 && input.read() == -1) {
@@ -49,7 +55,7 @@ final class LivePersistentData extends CraftPersistentDataContainer {
         }
     }
 
-    private void commit(CraftPersistentDataContainer data) {
+    static byte[] encode(CompoundTag tag) {
         var bytes = new ByteArrayOutputStream();
         try (var output = new DataOutputStream(new OutputStream() {
             private void check(int length) throws IOException {
@@ -70,11 +76,15 @@ final class LivePersistentData extends CraftPersistentDataContainer {
                 bytes.write(source, offset, length);
             }
         })) {
-            NbtIo.writeAnyTag(data.toTagCompound(), output);
+            NbtIo.writeAnyTag(tag, output);
         } catch (IOException error) {
             throw new IllegalArgumentException("Cannot encode live persistent data", error);
         }
-        api.setPersistentData(holder, dimension, x, z, bytes.toByteArray());
+        return bytes.toByteArray();
+    }
+
+    private void commit(CraftPersistentDataContainer data) {
+        write.accept(data.toTagCompound());
     }
 
     private CraftPersistentDataContainer snapshot() {

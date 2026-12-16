@@ -90,6 +90,7 @@ mod save;
 mod shulker;
 mod signs;
 mod simulation;
+mod tiles;
 pub(super) use signs::{SignAction, SignEditor};
 mod sleep;
 pub(in crate::play) mod streaming;
@@ -281,6 +282,7 @@ struct PluginContainerEdit {
     slot: Option<usize>,
     update: Option<bool>,
     items: Vec<Option<crate::player_data::Item>>,
+    data: Option<crate::nbt::Compound>,
 }
 
 impl WorldAccess {
@@ -474,6 +476,7 @@ impl WorldAccess {
                 slot,
                 update,
                 items,
+                data: None,
             }),
         )
     }
@@ -529,12 +532,14 @@ impl WorldAccess {
         );
         let old_grid = self.plugin_storage_grid(old);
         let new_grid = self.plugin_storage_grid(&new);
+        let old_sign = crate::chunk::Sign::entity_id(&old.name().to_string_lossy());
+        let new_sign = crate::chunk::Sign::entity_id(&new.name().to_string_lossy());
         let type_changed = old.name() != new.name();
         if let Some(edit) = &inventory {
             if new_grid.is_none() {
                 return Err(Unavailable);
             }
-            if type_changed && edit.update != Some(true) {
+            if type_changed && (edit.update != Some(true) || old_sign.is_some()) {
                 return if edit.update.is_some() {
                     Ok(false)
                 } else {
@@ -546,6 +551,7 @@ impl WorldAccess {
             }
         }
         if (old_grid.is_none()
+            && old_sign.is_none()
             && (registry
                 .block_metadata(old_id)
                 .is_none_or(|m| m.has_block_entity)
@@ -562,6 +568,7 @@ impl WorldAccess {
                             && fields.get("z") == Some(&Tag::Int(z))
                     })))
             || (new_grid.is_none()
+                && new_sign.is_none()
                 && registry
                     .block_metadata(state_id)
                     .is_none_or(|m| m.has_block_entity))
@@ -574,6 +581,11 @@ impl WorldAccess {
             grid.remove_named(&mut edited, pos, registry)
                 .map_err(|_| Unavailable)?;
         }
+        if type_changed && let Some(kind) = old_sign {
+            edited
+                .remove_plugin_sign(pos, kind)
+                .map_err(|_| Unavailable)?;
+        }
         let block_changed = old_id != state_id && old != &new;
         if block_changed {
             edited
@@ -584,7 +596,13 @@ impl WorldAccess {
             grid.place_named(&mut edited, pos, None, registry)
                 .map_err(|_| Unavailable)?;
         }
+        if type_changed && new_sign.is_some() {
+            edited
+                .set_sign(x, y, z, &crate::chunk::Sign::default())
+                .map_err(|_| Unavailable)?;
+        }
         let wrote_inventory = inventory.is_some();
+        let mut data_changed = false;
         let slots_changed = if let Some(edit) = inventory {
             let grid = new_grid.ok_or(Unavailable)?;
             let items = if let Some(slot) = edit.slot {
@@ -595,12 +613,21 @@ impl WorldAccess {
             } else {
                 edit.items
             };
-            grid.write(&mut edited, pos, &items, registry)
-                .map_err(|_| Unavailable)?
+            let changed = grid
+                .write(&mut edited, pos, &items, registry)
+                .map_err(|_| Unavailable)?;
+            if let Some(data) = edit.data {
+                let material = new.name().to_string_lossy();
+                let kind = tiles::entity_kind(&material).ok_or(Unavailable)?;
+                data_changed = edited
+                    .set_tile_data(pos, kind, data)
+                    .map_err(|_| Unavailable)?;
+            }
+            changed
         } else {
             false
         };
-        if block_changed || slots_changed {
+        if block_changed || slots_changed || data_changed {
             let dirty = self.dirty.upgrade().ok_or(Unavailable)?;
             let _publication = dirty.publication();
             loaded.replace(Arc::new(edited));

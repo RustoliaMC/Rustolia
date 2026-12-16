@@ -16,6 +16,7 @@ pub(crate) mod persistent_data;
 pub(super) mod players;
 pub mod scheduling;
 pub mod services;
+pub(crate) mod tiles;
 pub(crate) mod world;
 
 fn visit_bytes(bytes: &[u8], visit: containers::VisitWord) -> Option<i32> {
