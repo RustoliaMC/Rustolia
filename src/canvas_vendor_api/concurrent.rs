@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -42,6 +42,16 @@ impl<S, T> SchedulableTick<S, T> {
     pub fn id(&self) -> i64 {
         self.id
     }
+
+    pub fn scheduled_start(&self) -> i64 {
+        self.scheduled_start
+    }
+
+    /// A scheduled task may change its next deadline during its tick.
+    pub fn set_scheduled_start(&mut self, scheduled_start: i64) {
+        self.scheduled_start = scheduled_start;
+    }
+
     pub fn state(&self) -> Option<&S> {
         self.state.as_ref()
     }
@@ -67,6 +77,7 @@ impl<S, T> SchedulableTick<S, T> {
     }
 
     pub fn compare_insertion(&self, other: &Self) -> Ordering {
+        // Canvas compares insertion timestamps as signed longs.
         self.last_queue_insertion
             .cmp(&other.last_queue_insertion)
             .then_with(|| self.id.wrapping_sub(other.id).cmp(&0))
@@ -141,9 +152,10 @@ struct QueueState {
 
 struct GroupState {
     active_workers: usize,
-    last_retrieved: u64,
+    last_retrieved: i64,
     sub_order: Arc<AtomicI64>,
     queues: Vec<QueueState>,
+    attached: BTreeSet<usize>,
     tasks: BTreeMap<u64, Entry>,
 }
 
@@ -158,7 +170,7 @@ struct State {
     groups: Vec<GroupState>,
     lifecycle: Lifecycle,
     next_task: u64,
-    sequence: u64,
+    sequence: i64,
     live: usize,
 }
 
@@ -171,8 +183,13 @@ struct Shared {
 
 pub struct BalancedPrioritisedThreadPool {
     shared: Arc<Shared>,
-    workers: Vec<(Arc<std::sync::atomic::AtomicBool>, JoinHandle<()>)>,
+    workers: Vec<CoreWorker>,
     retired: Vec<JoinHandle<()>>,
+}
+
+struct CoreWorker {
+    retire: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
 }
 
 #[derive(Clone)]
@@ -251,12 +268,13 @@ impl BalancedPrioritisedThreadPool {
         }
         let id = state.groups.len();
         let last_retrieved = state.sequence;
-        state.sequence += 1;
+        state.sequence = state.sequence.wrapping_add(1);
         state.groups.push(GroupState {
             active_workers: 0,
             last_retrieved,
             sub_order,
             queues: Vec::new(),
+            attached: BTreeSet::new(),
             tasks: BTreeMap::new(),
         });
         Ok(OrderedStreamGroup {
@@ -266,15 +284,14 @@ impl BalancedPrioritisedThreadPool {
     }
 
     pub fn adjust_thread_count(&mut self, count: usize) -> io::Result<()> {
-        use std::sync::atomic::AtomicBool;
         let mut state = self.shared.state.lock().unwrap();
-        if state.lifecycle != Lifecycle::Running {
+        if state.lifecycle != Lifecycle::Running || self.workers.len() == count {
             return Ok(());
         }
         while self.workers.len() > count {
-            let (retire, handle) = self.workers.pop().unwrap();
-            retire.store(true, Relaxed);
-            self.retired.push(handle);
+            let worker = self.workers.pop().unwrap();
+            worker.retire.store(true, Relaxed);
+            self.retired.extend(worker.handle);
         }
         self.shared.changed.notify_all();
         while self.workers.len() < count {
@@ -285,7 +302,10 @@ impl BalancedPrioritisedThreadPool {
                 .name(format!("priority-worker-{}", self.workers.len()))
                 .spawn(move || worker(&shared, &worker_retire))?;
             state.live += 1;
-            self.workers.push((retire, handle));
+            self.workers.push(CoreWorker {
+                retire,
+                handle: Some(handle),
+            });
         }
         self.retired.retain(|thread| !thread.is_finished());
         Ok(())
@@ -315,20 +335,23 @@ impl BalancedPrioritisedThreadPool {
             state.lifecycle = lifecycle;
         }
         if shutdown_queues {
-            for queue in state.groups.iter_mut().flat_map(|group| &mut group.queues) {
-                queue.shutdown = true;
+            for group in &mut state.groups {
+                for &id in &group.attached {
+                    group.queues[id].shutdown = true;
+                }
             }
         }
         self.shared.changed.notify_all();
     }
 
-    /// Returns false on timeout. Joining a running pool is an error.
+    /// Returns false on timeout. A zero duration waits indefinitely, as does
+    /// an absent timeout. Joining a running pool is an error.
     pub fn join(&mut self, timeout: Option<Duration>) -> Result<bool, PoolClosed> {
         let state = self.shared.state.lock().unwrap();
         if state.lifecycle == Lifecycle::Running {
             return Err(PoolClosed);
         }
-        let state = if let Some(timeout) = timeout {
+        let state = if let Some(timeout) = timeout.filter(|timeout| !timeout.is_zero()) {
             self.shared
                 .changed
                 .wait_timeout_while(state, timeout, |state| state.live != 0)
@@ -344,11 +367,11 @@ impl BalancedPrioritisedThreadPool {
             return Ok(false);
         }
         drop(state);
-        for handle in self
-            .retired
-            .drain(..)
-            .chain(self.workers.drain(..).map(|(_, handle)| handle))
-        {
+        for handle in self.retired.drain(..).chain(
+            self.workers
+                .iter_mut()
+                .filter_map(|worker| worker.handle.take()),
+        ) {
             let _ = handle.join();
         }
         Ok(true)
@@ -377,20 +400,29 @@ impl Drop for BalancedPrioritisedThreadPool {
 }
 
 impl GroupState {
-    fn best(&self, stream: bool, queue: Option<usize>) -> Option<u64> {
-        if let Some(queue) = queue {
-            return self.queues[queue].ready.first().map(|key| key.3);
-        }
-        self.queues
+    fn has_any_tasks(&self) -> bool {
+        self.attached
             .iter()
-            .filter(|queue| !queue.halted)
-            .filter_map(|queue| queue.ready.first())
-            // Queue heads use priority first internally. Between queues the
-            // optional stream comparator places the stream before priority.
-            .min_by_key(|&&(priority, id_stream, sub_order, _)| {
-                (if stream { id_stream } else { 0 }, priority, sub_order)
-            })
-            .map(|key| key.3)
+            .any(|&id| !self.queues[id].ready.is_empty())
+    }
+
+    fn best(&mut self) -> Option<u64> {
+        // Each queue puts priority first. Across queues, the optional stream
+        // precedes priority, with equal heads resolved in executor order.
+        let rank = |(priority, stream, sub_order, _): QueueKey| (stream, priority, sub_order);
+        let mut best = None;
+        self.attached.retain(|&id| {
+            let queue = &self.queues[id];
+            if let Some(&head) = queue.ready.first() {
+                if best.is_none_or(|current: QueueKey| rank(head) < rank(current)) {
+                    best = Some(head);
+                }
+                true
+            } else {
+                !queue.shutdown || queue.scheduled != queue.executed
+            }
+        });
+        best.map(|key| key.3)
     }
 
     fn remove(&mut self, id: u64, stream: bool) -> Option<Entry> {
@@ -411,14 +443,19 @@ impl GroupState {
 }
 
 impl OrderedStreamGroup {
+    pub fn has_any_tasks(&self) -> bool {
+        self.shared.state.lock().unwrap().groups[self.id].has_any_tasks()
+    }
+
     pub fn create_executor(&self) -> Result<Queue, PoolClosed> {
         let mut state = self.shared.state.lock().unwrap();
         if state.lifecycle != Lifecycle::Running {
             return Err(PoolClosed);
         }
-        let queues = &mut state.groups[self.id].queues;
-        let id = queues.len();
-        queues.push(QueueState::default());
+        let group = &mut state.groups[self.id];
+        let id = group.queues.len();
+        group.queues.push(QueueState::default());
+        group.attached.insert(id);
         Ok(Queue {
             group: self.clone(),
             id,
@@ -426,8 +463,8 @@ impl OrderedStreamGroup {
     }
 
     pub fn peek_task(&self) -> Option<PrioritisedTask> {
-        let state = self.shared.state.lock().unwrap();
-        let id = state.groups[self.id].best(self.shared.order_by_stream, None)?;
+        let mut state = self.shared.state.lock().unwrap();
+        let id = state.groups[self.id].best()?;
         let queue = state.groups[self.id].tasks[&id].queue;
         Some(PrioritisedTask {
             queue: Queue {
@@ -444,7 +481,7 @@ impl OrderedStreamGroup {
             let mut state = self.shared.state.lock().unwrap();
             let group = &mut state.groups[self.id];
             group
-                .best(self.shared.order_by_stream, None)
+                .best()
                 .and_then(|id| group.claim(id, self.shared.order_by_stream))
         };
         execute_claim(&self.shared, self.id, task)
@@ -465,7 +502,7 @@ impl Queue {
     ) -> PrioritisedTask {
         let mut state = self.group.shared.state.lock().unwrap();
         let id = state.next_task;
-        state.next_task += 1;
+        state.next_task = state.next_task.wrapping_add(1);
         state.groups[self.group.id].tasks.insert(
             id,
             Entry {
@@ -515,14 +552,20 @@ impl Queue {
     }
 
     pub fn halt(&self) {
-        self.group.shared.state.lock().unwrap().groups[self.group.id].queues[self.id].halted = true;
+        let mut state = self.group.shared.state.lock().unwrap();
+        let group = &mut state.groups[self.group.id];
+        group.queues[self.id].halted = true;
+        group.attached.remove(&self.id);
     }
 
     pub fn is_active(&self) -> bool {
         let state = self.group.shared.state.lock().unwrap();
         let queue = &state.groups[self.group.id].queues[self.id];
-        queue.running > 0
-            || (!queue.halted && (!queue.shutdown || queue.scheduled != queue.executed))
+        if queue.halted {
+            queue.running != 0
+        } else {
+            !queue.shutdown || queue.scheduled != queue.executed
+        }
     }
 
     pub fn is_shutdown(&self) -> bool {
@@ -540,9 +583,11 @@ impl Queue {
         let task = {
             let mut state = shared.state.lock().unwrap();
             let group = &mut state.groups[self.group.id];
-            group
-                .best(shared.order_by_stream, Some(self.id))
-                .and_then(|id| group.claim(id, shared.order_by_stream))
+            group.queues[self.id]
+                .ready
+                .first()
+                .copied()
+                .and_then(|key| group.claim(key.3, shared.order_by_stream))
         };
         execute_claim(shared, self.group.id, task)
     }
@@ -679,7 +724,7 @@ fn execute(shared: &Shared, group: usize, task: Entry) -> thread::Result<()> {
     result
 }
 
-fn worker(shared: &Shared, retire: &std::sync::atomic::AtomicBool) {
+fn worker(shared: &Shared, retire: &AtomicBool) {
     let mut state = shared.state.lock().unwrap();
     loop {
         if retire.load(Relaxed) || state.lifecycle == Lifecycle::Halted {
@@ -689,8 +734,16 @@ fn worker(shared: &Shared, retire: &std::sync::atomic::AtomicBool) {
             .groups
             .iter()
             .enumerate()
-            .filter(|(_, group)| group.best(shared.order_by_stream, None).is_some())
-            .min_by_key(|(_, group)| (group.active_workers, group.last_retrieved))
+            .filter(|(_, group)| group.has_any_tasks())
+            .min_by(|(_, left), (_, right)| {
+                left.active_workers
+                    .cmp(&right.active_workers)
+                    .then_with(|| {
+                        left.last_retrieved
+                            .wrapping_sub(right.last_retrieved)
+                            .cmp(&0)
+                    })
+            })
             .map(|(id, _)| id);
         let Some(group) = group else {
             if state.lifecycle == Lifecycle::Draining {
@@ -700,7 +753,7 @@ fn worker(shared: &Shared, retire: &std::sync::atomic::AtomicBool) {
             continue;
         };
         state.groups[group].last_retrieved = state.sequence;
-        state.sequence += 1;
+        state.sequence = state.sequence.wrapping_add(1);
         state.groups[group].active_workers += 1;
         let started = Instant::now();
         loop {
@@ -708,14 +761,14 @@ fn worker(shared: &Shared, retire: &std::sync::atomic::AtomicBool) {
                 break;
             }
             let available = &mut state.groups[group];
-            let Some(id) = available.best(shared.order_by_stream, None) else {
+            let Some(id) = available.best() else {
                 break;
             };
             let task = available.claim(id, shared.order_by_stream).unwrap();
             drop(state);
             let _ = execute(shared, group, task);
             state = shared.state.lock().unwrap();
-            if started.elapsed() >= shared.time_slice {
+            if shared.time_slice.is_zero() || started.elapsed() > shared.time_slice {
                 break;
             }
         }
@@ -728,6 +781,9 @@ fn worker(shared: &Shared, retire: &std::sync::atomic::AtomicBool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
+
+    const WAIT: Duration = Duration::from_secs(5);
 
     #[test]
     fn ticks_use_wrapping_deadlines_and_stable_ids() {
@@ -842,5 +898,297 @@ mod tests {
         assert_eq!(qa.task_counts(), (2, 2));
         assert!(!qa.is_active());
         assert!(pool.create_group().is_err());
+    }
+
+    #[test]
+    fn tick_callbacks_preserve_state_and_control_rescheduling() {
+        struct Tick {
+            remaining: u8,
+        }
+        impl TickTask<&'static str> for Tick {
+            fn run_tick(tick: &mut SchedulableTick<&'static str, Self>) -> bool {
+                assert_eq!(tick.state(), Some(&"scheduled"));
+                tick.set_scheduled_start(tick.scheduled_start().wrapping_add(2));
+                false
+            }
+
+            fn has_tasks(&self) -> bool {
+                self.remaining != 0
+            }
+
+            fn run_tasks(&mut self, can_continue: &mut dyn FnMut() -> bool) -> bool {
+                while self.has_tasks() && can_continue() {
+                    self.remaining -= 1;
+                }
+                self.has_tasks()
+            }
+        }
+
+        let mut tick = SchedulableTick::new(Tick { remaining: 2 });
+        let mut other = SchedulableTick::<(), _>::new(());
+        assert_ne!(tick.id(), other.id());
+        assert_eq!(tick.state(), None);
+        assert_eq!(tick.scheduled_start(), DEADLINE_NOT_SET);
+        assert_eq!(tick.last_queue_insertion, DEADLINE_NOT_SET);
+        assert!(tick.set_state("scheduled"));
+        assert!(!tick.set_state("replaced"));
+        assert!(tick.run_tasks(|| false));
+        assert_eq!(tick.task().remaining, 2);
+        assert!(!tick.run_tasks(|| true));
+        assert!(!tick.has_tasks());
+        tick.set_scheduled_start(i64::MAX);
+        assert!(!tick.run_tick());
+        assert_eq!(tick.scheduled_start(), i64::MIN + 1);
+
+        let mut later = SchedulableTick::new(Tick { remaining: 0 });
+        later.set_scheduled_start(i64::MAX);
+        assert_eq!(tick.compare_start(&later), Ordering::Greater);
+        tick.last_queue_insertion = i64::MIN + 1;
+        later.last_queue_insertion = i64::MAX;
+        assert_eq!(tick.compare_insertion(&later), Ordering::Less);
+        later.set_scheduled_start(tick.scheduled_start());
+        later.last_queue_insertion = tick.last_queue_insertion;
+        assert_eq!(tick.compare_start(&later), Ordering::Less);
+        assert_eq!(tick.compare_insertion(&later), Ordering::Less);
+        assert!(other.set_state(()));
+    }
+
+    #[test]
+    fn tick_ids_are_unique_across_threads() {
+        let ids = thread::scope(|scope| {
+            let workers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..256)
+                            .map(|_| SchedulableTick::<(), _>::new(()).id())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().unwrap())
+                .collect::<BTreeSet<_>>()
+        });
+        assert_eq!(ids.len(), 1024);
+    }
+
+    #[test]
+    fn halt_keeps_detached_queues_available_for_manual_execution() {
+        let mut pool = BalancedPrioritisedThreadPool::new(DEFAULT_GROUP_TIME_SLICE, 0);
+        let group = pool.create_group().unwrap();
+        let attached = group.create_executor().unwrap();
+        let detached = group.create_executor().unwrap();
+        let (started, ready) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        attached
+            .queue_task(Priority::Normal, move || {
+                started.send(()).unwrap();
+                wait.recv_timeout(WAIT).unwrap();
+            })
+            .unwrap();
+        pool.adjust_thread_count(1).unwrap();
+        ready.recv_timeout(WAIT).unwrap();
+        let pending = attached.queue_task(Priority::Normal, || {}).unwrap();
+        detached.halt();
+        let detached_task = detached.queue_task(Priority::Blocking, || {}).unwrap();
+        assert!(group.has_any_tasks());
+        assert!(!detached.is_active());
+        assert_eq!(pool.join(None), Err(PoolClosed));
+        pool.halt(false);
+        assert!(!attached.is_shutdown());
+        assert!(group.create_executor().is_err());
+        assert_eq!(pool.join(Some(Duration::from_millis(1))), Ok(false));
+        release.send(()).unwrap();
+        assert_eq!(pool.join(Some(Duration::ZERO)), Ok(true));
+        assert_eq!(pool.core_thread_count(), 1);
+        assert_eq!(pool.alive_thread_count(), 0);
+        assert!(pending.is_queued());
+        pool.shutdown(true);
+        assert!(attached.is_shutdown());
+        assert!(!detached.is_shutdown());
+        assert!(group.execute_task());
+        assert!(!group.has_any_tasks());
+        assert!(!group.execute_task());
+        assert!(detached_task.is_queued());
+        assert!(detached.execute_task());
+        assert_eq!(attached.task_counts(), (2, 2));
+        assert_eq!(detached.task_counts(), (1, 1));
+    }
+
+    #[test]
+    fn retired_worker_finishes_its_claim_before_replacement_drains_queue() {
+        let mut pool = BalancedPrioritisedThreadPool::new(DEFAULT_GROUP_TIME_SLICE, 0);
+        let queue = pool.create_group().unwrap().create_executor().unwrap();
+        let (started, ready) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        pool.adjust_thread_count(1).unwrap();
+        queue
+            .queue_task(Priority::Normal, move || {
+                started.send(()).unwrap();
+                wait.recv_timeout(WAIT).unwrap();
+            })
+            .unwrap();
+        ready.recv_timeout(WAIT).unwrap();
+        pool.adjust_thread_count(0).unwrap();
+        assert_eq!(pool.core_thread_count(), 0);
+        assert_eq!(pool.alive_thread_count(), 1);
+        let (ran, done) = mpsc::channel();
+        let pending = queue
+            .queue_task(Priority::Normal, move || ran.send(()).unwrap())
+            .unwrap();
+        assert!(pending.is_queued());
+        pool.adjust_thread_count(1).unwrap();
+        done.recv_timeout(WAIT).unwrap();
+        assert_eq!(pool.alive_thread_count(), 2);
+        release.send(()).unwrap();
+        pool.shutdown(true);
+        assert_eq!(pool.core_thread_count(), 1);
+        assert_eq!(pool.alive_thread_count(), 0);
+        assert_eq!(queue.task_counts(), (2, 2));
+    }
+
+    #[test]
+    fn group_stream_order_compares_only_queue_heads() {
+        let pool = BalancedPrioritisedThreadPool::new(Duration::ZERO, FLAG_ORDER_BY_STREAM);
+        let group = pool.create_group().unwrap();
+        let first = group.create_executor().unwrap();
+        let second = group.create_executor().unwrap();
+        let (ran, order) = mpsc::channel();
+        for (queue, priority, stream, label) in [
+            (&first, Priority::Blocking, 9, "blocking"),
+            (&first, Priority::High, -1, "hidden"),
+            (&second, Priority::Idle, 2, "idle"),
+        ] {
+            let ran = ran.clone();
+            queue
+                .create_task(
+                    PriorityState {
+                        priority,
+                        stream,
+                        sub_order: 0,
+                    },
+                    move || ran.send(label).unwrap(),
+                )
+                .queue()
+                .unwrap();
+        }
+        assert_eq!(
+            group
+                .peek_task()
+                .unwrap()
+                .priority_state()
+                .unwrap()
+                .priority,
+            Priority::Idle
+        );
+        assert!(group.execute_task());
+        assert!(group.execute_task());
+        assert!(group.execute_task());
+        assert!(!group.execute_task());
+        assert_eq!(
+            order.try_iter().collect::<Vec<_>>(),
+            ["idle", "blocking", "hidden"]
+        );
+    }
+
+    #[test]
+    fn group_prunes_drained_shutdown_queues_and_keeps_equal_head_order() {
+        let pool = BalancedPrioritisedThreadPool::new(Duration::ZERO, 0);
+        let group = pool.create_group().unwrap();
+        let first = group.create_executor().unwrap();
+        let second = group.create_executor().unwrap();
+        let (ran, order) = mpsc::channel();
+        for (queue, stream, label) in [(&second, -10, "second"), (&first, 10, "first")] {
+            let ran = ran.clone();
+            queue
+                .create_task(
+                    PriorityState {
+                        stream,
+                        ..PriorityState::default()
+                    },
+                    move || ran.send(label).unwrap(),
+                )
+                .queue()
+                .unwrap();
+            assert!(queue.shutdown());
+            assert!(queue.is_active());
+        }
+        assert!(group.execute_task());
+        assert!(!first.is_active());
+        assert!(second.is_active());
+        assert!(group.execute_task());
+        assert!(group.peek_task().is_none());
+        assert!(
+            group.shared.state.lock().unwrap().groups[group.id]
+                .attached
+                .is_empty()
+        );
+        assert_eq!(order.try_iter().collect::<Vec<_>>(), ["first", "second"]);
+    }
+
+    #[test]
+    fn completed_handles_are_terminal_and_unqueued_execution_is_uncounted() {
+        let pool = BalancedPrioritisedThreadPool::new(Duration::ZERO, 0);
+        let sequence = Arc::new(AtomicI64::new(i64::MAX));
+        let group = pool.create_group_with_sub_order(sequence.clone()).unwrap();
+        let first = group.create_executor().unwrap();
+        let second = pool
+            .create_group_with_sub_order(sequence)
+            .unwrap()
+            .create_executor()
+            .unwrap();
+        assert_eq!(first.next_sub_order(), i64::MAX);
+        assert_eq!(second.next_sub_order(), i64::MIN);
+
+        let cancelled = first
+            .queue_task(Priority::Normal, || panic!("cancelled"))
+            .unwrap();
+        assert_eq!(cancelled.queue(), Ok(false));
+        assert!(cancelled.cancel());
+        assert_eq!(cancelled.queue(), Ok(false));
+        assert!(!cancelled.cancel());
+        assert!(!cancelled.execute());
+        assert!(!cancelled.set_priority(Priority::High));
+        assert_eq!(cancelled.priority_state(), None);
+
+        let activity = first.clone();
+        let direct = first.create_task(PriorityState::default(), move || {
+            assert!(!activity.is_active());
+            activity.halt();
+            assert!(activity.is_active());
+        });
+        assert!(first.shutdown());
+        assert!(!first.shutdown());
+        assert_eq!(direct.queue(), Err(PoolClosed));
+        assert!(direct.execute());
+        assert_eq!(direct.queue(), Ok(false));
+        assert!(!first.is_active());
+        assert_eq!(first.task_counts(), (1, 1));
+
+        let fresh = second.queue_task(Priority::Normal, || {}).unwrap();
+        assert!(fresh.execute());
+        assert_eq!(fresh.queue(), Ok(false));
+        assert_eq!(second.task_counts(), (1, 1));
+    }
+
+    #[test]
+    fn workers_survive_task_panics_and_accept_nested_submissions() {
+        let mut pool = BalancedPrioritisedThreadPool::new(DEFAULT_GROUP_TIME_SLICE, 0);
+        let queue = pool.create_group().unwrap().create_executor().unwrap();
+        let nested = queue.clone();
+        let (ran, done) = mpsc::channel();
+        queue
+            .queue_task(Priority::Normal, move || {
+                nested
+                    .queue_task(Priority::Normal, move || ran.send(()).unwrap())
+                    .unwrap();
+                panic!("worker must keep draining");
+            })
+            .unwrap();
+        pool.adjust_thread_count(1).unwrap();
+        done.recv_timeout(WAIT).unwrap();
+        pool.shutdown(true);
+        assert_eq!(queue.task_counts(), (2, 2));
     }
 }

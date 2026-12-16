@@ -5,6 +5,7 @@ pub use suggestion::{IntegerSuggestion, StringRange, Suggestion, Suggestions};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 pub const CONTEXT_AMOUNT: usize = 10;
@@ -25,7 +26,7 @@ pub struct CommandSyntaxException {
     pub kind: SyntaxKind,
     pub raw_message: String,
     pub input: Option<String>,
-    pub cursor: Option<usize>,
+    pub cursor: Option<isize>,
 }
 
 impl CommandSyntaxException {
@@ -38,21 +39,34 @@ impl CommandSyntaxException {
         }
     }
 
-    pub fn with_context(mut self, input: &str, cursor: usize) -> Self {
+    pub fn with_context(mut self, input: &str, cursor: isize) -> Self {
         self.input = Some(input.to_owned());
         self.cursor = Some(cursor);
         self
     }
 
-    pub fn context(&self) -> Option<String> {
-        let input: Vec<_> = self.input.as_ref()?.encode_utf16().collect();
-        let cursor = self.cursor?.min(input.len());
+    /// Preserves surrogate code units if the cursor or context window splits a pair.
+    pub fn context_utf16(&self) -> Option<Vec<u16>> {
+        let cursor = usize::try_from(self.cursor?).ok()?;
+        let input: Vec<_> = self.input.as_deref()?.encode_utf16().collect();
+        let cursor = cursor.min(input.len());
         let begin = cursor.saturating_sub(CONTEXT_AMOUNT);
-        let prefix = if begin > 0 { "..." } else { "" };
-        Some(format!(
-            "{prefix}{}<--[HERE]",
-            String::from_utf16_lossy(&input[begin..cursor])
-        ))
+        let mut context = Vec::new();
+        if begin > 0 {
+            context.extend("...".encode_utf16());
+        }
+        context.extend_from_slice(&input[begin..cursor]);
+        context.extend("<--[HERE]".encode_utf16());
+        Some(context)
+    }
+
+    pub fn get_context(&self) -> Option<String> {
+        self.context_utf16()
+            .map(|context| String::from_utf16_lossy(&context))
+    }
+
+    pub fn context(&self) -> Option<String> {
+        self.get_context()
     }
 }
 
@@ -71,13 +85,27 @@ fn units(input: &str, byte: usize) -> usize {
     input[..byte].encode_utf16().count()
 }
 
+fn byte_at(input: &str, cursor: usize) -> Option<usize> {
+    let mut start = 0;
+    for (byte, ch) in input.char_indices() {
+        if start == cursor {
+            return Some(byte);
+        }
+        start += ch.len_utf16();
+        if start > cursor {
+            return None;
+        }
+    }
+    (start == cursor).then_some(input.len())
+}
+
 fn syntax(
     kind: SyntaxKind,
     message: impl Into<String>,
     input: &str,
     byte: usize,
 ) -> CommandSyntaxException {
-    CommandSyntaxException::new(kind, message).with_context(input, units(input, byte))
+    CommandSyntaxException::new(kind, message).with_context(input, units(input, byte) as isize)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -97,20 +125,29 @@ impl LiteralCommandNode {
         &self.literal
     }
 
+    /// Parses at a UTF-16 cursor and returns the ending UTF-16 cursor.
     pub fn parse(&self, input: &str, start: usize) -> Result<usize, CommandSyntaxException> {
-        let remaining = input.get(start..).ok_or_else(|| {
-            CommandSyntaxException::new(SyntaxKind::IncorrectLiteral, "Invalid literal start")
-        })?;
+        let byte = byte_at(input, start)
+            .ok_or_else(|| self.incorrect_literal().with_context(input, start as isize))?;
+        self.parse_bytes(input, byte).map(|end| units(input, end))
+    }
+
+    fn incorrect_literal(&self) -> CommandSyntaxException {
+        CommandSyntaxException::new(
+            SyntaxKind::IncorrectLiteral,
+            format!("Expected literal {}", self.literal),
+        )
+    }
+
+    fn parse_bytes(&self, input: &str, start: usize) -> Result<usize, CommandSyntaxException> {
+        let remaining = &input[start..];
         match literal_end(remaining, &self.literal)
             .or_else(|| literal_end(remaining, self.literal.strip_prefix("minecraft:")?))
         {
             Some(length) => Ok(start + length),
-            None => Err(syntax(
-                SyntaxKind::IncorrectLiteral,
-                format!("Expected literal {}", self.literal),
-                input,
-                start,
-            )),
+            None => Err(self
+                .incorrect_literal()
+                .with_context(input, units(input, start) as isize)),
         }
     }
 
@@ -118,9 +155,19 @@ impl LiteralCommandNode {
         literal_end(input, &self.literal).is_some()
     }
 
-    fn suggest(&self, remaining: &str, range: StringRange) -> Option<Suggestion> {
-        (self.literal != remaining && self.lowercase.starts_with(&remaining.to_lowercase()))
-            .then(|| Suggestion::new(range, &self.literal, None))
+    fn suggest(
+        &self,
+        remaining: &[u16],
+        remaining_lowercase: &[u16],
+        range: StringRange,
+    ) -> Option<Suggestion> {
+        (!self.literal.encode_utf16().eq(remaining.iter().copied())
+            && self
+                .lowercase
+                .encode_utf16()
+                .take(remaining_lowercase.len())
+                .eq(remaining_lowercase.iter().copied()))
+        .then(|| Suggestion::new(range, &self.literal, None))
     }
 }
 
@@ -153,9 +200,14 @@ type Completer<S> = Arc<
         &CommandContext<'_, S>,
         &str,
         StringRange,
-    ) -> Result<Vec<Suggestion>, CommandSyntaxException>,
+    ) -> Result<SuggestionOutcome, CommandSyntaxException>,
 >;
 type Consumer<S> = Box<dyn Fn(&CommandContext<'_, S>, bool, i32)>;
+
+pub enum SuggestionOutcome {
+    Ready(Vec<Suggestion>),
+    Failed(CommandSyntaxException),
+}
 
 enum Kind<S> {
     Root,
@@ -168,9 +220,19 @@ enum Kind<S> {
 }
 
 struct Redirect<S> {
-    target: Vec<String>,
+    target: Option<Vec<String>>,
     modifier: Option<Modifier<S>>,
     forks: bool,
+}
+
+impl<S> Clone for Redirect<S> {
+    fn clone(&self) -> Self {
+        Self {
+            target: self.target.clone(),
+            modifier: self.modifier.clone(),
+            forks: self.forks,
+        }
+    }
 }
 
 pub struct CommandNode<S> {
@@ -246,7 +308,7 @@ impl<S> CommandNode<S> {
     pub fn redirect_path(&self) -> Option<&[String]> {
         self.redirect
             .as_ref()
-            .map(|redirect| redirect.target.as_slice())
+            .and_then(|redirect| redirect.target.as_deref())
     }
     pub fn is_executable(&self) -> bool {
         self.command.is_some()
@@ -264,14 +326,47 @@ impl<S> CommandNode<S> {
         }
     }
 
+    fn copy_without_children(&self) -> Self {
+        let kind = match &self.kind {
+            Kind::Root => Kind::Root,
+            Kind::Literal(literal) => Kind::Literal(literal.clone()),
+            Kind::Argument {
+                parser,
+                examples,
+                suggest,
+            } => Kind::Argument {
+                parser: parser.clone(),
+                examples: examples.clone(),
+                suggest: suggest.clone(),
+            },
+        };
+        let mut node = Self::new(self.name.clone(), kind);
+        node.command.clone_from(&self.command);
+        node.requirement.clone_from(&self.requirement);
+        node.redirect.clone_from(&self.redirect);
+        node
+    }
+
+    fn copy_tree(&self) -> Self {
+        let mut node = self.copy_without_children();
+        node.children = self.children.iter().map(Self::copy_tree).collect();
+        node
+    }
+
+    pub fn create_builder(&self) -> Result<ArgumentBuilder<S>, BuildError> {
+        if matches!(self.kind, Kind::Root) {
+            return Err(BuildError::RootChild);
+        }
+        Ok(ArgumentBuilder(self.copy_without_children()))
+    }
+
     fn valid_input(&self, input: &str) -> bool {
         match &self.kind {
             Kind::Literal(literal) => literal.is_valid_input(input),
             Kind::Argument { parser, .. } => parser(input).is_ok_and(|(length, _)| {
-                length > 0
-                    && input
-                        .get(length..)
-                        .is_some_and(|tail| tail.is_empty() || tail.starts_with(' '))
+                input
+                    .get(length..)
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with(' '))
             }),
             Kind::Root => false,
         }
@@ -283,8 +378,12 @@ impl<S> CommandNode<S> {
             self.child(name)
                 .filter(|node| matches!(node.kind, Kind::Literal(_)))
         };
-        if !token.contains(':')
+        if self
+            .children
+            .iter()
+            .any(|node| matches!(node.kind, Kind::Literal(_)))
             && prefer_minecraft(token)
+            && !token.contains(':')
             && let Some(node) = literal(&format!("minecraft:{token}"))
         {
             return vec![node];
@@ -332,12 +431,11 @@ impl<S> ArgumentBuilder<S> {
         ))
     }
 
-    pub fn then(mut self, child: Self) -> Result<Self, BuildError> {
-        self = self.then_node(child.build())?;
-        Ok(self)
+    pub fn then(self, child: Self) -> Result<Self, BuildError> {
+        self.then_node(child.build())
     }
     pub fn then_node(mut self, child: CommandNode<S>) -> Result<Self, BuildError> {
-        if self.0.redirect.is_some() {
+        if self.0.redirect_path().is_some() {
             return Err(BuildError::RedirectHasChildren);
         }
         self.0.add_child(child)?;
@@ -358,12 +456,28 @@ impl<S> ArgumentBuilder<S> {
     }
 
     pub fn suggests(
-        mut self,
+        self,
         suggest: impl Fn(
             &CommandContext<'_, S>,
             &str,
             StringRange,
         ) -> Result<Vec<Suggestion>, CommandSyntaxException>
+        + 'static,
+    ) -> Self {
+        self.suggests_with_outcome(move |context, prefix, range| {
+            suggest(context, prefix, range).map(SuggestionOutcome::Ready)
+        })
+    }
+
+    /// A syntax error from the provider is skipped. A failed outcome propagates
+    /// through `try_completions`, like an exceptional Java completion future.
+    pub fn suggests_with_outcome(
+        mut self,
+        suggest: impl Fn(
+            &CommandContext<'_, S>,
+            &str,
+            StringRange,
+        ) -> Result<SuggestionOutcome, CommandSyntaxException>
         + 'static,
     ) -> Self {
         if let Kind::Argument {
@@ -379,6 +493,20 @@ impl<S> ArgumentBuilder<S> {
         self.forward(target, None, false)
     }
 
+    pub fn redirect_with(
+        self,
+        target: Vec<String>,
+        modifier: impl Fn(&CommandContext<'_, S>) -> Result<S, CommandSyntaxException> + 'static,
+    ) -> Result<Self, BuildError> {
+        self.forward(
+            target,
+            Some(Arc::new(move |context| {
+                modifier(context).map(|source| vec![source])
+            })),
+            false,
+        )
+    }
+
     pub fn fork(
         self,
         target: Vec<String>,
@@ -388,8 +516,17 @@ impl<S> ArgumentBuilder<S> {
     }
 
     pub fn forward(
-        mut self,
+        self,
         target: Vec<String>,
+        modifier: Option<Modifier<S>>,
+        forks: bool,
+    ) -> Result<Self, BuildError> {
+        self.forward_to(Some(target), modifier, forks)
+    }
+
+    pub fn forward_to(
+        mut self,
+        target: Option<Vec<String>>,
         modifier: Option<Modifier<S>>,
         forks: bool,
     ) -> Result<Self, BuildError> {
@@ -414,17 +551,16 @@ struct Matched<'a, S> {
     start: usize,
     end: usize,
     value: Option<ArgumentValue>,
-    forwarded: bool,
+    forwarded: Option<&'a CommandNode<S>>,
 }
 
 pub struct ParseResults<'a, S> {
     pub input: &'a str,
     pub source: &'a S,
+    start: usize,
     cursor: usize,
     pub errors: Vec<(&'a CommandNode<S>, CommandSyntaxException)>,
     matches: Vec<Matched<'a, S>>,
-    completion_parent: &'a CommandNode<S>,
-    completion_start: usize,
 }
 
 impl<S> ParseResults<'_, S> {
@@ -455,6 +591,7 @@ type NamespacePreference<S> = Box<dyn Fn(&S, &str) -> bool>;
 
 pub struct CommandDispatcher<S> {
     root: CommandNode<S>,
+    merged_registration: Option<CommandNode<S>>,
     consumer: Consumer<S>,
     prefer_minecraft: NamespacePreference<S>,
 }
@@ -469,6 +606,7 @@ impl<S> CommandDispatcher<S> {
     pub fn new(root: CommandNode<S>) -> Self {
         Self {
             root,
+            merged_registration: None,
             consumer: Box::new(|_, _, _| {}),
             prefer_minecraft: Box::new(|_, _| false),
         }
@@ -495,6 +633,12 @@ impl<S> CommandDispatcher<S> {
             return Err(BuildError::ExpectedLiteral);
         }
         let name = node.name.clone();
+        if self.root.child(&name).is_some() {
+            self.root.add_child(node.copy_tree())?;
+            // Java returns the incoming registration when an existing node absorbs it.
+            return Ok(self.merged_registration.insert(node));
+        }
+        self.merged_registration = None;
         self.root.add_child(node)?;
         Ok(self.root.child(&name).unwrap())
     }
@@ -528,8 +672,32 @@ impl<S> CommandDispatcher<S> {
         walk(&self.root, target, &mut path).then_some(path)
     }
 
+    pub fn get_path<'a>(&'a self, target: &CommandNode<S>) -> Vec<&'a str> {
+        self.path(target).unwrap_or_default()
+    }
+
     pub fn parse<'a>(&'a self, input: &'a str, source: &'a S) -> ParseResults<'a, S> {
-        self.parse_nodes(&self.root, input, source, 0)
+        self.parse_bytes(input, source, 0)
+    }
+
+    pub fn parse_from<'a>(
+        &'a self,
+        input: &'a str,
+        source: &'a S,
+        cursor: usize,
+    ) -> Option<ParseResults<'a, S>> {
+        Some(self.parse_bytes(input, source, byte_at(input, cursor)?))
+    }
+
+    fn parse_bytes<'a>(
+        &'a self,
+        input: &'a str,
+        source: &'a S,
+        start: usize,
+    ) -> ParseResults<'a, S> {
+        let mut parse = self.parse_nodes(&self.root, input, source, start);
+        parse.start = start;
+        parse
     }
 
     fn parse_nodes<'a>(
@@ -543,11 +711,10 @@ impl<S> CommandDispatcher<S> {
         let fallback = |errors| ParseResults {
             input,
             source,
+            start: cursor,
             cursor,
             errors,
             matches: Vec::new(),
-            completion_parent: parent,
-            completion_start: cursor,
         };
         let mut errors = Vec::new();
         let mut best = None;
@@ -556,24 +723,41 @@ impl<S> CommandDispatcher<S> {
                 continue;
             }
             let parsed = match &child.kind {
-                Kind::Literal(literal) => literal.parse(input, cursor).map(|end| (end, None)),
-                Kind::Argument { parser, .. } => parser(remaining)
-                    .and_then(|(length, value)| {
-                        if length == 0 || remaining.get(length..).is_none() {
-                            return Err(CommandSyntaxException::new(
+                Kind::Literal(literal) => literal.parse_bytes(input, cursor).map(|end| (end, None)),
+                Kind::Argument { parser, .. } => {
+                    catch_unwind(AssertUnwindSafe(|| parser(remaining)))
+                        .unwrap_or_else(|panic| {
+                            let message = panic
+                                .downcast_ref::<String>()
+                                .map(String::as_str)
+                                .or_else(|| panic.downcast_ref::<&str>().copied())
+                                .unwrap_or("argument parser panicked");
+                            Err(CommandSyntaxException::new(
                                 SyntaxKind::InvalidArgument,
-                                "Invalid argument length",
-                            ));
-                        }
-                        Ok((cursor + length, Some(value)))
-                    })
-                    .map_err(|error| {
-                        let local = error
-                            .cursor
-                            .unwrap_or(0)
-                            .min(remaining.encode_utf16().count());
-                        error.with_context(input, units(input, cursor) + local)
-                    }),
+                                format!("Could not parse command: {message}"),
+                            ))
+                        })
+                        .and_then(|(length, value)| {
+                            if remaining.get(length..).is_none() {
+                                return Err(CommandSyntaxException::new(
+                                    SyntaxKind::InvalidArgument,
+                                    "Invalid argument length",
+                                ));
+                            }
+                            Ok((cursor + length, Some(value)))
+                        })
+                        .map_err(|error| {
+                            let local = error.cursor.unwrap_or_default();
+                            if local < 0 {
+                                error
+                            } else {
+                                error.with_context(
+                                    input,
+                                    (units(input, cursor) as isize).saturating_add(local),
+                                )
+                            }
+                        })
+                }
                 Kind::Root => unreachable!(),
             }
             .and_then(|(end, value)| {
@@ -602,18 +786,17 @@ impl<S> CommandDispatcher<S> {
             let redirect = child
                 .redirect_path()
                 .and_then(|path| self.find_node(path.iter().map(String::as_str)));
-            let forwarded = redirect.is_some() && end < input.len();
+            let forwarded = redirect.filter(|_| end < input.len());
             let mut option = if input.len() - end >= if redirect.is_some() { 1 } else { 2 } {
                 self.parse_nodes(redirect.unwrap_or(child), input, source, end + 1)
             } else {
                 ParseResults {
                     input,
                     source,
+                    start: cursor,
                     cursor: end,
                     errors: Vec::new(),
                     matches: Vec::new(),
-                    completion_parent: redirect.unwrap_or(child),
-                    completion_start: end + 1,
                 }
             };
             option.matches.insert(
@@ -626,7 +809,7 @@ impl<S> CommandDispatcher<S> {
                     forwarded,
                 },
             );
-            if forwarded {
+            if forwarded.is_some() {
                 return option;
             }
             let rank = |result: &ParseResults<'_, S>| {
@@ -655,7 +838,13 @@ impl<S> CommandDispatcher<S> {
             if let [(_, error)] = parse.errors.as_slice() {
                 return Err(error.clone());
             }
-            return Err(if parse.matches.is_empty() {
+            let original_end = parse
+                .matches
+                .iter()
+                .find(|matched| matched.forwarded.is_some())
+                .or_else(|| parse.matches.last())
+                .map_or(parse.start, |matched| matched.end);
+            return Err(if parse.start == original_end {
                 syntax(
                     SyntaxKind::UnknownCommand,
                     "Unknown command",
@@ -682,16 +871,21 @@ impl<S> CommandDispatcher<S> {
         let Some(command) = parse
             .matches
             .last()
-            .filter(|matched| !matched.forwarded)
+            .filter(|matched| matched.forwarded.is_none())
             .and_then(|matched| matched.node.command.as_ref())
         else {
-            let args = arguments(&parse.matches);
+            let original = parse
+                .matches
+                .split_inclusive(|matched| matched.forwarded.is_some())
+                .next()
+                .unwrap_or_default();
+            let args = arguments(original);
             (self.consumer)(
                 &CommandContext {
                     source: parse.source,
                     input,
                     arguments: &args,
-                    range: StringRange::new(0, units(input, parse.cursor)),
+                    range: match_range(input, original, parse.start),
                 },
                 false,
                 0,
@@ -707,14 +901,18 @@ impl<S> CommandDispatcher<S> {
             .enumerate()
             .take(parse.matches.len() - 1)
         {
-            let Some(redirect) = matched.node.redirect.as_ref().filter(|_| matched.forwarded)
+            let Some(redirect) = matched
+                .node
+                .redirect
+                .as_ref()
+                .filter(|_| matched.forwarded.is_some())
             else {
                 continue;
             };
             forked |= redirect.forks;
             if let Some(modifier) = &redirect.modifier {
                 let args = arguments(&parse.matches[segment..=index]);
-                let range = match_range(input, &parse.matches[segment..=index]);
+                let range = match_range(input, &parse.matches[segment..=index], parse.start);
                 let mut next = Vec::new();
                 for source in sources {
                     let context = CommandContext {
@@ -740,7 +938,7 @@ impl<S> CommandDispatcher<S> {
             segment = index + 1;
         }
         let args = arguments(&parse.matches[segment..]);
-        let range = match_range(input, &parse.matches[segment..]);
+        let range = match_range(input, &parse.matches[segment..], parse.start);
         let mut result: i32 = 0;
         for source in sources {
             let context = CommandContext {
@@ -767,70 +965,102 @@ impl<S> CommandDispatcher<S> {
 
     /// Returns completions at the given UTF-16 cursor offset.
     pub fn completions(&self, parse: &ParseResults<'_, S>, cursor: usize) -> Option<Suggestions> {
+        self.try_completions(parse, cursor).ok().flatten()
+    }
+
+    pub fn try_completions(
+        &self,
+        parse: &ParseResults<'_, S>,
+        cursor: usize,
+    ) -> Result<Option<Suggestions>, CommandSyntaxException> {
         let input = parse.input;
-        let mut offset = 0;
-        let byte = input
-            .char_indices()
-            .find_map(|(byte, ch)| {
-                let at_cursor = offset == cursor;
-                offset += ch.len_utf16();
-                at_cursor.then_some(byte)
-            })
-            .or_else(|| (offset == cursor).then_some(input.len()))?;
+        let full: Vec<_> = input.encode_utf16().collect();
+        let Some(truncated) = full.get(..cursor) else {
+            return Ok(None);
+        };
         let mut parent = &self.root;
-        let mut start = 0;
-        let mut segment = 0;
-        let mut count = 0;
-        for (index, matched) in parse.matches.iter().enumerate() {
-            if byte <= matched.end {
-                start = matched.start.min(byte);
-                break;
-            }
-            count = index + 1;
-            if let Some(target) = matched
-                .node
-                .redirect_path()
-                .and_then(|path| self.find_node(path.iter().map(String::as_str)))
+        let mut segment_start = parse.start;
+        if cursor < units(input, segment_start) {
+            return Ok(None);
+        }
+        let mut matches = parse.matches.as_slice();
+        let segment = loop {
+            let end = matches
+                .iter()
+                .position(|matched| matched.forwarded.is_some())
+                .map_or(matches.len(), |index| index + 1);
+            let (segment, tail) = matches.split_at(end);
+            if let Some(last) = segment.last()
+                && let Some(target) = last.forwarded
+                && cursor > units(input, last.end)
             {
                 parent = target;
-                segment = count;
+                segment_start = last.end + 1;
+                matches = tail;
             } else {
-                parent = matched.node;
+                break segment;
             }
-            start = (matched.end + 1).min(byte);
+        };
+
+        let mut start = units(input, segment_start);
+        for matched in segment {
+            if cursor <= units(input, matched.end) {
+                start = units(input, matched.start);
+                break;
+            }
+            parent = matched.node;
+            start = units(input, matched.end) + 1;
         }
-        if byte >= parse.completion_start && count == parse.matches.len() {
-            parent = parse.completion_parent;
-            start = parse.completion_start;
+        let start = start.min(cursor);
+        let truncated_input = String::from_utf16_lossy(truncated);
+        let complete_byte = byte_at(input, cursor);
+        let complete_prefix = complete_byte.unwrap_or_else(|| byte_at(input, cursor - 1).unwrap());
+        let mut lowercase: Vec<_> = input[..complete_prefix]
+            .to_lowercase()
+            .encode_utf16()
+            .collect();
+        if complete_byte.is_none() {
+            lowercase.push(truncated[cursor - 1]);
         }
-        let args = arguments(&parse.matches[segment..count]);
-        let prefix = &input[start..byte];
-        let range = StringRange::new(units(input, start), cursor);
+        let range = StringRange::new(start, cursor);
+        let args = arguments(segment);
         let context = CommandContext {
             source: parse.source,
-            input: &input[..byte],
+            input: &truncated_input,
             arguments: &args,
-            range: match_range(input, &parse.matches[segment..count]),
+            range: match_range(input, segment, segment_start),
         };
+        let prefix = String::from_utf16_lossy(&truncated[start..]);
         let mut values = Vec::new();
+        let mut failure = None;
         for node in &parent.children {
             if !node.can_use(parse.source) {
                 continue;
             }
             match &node.kind {
-                Kind::Literal(literal) => values.extend(literal.suggest(prefix, range)),
+                Kind::Literal(literal) => values.extend(literal.suggest(
+                    &truncated[start..],
+                    lowercase.get(start..).unwrap_or_default(),
+                    range,
+                )),
                 Kind::Argument {
                     suggest: Some(suggest),
                     ..
-                } => {
-                    if let Ok(suggestions) = suggest(&context, prefix, range) {
-                        values.extend(suggestions);
+                } => match suggest(&context, &prefix, range) {
+                    Ok(SuggestionOutcome::Ready(suggestions)) => values.extend(suggestions),
+                    Ok(SuggestionOutcome::Failed(error)) => {
+                        failure.get_or_insert(error);
                     }
-                }
+                    Err(_) => {}
+                },
                 _ => {}
             }
         }
-        Some(Suggestions::create(input, values))
+        if let Some(error) = failure {
+            Err(error)
+        } else {
+            Ok(Some(Suggestions::create(input, values)))
+        }
     }
 
     fn redirect_usage(&self, path: &[String]) -> String {
@@ -929,7 +1159,9 @@ impl<S> CommandDispatcher<S> {
             [] => Some(usage),
             [child] => self
                 .smart(child, source, optional, optional)
-                .map(|child| format!("{usage} {child}")),
+                .map_or(Some(usage.clone()), |child| {
+                    Some(format!("{usage} {child}"))
+                }),
             _ => {
                 let mut distinct = Vec::new();
                 for child in &children {
@@ -939,7 +1171,9 @@ impl<S> CommandDispatcher<S> {
                         distinct.push(child);
                     }
                 }
-                let options = if distinct.len() == 1 {
+                let options = if distinct.is_empty() {
+                    return Some(usage);
+                } else if distinct.len() == 1 {
                     if optional {
                         format!("[{}]", distinct[0])
                     } else {
@@ -1005,13 +1239,14 @@ fn arguments<S>(matches: &[Matched<'_, S>]) -> BTreeMap<String, ArgumentValue> {
         .collect()
 }
 
-fn match_range<S>(input: &str, matches: &[Matched<'_, S>]) -> StringRange {
-    matches
-        .first()
-        .zip(matches.last())
-        .map_or(StringRange::default(), |(first, last)| {
-            StringRange::new(units(input, first.start), units(input, last.end))
-        })
+fn match_range<S>(input: &str, matches: &[Matched<'_, S>], start: usize) -> StringRange {
+    matches.first().zip(matches.last()).map_or_else(
+        || {
+            let start = units(input, start);
+            StringRange::new(start, start)
+        },
+        |(first, last)| StringRange::new(units(input, first.start), units(input, last.end)),
+    )
 }
 
 #[cfg(test)]
@@ -1178,5 +1413,378 @@ mod tests {
                 .then(ArgumentBuilder::literal("b")),
             Err(BuildError::RedirectHasChildren)
         ));
+    }
+    #[test]
+    fn syntax_context_preserves_utf16_windows_and_negative_cursors() {
+        let error = CommandSyntaxException::new(SyntaxKind::InvalidArgument, "bad");
+        let negative = error.clone().with_context("😀", -2);
+        assert_eq!(negative.get_context(), None);
+        assert_eq!(negative.to_string(), "bad");
+
+        let split = error.with_context("😀abcdefghij", 11);
+        let mut expected: Vec<_> = "...".encode_utf16().collect();
+        expected.push(0xde00);
+        expected.extend("abcdefghi<--[HERE]".encode_utf16());
+        assert_eq!(split.context_utf16(), Some(expected));
+        assert_eq!(
+            split.to_string(),
+            "bad at position 11: ...�abcdefghi<--[HERE]"
+        );
+    }
+
+    #[test]
+    fn literal_offsets_and_suggestions_use_case_and_utf16_boundaries() {
+        let literal = LiteralCommandNode::new("Go😀");
+        assert_eq!(literal.parse("😀Go😀 next", 2), Ok(6));
+        assert_eq!(literal.parse("😀go😀", 2).unwrap_err().cursor, Some(2));
+        assert!(literal.is_valid_input("Go😀 rest"));
+        assert!(!literal.is_valid_input("Go😀\trest"));
+
+        let mut dispatcher = CommandDispatcher::<()>::default();
+        dispatcher
+            .register(ArgumentBuilder::literal("Go😀"))
+            .unwrap();
+        let exact = dispatcher.parse("Go😀", &());
+        assert!(dispatcher.completions(&exact, 4).unwrap().values.is_empty());
+        assert_eq!(
+            dispatcher.completions(&exact, 3).unwrap().values[0].range,
+            StringRange::new(0, 3)
+        );
+        let folded = dispatcher.parse("go😀", &());
+        assert_eq!(
+            dispatcher.completions(&folded, 4).unwrap().values[0].text,
+            "Go😀"
+        );
+        assert!(dispatcher.completions(&folded, 5).is_none());
+    }
+
+    #[test]
+    fn builder_copy_forward_and_node_merge_preserve_original_metadata() {
+        let mut root = CommandNode::<i32>::root();
+        assert!(matches!(
+            root.add_child(CommandNode::root()),
+            Err(BuildError::RootChild)
+        ));
+        let original = ArgumentBuilder::literal("leaf")
+            .requires(|source: &i32| *source > 1)
+            .redirect(vec!["target".into()])
+            .unwrap()
+            .executes(|_| Ok(1));
+        root.add_child(original.build()).unwrap();
+        root.add_child(
+            ArgumentBuilder::argument("leaf", vec![], integer)
+                .then(ArgumentBuilder::literal("merged"))
+                .unwrap()
+                .build(),
+        )
+        .unwrap();
+        let leaf = root.child("leaf").unwrap();
+        assert!(matches!(leaf.kind, Kind::Literal(_)));
+        assert!(leaf.is_executable());
+        assert!(!leaf.can_use(&1));
+        assert!(leaf.child("merged").is_some());
+        let copied = leaf.create_builder().unwrap().build();
+        assert!(copied.children().is_empty());
+        assert_eq!(copied.redirect_path(), leaf.redirect_path());
+        assert!(!copied.can_use(&1));
+
+        let cleared = copied
+            .create_builder()
+            .unwrap()
+            .forward_to(None, None, true)
+            .unwrap();
+        let built = cleared
+            .then(ArgumentBuilder::literal("child"))
+            .unwrap()
+            .build();
+        assert!(built.is_fork());
+        assert!(built.redirect_path().is_none());
+        assert!(matches!(
+            built
+                .create_builder()
+                .unwrap()
+                .then(ArgumentBuilder::literal("child"))
+                .unwrap()
+                .forward_to(None, None, false),
+            Err(BuildError::RedirectHasChildren)
+        ));
+
+        assert!(root.remove_command("leaf").is_some());
+        assert!(root.relevant("leaf", |_| true).is_empty());
+        root.add_child(built).unwrap();
+        root.clear_all();
+        assert!(root.relevant("leaf", |_| true).is_empty());
+    }
+
+    #[test]
+    fn duplicate_registration_returns_the_incoming_literal() {
+        let mut dispatcher = CommandDispatcher::<bool>::default();
+        dispatcher
+            .register(
+                ArgumentBuilder::literal("name")
+                    .requires(|source: &bool| *source)
+                    .executes(|_| Ok(1)),
+            )
+            .unwrap();
+        let incoming = dispatcher
+            .register(
+                ArgumentBuilder::literal("name")
+                    .then(ArgumentBuilder::literal("sub").executes(|_| Ok(2)))
+                    .unwrap(),
+            )
+            .unwrap();
+        assert!(incoming.can_use(&false));
+        assert!(!incoming.is_executable());
+        assert!(incoming.child("sub").is_some());
+        let installed = dispatcher.find_node(["name"]).unwrap();
+        assert!(!installed.can_use(&false));
+        assert!(installed.is_executable());
+        assert_eq!(dispatcher.execute("name sub", &true), Ok(2));
+    }
+
+    #[test]
+    fn node_order_paths_and_directional_ambiguities() {
+        let mut dispatcher = CommandDispatcher::<()>::default();
+        dispatcher.register(ArgumentBuilder::literal("😀")).unwrap();
+        dispatcher
+            .register(ArgumentBuilder::literal("\u{e000}"))
+            .unwrap();
+        dispatcher.register(ArgumentBuilder::literal("10")).unwrap();
+        let number = ArgumentBuilder::argument("n", vec!["10".into(), "10".into()], integer);
+        dispatcher.root_mut().add_child(number.build()).unwrap();
+        let root = dispatcher.root();
+        assert_eq!(
+            root.children()[0].compare(&root.children()[1]),
+            Ordering::Less
+        );
+        assert_eq!(
+            root.children()[2].compare(&root.children()[3]),
+            Ordering::Less
+        );
+        assert!(std::ptr::eq(dispatcher.find_node([]).unwrap(), root));
+        assert!(dispatcher.find_node(["10", "missing"]).is_none());
+        assert_eq!(dispatcher.get_path(&root.children()[3]), ["n"]);
+        assert!(dispatcher.get_path(&CommandNode::root()).is_empty());
+        let mut seen = Vec::new();
+        dispatcher.find_ambiguities(|parent, node, sibling, matching| {
+            assert!(std::ptr::eq(parent, root));
+            seen.push((node.name().to_owned(), sibling.name().to_owned(), matching));
+        });
+        assert_eq!(
+            seen,
+            [
+                ("10".to_owned(), "n".to_owned(), vec!["10".to_owned()]),
+                ("n".to_owned(), "10".to_owned(), vec!["10".to_owned()])
+            ]
+        );
+    }
+
+    #[test]
+    fn usage_handles_permissions_redirects_and_identical_alternatives() {
+        let mut dispatcher = CommandDispatcher::<bool>::default();
+        let hub = ArgumentBuilder::literal("hub")
+            .executes(|_| Ok(0))
+            .then(ArgumentBuilder::literal("<n>").executes(|_| Ok(1)))
+            .unwrap()
+            .then(ArgumentBuilder::argument("n", vec![], integer).executes(|_| Ok(2)))
+            .unwrap()
+            .then(
+                ArgumentBuilder::literal("secret")
+                    .requires(|source: &bool| *source)
+                    .executes(|_| Ok(3)),
+            )
+            .unwrap();
+        dispatcher.register(hub).unwrap();
+        dispatcher
+            .register(ArgumentBuilder::literal("root").redirect(vec![]).unwrap())
+            .unwrap();
+        dispatcher
+            .register(
+                ArgumentBuilder::literal("alias")
+                    .redirect(vec!["hub".into(), "n".into()])
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            dispatcher.all_usage(dispatcher.root(), Some(&false)),
+            ["hub", "hub <n>", "hub <n>", "root ...", "alias -> <n>"]
+        );
+        let usages = |source: Option<&bool>| {
+            dispatcher
+                .smart_usage(dispatcher.root(), source)
+                .into_iter()
+                .map(|(_, usage)| usage)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            usages(Some(&false)),
+            ["hub [[<n>]]", "root ...", "alias -> <n>"]
+        );
+        assert_eq!(
+            usages(None),
+            ["hub [<n>|<n>|secret]", "root ...", "alias -> <n>"]
+        );
+    }
+
+    #[test]
+    fn redirect_modifiers_and_consumer_receive_their_own_segments() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let mut dispatcher = CommandDispatcher::<i32>::default();
+        let completed = Rc::new(RefCell::new(Vec::new()));
+        let events = completed.clone();
+        dispatcher.set_consumer(move |context, ok, result| {
+            events
+                .borrow_mut()
+                .push((*context.source, context.range, ok, result));
+        });
+        let fail = || CommandSyntaxException::new(SyntaxKind::CommandFailed, "failure");
+        let end = ArgumentBuilder::literal("target")
+            .then(
+                ArgumentBuilder::argument("right", vec![], integer).executes(move |context| {
+                    assert!(!context.arguments.contains_key("left"));
+                    if *context.source < 0 {
+                        Err(fail())
+                    } else {
+                        Ok(*context.source)
+                    }
+                }),
+            )
+            .unwrap();
+        dispatcher.register(end).unwrap();
+        let redirect = ArgumentBuilder::argument("left", vec![], integer)
+            .redirect_with(vec!["target".into()], |context| {
+                assert_eq!(context.range, StringRange::new(0, 7));
+                assert_eq!(
+                    context.arguments.get("left"),
+                    Some(&ArgumentValue::Integer(4))
+                );
+                Ok(context.source + 3)
+            })
+            .unwrap();
+        dispatcher
+            .register(ArgumentBuilder::literal("alias").then(redirect).unwrap())
+            .unwrap();
+        dispatcher
+            .register(
+                ArgumentBuilder::literal("fork")
+                    .fork(vec!["target".into()], |_| Ok(vec![-1, 4, 8]))
+                    .unwrap(),
+            )
+            .unwrap();
+        dispatcher
+            .register(
+                ArgumentBuilder::literal("bad")
+                    .redirect_with(vec!["target".into()], move |_| Err(fail()))
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(dispatcher.execute("alias 4 9", &2), Ok(5));
+        assert_eq!(dispatcher.execute("fork 9", &0), Ok(2));
+        assert_eq!(dispatcher.execute("bad 9", &3), Err(fail()));
+        assert_eq!(
+            *completed.borrow(),
+            [
+                (5, StringRange::new(8, 9), true, 5),
+                (-1, StringRange::new(5, 6), false, 0),
+                (4, StringRange::new(5, 6), true, 4),
+                (8, StringRange::new(5, 6), true, 8),
+                (3, StringRange::new(0, 3), false, 0)
+            ]
+        );
+    }
+
+    #[test]
+    fn earlier_completion_uses_full_redirect_segment_and_propagates_failed_outcomes() {
+        let mut dispatcher = CommandDispatcher::<()>::default();
+        let item = ArgumentBuilder::argument("item", vec![], integer)
+            .suggests(|context, prefix, range| {
+                assert_eq!(context.input, "go 1");
+                assert_eq!(
+                    context.arguments.get("tail"),
+                    Some(&ArgumentValue::Integer(3))
+                );
+                assert_eq!(context.range, StringRange::new(3, 7));
+                assert_eq!(prefix, "1");
+                Ok(vec![Suggestion::new(range, "11", None)])
+            })
+            .then(ArgumentBuilder::argument("tail", vec![], integer))
+            .unwrap();
+        dispatcher
+            .register(ArgumentBuilder::literal("target").then(item).unwrap())
+            .unwrap();
+        dispatcher
+            .register(
+                ArgumentBuilder::literal("go")
+                    .redirect(vec!["target".into()])
+                    .unwrap(),
+            )
+            .unwrap();
+        let parsed = dispatcher.parse("go 12 3", &());
+        assert_eq!(
+            dispatcher.completions(&parsed, 4).unwrap().values[0].text,
+            "11"
+        );
+
+        let failed = ArgumentBuilder::argument("failed", vec![], integer).suggests_with_outcome(
+            |_, _, _| {
+                Ok(SuggestionOutcome::Failed(CommandSyntaxException::new(
+                    SyntaxKind::InvalidArgument,
+                    "future",
+                )))
+            },
+        );
+        let ignored = ArgumentBuilder::argument("ignored", vec![], integer).suggests(|_, _, _| {
+            Err(CommandSyntaxException::new(
+                SyntaxKind::InvalidArgument,
+                "synchronous",
+            ))
+        });
+        dispatcher.root_mut().add_child(ignored.build()).unwrap();
+        dispatcher.root_mut().add_child(failed.build()).unwrap();
+        assert_eq!(
+            dispatcher
+                .try_completions(&dispatcher.parse("", &()), 0)
+                .unwrap_err()
+                .raw_message,
+            "future"
+        );
+    }
+
+    #[test]
+    fn offset_parsing_ranks_candidates_and_wraps_parser_panics() {
+        let mut dispatcher = CommandDispatcher::<()>::default();
+        let broken = ArgumentBuilder::argument("broken", vec![], |_| panic!("bad parser"));
+        let value = ArgumentBuilder::argument("value", vec![], integer).executes(|context| {
+            assert_eq!(context.range, StringRange::new(3, 7));
+            Ok(4)
+        });
+        dispatcher
+            .register(
+                ArgumentBuilder::literal("a")
+                    .then(broken)
+                    .unwrap()
+                    .then(value)
+                    .unwrap(),
+            )
+            .unwrap();
+        dispatcher
+            .register(
+                ArgumentBuilder::literal("b")
+                    .then(ArgumentBuilder::argument("broken", vec![], |_| {
+                        panic!("bad parser")
+                    }))
+                    .unwrap(),
+            )
+            .unwrap();
+        let parsed = dispatcher.parse_from("😀 a 12", &(), 3).unwrap();
+        assert_eq!(parsed.cursor(), 7);
+        assert_eq!(dispatcher.execute_parsed(&parsed), Ok(4));
+        assert!(dispatcher.parse_from("😀 a 12", &(), 1).is_none());
+        assert_eq!(
+            dispatcher.execute("b z", &()).unwrap_err().to_string(),
+            "Could not parse command: bad parser at position 2: b <--[HERE]"
+        );
     }
 }

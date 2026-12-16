@@ -1,8 +1,11 @@
 //! Minecraft services discovery and profile lookup with injectable transport.
+use crate::util_core::text::string_util::is_reasonable_player_name;
+use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
-use std::fmt;
-use std::sync::Mutex;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
+use std::{fmt, io, thread};
 
 pub const DISCOVERY_REFRESH: Duration = Duration::from_secs(24 * 60 * 60);
 pub const DISCOVERY_RETRY: Duration = Duration::from_secs(60);
@@ -46,6 +49,81 @@ pub enum DiscoveryResponse {
     Online(BTreeMap<Service, BTreeMap<String, Endpoint>>),
 }
 
+impl DiscoveryResponse {
+    /// Parses Authlib's discovery envelope. An empty or JSON null body is an
+    /// absent response, while an explicit offline response is a cached value.
+    pub fn from_json(body: &str) -> Result<Option<Self>, serde_json::Error> {
+        if body.trim().is_empty() {
+            return Ok(None);
+        }
+        let response: Option<DiscoveryEnvelope> = serde_json::from_str(body)?;
+        Ok(response.map(|response| {
+            if response.environment.as_deref() == Some("offline") {
+                return Self::Offline;
+            }
+            let discovery = response.discovery.unwrap_or_default();
+            let services = [
+                (Service::Authentication, discovery.authentication),
+                (Service::Profiles, discovery.profiles),
+                (Service::Session, discovery.session),
+                (Service::Player, discovery.player),
+                (Service::Telemetry, discovery.telemetry),
+            ];
+            Self::Online(
+                services
+                    .into_iter()
+                    .filter_map(|(service, endpoints)| {
+                        let endpoints = endpoints?.endpoints?;
+                        Some((
+                            service,
+                            endpoints
+                                .into_iter()
+                                .filter_map(|(key, endpoint)| {
+                                    let endpoint = endpoint?;
+                                    Some((
+                                        key,
+                                        Endpoint {
+                                            uri: endpoint.uri?,
+                                            valid_uris: endpoint.valid_uris.unwrap_or_default(),
+                                        },
+                                    ))
+                                })
+                                .collect(),
+                        ))
+                    })
+                    .collect(),
+            )
+        }))
+    }
+}
+
+#[derive(Deserialize)]
+struct DiscoveryEnvelope {
+    environment: Option<String>,
+    discovery: Option<DiscoveredServices>,
+}
+
+#[derive(Default, Deserialize)]
+struct DiscoveredServices {
+    authentication: Option<DiscoveredEndpoints>,
+    profiles: Option<DiscoveredEndpoints>,
+    session: Option<DiscoveredEndpoints>,
+    player: Option<DiscoveredEndpoints>,
+    telemetry: Option<DiscoveredEndpoints>,
+}
+
+#[derive(Deserialize)]
+struct DiscoveredEndpoints {
+    endpoints: Option<BTreeMap<String, Option<DiscoveredEndpoint>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiscoveredEndpoint {
+    uri: Option<String>,
+    valid_uris: Option<Vec<String>>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProfileError {
     ServiceUnavailable,
@@ -82,13 +160,12 @@ impl<F: Fn() -> DiscoveryResponse> MinecraftServicesDiscoveryService<F> {
     }
 
     pub fn get_endpoint(&self, service: Service, key: &str) -> Result<Endpoint, ProfileError> {
-        let DiscoveryResponse::Online(services) = (self.discovery)() else {
+        let DiscoveryResponse::Online(mut services) = (self.discovery)() else {
             return Err(ProfileError::ServiceUnavailable);
         };
         services
-            .get(&service)
-            .and_then(|endpoints| endpoints.get(key))
-            .cloned()
+            .remove(&service)
+            .and_then(|mut endpoints| endpoints.remove(key))
             .ok_or(ProfileError::ServiceUnavailable)
     }
 
@@ -154,6 +231,62 @@ impl MinecraftServicesDiscoveryService<fn() -> DiscoveryResponse> {
     pub fn offline() -> Self {
         Self::new(|| DiscoveryResponse::Offline, false)
     }
+
+    /// Starts discovery immediately. The first lookup waits for the initial
+    /// attempt, and subsequent lookups read the cached response during refresh.
+    pub fn with_discovery_fetch(
+        environment: Option<&str>,
+        configured_host: Option<&str>,
+        services_key_set_enabled: bool,
+        mut fetch: impl FnMut(&str) -> Result<Option<String>, ProfileError> + Send + 'static,
+    ) -> io::Result<MinecraftServicesDiscoveryService<impl Fn() -> DiscoveryResponse + Send + Sync>>
+    {
+        let url = discovery_url(environment, configured_host).to_owned();
+        let state = Arc::new((Mutex::new(CacheState::default()), Condvar::new()));
+        let worker_state = Arc::clone(&state);
+        let (stop, stopped) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("Minecraft Services Discovery".into())
+            .spawn(move || {
+                let (state, ready) = &*worker_state;
+                loop {
+                    let response = catch_unwind(AssertUnwindSafe(|| fetch(&url)))
+                        .ok()
+                        .and_then(Result::ok)
+                        .flatten()
+                        .and_then(|body| DiscoveryResponse::from_json(&body).ok().flatten());
+                    let delay = state.lock().unwrap().record(Instant::now(), response);
+                    ready.notify_all();
+                    if stopped.recv_timeout(delay) != Err(mpsc::RecvTimeoutError::Timeout) {
+                        break;
+                    }
+                }
+            })?;
+        drop(worker);
+        let supplier = BackgroundDiscovery { state, _stop: stop };
+        Ok(MinecraftServicesDiscoveryService::new(
+            move || supplier.response(),
+            services_key_set_enabled,
+        ))
+    }
+}
+
+struct BackgroundDiscovery {
+    state: Arc<(Mutex<CacheState>, Condvar)>,
+    // Dropping the service disconnects the receiver and wakes the refresh worker.
+    _stop: mpsc::Sender<()>,
+}
+
+impl BackgroundDiscovery {
+    fn response(&self) -> DiscoveryResponse {
+        let (state, ready) = &*self.state;
+        ready
+            .wait_while(state.lock().unwrap(), |state| state.next_attempt.is_none())
+            .unwrap()
+            .response
+            .clone()
+            .unwrap_or_default()
+    }
 }
 
 /// Retains the last successful response and applies Authlib's refresh cadence.
@@ -170,6 +303,24 @@ struct CacheState {
     backoff: u32,
 }
 
+impl CacheState {
+    fn record(&mut self, now: Instant, response: Option<DiscoveryResponse>) -> Duration {
+        if let Some(response) = response {
+            self.response = Some(response);
+            self.backoff = 0;
+        }
+        let delay = if self.response.is_some() {
+            DISCOVERY_REFRESH
+        } else {
+            let delay = DISCOVERY_RETRY * (1 << self.backoff);
+            self.backoff = (self.backoff + 1).min(6);
+            delay
+        };
+        self.next_attempt = now.checked_add(delay);
+        delay
+    }
+}
+
 impl DiscoveryCache {
     pub fn refresh(
         &self,
@@ -180,18 +331,7 @@ impl DiscoveryCache {
         if state.next_attempt.is_some_and(|deadline| now < deadline) {
             return state.response.clone().unwrap_or_default();
         }
-        if let Ok(Some(response)) = get() {
-            state.response = Some(response);
-            state.backoff = 0;
-        }
-        let delay = if state.response.is_some() {
-            DISCOVERY_REFRESH
-        } else {
-            let delay = DISCOVERY_RETRY * (1 << state.backoff);
-            state.backoff = (state.backoff + 1).min(6);
-            delay
-        };
-        state.next_attempt = now.checked_add(delay);
+        state.record(now, get().ok().flatten());
         state.response.clone().unwrap_or_default()
     }
 }
@@ -242,7 +382,7 @@ impl<F: Fn() -> DiscoveryResponse, T: ProfileTransport>
         let requests: Vec<_> = names
             .iter()
             .copied()
-            .filter(|name| !name.is_empty() && seen.insert(*name))
+            .filter(|name| is_reasonable_player_name(name) && seen.insert(*name))
             .collect();
         let mut has_requested = false;
         for request in requests.chunks(PROFILE_PAGE_SIZE) {
@@ -275,6 +415,8 @@ impl<F: Fn() -> DiscoveryResponse, T: ProfileTransport>
                             callback.failed(name, error.clone());
                         }
                     }
+                    // Authlib applies the same fixed retry delay to all client
+                    // errors, including HTTP 429.
                     Err(_) => sleep(FAILURE_DELAY),
                 }
             }
@@ -287,6 +429,9 @@ impl<F: Fn() -> DiscoveryResponse, T: ProfileTransport>
         debug: bool,
         mut warn: impl FnMut(&str),
     ) -> Option<NameAndId> {
+        if !is_reasonable_player_name(name) {
+            return None;
+        }
         let result = self
             .discovery
             .get_url(Service::Profiles, "getByName")
@@ -318,10 +463,26 @@ impl<F: Fn() -> DiscoveryResponse, T: ProfileTransport>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Default)]
+    struct Calls {
+        found: Vec<NameAndId>,
+        failed: Vec<(String, ProfileError)>,
+    }
+
+    impl ProfileLookupCallback for Calls {
+        fn succeeded(&mut self, profile: NameAndId) {
+            self.found.push(profile);
+        }
+
+        fn failed(&mut self, name: &str, error: ProfileError) {
+            self.failed.push((name.into(), error));
+        }
+    }
 
     fn discovery() -> DiscoveryResponse {
-        let endpoint = |uri: &str, valid_uris| Endpoint {
+        let endpoint = |uri: &str, valid_uris: Vec<String>| Endpoint {
             uri: uri.into(),
             valid_uris,
         };
@@ -393,19 +554,6 @@ mod tests {
 
     #[test]
     fn repository_retries_and_reports_original_missing_name() {
-        #[derive(Default)]
-        struct Calls {
-            found: Vec<NameAndId>,
-            failed: Vec<(String, ProfileError)>,
-        }
-        impl ProfileLookupCallback for Calls {
-            fn succeeded(&mut self, profile: NameAndId) {
-                self.found.push(profile);
-            }
-            fn failed(&mut self, name: &str, error: ProfileError) {
-                self.failed.push((name.into(), error));
-            }
-        }
         struct Transport(Cell<u32>);
         impl ProfileTransport for Transport {
             fn post_names(
@@ -452,5 +600,355 @@ mod tests {
                 ))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn discovery_decodes_service_maps_and_nullable_endpoint_fields() {
+        let body = r#"{
+            "environment": "prod",
+            "product": "minecraft",
+            "discovery": {
+                "authentication": { "endpoints": {
+                    "getPublicKeys": { "uri": "https://auth.example/keys" }
+                }},
+                "profiles": { "endpoints": {
+                    "getByName": { "uri": "https://profiles.example/{name}", "validUris": null },
+                    "getTexture": { "uri": "https://example/{textureId}", "validUris": [
+                        "https://textures.example/{textureId}",
+                        "https://cdn.example/{textureId}"
+                    ]},
+                    "missingUri": { "uri": null },
+                    "missingEndpoint": null
+                }},
+                "session": { "endpoints": { "lookup": { "uri": "session" } } },
+                "player": { "endpoints": { "lookup": { "uri": "player" } } },
+                "telemetry": { "endpoints": { "lookup": { "uri": "telemetry" } } }
+            }
+        }"#;
+        let response = DiscoveryResponse::from_json(body).unwrap().unwrap();
+        let service = MinecraftServicesDiscoveryService::new(|| response.clone(), true);
+        assert_eq!(
+            service
+                .services_key_set(|uri| Ok(uri.to_owned()))
+                .as_deref(),
+            Ok("https://auth.example/keys")
+        );
+        for (kind, uri) in [
+            (Service::Session, "session"),
+            (Service::Player, "player"),
+            (Service::Telemetry, "telemetry"),
+        ] {
+            assert_eq!(service.get_url(kind, "lookup").as_deref(), Ok(uri));
+        }
+        assert_eq!(
+            service.get_valid_uris(Service::Profiles, "getByName"),
+            Ok(vec![])
+        );
+        assert_eq!(
+            service.is_allowed_texture_domain("https://cdn.example/abc"),
+            Ok(true)
+        );
+        assert_eq!(
+            service.is_allowed_texture_domain("https://cdn.example.attacker/abc"),
+            Ok(false)
+        );
+        for key in ["getbyname", "missingUri", "missingEndpoint", "missing"] {
+            assert_eq!(
+                service.get_endpoint(Service::Profiles, key),
+                Err(ProfileError::ServiceUnavailable)
+            );
+        }
+        assert_eq!(DiscoveryResponse::from_json("null").unwrap(), None);
+        assert_eq!(DiscoveryResponse::from_json("").unwrap(), None);
+        assert_eq!(
+            DiscoveryResponse::from_json(r#"{"environment":"offline"}"#).unwrap(),
+            Some(DiscoveryResponse::Offline)
+        );
+        assert!(DiscoveryResponse::from_json("{").is_err());
+    }
+
+    #[test]
+    fn discovery_fetch_uses_environment_and_falls_back_on_invalid_body() {
+        let (requested, urls) = mpsc::channel();
+        let service = MinecraftServicesDiscoveryService::with_discovery_fetch(
+            Some("unknown"),
+            Some("https://custom.example/discover"),
+            false,
+            move |url| {
+                requested.send(url.to_owned()).unwrap();
+                Ok(Some(
+                    r#"{"discovery":{"profiles":{"endpoints":{"test":{"uri":"example"}}}}}"#.into(),
+                ))
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            service.get_url(Service::Profiles, "test").as_deref(),
+            Ok("example")
+        );
+        assert_eq!(urls.try_recv().unwrap(), "https://custom.example/discover");
+        assert!(urls.try_recv().is_err());
+        assert_eq!(
+            service.services_key_set::<String>(|_| panic!("disabled")),
+            Ok(String::new())
+        );
+
+        let (requested, urls) = mpsc::channel();
+        let invalid = MinecraftServicesDiscoveryService::with_discovery_fetch(
+            Some("prod"),
+            Some("https://ignored.example"),
+            true,
+            move |url| {
+                requested.send(url.to_owned()).unwrap();
+                Ok(Some("{".to_owned()))
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            invalid.get_url(Service::Profiles, "test"),
+            Err(ProfileError::ServiceUnavailable)
+        );
+        assert_eq!(urls.try_recv().unwrap(), PRODUCTION_DISCOVERY_URL);
+    }
+
+    #[test]
+    fn discovery_retry_caps_and_explicit_offline_uses_refresh_interval() {
+        let cache = DiscoveryCache::default();
+        let mut now = Instant::now();
+        for minutes in [1, 2, 4, 8, 16, 32, 64, 64] {
+            assert_eq!(
+                cache.refresh(now, || Err(ProfileError::ServiceUnavailable)),
+                DiscoveryResponse::Offline
+            );
+            let deadline = now + DISCOVERY_RETRY * minutes;
+            assert_eq!(
+                cache.refresh(deadline - Duration::from_millis(1), || panic!(
+                    "early lookup"
+                )),
+                DiscoveryResponse::Offline
+            );
+            now = deadline;
+        }
+        assert_eq!(
+            cache.refresh(now, || Ok(Some(DiscoveryResponse::Offline))),
+            DiscoveryResponse::Offline
+        );
+        assert_eq!(
+            cache.refresh(now + DISCOVERY_RETRY, || panic!(
+                "offline was a real response"
+            )),
+            DiscoveryResponse::Offline
+        );
+        assert_eq!(
+            cache.refresh(now + DISCOVERY_REFRESH, || Ok(Some(discovery()))),
+            discovery()
+        );
+    }
+
+    #[test]
+    fn repository_batches_reports_each_original_and_preserves_paper_delays() {
+        #[derive(Default)]
+        struct Transport(RefCell<Vec<Vec<String>>>);
+        impl ProfileTransport for &Transport {
+            fn post_names(
+                &self,
+                uri: &str,
+                names: &[String],
+            ) -> Result<Option<Vec<NameAndId>>, ProfileError> {
+                assert_eq!(uri, "/names");
+                self.0.borrow_mut().push(names.to_vec());
+                Ok(None)
+            }
+
+            fn get_name(&self, _: &str) -> Result<Option<NameAndId>, ProfileError> {
+                panic!("invalid name reached transport")
+            }
+        }
+        let transport = Transport::default();
+        let service = MinecraftServicesDiscoveryService::new(discovery, true);
+        let repository = service.profile_repository(&transport);
+        let names = [
+            "Alpha",
+            "ALPHA",
+            "Alpha",
+            "",
+            "white space",
+            "slash/name",
+            "nonASCIIé",
+            "TooLong1234567890",
+            ".Bedrock",
+            "Beta",
+            "Gamma",
+            "Delta",
+            "Epsilon",
+            "Zeta",
+            "Eta",
+            "Theta",
+            "Iota",
+            "Kappa",
+        ];
+        let mut calls = Calls::default();
+        let mut delays = Vec::new();
+        repository.find_profiles_with_delay(&names, &mut calls, |delay| delays.push(delay));
+        let requests = transport.0.borrow();
+        assert_eq!(
+            requests[0],
+            [
+                "alpha", "alpha", ".bedrock", "beta", "gamma", "delta", "epsilon", "zeta", "eta",
+                "theta"
+            ]
+        );
+        assert_eq!(requests[1], ["iota", "kappa"]);
+        assert_eq!(requests.len(), 2);
+        assert_eq!(delays, [PAGE_DELAY]);
+        assert!(calls.found.is_empty());
+        assert_eq!(
+            calls.failed,
+            [
+                "Alpha", "ALPHA", ".Bedrock", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta",
+                "Theta", "Iota", "Kappa",
+            ]
+            .map(|name| (name.to_owned(), ProfileError::NotFound))
+        );
+        for name in ["", " ", "slash/name", "nonASCIIé", "TooLong1234567890"] {
+            assert_eq!(
+                repository.find_profile_by_name(name, true, |_| panic!("invalid name logged")),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn repository_retries_429_with_fresh_discovery_and_resets_per_page() {
+        #[derive(Default)]
+        struct Transport(Cell<usize>);
+        impl ProfileTransport for &Transport {
+            fn post_names(
+                &self,
+                uri: &str,
+                names: &[String],
+            ) -> Result<Option<Vec<NameAndId>>, ProfileError> {
+                let call = self.0.get() + 1;
+                self.0.set(call);
+                assert_eq!(uri, format!("/names/{call}"));
+                if call < 4 {
+                    assert_eq!(names.len(), PROFILE_PAGE_SIZE);
+                    return Err(ProfileError::Client {
+                        status: Some(429),
+                        message: format!("rate limited {call}"),
+                    });
+                }
+                assert_eq!(names, ["k"]);
+                Ok(Some(vec![NameAndId {
+                    name: "K".into(),
+                    id: [3; 16],
+                }]))
+            }
+
+            fn get_name(&self, _: &str) -> Result<Option<NameAndId>, ProfileError> {
+                unreachable!()
+            }
+        }
+
+        let transport = Transport::default();
+        let discoveries = Cell::new(0);
+        let service = MinecraftServicesDiscoveryService::new(
+            || {
+                let next = discoveries.get() + 1;
+                discoveries.set(next);
+                DiscoveryResponse::Online(BTreeMap::from([(
+                    Service::Profiles,
+                    BTreeMap::from([(
+                        "getManyByName".into(),
+                        Endpoint {
+                            uri: format!("/names/{next}"),
+                            valid_uris: vec![],
+                        },
+                    )]),
+                )]))
+            },
+            true,
+        );
+        let mut calls = Calls::default();
+        let mut delays = Vec::new();
+        service
+            .profile_repository(&transport)
+            .find_profiles_with_delay(
+                &["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"],
+                &mut calls,
+                |delay| delays.push(delay),
+            );
+        assert_eq!(discoveries.get(), 4);
+        assert_eq!(delays, [FAILURE_DELAY, FAILURE_DELAY]);
+        assert_eq!(
+            calls.found,
+            [NameAndId {
+                name: "K".into(),
+                id: [3; 16]
+            }]
+        );
+        assert_eq!(calls.failed.len(), PROFILE_PAGE_SIZE);
+        for (name, (reported, error)) in ('A'..='J').zip(calls.failed) {
+            assert_eq!(name.to_string(), reported);
+            assert_eq!(
+                error,
+                ProfileError::Client {
+                    status: Some(429),
+                    message: "rate limited 3".into(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn repository_matches_case_variants_and_keeps_single_lookup_errors_quiet() {
+        struct Transport;
+        impl ProfileTransport for Transport {
+            fn post_names(
+                &self,
+                uri: &str,
+                names: &[String],
+            ) -> Result<Option<Vec<NameAndId>>, ProfileError> {
+                assert_eq!(uri, "/names");
+                assert_eq!(names, ["steve", "steve"]);
+                Ok(Some(vec![NameAndId {
+                    name: "StEvE".into(),
+                    id: [1; 16],
+                }]))
+            }
+
+            fn get_name(&self, uri: &str) -> Result<Option<NameAndId>, ProfileError> {
+                match uri {
+                    "/name/steve" => Ok(None),
+                    "/name/alex" => Err(ProfileError::Client {
+                        status: Some(429),
+                        message: "server detail".into(),
+                    }),
+                    _ => panic!("unexpected endpoint {uri}"),
+                }
+            }
+        }
+
+        let service = MinecraftServicesDiscoveryService::new(discovery, true);
+        let repository = service.profile_repository(Transport);
+        let mut calls = Calls::default();
+        repository.find_profiles_with_delay(&["Steve", "STEVE", "Steve"], &mut calls, |_| {
+            panic!("one successful page should not sleep")
+        });
+        assert_eq!(calls.found[0].name, "StEvE");
+        assert!(calls.failed.is_empty());
+        let mut warnings = Vec::new();
+        assert_eq!(
+            repository
+                .find_profile_by_name("STeve", true, |warning| warnings.push(warning.to_owned())),
+            None
+        );
+        assert!(warnings.is_empty());
+        assert_eq!(
+            repository
+                .find_profile_by_name("Alex", false, |warning| warnings.push(warning.to_owned())),
+            None
+        );
+        assert_eq!(warnings, ["Couldn't find profile with name: Alex"]);
     }
 }
