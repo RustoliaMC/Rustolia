@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::atomic::AtomicI64;
 
+mod alternate_current;
 mod analog;
 mod beacon;
 mod conduit;
@@ -35,6 +36,14 @@ pub(super) use vibration::{Movement, frequency, new_sensor, occluded, remove_sen
 mod tests;
 mod ticks;
 use super::level_ticks::TickIndex;
+use crate::world_subsystems::alternate_current::UpdateOrder;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum RedstoneImplementation {
+    #[default]
+    Vanilla,
+    AlternateCurrent(UpdateOrder),
+}
 
 pub(super) struct Simulation {
     registry: Arc<RegistrySnapshot>,
@@ -49,6 +58,8 @@ pub(super) struct Simulation {
     dirty: Arc<Dirty>,
     time: Option<time::Time>,
     disabled: bool,
+    dimension: crate::level::BuiltinDimension,
+    redstone_implementation: RwLock<RedstoneImplementation>,
     reload: Arc<super::reload::LiveConfig>,
     barrel_rows: u8,
     disable_chest_cat_detection: bool,
@@ -160,7 +171,7 @@ impl World {
     ) {
         if !self.save.is_copy() {
             self.sign_seams.install(self);
-            let _ = self.circuit.set(Simulation {
+            let simulation = Simulation {
                 registry: self.registry.clone().unwrap(),
                 recipes: self.recipes.clone(),
                 maps: self.maps.clone(),
@@ -173,6 +184,8 @@ impl World {
                 dirty: self.dirty.clone(),
                 time: self.time.clone(),
                 disabled,
+                dimension: self.dimension(),
+                redstone_implementation: RwLock::default(),
                 reload: self.reload.clone(),
                 barrel_rows: self.barrel_rows,
                 disable_chest_cat_detection: self.disable_chest_cat_detection,
@@ -182,7 +195,9 @@ impl World {
                 entity_events: vibration::EntityEvents::default(),
                 events,
                 owner: Arc::downgrade(&self.live),
-            });
+            };
+            simulation.set_redstone_implementation(alternate_current::startup(self.save.root()));
+            let _ = self.circuit.set(simulation);
         }
     }
 
@@ -315,6 +330,10 @@ impl World {
 }
 
 impl Simulation {
+    pub(super) fn set_redstone_implementation(&self, implementation: RedstoneImplementation) {
+        *self.redstone_implementation.write().unwrap() = implementation;
+    }
+
     /// TRIGGER_BLOCK uses a null player. An unpowered gate toggles in
     /// place, without the reversal used when opening against a player.
     pub(super) fn wind_switch(
@@ -443,8 +462,12 @@ impl Simulation {
             registry: &self.registry,
             read,
             analog,
-            disabled: self.reload.get(self.disabled, |s| s.disable_signals),
+            disabled: self.signals_disabled(),
         }
+    }
+
+    fn signals_disabled(&self) -> bool {
+        self.reload.get(self.disabled, |s| s.disable_signals)
     }
 
     fn frame(&self, pos: Pos, face: usize) -> Option<u8> {
@@ -748,7 +771,19 @@ impl Simulation {
                 if powered(current)
                     && !chunks[&chunk(at)].has_scheduled_tick(at, "minecraft:observer")? =>
             {
-                self.apply(chunks, ground, &[Action::ObserverFront(at, current)], None)?;
+                let front = Action::ObserverFront(at, current);
+                let actions = [front, changed];
+                let removed_wire = old.is_some_and(|id| self.wire_power(id).is_some())
+                    && matches!(
+                        *self.redstone_implementation.read().unwrap(),
+                        RedstoneImplementation::AlternateCurrent(_)
+                    );
+                self.apply(
+                    chunks,
+                    ground,
+                    &actions[..if removed_wire { 2 } else { 1 }],
+                    None,
+                )?;
             }
             _ => {
                 self.apply(chunks, ground, &[changed], None)?;
@@ -877,15 +912,39 @@ impl Simulation {
         player: Option<i32>,
         contact: Option<(&mobs::Simulation, &crate::play::PlateEntity)>,
     ) -> io::Result<bool> {
+        let implementation = *self.redstone_implementation.read().unwrap();
+        match implementation {
+            RedstoneImplementation::Vanilla => {
+                self.apply_batch(chunks, ground, actions, player, contact, None)
+            }
+            RedstoneImplementation::AlternateCurrent(order) => {
+                alternate_current::apply(self, chunks, ground, actions, player, contact, order)
+            }
+        }
+    }
+
+    fn apply_batch(
+        &self,
+        chunks: &mut Chunks,
+        ground: &ground::Ground,
+        actions: &[Action],
+        player: Option<i32>,
+        contact: Option<(&mobs::Simulation, &crate::play::PlateEntity)>,
+        mut wire_changes: Option<&mut Vec<alternate_current::BlockChange>>,
+    ) -> io::Result<bool> {
         // Keep listener invocations behind staged writes. A neighboring
         // transaction can pin the whole chunk, including untouched blocks.
+        let alternate = wire_changes.is_some();
         let mut blocked = Vec::new();
         let cache = RefCell::new(HashMap::new());
-        let read = |p| {
-            *cache
-                .borrow_mut()
-                .entry(p)
-                .or_insert_with(|| self.read(chunks, p))
+        let read = |p: Pos| {
+            *cache.borrow_mut().entry(p).or_insert_with(|| {
+                if alternate && !self.dimension.build_range().contains(&p[1]) {
+                    self.registry.default_block_state("minecraft:air")
+                } else {
+                    self.read(chunks, p)
+                }
+            })
         };
         let analog_cache = RefCell::new(HashMap::new());
         let changes = analog::Changes::default();
@@ -918,6 +977,11 @@ impl Simulation {
         let limit = if wait.is_some() { 0 } else { self.limit };
         let mut batch = view.propagate_guarded(actions, limit, &mut handler, &mut |p| {
             let loaded = &chunks[&chunk(p)];
+            if alternate && read(p).is_some_and(|id| self.wire_power(id).is_some()) {
+                // The chain can still evaluate wire output for devices.
+                // Only the owner-side wire handler changes wire current.
+                return false;
+            }
             if loaded.copied
                 && read(p)
                     .and_then(|id| self.registry.block_state(id))
@@ -945,6 +1009,8 @@ impl Simulation {
         });
         changes.finish(chunks)?;
         if let Some((key, pos)) = wait {
+            // Resume the wire notification with the rest of the switch pulse.
+            wire_changes = None;
             let resume = &mut chunks.get_mut(&key).unwrap().circuit.resume;
             if batch.resume {
                 resume.push(Action::Resume(pos));
@@ -1045,6 +1111,11 @@ impl Simulation {
                         )?);
                     }
                     self.write(chunks.get_mut(&chunk(pos)).unwrap(), pos, id)?;
+                    if let Some(changes) = &mut wire_changes
+                        && self.read(chunks, pos) == Some(id)
+                    {
+                        changes.push(alternate_current::BlockChange::State(pos, Some(before), id));
+                    }
                     if old.name == crate::redstone::sulfur::ID && self.read(chunks, pos) == Some(id)
                     {
                         self.sulfur_started(chunks, pos, id);
@@ -1059,6 +1130,9 @@ impl Simulation {
                     Arc::make_mut(&mut snapshot).set_comparator_output(pos, value)?;
                     drop(snapshot);
                     self.dirty.mark(chunk(pos), loaded);
+                    if let Some(changes) = &mut wire_changes {
+                        changes.push(alternate_current::BlockChange::Output(pos));
+                    }
                 }
                 Effect::Schedule(pos, delay, priority) => {
                     let loaded = chunks.get_mut(&chunk(pos)).unwrap();

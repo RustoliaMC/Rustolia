@@ -101,6 +101,312 @@ fn delay(view: &View, pos: Pos) -> Option<i32> {
         .map(|e| e.delay)
 }
 
+fn set_alternate_current(world: &World, order: UpdateOrder) {
+    world
+        .circuit
+        .get()
+        .unwrap()
+        .set_redstone_implementation(RedstoneImplementation::AlternateCurrent(order));
+}
+
+#[test]
+fn alternate_current_resolves_paper_world_settings_at_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let dimension = dir.path().join("world");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::create_dir(&dimension).unwrap();
+    assert_eq!(
+        alternate_current::startup(&dimension),
+        RedstoneImplementation::Vanilla
+    );
+    std::fs::write(
+        config.join("paper-world-defaults.yml"),
+        "misc:\n  redstone-implementation: alternate-current\n  alternate-current-update-order: vertical_first_inward\n",
+    )
+    .unwrap();
+    assert_eq!(
+        alternate_current::startup(&dimension),
+        RedstoneImplementation::AlternateCurrent(UpdateOrder::VerticalFirstInward),
+    );
+    let world_config = dimension.join("paper-world.yml");
+    std::fs::write(
+        &world_config,
+        "misc:\n  alternate-current-update-order: HORIZONTAL_FIRST_INWARD\n",
+    )
+    .unwrap();
+    assert_eq!(
+        alternate_current::startup(&dimension),
+        RedstoneImplementation::AlternateCurrent(UpdateOrder::HorizontalFirstInward),
+    );
+    std::fs::write(world_config, "misc:\n  redstone-implementation: VANILLA\n").unwrap();
+    assert_eq!(
+        alternate_current::startup(&dimension),
+        RedstoneImplementation::Vanilla
+    );
+}
+
+#[test]
+#[ignore = "uses the assembled block registry"]
+fn alternate_current_live_loop_and_line_drive_devices_across_owned_chunks() {
+    const LEVER: Pos = [61, 64, 40];
+    const REPEATER: Pos = [65, 64, 40];
+    const OUTPUT_LAMP: Pos = [66, 64, 40];
+    const INVERTER: Pos = [66, 65, 42];
+    const LOOP: [Pos; 8] = [
+        [62, 64, 40],
+        [63, 64, 40],
+        [64, 64, 40],
+        [64, 64, 41],
+        [64, 64, 42],
+        [63, 64, 42],
+        [62, 64, 42],
+        [62, 64, 41],
+    ];
+    const BRANCH: Pos = [65, 64, 42];
+    let dir = tempfile::tempdir().unwrap();
+    let (world, executor) = start(dir.path(), false);
+    assert_eq!(
+        *world
+            .circuit
+            .get()
+            .unwrap()
+            .redstone_implementation
+            .read()
+            .unwrap(),
+        RedstoneImplementation::Vanilla,
+    );
+    set_alternate_current(&world, UpdateOrder::HorizontalFirstOutward);
+    let view = manual_view(&world);
+    for (pos, state) in [
+        (LEVER, floor("minecraft:lever")),
+        (
+            REPEATER,
+            BlockState::new("minecraft:repeater").with_property("facing", "west"),
+        ),
+        (OUTPUT_LAMP, BlockState::new("minecraft:redstone_lamp")),
+        ([66, 64, 42], BlockState::new("minecraft:stone")),
+        (
+            INVERTER,
+            BlockState::new("minecraft:redstone_torch").with_property("lit", "true"),
+        ),
+    ] {
+        assert!(world.set_block(&view, pos, state).unwrap());
+    }
+    interact(&world, &view, LEVER);
+    for pos in LOOP.into_iter().chain([BRANCH]) {
+        assert!(
+            world
+                .set_block(&view, pos, BlockState::new("minecraft:redstone_wire"))
+                .unwrap()
+        );
+    }
+    for (pos, power) in LOOP
+        .into_iter()
+        .zip(["15", "14", "13", "12", "11", "12", "13", "14"])
+    {
+        assert_eq!(property(&view, pos, "power"), power);
+    }
+    assert_eq!(property(&view, BRANCH, "power"), "10");
+    advance(&world, 2);
+    assert_eq!(property(&view, REPEATER, "powered"), "true");
+    assert_eq!(property(&view, OUTPUT_LAMP, "lit"), "true");
+    assert_eq!(property(&view, INVERTER, "lit"), "false");
+
+    interact(&world, &view, LEVER);
+    for pos in LOOP.into_iter().chain([BRANCH]) {
+        assert_eq!(property(&view, pos, "power"), "0");
+    }
+    advance(&world, 6);
+    assert_eq!(property(&view, REPEATER, "powered"), "false");
+    assert_eq!(property(&view, OUTPUT_LAMP, "lit"), "false");
+    assert_eq!(property(&view, INVERTER, "lit"), "true");
+
+    interact(&world, &view, LEVER);
+    advance(&world, 2);
+    let air = BlockState::new("minecraft:air");
+    assert!(world.set_block(&view, LOOP[1], air.clone()).unwrap());
+    assert_eq!(property(&view, LOOP[2], "power"), "9");
+    assert!(world.set_block(&view, LOOP[2], air).unwrap());
+    advance(&world, 6);
+    assert_eq!(property(&view, REPEATER, "powered"), "false");
+    assert_eq!(property(&view, OUTPUT_LAMP, "lit"), "false");
+    assert_eq!(property(&view, INVERTER, "lit"), "false");
+    executor.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "uses the assembled block registry"]
+fn alternate_current_live_disable_signals_drains_powered_wire() {
+    const SOURCE: Pos = [62, 64, 40];
+    const WIRES: [Pos; 2] = [[63, 64, 40], [64, 64, 40]];
+    let dir = tempfile::tempdir().unwrap();
+    let (world, executor) = start(dir.path(), false);
+    set_alternate_current(&world, UpdateOrder::HorizontalFirstOutward);
+    let view = manual_view(&world);
+    world
+        .set_block(&view, SOURCE, BlockState::new("minecraft:redstone_block"))
+        .unwrap();
+    for pos in WIRES {
+        world
+            .set_block(&view, pos, BlockState::new("minecraft:redstone_wire"))
+            .unwrap();
+    }
+    assert_eq!(property(&view, WIRES[0], "power"), "15");
+    assert_eq!(property(&view, WIRES[1], "power"), "14");
+    world.reload.publish(PlaySettings {
+        disable_signals: true,
+        ..Default::default()
+    });
+    let circuits = world.circuit.clone();
+    let ground = world.ground.clone();
+    world
+        .call(CENTER, move |chunks| {
+            circuits
+                .get()
+                .unwrap()
+                .apply(
+                    chunks,
+                    ground.get().unwrap(),
+                    &[Action::Recheck(WIRES[0])],
+                    None,
+                )
+                .unwrap();
+        })
+        .unwrap();
+    for pos in WIRES {
+        assert_eq!(property(&view, pos, "power"), "0");
+    }
+    executor.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "uses the assembled block registry"]
+fn alternate_current_live_reads_directional_strong_power_through_conductor() {
+    const LEVER: Pos = [63, 65, 40];
+    const RELAY: Pos = [63, 64, 40];
+    const WIRE: Pos = [64, 64, 40];
+    let dir = tempfile::tempdir().unwrap();
+    let (world, executor) = start(dir.path(), false);
+    set_alternate_current(&world, UpdateOrder::HorizontalFirstOutward);
+    let view = manual_view(&world);
+    for (pos, state) in [
+        (RELAY, BlockState::new("minecraft:stone")),
+        (LEVER, floor("minecraft:lever")),
+        (WIRE, BlockState::new("minecraft:redstone_wire")),
+    ] {
+        assert!(world.set_block(&view, pos, state).unwrap());
+    }
+    assert_eq!(property(&view, WIRE, "power"), "0");
+    interact(&world, &view, LEVER);
+    assert_eq!(property(&view, WIRE, "power"), "15");
+    interact(&world, &view, LEVER);
+    assert_eq!(property(&view, WIRE, "power"), "0");
+    executor.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "uses the assembled block registry"]
+fn alternate_current_live_update_order_changes_lamp_event_order() {
+    const WIRE: Pos = [63, 64, 40];
+    const SOURCE: Pos = [62, 64, 40];
+    const EAST: Pos = [64, 64, 40];
+    const BELOW: Pos = [63, 63, 40];
+    let dir = tempfile::tempdir().unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let listener = log.clone();
+    let (world, executor) = with_events(
+        dir.path(),
+        false,
+        Some(Arc::new(move |event| {
+            if [EAST, BELOW].contains(&event.pos) && event.new_current == 15 {
+                listener.lock().unwrap().push(event.pos);
+            }
+            event.new_current
+        })),
+    );
+    let view = manual_view(&world);
+    for pos in [EAST, BELOW] {
+        world
+            .set_block(&view, pos, BlockState::new("minecraft:redstone_lamp"))
+            .unwrap();
+    }
+    world
+        .set_block(&view, WIRE, BlockState::new("minecraft:redstone_wire"))
+        .unwrap();
+    for (order, expected) in [
+        (UpdateOrder::HorizontalFirstOutward, [EAST, BELOW]),
+        (UpdateOrder::VerticalFirstOutward, [BELOW, EAST]),
+        (UpdateOrder::HorizontalFirstOutward, [EAST, BELOW]),
+    ] {
+        set_alternate_current(&world, order);
+        world
+            .set_block(&view, SOURCE, BlockState::new("minecraft:redstone_block"))
+            .unwrap();
+        assert_eq!(std::mem::take(&mut *log.lock().unwrap()), expected);
+        world
+            .set_block(&view, SOURCE, BlockState::new("minecraft:air"))
+            .unwrap();
+        // The support lamp is in the chunk west of EDGE.
+        let circuits = world.circuit.clone();
+        let ground = world.ground.clone();
+        world
+            .call(CENTER, move |chunks| {
+                for _ in 0..4 {
+                    circuits
+                        .get()
+                        .unwrap()
+                        .run_active(
+                            chunks,
+                            ground.get().unwrap(),
+                            vec![chunk(BELOW), EDGE],
+                            Vec::new(),
+                        )
+                        .unwrap();
+                }
+            })
+            .unwrap();
+    }
+    executor.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "uses the assembled block registry"]
+fn alternate_current_live_breaks_unsupported_wire_once_and_clamps_events() {
+    const SOURCE: Pos = [62, 64, 40];
+    const WIRE: Pos = [63, 64, 40];
+    const SUPPORT: Pos = [63, 63, 40];
+    let dir = tempfile::tempdir().unwrap();
+    let (world, executor) = with_events(
+        dir.path(),
+        false,
+        Some(Arc::new(|event| {
+            if event.pos == WIRE && event.new_current == 15 {
+                99
+            } else {
+                event.new_current
+            }
+        })),
+    );
+    set_alternate_current(&world, UpdateOrder::HorizontalFirstOutward);
+    let view = manual_view(&world);
+    world
+        .set_block(&view, SOURCE, BlockState::new("minecraft:redstone_block"))
+        .unwrap();
+    world
+        .set_block(&view, WIRE, BlockState::new("minecraft:redstone_wire"))
+        .unwrap();
+    assert_eq!(property(&view, WIRE, "power"), "15");
+    let air = BlockState::new("minecraft:air");
+    assert!(world.set_block(&view, SUPPORT, air.clone()).unwrap());
+    assert_eq!(view.block(WIRE), Some(air));
+    let dust = Item::new("redstone", 1).unwrap();
+    let drops = world.drops(CENTER, 0).items;
+    assert_eq!(drops.len(), 1);
+    assert_eq!(drops.values().next().unwrap().item(), Some(&dust));
+    executor.shutdown().unwrap();
+}
+
 #[test]
 #[ignore = "uses the assembled block registry"]
 fn button_and_lamp_delays_survive_suspension_replacement_and_restart() {
