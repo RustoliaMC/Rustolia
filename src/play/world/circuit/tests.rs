@@ -182,7 +182,11 @@ fn alternate_current_live_loop_and_line_drive_devices_across_owned_chunks() {
         (LEVER, floor("minecraft:lever")),
         (
             REPEATER,
-            BlockState::new("minecraft:repeater").with_property("facing", "west"),
+            BlockState::new("minecraft:repeater")
+                .with_property("delay", "1")
+                .with_property("facing", "west")
+                .with_property("locked", "false")
+                .with_property("powered", "false"),
         ),
         (OUTPUT_LAMP, BlockState::new("minecraft:redstone_lamp")),
         ([66, 64, 42], BlockState::new("minecraft:stone")),
@@ -293,7 +297,15 @@ fn alternate_current_live_reads_directional_strong_power_through_conductor() {
     for (pos, state) in [
         (RELAY, BlockState::new("minecraft:stone")),
         (LEVER, floor("minecraft:lever")),
-        (WIRE, BlockState::new("minecraft:redstone_wire")),
+        (
+            WIRE,
+            BlockState::new("minecraft:redstone_wire")
+                .with_property("east", "none")
+                .with_property("north", "none")
+                .with_property("power", "0")
+                .with_property("south", "none")
+                .with_property("west", "none"),
+        ),
     ] {
         assert!(world.set_block(&view, pos, state).unwrap());
     }
