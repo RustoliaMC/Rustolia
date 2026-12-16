@@ -11398,5 +11398,35 @@
     "kind": "integration",
     "behavior": "The Java host probe parity/plugins/host/LiveApiProbe.java#verifyExplosions verifies that an ordinary block-origin explosion exposes its current stone snapshot and captured stone and dirt targets with DESTROY and yield 1.0. A listener veto returns false and preserves the targets. An approved retry returns true and removes them.",
     "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/map/ActivityBitSet.java",
+    "kind": "unit",
+    "behavior": "Track exact bit transitions and iterate set entries in registry ID order via exact-size iterator and cursor.",
+    "test": "src/canvas_runtime/tests.rs#activity_bits_track_exact_transitions_and_iterate_by_registry_id"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/map/ActivityArrayMap.java",
+    "kind": "unit",
+    "behavior": "Grow capacity in Canvas 1.5x steps, write through entry snapshots by key, and compact backed views on removal.",
+    "test": "src/canvas_runtime/tests.rs#activity_map_grows_in_canvas_steps_and_compacts_backed_views"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/map/BehaviorControlArraySet.java",
+    "kind": "unit",
+    "behavior": "Preserve capacity slots, running counter, typed array copies, and cursor contract.",
+    "test": "src/canvas_runtime/tests.rs#behavior_set_preserves_capacity_slots_arrays_and_cursor_contract"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/LockedReference.java",
+    "kind": "unit",
+    "behavior": "Expose published values to readers during queued updates and publish reentrant updates even if an outer operator panics.",
+    "test": "src/canvas_runtime/tests.rs#locked_reference_reentrant_updates_publish_even_if_outer_operator_panics"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/WeakConcurrentCollection.java",
+    "kind": "unit",
+    "behavior": "Support bulk operations retaining duplicates, typed array terminators, non-pinning weak snapshots, and prefetch iterator remove-first-equal.",
+    "test": "src/canvas_runtime/tests.rs#weak_collection_bulk_operations_keep_duplicates_and_typed_array_terminator"
   }
 ]
