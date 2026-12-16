@@ -22,7 +22,6 @@ use crate::paper_config_runtime::{
     mapping::{ConfigurationPart, SpigotWorldSettings},
     migrations::ServerProperties,
     serializers::{Registries, engine_mode},
-    tree::ConfigurationLoader,
     types::EngineMode as ConfigEngineMode,
 };
 use crate::paper_server_runtime::antixray::{
@@ -90,6 +89,13 @@ impl PaperConfig {
             GlobalConfiguration::CURRENT_VERSION,
             |node| loader.read_global(node, &mut next_properties, velocity_secret),
         )?;
+        if let Some(value) = global.loaded.document.get(&["watchdog", "timeout-seconds"])
+            && !matches!(value, Node::Integer(seconds) if (0..=i64::from(i32::MAX)).contains(seconds))
+        {
+            return Err(invalid(
+                "paper-global.yml: watchdog.timeout-seconds must be a nonnegative integer",
+            ));
+        }
         let world_defaults = read_document(
             world_defaults,
             WORLD_DEFAULTS_FILE,
@@ -104,7 +110,7 @@ impl PaperConfig {
         })
     }
 
-    fn resolve_world(
+    pub(super) fn resolve_world(
         &self,
         context: &WorldContext,
     ) -> io::Result<PaperDocument<WorldConfiguration>> {
@@ -144,11 +150,23 @@ fn read_document<T>(
     let node = if source.is_empty() {
         None
     } else {
-        Some(
-            ConfigurationLoader::default()
-                .parse(source.trim_start_matches('\u{feff}'))
-                .map_err(label)?,
-        )
+        let options = serde_saphyr::options! {
+            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
+        };
+        let yaml = source.trim_start_matches('\u{feff}');
+        let parsed: Node = serde_saphyr::from_str_with_options(yaml, options)
+            .map_err(|error| invalid(format!("{name}: {error}")))?;
+        Some(match parsed {
+            Node::Null
+                if yaml.lines().map(str::trim).all(|line| {
+                    line.is_empty() || line.starts_with('#') || matches!(line, "---" | "...")
+                }) =>
+            {
+                Node::map()
+            }
+            node @ Node::Map(_) => node,
+            _ => return Err(invalid(format!("{name}: expected a YAML mapping"))),
+        })
     };
     if let Some(version) = node.as_ref().and_then(|node| node.get(&[VERSION_FIELD]))
         && !matches!(version, Node::Integer(value) if (0..=i64::from(current_version)).contains(value))
@@ -210,13 +228,30 @@ impl CanvasConfig {
                 .unwrap_or_default()
         };
         WatchdogSettings {
-            max_tick_time: (properties.max_tick_time > 0)
-                .then(|| Duration::from_millis(properties.max_tick_time as u64)),
+            max_tick_time: self.watchdog_timeout(properties),
             early_warning_delay: Duration::from_millis(millis("early-warning-delay").max(0) as u64),
             early_warning_every: u64::try_from(millis("early-warning-every"))
                 .ok()
                 .filter(|&period| period > 0)
                 .map(Duration::from_millis),
+        }
+    }
+
+    fn watchdog_timeout(
+        &self,
+        properties: &crate::properties::ServerProperties,
+    ) -> Option<Duration> {
+        let configured = self
+            .paper
+            .global
+            .loaded
+            .document
+            .get(&["watchdog", "timeout-seconds"])
+            .and_then(Node::as_i32);
+        match configured {
+            Some(seconds) => (seconds > 0).then(|| Duration::from_secs(seconds as u64)),
+            None => (properties.max_tick_time > 0)
+                .then(|| Duration::from_millis(properties.max_tick_time as u64)),
         }
     }
 

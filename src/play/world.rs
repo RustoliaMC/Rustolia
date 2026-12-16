@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Weak, mpsc};
 use std::time::{Duration, Instant};
 pub(super) mod anchor;
+mod async_save;
 mod barrels;
 mod block_data;
 mod bookshelf;
@@ -181,6 +182,41 @@ pub struct WorldAccess {
 }
 
 impl WorldAccess {
+    /// Start a writer for a world directory reserved for asynchronous
+    /// checkpoints. The host owns its flush and shutdown lifecycle.
+    pub fn async_region_saver(
+        directory: impl AsRef<Path>,
+        capacity: usize,
+        minimum_free_mib: u64,
+    ) -> io::Result<async_save::AsyncRegionSaver> {
+        async_save::AsyncRegionSaver::new(directory, capacity, minimum_free_mib)
+    }
+
+    /// Capture a full column on its current owner and submit it without
+    /// waiting for disk I/O. A full queue leaves the publication available
+    /// to retry from its owning region.
+    pub fn enqueue_owned_checkpoint(
+        &self,
+        queue: &async_save::AsyncSaveQueue,
+        pos: ChunkPos,
+    ) -> io::Result<()> {
+        let chunk = self.owned_chunk(pos).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "checkpoint requires an owned full chunk",
+            )
+        })?;
+        queue.try_enqueue(chunk).map_err(|error| match error {
+            mpsc::TrySendError::Full(_) => {
+                io::Error::new(io::ErrorKind::WouldBlock, "region checkpoint queue is full")
+            }
+            mpsc::TrySendError::Disconnected(_) => io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "region checkpoint queue is closed",
+            ),
+        })
+    }
+
     pub fn world_spawn(&self) -> Option<PlayerLocation> {
         Some(self.spawn.upgrade()?.get().into())
     }

@@ -51,6 +51,7 @@ pub mod datafix_fixes_eo;
 pub mod datafix_fixes_oz;
 pub mod datafix_schemas_legacy;
 pub mod datafix_schemas_modern;
+pub mod datapack;
 pub mod dialog;
 mod difficulty;
 pub mod drops;

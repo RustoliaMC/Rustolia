@@ -15,6 +15,7 @@ mod tracking;
 pub use tracking::{TrackingRange, TrackingRanges};
 mod fields;
 mod paper_canvas;
+mod reload;
 mod validate;
 
 pub use drops::{
@@ -28,6 +29,10 @@ pub use fields::*;
 pub use paper_canvas::{
     AntiXraySettings, DimensionConfig, MoonriseSettings, PaperConfig, PaperDocument,
     WatchdogSettings, WorldUnloadState,
+};
+pub use reload::{
+    CANVAS_CONFIG_VERSION, ConfigChange, ConfigReloadReport, ConfigReloader, LiveDimensionConfig,
+    LiveServerConfig, LiveServerSnapshot,
 };
 
 use serde::Serialize;
@@ -93,10 +98,14 @@ impl CanvasConfig {
     }
 
     pub fn from_yaml(server: &str, worlds: &str) -> io::Result<Self> {
-        let mut server = parse(server, &ServerConfig::default(), false)
+        Self::from_yaml_with_validation(server, worlds, false)
+    }
+
+    fn from_yaml_with_validation(server: &str, worlds: &str, strict: bool) -> io::Result<Self> {
+        let mut server = parse(server, &ServerConfig::default(), false, strict)
             .and_then(|doc| doc.validate().map(|()| doc))
             .map_err(|error| invalid(format!("canvas-server.yml: {error}")))?;
-        let worlds = parse(worlds, &WorldConfig::default(), false)
+        let worlds = parse(worlds, &WorldConfig::default(), false, strict)
             .and_then(|doc| doc.validate().map(|()| doc))
             .map_err(|error| invalid(format!("canvas-worlds.yml: {error}")))?;
         let mut console_strip_ansi = false;
@@ -105,7 +114,7 @@ impl CanvasConfig {
             .iter()
             .position(|path| path == "logs.strip-ansi")
         {
-            let value = parse_yaml(&server.source)?;
+            let value = parse_yaml(&server.source, strict)?;
             let mut configured = value["logs"]["strip-ansi"].clone();
             coerce(&Value::Bool(false), &mut configured, "logs.strip-ansi")?;
             console_strip_ansi = configured == Value::Bool(true);
@@ -139,7 +148,15 @@ impl CanvasConfig {
     /// Resolve a dimension independently. Spawner delay ordering and projectile
     /// identifiers are checked here, after the patch can change either value.
     pub fn with_patch(&self, yaml: &str) -> io::Result<ConfigDocument<WorldConfig>> {
-        parse(yaml, &*self.worlds, true)
+        self.patch_with_validation(yaml, false)
+    }
+
+    fn patch_with_validation(
+        &self,
+        yaml: &str,
+        strict: bool,
+    ) -> io::Result<ConfigDocument<WorldConfig>> {
+        parse(yaml, &*self.worlds, true, strict)
             .and_then(|doc| doc.validate_dimension().map(|()| doc))
             .map_err(|error| invalid(format!("canvas-patch.yml: {error}")))
     }
@@ -164,6 +181,7 @@ fn parse<T: Serialize + DeserializeOwned>(
     source: &str,
     base: &T,
     patch: bool,
+    strict: bool,
 ) -> io::Result<ConfigDocument<T>> {
     let mut values = serde_json::to_value(base).map_err(invalid)?;
     let mut ignored = Vec::new();
@@ -173,12 +191,20 @@ fn parse<T: Serialize + DeserializeOwned>(
         .map(str::trim)
         .any(|line| !line.is_empty() && !line.starts_with('#'))
     {
-        let document = parse_yaml(yaml)?;
+        let document = parse_yaml(yaml, strict)?;
         if !document.is_object() {
             return Err(invalid("expected a YAML mapping"));
         }
-        merge(&mut values, document, "", patch, &mut ignored)?;
-    } else if !patch && yaml.contains(['#', '\r', '\n']) {
+        if strict
+            && let Some(version) = document.get("_version")
+            && !version.as_u64().is_some_and(|v| v <= CANVAS_CONFIG_VERSION)
+        {
+            return Err(invalid(format!(
+                "_version must be an integer between 0 and {CANVAS_CONFIG_VERSION}"
+            )));
+        }
+        merge(&mut values, document, "", patch || strict, &mut ignored)?;
+    } else if !strict && !patch && yaml.contains(['#', '\r', '\n']) {
         // With processComments enabled SnakeYAML supplies an immutable
         // empty mapping for a comment-only file or a blank line. NodeDiff
         // cannot add missing defaults to it. A truly empty file instead
@@ -194,9 +220,13 @@ fn parse<T: Serialize + DeserializeOwned>(
     })
 }
 
-fn parse_yaml(source: &str) -> io::Result<Value> {
+fn parse_yaml(source: &str, strict: bool) -> io::Result<Value> {
     let options = serde_saphyr::options! {
-        duplicate_keys: serde_saphyr::DuplicateKeyPolicy::LastWins,
+        duplicate_keys: if strict {
+            serde_saphyr::DuplicateKeyPolicy::Error
+        } else {
+            serde_saphyr::DuplicateKeyPolicy::LastWins
+        },
         strict_booleans: true,
         legacy_octal_numbers: true,
     };
