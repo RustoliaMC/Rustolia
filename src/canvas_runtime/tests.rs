@@ -490,3 +490,311 @@ fn configuration_preserves_complex_keys_without_treating_them_as_scalar_keys() {
     assert_eq!(other.scalar_key(), None);
     assert!(YamlEntry::with_complex_key(YamlValue::Null, YamlValue::Null).is_err());
 }
+
+mod utility_parity {
+    use crate::canvas_runtime::util::map::{
+        ACTIVITY_SIZE, ActivityArrayMap, ActivityBitSet, BehaviorControlArraySet, CursorError,
+    };
+    use crate::canvas_runtime::util::{LockedReference, WeakConcurrentCollection};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::{Arc, mpsc};
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn activity_bits_track_exact_transitions_and_iterate_by_registry_id() {
+        let mut set = ActivityBitSet::default();
+        assert!(set.unset_dirty());
+        for id in (0..ACTIVITY_SIZE).rev() {
+            assert!(set.add(id));
+            assert!(!set.add(id));
+        }
+        assert!(set.unset_dirty());
+        assert_eq!(set.bits(), (1_u32 << ACTIVITY_SIZE) - 1);
+        assert_eq!(set.len(), ACTIVITY_SIZE as usize);
+        assert!(!set.remove(ACTIVITY_SIZE));
+        assert!(!set.remove(-1));
+        assert!(!set.unset_dirty());
+        assert!(set.remove(0));
+        assert!(set.remove(ACTIVITY_SIZE - 1));
+        assert!(set.unset_dirty());
+
+        let mut iter = set.iter();
+        for id in 1..ACTIVITY_SIZE - 1 {
+            assert!(iter.has_next());
+            assert_eq!(iter.next_activity(), Ok(id));
+        }
+        assert!(!iter.has_next());
+        assert_eq!(iter.len(), 0);
+        assert_eq!(iter.next_activity(), Err(CursorError::Exhausted));
+        assert_eq!(iter.next(), None);
+
+        let mut same_bits = set.clone();
+        same_bits.clear();
+        for id in 1..ACTIVITY_SIZE - 1 {
+            same_bits.add(id);
+        }
+        assert_eq!(same_bits, set);
+        assert_eq!(same_bits.java_hash(), set.java_hash());
+        assert!(same_bits.unset_dirty());
+        assert!(!set.unset_dirty());
+    }
+
+    #[test]
+    fn activity_map_grows_in_canvas_steps_and_compacts_backed_views() {
+        let mut map = ActivityArrayMap::with_capacity(1);
+        assert_eq!(map.capacity(), 1);
+        for (id, capacity) in [(5, 1), (4, 2), (3, 3), (2, 4), (1, 6)] {
+            assert_eq!(map.put(id, Some(id)), None);
+            assert_eq!(map.capacity(), capacity);
+        }
+        assert_eq!(map.raw(), [(5, 5), (4, 4), (3, 3), (2, 2), (1, 1)]);
+        assert_eq!(map.put(4, Some(40)), Some(4));
+        assert!(map.contains_entry(4, &40));
+        assert!(!map.remove_entry(4, &4));
+        assert_eq!(map.get_value(4), Some(&40));
+        assert_eq!(map.get_value(36), None);
+
+        let mut cursor = map.cursor();
+        assert_eq!(cursor.remove_last(), Err(CursorError::NoCurrent));
+        assert_eq!(cursor.next_key(), Ok(5));
+        assert_eq!(cursor.remove_last(), Ok(5));
+        assert_eq!(cursor.next_value(), Ok(&40));
+        assert_eq!(cursor.next_entry(), Ok((3, &3)));
+        assert_eq!(cursor.remove_last(), Ok(3));
+        assert_eq!(cursor.next_key(), Ok(2));
+        assert_eq!(cursor.next_key(), Ok(1));
+        assert_eq!(cursor.next_key(), Err(CursorError::Exhausted));
+        assert_eq!(cursor.remove_last(), Ok(1));
+        assert!(!cursor.has_next());
+
+        assert_eq!(map.keys().collect::<Vec<_>>(), [4, 2]);
+        map.put_all([(2, None), (0, Some(40)), (3, Some(30))]);
+        assert!(map.remove_value(&40));
+        assert_eq!(map.keys().collect::<Vec<_>>(), [0, 3]);
+        assert!(map.remove_entry(3, &30));
+        assert_eq!(map.values().copied().collect::<Vec<_>>(), [40]);
+        let capacity = map.capacity();
+        map.clear();
+        assert_eq!(map.capacity(), capacity);
+        assert!(!map.contains_key(0));
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn activity_map_entry_snapshots_write_through_by_key() {
+        let mut map = ActivityArrayMap::default();
+        map.put_all([(0, Some(10)), (25, Some(20))]);
+        let mut reordered = ActivityArrayMap::default();
+        reordered.put_all([(25, Some(20)), (0, Some(10))]);
+        assert_eq!(map, reordered);
+        assert_eq!(
+            map.java_hash(|value| *value),
+            reordered.java_hash(|value| *value)
+        );
+
+        let mut entry = map.cursor().next_snapshot().unwrap();
+        assert_eq!(entry.key(), 0);
+        assert_eq!(entry.to_string(), "0=10");
+        assert_eq!(entry.java_hash(|value| *value), 3_059_615 ^ 10);
+        assert_eq!(map.put(0, None), Some(10));
+        assert_eq!(entry.value(), Some(&10));
+        assert_eq!(entry.set_value(&mut map, Some(11)), Some(10));
+        assert_eq!(map.keys().collect::<Vec<_>>(), [25, 0]);
+        assert_eq!(entry.set_value(&mut map, None), Some(11));
+        assert_eq!(entry.to_string(), "0=null");
+        assert!(!map.contains_key(0));
+    }
+
+    #[test]
+    fn behavior_set_preserves_capacity_slots_arrays_and_cursor_contract() {
+        let mut set = BehaviorControlArraySet::default();
+        set.dec();
+        assert!(set.running());
+        assert_eq!(set.capacity(), 0);
+        for (value, capacity) in [("a", 2), ("b", 2), ("c", 4), ("d", 4), ("e", 8)] {
+            assert!(set.add(value));
+            assert_eq!(set.capacity(), capacity);
+        }
+        assert!(!set.add("c"));
+        assert_eq!(set.raw(), ["a", "b", "c", "d", "e"]);
+
+        let mut cursor = set.cursor();
+        assert_eq!(cursor.remove_last(), Err(CursorError::NoCurrent));
+        assert_eq!(
+            cursor.skip(-2),
+            Err("Argument must be nonnegative: -2".into())
+        );
+        assert_eq!(cursor.skip(2), Ok(2));
+        assert_eq!(cursor.remove_last(), Ok("b"));
+        assert_eq!(cursor.next_control(), Ok(&"c"));
+        let mut visited = Vec::new();
+        cursor.for_each_remaining(|value| visited.push(*value));
+        assert_eq!(visited, ["d", "e"]);
+        assert_eq!(cursor.next_control(), Err(CursorError::Exhausted));
+        assert_eq!(cursor.remove_last(), Ok("e"));
+        assert_eq!(cursor.skip(10), Ok(0));
+        assert_eq!(cursor.remove_last(), Err(CursorError::NoCurrent));
+
+        let mut only_traversed = set.cursor();
+        only_traversed.for_each_remaining(|_| {});
+        assert_eq!(only_traversed.remove_last(), Err(CursorError::NoCurrent));
+        assert_eq!(
+            set.raw_slots()
+                .map(|value| value.copied())
+                .collect::<Vec<_>>(),
+            [
+                Some("a"),
+                Some("c"),
+                Some("d"),
+                None,
+                None,
+                None,
+                None,
+                None
+            ]
+        );
+        assert_eq!(set.to_array(), ["a", "c", "d"]);
+        let mut small = vec![None];
+        set.to_array_into(&mut small);
+        assert_eq!(small, [Some("a"), Some("c"), Some("d")]);
+        let mut larger = vec![Some("tail"); 5];
+        set.to_array_into(&mut larger);
+        assert_eq!(
+            larger,
+            [Some("a"), Some("c"), Some("d"), None, Some("tail")]
+        );
+        assert_eq!(set.java_hash(|value| i32::from(value.as_bytes()[0])), 296);
+        set.clear();
+        assert_eq!(set.capacity(), 8);
+        assert!(set.raw_slots().all(|slot| slot.is_none()));
+        assert!(set.running());
+        set.inc();
+        assert!(!set.running());
+    }
+
+    #[test]
+    fn locked_reference_readers_see_published_values_during_a_queued_update() {
+        let reference = LockedReference::new(Some(Arc::new(1)));
+        let original = reference.as_optional().unwrap();
+        let (entered, wait_for_entry) = mpsc::channel();
+        let (release, wait_for_release) = mpsc::channel();
+        thread::scope(|scope| {
+            let reference = &reference;
+            scope.spawn(move || {
+                reference.swap_with(|previous| {
+                    assert_eq!(previous.as_deref(), Some(&1));
+                    entered.send(()).unwrap();
+                    wait_for_release.recv().unwrap();
+                    Some(Arc::new(2))
+                });
+            });
+            wait_for_entry.recv().unwrap();
+
+            let (observed, wait_for_reader) = mpsc::channel();
+            scope.spawn(move || {
+                observed.send(reference.get_value()).unwrap();
+            });
+            let snapshot = wait_for_reader.recv_timeout(Duration::from_secs(5));
+            release.send(()).unwrap();
+            assert_eq!(snapshot.unwrap().as_deref(), Some(&1));
+        });
+        assert_eq!(*original, 1);
+        assert_eq!(reference.as_optional().as_deref(), Some(&2));
+    }
+
+    #[test]
+    fn locked_reference_reentrant_updates_publish_even_if_outer_operator_panics() {
+        let reference = LockedReference::default();
+        assert!(reference.as_optional().is_none());
+        let failure = catch_unwind(AssertUnwindSafe(|| {
+            reference.swap_with(|_| {
+                reference.swap_value(Some(Arc::new(4)));
+                assert_eq!(reference.get_value().as_deref(), Some(&4));
+                panic!("outer update failed");
+            });
+        }));
+        assert!(failure.is_err());
+        assert_eq!(
+            reference
+                .swap_and_get(|current| current.map(|v| Arc::new(*v + 1)))
+                .as_deref(),
+            Some(&5)
+        );
+        assert!(reference.is_set());
+        reference.unset();
+        assert!(!reference.is_set());
+    }
+
+    #[test]
+    fn weak_collection_bulk_operations_keep_duplicates_and_typed_array_terminator() {
+        let collection = WeakConcurrentCollection::default();
+        let one = Arc::new(1);
+        let two = Arc::new(2);
+        let another_two = Arc::new(2);
+        assert!(!collection.add_all([]));
+        assert!(collection.add_all([&two, &one, &another_two]));
+        assert!(collection.contains_all([&1, &2]));
+        assert!(!collection.contains_all([&1, &3]));
+        assert_eq!(
+            collection.to_array(),
+            [Arc::clone(&two), Arc::clone(&one), Arc::clone(&another_two)]
+        );
+
+        let tail = Arc::new(9);
+        let mut target = vec![Some(Arc::clone(&tail)); 5];
+        collection.to_array_into(&mut target);
+        assert!(target[3].is_none());
+        assert!(Arc::ptr_eq(target[4].as_ref().unwrap(), &tail));
+        drop(target);
+        assert!(collection.retain_all(&[2]));
+        assert_eq!(collection.len(), 2);
+        assert!(collection.remove_all(&[2]));
+        assert!(!collection.remove_all(&[2]));
+        assert!(collection.is_empty());
+    }
+
+    #[test]
+    fn weak_iterator_prefetch_survives_clear_and_removes_first_equal_entry() {
+        let collection = WeakConcurrentCollection::default();
+        let earlier = Arc::new(7);
+        let later = Arc::new(7);
+        collection.add_all([&earlier, &later]);
+        let mut snapshot = collection.iter();
+        assert_eq!(
+            snapshot.try_remove_last(),
+            Err("No element to remove, call next() first")
+        );
+        assert!(Arc::ptr_eq(&snapshot.next_value().unwrap(), &earlier));
+        assert!(snapshot.has_next());
+        assert!(snapshot.has_next());
+        collection.clear();
+        collection.add(&earlier);
+        assert!(Arc::ptr_eq(&snapshot.next_value().unwrap(), &later));
+        snapshot.try_remove_last().unwrap();
+        assert!(collection.is_empty());
+        assert_eq!(snapshot.next_value(), Err(CursorError::Exhausted));
+        assert_eq!(snapshot.remove_last(), None);
+    }
+
+    #[test]
+    fn weak_collection_does_not_pin_unvisited_referents_or_include_later_additions() {
+        let collection = WeakConcurrentCollection::default();
+        let dead = Arc::new(1);
+        let live = Arc::new(2);
+        collection.add(&dead);
+        collection.add(&live);
+        let mut snapshot = collection.iter();
+        drop(dead);
+        let later = Arc::new(3);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                collection.add(&later);
+                collection.compact();
+            });
+        });
+        assert!(Arc::ptr_eq(&snapshot.next_value().unwrap(), &live));
+        assert!(!snapshot.has_next());
+        assert_eq!(collection.to_array(), [live, later]);
+    }
+}

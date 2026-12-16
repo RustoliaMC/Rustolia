@@ -81,6 +81,10 @@ impl<T> LockedReference<T> {
         lock(&self.value).clone()
     }
 
+    pub fn as_optional(&self) -> Option<Arc<T>> {
+        self.get_value()
+    }
+
     pub fn is_set(&self) -> bool {
         lock(&self.value).is_some()
     }
@@ -113,7 +117,11 @@ impl<T> LockedReference<T> {
     }
 
     pub fn swap_value(&self, value: Option<Arc<T>>) {
-        self.swap_and_get(|_| value);
+        self.swap_with(|_| value);
+    }
+
+    pub fn swap_with(&self, update: impl FnOnce(Option<Arc<T>>) -> Option<Arc<T>>) {
+        self.swap_and_get(update);
     }
 
     pub fn unset(&self) {
@@ -137,13 +145,33 @@ impl<T> Default for WeakConcurrentCollection<T> {
 }
 
 impl<T> WeakConcurrentCollection<T> {
-    pub fn add(&self, value: &Arc<T>) {
+    pub fn add(&self, value: &Arc<T>) -> bool {
         let mut slots = lock(&self.slots);
         slots.push(Arc::new(Mutex::new(Some(Arc::downgrade(value)))));
         let dead = slots.iter().filter(|slot| !Self::live(slot)).count();
         if dead > 0 && dead >= slots.len().div_ceil(4) {
             slots.retain(Self::live);
         }
+        true
+    }
+
+    pub fn add_all<'a>(&self, values: impl IntoIterator<Item = &'a Arc<T>>) -> bool
+    where
+        T: 'a,
+    {
+        let mut changed = false;
+        for value in values {
+            changed |= self.add(value);
+        }
+        changed
+    }
+
+    pub fn to_array(&self) -> Vec<Arc<T>> {
+        self.iter().collect()
+    }
+
+    pub fn to_array_into(&self, target: &mut Vec<Option<Arc<T>>>) {
+        super::copy_to_array(self.iter(), target);
     }
 
     fn live(slot: &WeakSlot<T>) -> bool {
@@ -160,6 +188,7 @@ impl<T> WeakConcurrentCollection<T> {
         WeakIter {
             owner: self,
             slots: lock(&self.slots).clone().into_iter(),
+            pending: None,
             last: None,
         }
     }
@@ -183,37 +212,58 @@ impl<T> WeakConcurrentCollection<T> {
         lock(&self.slots).retain(Self::live);
     }
 
-    fn remove_slot(&self, target: &WeakSlot<T>) -> bool {
+    fn remove_slot(&self, target: &WeakSlot<T>) {
         let mut slots = lock(&self.slots);
-        let Some(index) = slots.iter().position(|slot| Arc::ptr_eq(slot, target)) else {
-            return false;
-        };
-        lock(&slots.remove(index)).take();
-        true
+        if let Some(index) = slots.iter().position(|slot| Arc::ptr_eq(slot, target)) {
+            lock(&slots.remove(index)).take();
+        }
     }
 }
 
 pub struct WeakIter<'a, T> {
     owner: &'a WeakConcurrentCollection<T>,
     slots: std::vec::IntoIter<WeakSlot<T>>,
+    pending: Option<Arc<T>>,
     last: Option<Arc<T>>,
+}
+
+impl<T> WeakIter<'_, T> {
+    pub fn has_next(&mut self) -> bool {
+        if self.pending.is_none() {
+            self.pending = self
+                .slots
+                .find_map(|slot| WeakConcurrentCollection::resolve(&slot));
+        }
+        self.pending.is_some()
+    }
+
+    pub fn next_value(&mut self) -> Result<Arc<T>, super::map::CursorError> {
+        self.next().ok_or(super::map::CursorError::Exhausted)
+    }
 }
 
 impl<T> Iterator for WeakIter<'_, T> {
     type Item = Arc<T>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let next = self
-            .slots
-            .find_map(|slot| WeakConcurrentCollection::resolve(&slot));
-        if let Some(value) = &next {
-            self.last = Some(value.clone());
+        if !self.has_next() {
+            return None;
         }
-        next
+        let value = self.pending.take();
+        self.last.clone_from(&value);
+        value
     }
 }
 
+impl<T> std::iter::FusedIterator for WeakIter<'_, T> {}
+
 impl<T: PartialEq> WeakIter<'_, T> {
+    pub fn try_remove_last(&mut self) -> Result<(), &'static str> {
+        self.remove_last()
+            .map(|_| ())
+            .ok_or("No element to remove, call next() first")
+    }
+
     pub fn remove_last(&mut self) -> Option<bool> {
         self.last.take().map(|last| self.owner.remove(&last))
     }
@@ -221,18 +271,34 @@ impl<T: PartialEq> WeakIter<'_, T> {
 
 impl<T: PartialEq> WeakConcurrentCollection<T> {
     pub fn contains(&self, value: &T) -> bool {
-        self.iter().any(|entry| *entry == *value)
+        self.iter().any(|entry| value.eq(&entry))
+    }
+
+    pub fn contains_all<'a>(&self, values: impl IntoIterator<Item = &'a T>) -> bool
+    where
+        T: 'a,
+    {
+        values.into_iter().all(|value| self.contains(value))
+    }
+
+    pub fn retain_all(&self, values: &[T]) -> bool {
+        self.retain(|entry| values.iter().any(|value| entry.eq(value)))
     }
 
     pub fn remove(&self, value: &T) -> bool {
         let snapshot = lock(&self.slots).clone();
         snapshot.iter().any(|slot| {
-            Self::resolve(slot).is_some_and(|entry| *entry == *value) && self.remove_slot(slot)
+            if Self::resolve(slot).is_some_and(|entry| value.eq(&entry)) {
+                self.remove_slot(slot);
+                true
+            } else {
+                false
+            }
         })
     }
 
     pub fn remove_all(&self, values: &[T]) -> bool {
-        self.retain(|entry| !values.contains(entry))
+        self.retain(|entry| !values.iter().any(|value| entry.eq(value)))
     }
 
     pub fn retain(&self, mut keep: impl FnMut(&T) -> bool) -> bool {
@@ -240,7 +306,8 @@ impl<T: PartialEq> WeakConcurrentCollection<T> {
         let mut changed = false;
         for slot in snapshot {
             if Self::resolve(&slot).is_some_and(|entry| !keep(&entry)) {
-                changed |= self.remove_slot(&slot);
+                self.remove_slot(&slot);
+                changed = true;
             }
         }
         changed

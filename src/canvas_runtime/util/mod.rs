@@ -19,6 +19,17 @@ use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvError, RecvTimeoutError};
 use std::time::Duration;
 
+fn copy_to_array<T>(values: impl IntoIterator<Item = T>, target: &mut Vec<Option<T>>) {
+    let mut values = values.into_iter();
+    for slot in target.iter_mut() {
+        *slot = values.next();
+        if slot.is_none() {
+            return;
+        }
+    }
+    target.extend(values.map(Some));
+}
+
 #[derive(Clone, Debug)]
 pub struct CollectingList<T>(Vec<T>);
 
