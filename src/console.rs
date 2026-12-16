@@ -251,6 +251,67 @@ fn server_properties(root: &Path, output: ConsoleOutput) -> io::Result<ServerPro
     Ok(properties)
 }
 
+const EULA_TEMPLATE: &str = "# By changing the setting below to TRUE you are indicating your agreement to our EULA (https://aka.ms/MinecraftEULA).\neula=false\n";
+
+fn eula_env(get: impl Fn(&str) -> Option<String>) -> bool {
+    ["RUSTOLIA_EULA_AGREE", "EULA"]
+        .into_iter()
+        .filter_map(get)
+        .any(|value| value.eq_ignore_ascii_case("true"))
+}
+
+fn eula_agreed(contents: &str) -> bool {
+    contents
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| !line.starts_with(['#', '!']))
+        .filter_map(|line| {
+            let (key, value) = line
+                .find(['=', ':', ' ', '\t', '\x0c'])
+                .map_or((line, ""), |index| line.split_at(index));
+            let value = value.trim_start();
+            let value = value.strip_prefix(['=', ':']).unwrap_or(value);
+            (key == "eula").then(|| value.trim())
+        })
+        .next_back()
+        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+}
+
+fn check_eula(root: &Path, require_file: bool, accepted: bool) -> io::Result<()> {
+    use std::io::Write;
+
+    if accepted {
+        return Ok(());
+    }
+    let path = root.join("eula.txt");
+    let contents = match std::fs::read_to_string(&path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if !require_file {
+                return Ok(());
+            }
+            let mut file = tempfile::NamedTempFile::new_in(root)?;
+            file.write_all(EULA_TEMPLATE.as_bytes())?;
+            match file.persist_noclobber(&path) {
+                Ok(_) => String::new(),
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                    std::fs::read_to_string(&path)?
+                }
+                Err(error) => return Err(error.error),
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    if eula_agreed(&contents) {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "You need to agree to the EULA in order to run the server. Go to eula.txt for more info. ({})",
+            path.display()
+        )))
+    }
+}
+
 /// Run the playable server, with status and login sharing one listener.
 pub fn server(root: &Path, plugins: Option<&[PathBuf]>) -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(root)?;
@@ -268,6 +329,12 @@ pub fn server(root: &Path, plugins: Option<&[PathBuf]>) -> Result<(), Box<dyn Er
             return Err("pass the parent server directory, not the world directory".into());
         }
     }
+    // Existing automation launches with piped or closed stdin and no EULA file.
+    check_eula(
+        root,
+        io::stdin().is_terminal(),
+        eula_env(|name| std::env::var(name).ok()),
+    )?;
     let plugin_dir = root.join("plugins");
     std::fs::create_dir_all(&plugin_dir)?;
     let auto = [plugin_dir];
@@ -691,6 +758,60 @@ fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_run_writes_eula_and_exits() {
+        let root = tempfile::tempdir().unwrap();
+        let error = check_eula(root.path(), true, false).unwrap_err();
+        assert!(error.to_string().contains("Go to eula.txt for more info."));
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("eula.txt")).unwrap(),
+            EULA_TEMPLATE
+        );
+    }
+
+    #[test]
+    fn existing_eula_controls_startup_without_being_changed() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("eula.txt");
+        for (contents, agreed) in [
+            ("eula=false\n", false),
+            ("eula=true\n", true),
+            ("  # eula=false\r\n ! comment\r\n\t eula : TrUe \r\n", true),
+            ("eula=true\neula false\n", false),
+            ("# eula=true\nother=true\n", false),
+        ] {
+            std::fs::write(&path, contents).unwrap();
+            assert_eq!(check_eula(root.path(), true, false).is_ok(), agreed);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+        }
+    }
+
+    #[test]
+    fn acceptance_overrides_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("eula.txt");
+        for name in ["RUSTOLIA_EULA_AGREE", "EULA"] {
+            let accepted = eula_env(|key| (key == name).then(|| "TrUe".to_owned()));
+            assert!(accepted);
+            check_eula(root.path(), true, accepted).unwrap();
+        }
+        assert!(!path.exists());
+        std::fs::write(&path, "eula=false\n").unwrap();
+        assert!(check_eula(root.path(), true, true).is_ok());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "eula=false\n");
+        assert!(!eula_env(|_| Some("false".to_owned())));
+    }
+
+    #[test]
+    fn noninteractive_startup_allows_a_missing_file_but_honors_an_existing_one() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("eula.txt");
+        check_eula(root.path(), false, false).unwrap();
+        assert!(!path.exists());
+        std::fs::write(&path, "eula=false\n").unwrap();
+        assert!(check_eula(root.path(), false, false).is_err());
+    }
 
     #[test]
     fn console_strips_only_the_appended_suffix_for_redirected_or_configured_output() {

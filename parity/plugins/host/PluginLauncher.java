@@ -6,12 +6,16 @@ import java.lang.foreign.Arena;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.UUID;
 import java.util.List;
+import java.util.Locale;
+import java.util.TreeSet;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -22,6 +26,12 @@ import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.item.alchemy.Potions;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import org.apache.commons.lang3.StringUtils;
+import org.bukkit.Bukkit;
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.ConsoleCommandSender;
+import org.bukkit.command.PluginIdentifiableCommand;
+import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.craftbukkit.util.permissions.CraftDefaultPermissions;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
@@ -48,6 +58,8 @@ public final class PluginLauncher extends LiveHost {
     private final List<Player> online = java.util.Collections.unmodifiableList(roster);
     private final CountDownLatch stop = new CountDownLatch(1);
     private final CountDownLatch finished = new CountDownLatch(1);
+    // The native global scheduler requires an owner even for host work.
+    private final Plugin consoleOwner = mock(Plugin.class);
     private final PluginSet plugins;
     private final boolean probeApi = "1".equals(System.getenv("RUSTOLIA_PLUGIN_API_PROBE"));
     private final boolean probeAdmission = "admission".equals(System.getenv("RUSTOLIA_PLUGIN_API_PROBE"));
@@ -63,7 +75,7 @@ public final class PluginLauncher extends LiveHost {
     private volatile boolean worldVisible;
     private volatile boolean ready;
 
-    PluginLauncher(Arena arena, Path library, PaperPluginManagerImpl manager, org.bukkit.command.SimpleCommandMap map)
+    PluginLauncher(Arena arena, Path library, PaperPluginManagerImpl manager, SimpleCommandMap map)
             throws ReflectiveOperationException {
         super(arena, library, manager, map);
         statistics = new PlayerStatistics(this, symbols);
@@ -80,22 +92,51 @@ public final class PluginLauncher extends LiveHost {
         regions.bind(org.bukkit.Bukkit.getServer());
         when(org.bukkit.Bukkit.getServer().getAsyncScheduler()).thenReturn(async);
         when(org.bukkit.Bukkit.getServer().isStopping()).thenAnswer(c -> stop.getCount() == 0);
-        directory(org.bukkit.Bukkit.getServer());
+        when(consoleOwner.isEnabled()).thenReturn(true);
+        directory(Bukkit.getServer(), map);
         commands.admission.bind(org.bukkit.Bukkit.getServer());
         commands.channels.bind(org.bukkit.Bukkit.getServer());
     }
 
     @SuppressWarnings("deprecation")
-    private void directory(org.bukkit.Server server) {
+    private void directory(org.bukkit.Server server, SimpleCommandMap map) {
         var version = SharedConstants.getCurrentVersion().name();
         when(server.getMinecraftVersion()).thenReturn(version);
-        when(server.dispatchCommand(nullable(org.bukkit.command.CommandSender.class), nullable(String.class)))
-            .thenAnswer(call -> commands.dispatchCommand(call.getArgument(0), call.getArgument(1)));
+        when(server.dispatchCommand(nullable(CommandSender.class), nullable(String.class)))
+            .thenAnswer(call -> {
+                CommandSender sender = call.getArgument(0);
+                String line = call.getArgument(1);
+                if (commands.dispatchCommand(sender, line)) return true;
+                if (!(sender instanceof ConsoleCommandSender)) return false;
+                // The bridge handles enabled plugin commands. The console can
+                // also run built-ins registered directly in the Bukkit map.
+                String body = StringUtils.normalizeSpace(line);
+                if (body.startsWith("/")) body = body.substring(1).trim();
+                var registered = map.getCommand(body.split(" ", 2)[0].toLowerCase(Locale.ROOT));
+                return registered != null && !(registered instanceof PluginIdentifiableCommand)
+                    && map.dispatch(sender, body);
+            });
         var console = server.getConsoleSender();
         doAnswer(call -> {
-            console.sendMessage(net.kyori.adventure.text.Component.text(call.<String>getArgument(0)));
+            Bootstrap.realStdoutPrintln(PlainTextComponentSerializer.plainText().serialize(call.<Component>getArgument(0)));
             return null;
-        }).when(console).sendMessage(anyString());
+        }).when(console).sendMessage(any(Component.class));
+        org.mockito.stubbing.Answer<Void> messages = call -> {
+            var arguments = call.getRawArguments();
+            var content = arguments[arguments.length - 1];
+            if (content instanceof String[] lines) {
+                for (String line : lines) Bootstrap.realStdoutPrintln(line);
+            } else {
+                Bootstrap.realStdoutPrintln((String) content);
+            }
+            return null;
+        };
+        doAnswer(messages).when(console).sendMessage(anyString());
+        doAnswer(messages).when(console).sendMessage(any(String[].class));
+        doAnswer(messages).when(console).sendMessage(nullable(UUID.class), anyString());
+        doAnswer(messages).when(console).sendMessage(nullable(UUID.class), any(String[].class));
+        doAnswer(messages).when(console).sendRawMessage(anyString());
+        doAnswer(messages).when(console).sendRawMessage(nullable(UUID.class), anyString());
         when(server.createWorldBorder()).thenCallRealMethod();
         commands.bossBars.bind(server);
         when(server.getScoreboardManager()).thenReturn(commands.scoreboards.manager());
@@ -345,15 +386,76 @@ public final class PluginLauncher extends LiveHost {
         return new ItemStack(type, count);
     }
 
+    @SuppressWarnings("deprecation")
+    private void runConsoleCommand(String line) {
+        var sender = Bukkit.getConsoleSender();
+        var label = StringUtils.normalizeSpace(line);
+        if (label.startsWith("/")) label = label.substring(1).trim();
+        label = label.toLowerCase(Locale.ROOT);
+        switch (label) {
+            case "plugins", "pl", "bukkit:plugins", "bukkit:pl" -> {
+                var names = Arrays.stream(manager.getPlugins()).filter(Plugin::isEnabled)
+                    .map(Plugin::getName).sorted(String.CASE_INSENSITIVE_ORDER).toList();
+                sender.sendMessage("Plugins (" + names.size() + "): " + String.join(", ", names));
+            }
+            case "version", "ver", "bukkit:version", "bukkit:ver" ->
+                sender.sendMessage(Bukkit.getVersion() + " (Bukkit API " + Bukkit.getBukkitVersion() + ")");
+            case "list", "list uuids", "minecraft:list", "minecraft:list uuids" -> {
+                boolean uuids = label.endsWith(" uuids");
+                var names = online.stream().map(player -> uuids
+                    ? player.getName() + " (" + player.getUniqueId() + ")" : player.getName()).toList();
+                sender.sendMessage("There are " + names.size() + " of a max of " + Bukkit.getMaxPlayers()
+                    + " players online: " + String.join(", ", names));
+            }
+            case "help", "bukkit:help", "minecraft:help" -> {
+                var labels = new TreeSet<>(List.of("help", "list", "pl", "plugins", "stop", "ver", "version"));
+                Bukkit.getCommandMap().getKnownCommands().forEach((name, command) -> {
+                    if (command instanceof PluginIdentifiableCommand owned) {
+                        var plugin = owned.getPlugin();
+                        if (plugin == null || !plugin.isEnabled()) return;
+                    }
+                    labels.add(name);
+                });
+                sender.sendMessage("Available console commands: " + String.join(", ", labels));
+            }
+            default -> {
+                if (!Bukkit.dispatchCommand(sender, line)) {
+                    sender.sendMessage("Unknown command. Type help for available commands.");
+                }
+            }
+        }
+    }
+
     private void console() {
         try {
             var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
-            for (String line; (line = input.readLine()) != null;) {
-                if (line.strip().equalsIgnoreCase("stop")) break;
-                Bootstrap.realStdoutPrintln("Type stop to shut down.");
+            for (String line; stop.getCount() != 0 && (line = input.readLine()) != null;) {
+                String command = line.strip();
+                String label = command.startsWith("/") ? command.substring(1).strip() : command;
+                if (label.isEmpty()) continue;
+                if (label.equalsIgnoreCase("stop") || label.equalsIgnoreCase("minecraft:stop")) break;
+                var completed = new CountDownLatch(1);
+                scheduler.execute(consoleOwner, () -> {
+                    try {
+                        if (stop.getCount() != 0) runConsoleCommand(command);
+                    } catch (RuntimeException error) {
+                        Bootstrap.realStdoutPrintln("Command failed: " + error);
+                    } catch (Error error) {
+                        failure.compareAndSet(null, error);
+                        stop.countDown();
+                    } finally {
+                        completed.countDown();
+                    }
+                });
+                // Commands read from a pipe must finish before the following stop or EOF.
+                while (!completed.await(250, TimeUnit.MILLISECONDS) && stop.getCount() != 0) {
+                    // Shutdown may cancel the task before its callback runs.
+                }
             }
-        } catch (IOException error) {
-            failure.compareAndSet(null, error);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | RuntimeException error) {
+            if (stop.getCount() != 0) failure.compareAndSet(null, error);
         } finally {
             stop.countDown();
         }
