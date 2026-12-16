@@ -197,6 +197,30 @@ impl<const D3: bool> DelayedDistancePropagator<D3> {
     }
 }
 
+fn neighbours<const D3: bool>(coordinate: i64, mut visit: impl FnMut(i64)) {
+    if D3 {
+        let [x, y, z] = section_coords(coordinate);
+        for dy in -1..=1 {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    if (dx, dy, dz) != (0, 0, 0) {
+                        visit(section_key(x + dx, y + dy, z + dz));
+                    }
+                }
+            }
+        }
+    } else {
+        let [x, z] = chunk_coords(coordinate);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                if (dx, dz) != (0, 0) {
+                    visit(chunk_key(x.wrapping_add(dx), z.wrapping_add(dz)));
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,29 +315,5 @@ mod tests {
         assert_eq!(flood.get_level(survivor), 3);
         assert_eq!(flood.get_level(source), 2);
         assert!(!flood.has_updates());
-    }
-}
-
-fn neighbours<const D3: bool>(coordinate: i64, mut visit: impl FnMut(i64)) {
-    if D3 {
-        let [x, y, z] = section_coords(coordinate);
-        for dy in -1..=1 {
-            for dz in -1..=1 {
-                for dx in -1..=1 {
-                    if (dx, dy, dz) != (0, 0, 0) {
-                        visit(section_key(x + dx, y + dy, z + dz));
-                    }
-                }
-            }
-        }
-    } else {
-        let [x, z] = chunk_coords(coordinate);
-        for dx in -1..=1 {
-            for dz in -1..=1 {
-                if (dx, dz) != (0, 0) {
-                    visit(chunk_key(x.wrapping_add(dx), z.wrapping_add(dz)));
-                }
-            }
-        }
     }
 }

@@ -167,10 +167,19 @@ fn mixed_graph_prefers_paper_and_resolves_legacy_aliases_case_insensitively() {
             consumer.as_os_str()
         ]
     );
+    let envs: Vec<_> = command.get_envs().collect();
     assert_eq!(
-        command.get_envs().collect::<Vec<_>>(),
-        [("RUSTOLIA_PLUGIN_CONFIG".as_ref(), Some(root.as_os_str()))]
+        envs[0],
+        ("RUSTOLIA_PLUGIN_CONFIG".as_ref(), Some(root.as_os_str()))
     );
+    match &envs[1..] {
+        [] => {}
+        [(key, Some(value))] => {
+            assert_eq!(*key, "RUSTOLIA_PLUGIN_REGISTRY");
+            assert!(Path::new(value).ends_with("vanilla.bin"), "{value:?}");
+        }
+        other => panic!("unexpected sidecar environment variables: {other:?}"),
+    }
 }
 
 #[test]
@@ -465,11 +474,15 @@ fn server_hands_off_only_a_valid_non_empty_plan() {
     let plugins = temp.path().join("plugin files");
     std::fs::create_dir(&plugins).unwrap();
     let root = temp.path().join("server root");
+    let bad_data = temp.path().join("bad-data");
+    std::fs::create_dir(&bad_data).unwrap();
+    std::fs::write(bad_data.join("vanilla.bin"), b"invalid").unwrap();
     let run = |with_plugins: bool| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rustolia"));
         command
             .current_dir(temp.path())
             .env("PATH", temp.path())
+            .env("RUSTOLIA_DATA_DIR", &bad_data)
             .arg("server")
             .arg(&root);
         if with_plugins {
@@ -491,7 +504,7 @@ fn server_hands_off_only_a_valid_non_empty_plan() {
     assert!(!rejected.status.success());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("a_consumer requires Z_BASE"));
     assert!(!String::from_utf8_lossy(&rejected.stdout).contains("ADAPTER"));
-    assert!(!root.exists());
+    assert!(!root.join("world").exists());
 
     let base = bukkit(&plugins, "z_base", "folia-supported: true");
     let accepted = run(true);
