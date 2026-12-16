@@ -95,6 +95,7 @@ fn decode(mode: i32, mut bytes: &[u8]) -> Option<ViewerChange> {
             });
         }
         23 => return ViewerChange::boss_event(bytes),
+        24..=28 => return ViewerChange::scoreboard(mode, bytes),
         _ => {}
     }
     if mode == 4 {

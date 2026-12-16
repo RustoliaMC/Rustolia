@@ -96,6 +96,8 @@ public final class PluginLauncher extends LiveHost {
         }).when(console).sendMessage(anyString());
         when(server.createWorldBorder()).thenCallRealMethod();
         commands.bossBars.bind(server);
+        when(server.getScoreboardManager()).thenReturn(commands.scoreboards.manager());
+        doCallRealMethod().when(server).getScoreboardCriteria(nullable(String.class));
         var holder = org.bukkit.inventory.InventoryHolder.class;
         var type = org.bukkit.event.inventory.InventoryType.class;
         var component = net.kyori.adventure.text.Component.class;
@@ -283,6 +285,7 @@ public final class PluginLauncher extends LiveHost {
             if (event == Lifecycle.QUIT) {
                 actor.online.set(false);
                 commands.bossBars.detach(actor.player);
+                commands.scoreboards.detach(actor.player);
                 commands.presentation.detach(id);
                 visibility.detach(id);
                 commands.channels.detach(id);
@@ -399,6 +402,7 @@ public final class PluginLauncher extends LiveHost {
         regions.disablePlugins(manager::disablePlugins);
         actors.forEach((id, actor) -> {
             commands.bossBars.detach(actor.player);
+            commands.scoreboards.detach(actor.player);
             commands.presentation.detach(id);
             visibility.detach(id);
             commands.channels.detach(id);

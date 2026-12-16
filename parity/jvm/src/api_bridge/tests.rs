@@ -530,6 +530,64 @@ fn boss_event_viewer_payload_checks_bounds_and_actions() {
 }
 
 #[test]
+fn scoreboard_viewer_payload_checks_packet_shapes_and_bounds() {
+    use rustolia::play::ViewerChange;
+
+    let valid: &[(i32, &[u8])] = &[
+        (24, b"\x01O\x00\x08\0\x01X\0\0"),
+        (24, b"\x01O\x01"),
+        (24, b"\x01O\x02\x08\0\x01X\x01\x01\x01\x0a\0"),
+        (25, b"\x12\x01O"),
+        (25, b"\x01\0"),
+        (26, b"\x01A\x01O\xff\xff\xff\xff\x0f\0\0"),
+        (26, b"\x01A\x01O\x2a\x01\x08\0\x01A\x01\x02\x08\0\x01X"),
+        (27, b"\x01A\0"),
+        (27, b"\x01A\x01\x01O"),
+        (
+            28,
+            b"\x01T\0\x08\0\0\x08\0\0\x08\0\0\x03\x03\x01\x0f\x03\x01\x01A",
+        ),
+        (28, b"\x01T\x01"),
+        (28, b"\x01T\x02\x08\0\0\x08\0\0\x08\0\0\0\0\0\0"),
+        (28, b"\x01T\x03\x01\x01A"),
+        (28, b"\x01T\x04\x01\x01A"),
+    ];
+    for &(mode, bytes) in valid {
+        assert!(ViewerChange::scoreboard(mode, bytes).is_some(), "{bytes:?}");
+        for len in 0..bytes.len() {
+            assert!(ViewerChange::scoreboard(mode, &bytes[..len]).is_none());
+        }
+        assert!(ViewerChange::scoreboard(mode, &[bytes, &[0]].concat()).is_none());
+    }
+    let malformed: &[(i32, &[u8])] = &[
+        (23, b"\x01O\x01"),
+        (24, b"\x01O\x03"),
+        (24, b"\x01O\x00\x08\0\x01X\x02\0"),
+        (24, b"\x01O\x00\x08\0\x01X\0\x01\x03"),
+        (25, b"\x13\0"),
+        (25, b"\x81\0\0"),
+        (25, b"\x01\x01\xff"),
+        (26, b"\x01A\x01O\xff\xff\xff\xff\x10\0\0"),
+        (26, b"\x01A\x01O\0\x02\0"),
+        (26, b"\x01A\x01O\0\x01\x03\0\0\0\0\0"),
+        (27, b"\x01A\x02"),
+        (28, b"\x01T\x05"),
+        (28, b"\x01T\x02\x08\0\0\x08\0\0\x08\0\0\x04\0\0\0"),
+        (28, b"\x01T\x02\x08\0\0\x08\0\0\x08\0\0\0\x04\0\0"),
+        (28, b"\x01T\x02\x08\0\0\x08\0\0\x08\0\0\0\0\x01\x10\0"),
+        (28, b"\x01T\x02\x08\0\0\x08\0\0\x08\0\0\0\0\0\x04"),
+        (28, b"\x01T\x03\xff\xff\xff\xff\x0f"),
+    ];
+    for &(mode, bytes) in malformed {
+        assert!(ViewerChange::scoreboard(mode, bytes).is_none(), "{bytes:?}");
+    }
+    // This would encode a valid join with 1 MiB of empty entries without the limit.
+    let mut oversized = b"\x01T\x03\x80\x80\x40".to_vec();
+    oversized.resize(oversized.len() + 1024 * 1024, 0);
+    assert!(ViewerChange::scoreboard(28, &oversized).is_none());
+}
+
+#[test]
 #[ignore = "requires the Canvas registry snapshot"]
 fn active_plugin_abi_queries_read_the_joining_players_owner() {
     let _serial = LIVE_API_TEST.lock().unwrap();
@@ -1036,6 +1094,18 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 let change = ViewerChange::boss_event(bytes).unwrap();
                 assert!(live.players.send_view_change(outcome.0, &registry, change));
             }
+            let score_packets: [(i32, u32, &[u8]); 5] = [
+                (28, 111, b"\x03vip\x03\x01\x05Alice"),
+                (24, 108, b"\x07sidebar\0\x08\0\x05Stats\0\0"),
+                (25, 100, b"\x01\x07sidebar"),
+                (26, 112, b"\x05Alice\x07sidebar\x2a\0\0"),
+                (27, 80, b"\x05Alice\x01\x07sidebar"),
+            ];
+            for &(mode, _, body) in &score_packets {
+                let change = ViewerChange::scoreboard(mode, body).unwrap();
+                assert!(live.players.send_view_change(outcome.0, &registry, change));
+            }
+            let mut received_score_packets = 0;
             let mut received_boss_packets = 0;
             while !menu_closed
                 || !delivered
@@ -1053,8 +1123,14 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 || !saw_negative_air
                 || !saw_over_max_air
                 || received_boss_packets < boss_packets.len()
+                || received_score_packets < score_packets.len()
             {
                 let packet = client.receive()?;
+                if matches!(packet.id, 80 | 100 | 108 | 111 | 112) {
+                    let (_, id, body) = score_packets[received_score_packets];
+                    assert_eq!((packet.id, packet.payload.as_slice()), (id, body));
+                    received_score_packets += 1;
+                }
                 if packet.id == boss::BOSS_EVENT {
                     assert_eq!(packet.payload, boss_packets[received_boss_packets]);
                     received_boss_packets += 1;

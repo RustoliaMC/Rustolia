@@ -1,0 +1,221 @@
+import com.google.common.base.Preconditions;
+import io.papermc.paper.configuration.GlobalConfiguration;
+import java.util.Collection;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.network.protocol.game.ClientboundSetDisplayObjectivePacket;
+import net.minecraft.network.protocol.game.ClientboundSetObjectivePacket;
+import net.minecraft.network.protocol.game.ClientboundSetPlayerTeamPacket;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.ServerScoreboard;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
+import net.minecraft.server.players.PlayerList;
+import net.minecraft.world.scores.DisplaySlot;
+import net.minecraft.world.scores.Objective;
+import net.minecraft.world.scores.PlayerTeam;
+import net.minecraft.world.scores.Score;
+import net.minecraft.world.scores.ScoreHolder;
+import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.craftbukkit.scoreboard.CraftScoreboard;
+import org.bukkit.craftbukkit.scoreboard.CraftScoreboardManager;
+import org.bukkit.entity.Player;
+import org.bukkit.scoreboard.Scoreboard;
+
+import static org.mockito.Mockito.*;
+
+/** Canvas owns scoreboard state and tracking. The player list routes its packets to Rust. */
+final class PluginScoreboards {
+    private final LiveHost host;
+    private final ViewerChanges changes;
+    private final MinecraftServer server = mock(MinecraftServer.class, withSettings().stubOnly());
+    private final PlayerList playerList = mock(PlayerList.class, withSettings().stubOnly());
+    private final Map<Player, Viewer> viewers = new IdentityHashMap<>();
+    private final CraftScoreboardManager manager;
+    private final CraftScoreboard main;
+
+    private record Viewer(ServerPlayer handle, CraftScoreboard board) {}
+
+    PluginScoreboards(LiveHost host, ViewerChanges changes) throws ReflectiveOperationException {
+        this.host = host;
+        this.changes = changes;
+        // The team codec reads Paper's collision setting even in the standalone host.
+        if (GlobalConfiguration.get() == null) {
+            var config = new GlobalConfiguration();
+            config.collisions = config.new Collisions();
+            var setter = GlobalConfiguration.class.getDeclaredMethod("set", GlobalConfiguration.class);
+            setter.setAccessible(true);
+            setter.invoke(null, config);
+        }
+        when(server.getPlayerList()).thenReturn(playerList);
+        when(server.getAllLevels()).thenReturn(List.of());
+        when(playerList.getPlayers()).thenAnswer(call -> connections());
+        doCallRealMethod().when(playerList).updateEntireScoreboard(any(), any());
+        manager = mock(CraftScoreboardManager.class, withSettings().stubOnly()
+            .spiedInstance(new CraftScoreboardManager(server, new Board())).defaultAnswer(CALLS_REAL_METHODS));
+        main = manager.getMainScoreboard();
+        doAnswer(call -> newBoard()).when(manager).getNewScoreboard();
+    }
+
+    CraftScoreboardManager manager() {
+        return manager;
+    }
+
+    private CraftScoreboard newBoard() {
+        // The manager constructor wraps the supplied handle and marks it registered.
+        // CraftScoreboard can then add non-dummy criteria without a MinecraftServer singleton.
+        return new CraftScoreboardManager(server, new Board()).getMainScoreboard();
+    }
+
+    private synchronized List<ServerPlayer> connections() {
+        return viewers.values().stream().map(Viewer::handle).toList();
+    }
+
+    synchronized void attach(CraftPlayer player) {
+        var connection = mock(ServerPlayer.class, withSettings().stubOnly());
+        connection.connection = mock(ServerGamePacketListenerImpl.class, withSettings().stubOnly());
+        when(connection.getBukkitEntity()).thenReturn(player);
+        doAnswer(call -> {
+            changes.scoreboard(player.getEntityId(), call.getArgument(0));
+            return null;
+        }).when(connection.connection).send(any());
+        when(player.getScoreboard()).thenAnswer(call -> boardOf(player));
+        doAnswer(call -> {
+            switchBoard(player, call.getArgument(0));
+            return null;
+        }).when(player).setScoreboard(nullable(Scoreboard.class));
+        viewers.put(player, new Viewer(connection, main));
+        playerList.updateEntireScoreboard((Board) main.getHandle(), connection);
+    }
+
+    synchronized void detach(Player player) {
+        viewers.remove(player);
+    }
+
+    private synchronized CraftScoreboard boardOf(Player player) {
+        var viewer = viewers.get(player);
+        return viewer == null ? main : viewer.board();
+    }
+
+    private synchronized void switchBoard(Player player, Scoreboard scoreboard) {
+        Preconditions.checkArgument(scoreboard != null, "Scoreboard cannot be null");
+        var viewer = viewers.get(player);
+        Preconditions.checkState(viewer != null, "Cannot set scoreboard yet (invalid player connection)");
+        if (!(scoreboard instanceof CraftScoreboard craft)
+            || !(craft.getHandle() instanceof Board next) || !next.belongsTo(this)) {
+            throw new IllegalArgumentException("Cannot set player scoreboard to an unregistered Scoreboard");
+        }
+        Preconditions.checkState(host.ownsEntity(player), "Not on player owner");
+        var previous = viewer.board().getHandle();
+        if (previous == next) return;
+
+        var connection = viewer.handle().connection;
+        var objectives = new LinkedHashSet<Objective>();
+        for (var slot : DisplaySlot.values()) {
+            var objective = previous.getDisplayObjective(slot);
+            if (objective != null) {
+                connection.send(new ClientboundSetDisplayObjectivePacket(slot, null));
+                objectives.add(objective);
+            }
+        }
+        for (var objective : objectives) {
+            connection.send(new ClientboundSetObjectivePacket(objective, ClientboundSetObjectivePacket.METHOD_REMOVE));
+        }
+        for (var team : previous.getPlayerTeams()) {
+            connection.send(ClientboundSetPlayerTeamPacket.createRemovePacket(team));
+        }
+        viewers.put(player, new Viewer(viewer.handle(), craft));
+        playerList.updateEntireScoreboard(next, viewer.handle());
+    }
+
+    // Keep Canvas's packet-producing operations ordered with viewer switches and snapshots.
+    private final class Board extends ServerScoreboard {
+        Board() {
+            super(server);
+        }
+
+        boolean belongsTo(PluginScoreboards manager) {
+            return PluginScoreboards.this == manager;
+        }
+
+        @Override public void setDisplayObjective(DisplaySlot slot, Objective objective) {
+            synchronized (PluginScoreboards.this) {
+                super.setDisplayObjective(slot, objective);
+            }
+        }
+
+        @Override public void removeObjective(Objective objective) {
+            synchronized (PluginScoreboards.this) {
+                super.removeObjective(objective);
+            }
+        }
+
+        @Override public void onObjectiveChanged(Objective objective) {
+            synchronized (PluginScoreboards.this) {
+                super.onObjectiveChanged(objective);
+            }
+        }
+
+        @Override protected void onScoreChanged(ScoreHolder owner, Objective objective, Score score) {
+            synchronized (PluginScoreboards.this) {
+                super.onScoreChanged(owner, objective, score);
+            }
+        }
+
+        @Override public void onPlayerRemoved(ScoreHolder owner) {
+            synchronized (PluginScoreboards.this) {
+                super.onPlayerRemoved(owner);
+            }
+        }
+
+        @Override public void onPlayerScoreRemoved(ScoreHolder owner, Objective objective) {
+            synchronized (PluginScoreboards.this) {
+                super.onPlayerScoreRemoved(owner, objective);
+            }
+        }
+
+        @Override public PlayerTeam addPlayerTeam(String name) {
+            synchronized (PluginScoreboards.this) {
+                return super.addPlayerTeam(name);
+            }
+        }
+
+        @Override public void removePlayerTeam(PlayerTeam team) {
+            synchronized (PluginScoreboards.this) {
+                super.removePlayerTeam(team);
+            }
+        }
+
+        @Override public void onTeamChanged(PlayerTeam team) {
+            synchronized (PluginScoreboards.this) {
+                super.onTeamChanged(team);
+            }
+        }
+
+        @Override public boolean addPlayerToTeam(String entry, PlayerTeam team) {
+            synchronized (PluginScoreboards.this) {
+                return super.addPlayerToTeam(entry, team);
+            }
+        }
+
+        @Override public boolean addPlayersToTeam(Collection<String> entries, PlayerTeam team) {
+            synchronized (PluginScoreboards.this) {
+                return super.addPlayersToTeam(entries, team);
+            }
+        }
+
+        @Override public void removePlayerFromTeam(String entry, PlayerTeam team) {
+            synchronized (PluginScoreboards.this) {
+                super.removePlayerFromTeam(entry, team);
+            }
+        }
+
+        @Override public void removePlayersFromTeam(Collection<String> entries, PlayerTeam team) {
+            synchronized (PluginScoreboards.this) {
+                super.removePlayersFromTeam(entries, team);
+            }
+        }
+    }
+}

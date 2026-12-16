@@ -1,4 +1,5 @@
 import io.netty.buffer.Unpooled;
+import io.papermc.paper.scoreboard.numbers.NumberFormat;
 import java.lang.foreign.Arena;
 import java.lang.foreign.SymbolLookup;
 import java.net.Socket;
@@ -6,6 +7,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import net.kyori.adventure.text.Component;
@@ -14,6 +16,8 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.NbtIo;
+import net.minecraft.network.chat.numbers.BlankFormat;
+import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
@@ -28,11 +32,16 @@ import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerAbilitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveMobEffectPacket;
+import net.minecraft.network.protocol.game.ClientboundResetScorePacket;
 import net.minecraft.network.protocol.game.ClientboundSetDefaultSpawnPositionPacket;
+import net.minecraft.network.protocol.game.ClientboundSetDisplayObjectivePacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetHealthPacket;
+import net.minecraft.network.protocol.game.ClientboundSetObjectivePacket;
 import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
+import net.minecraft.network.protocol.game.ClientboundSetPlayerTeamPacket;
+import net.minecraft.network.protocol.game.ClientboundSetScorePacket;
 import net.minecraft.network.protocol.game.ClientboundSoundEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.network.protocol.game.ClientboundSwingAnimationPacket;
@@ -54,6 +63,7 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.SwingAnimationType;
 import net.minecraft.world.item.component.SwingAnimation;
+import net.minecraft.world.scores.TeamColor;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
@@ -64,6 +74,7 @@ import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import org.bukkit.Difficulty;
+import org.bukkit.ChatColor;
 import org.bukkit.Color;
 import org.bukkit.ExplosionResult;
 import org.bukkit.GameRules;
@@ -110,6 +121,10 @@ import org.bukkit.event.world.SpawnChangeEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
+import org.bukkit.scoreboard.Criteria;
+import org.bukkit.scoreboard.DisplaySlot;
+import org.bukkit.scoreboard.RenderType;
+import org.bukkit.scoreboard.Scoreboard;
 import org.bukkit.util.Vector;
 
 final class LiveApiProbe {
@@ -128,6 +143,7 @@ final class LiveApiProbe {
     private static final Vec3 APPLIED_VELOCITY = new Vec3(0.5, 0.75, -0.25);
     private static final String POTION_VERIFIED = "Rust bridge potion effects verified";
     private static final String WORLD_EFFECTS_END = "Rust bridge world effects end";
+    private static final String SCOREBOARDS_END = "Rust bridge scoreboards end";
     private static final String BOSS_BARS_END = "Rust bridge boss bars end";
     private static final String DIRECT_WORLD_SOUND = "probe:world_sound";
     private static final String COMMAND_ERROR = "An internal error occurred while attempting to perform this command";
@@ -1204,6 +1220,115 @@ final class LiveApiProbe {
         }
     }
 
+    private static void sendScoreboards(Player player) {
+        var manager = Objects.requireNonNull(Bukkit.getScoreboardManager());
+        var main = Objects.requireNonNull(manager.getMainScoreboard());
+        var custom = Objects.requireNonNull(manager.getNewScoreboard());
+        if (player.getScoreboard() != main || custom == main || custom == manager.getNewScoreboard()) {
+            throw new AssertionError("Unexpected scoreboard identity");
+        }
+        expectFailureMessage(IllegalArgumentException.class, "Scoreboard cannot be null",
+            () -> player.setScoreboard(null));
+        var foreign = org.mockito.Mockito.mock(Scoreboard.class);
+        expectFailureMessage(IllegalArgumentException.class, "Cannot set player scoreboard to an unregistered Scoreboard",
+            () -> player.setScoreboard(foreign));
+        CompletableFuture.runAsync(() ->
+            expectFailureMessage(IllegalStateException.class, "Not on player owner", () -> player.setScoreboard(custom))).join();
+
+        var objective = custom.registerNewObjective("sidebar", Criteria.DUMMY, Component.text("Rustolia Stats"));
+        objective.setDisplaySlot(DisplaySlot.SIDEBAR);
+        var alice = objective.getScore("Alice");
+        alice.setScore(42);
+        var vip = custom.registerNewTeam("vip");
+        vip.prefix(Component.text("[VIP] "));
+        vip.addEntry("Alice");
+
+        player.setScoreboard(custom);
+        if (player.getScoreboard() != custom) throw new AssertionError("Custom scoreboard was not assigned");
+        player.setScoreboard(custom);
+        alice.setScore(99);
+        vip.addEntry("Bob");
+        alice.resetScore();
+        objective.displayName(Component.text("Updated Stats"));
+        objective.setRenderType(RenderType.HEARTS);
+        objective.numberFormat(NumberFormat.blank());
+        vip.suffix(Component.text("!"));
+        vip.setColor(ChatColor.GOLD);
+        if (!vip.removeEntry("Bob")) throw new AssertionError("Bob was missing from vip");
+        objective.getScore("Bob").setScore(3);
+        custom.resetScores("Bob");
+        custom.registerNewTeam("temporary").unregister();
+        var temporary = custom.registerNewObjective("temporary", Criteria.DUMMY, Component.text("Temporary"));
+        temporary.setDisplaySlot(DisplaySlot.PLAYER_LIST);
+        temporary.unregister();
+
+        player.setScoreboard(main);
+        if (player.getScoreboard() != main) throw new AssertionError("Main scoreboard was not restored");
+        alice.setScore(100);
+        vip.addEntry("Charlie");
+        objective.displayName(Component.text("Detached"));
+        objective.unregister();
+        vip.unregister();
+        player.sendMessage(Component.text(SCOREBOARDS_END));
+    }
+
+    private static final class ScoreboardPackets {
+        private final List<List<?>> updates = new ArrayList<>();
+
+        void read(Packet<?> packet) {
+            switch (packet) {
+                case ClientboundSetObjectivePacket objective -> updates.add(List.of("objective",
+                    objective.getObjectiveName(), objective.getMethod(), objective.getDisplayName().getString(),
+                    objective.getRenderType().name(),
+                    objective.getNumberFormat().orElse(null) instanceof BlankFormat));
+                case ClientboundSetDisplayObjectivePacket display -> updates.add(List.of("display",
+                    display.getSlot().id(), Objects.toString(display.getObjectiveName(), "")));
+                case ClientboundSetScorePacket score ->
+                    updates.add(List.of("score", score.objectiveName(), score.owner(), score.score()));
+                case ClientboundResetScorePacket reset ->
+                    updates.add(List.of("reset", reset.owner(), Objects.toString(reset.objectiveName(), "")));
+                case ClientboundSetPlayerTeamPacket team -> {
+                    var params = team.getParameters();
+                    updates.add(List.of("team", team.getName(),
+                        Objects.toString(team.getTeamAction(), ""), Objects.toString(team.getPlayerAction(), ""),
+                        params.map(p -> p.playerPrefix().getString()).orElse(""),
+                        params.map(p -> p.playerSuffix().getString()).orElse(""),
+                        params.flatMap(ClientboundSetPlayerTeamPacket.Parameters::color).map(TeamColor::name).orElse(""),
+                        List.copyOf(team.getPlayers())));
+                }
+                default -> {}
+            }
+        }
+
+        void verify() {
+            var expected = List.of(
+                List.of("team", "vip", "ADD", "ADD", "[VIP] ", "", "", List.of("Alice")),
+                List.of("objective", "sidebar", 0, "Rustolia Stats", "INTEGER", false),
+                List.of("display", 1, "sidebar"),
+                List.of("score", "sidebar", "Alice", 42),
+                List.of("score", "sidebar", "Alice", 99),
+                List.of("team", "vip", "", "ADD", "", "", "", List.of("Bob")),
+                List.of("reset", "Alice", ""),
+                List.of("objective", "sidebar", 2, "Updated Stats", "INTEGER", false),
+                List.of("objective", "sidebar", 2, "Updated Stats", "HEARTS", false),
+                List.of("objective", "sidebar", 2, "Updated Stats", "HEARTS", true),
+                List.of("team", "vip", "", "", "[VIP] ", "!", "", List.of()),
+                List.of("team", "vip", "", "", "[VIP] ", "!", "GOLD", List.of()),
+                List.of("team", "vip", "", "REMOVE", "", "", "", List.of("Bob")),
+                List.of("score", "sidebar", "Bob", 3),
+                List.of("reset", "Bob", ""),
+                List.of("team", "temporary", "ADD", "ADD", "", "", "", List.of()),
+                List.of("team", "temporary", "REMOVE", "", "", "", "", List.of()),
+                List.of("objective", "temporary", 0, "Temporary", "INTEGER", false),
+                List.of("display", 0, "temporary"),
+                List.of("objective", "temporary", 1, "", "INTEGER", false),
+                List.of("display", 1, ""),
+                List.of("objective", "sidebar", 1, "", "INTEGER", false),
+                List.of("team", "vip", "REMOVE", "", "", "", "", List.of()));
+            if (!updates.equals(expected)) throw new AssertionError("Unexpected scoreboard packets " + updates);
+        }
+    }
+
     static void verify(LiveHost host, Player player) {
         if (!previewVerified) throw new AssertionError("Missing live block placement preview");
         sendBossBars(player);
@@ -1383,6 +1508,7 @@ final class LiveApiProbe {
                 verifyCommandDispatch(host, plugin, player);
                 verifyMotionAndVisualMutators(player);
                 verifyPotionEffects(host, plugin, player);
+                sendScoreboards(player);
                 sendWorldEffects(host, player);
                 if (api.playerSendMessage(id, POTION_VERIFIED) != 1) {
                     throw new AssertionError("Could not report the potion probe result");
@@ -1527,7 +1653,8 @@ final class LiveApiProbe {
             var potionMetadata = new PotionMetadata();
             var worldEffects = new WorldEffectsPackets();
             var bossPackets = new BossPackets();
-            boolean bossBarsVerified = false;
+            boolean bossBarsVerified = false, scoreboardsVerified = false;
+            var scoreboardPackets = new ScoreboardPackets();
             var addedEffects = new ArrayList<>();
             var removedEffects = new ArrayList<>();
             var expectedRemovals = List.of(MobEffects.SPEED, MobEffects.NIGHT_VISION, MobEffects.GLOWING, MobEffects.INVISIBILITY);
@@ -1560,9 +1687,10 @@ final class LiveApiProbe {
                 || !potionVerified || !potionMetadata.flagsComplete() || addedEffects.size() < expectedUpdates.size()
                 || removedEffects.size() < expectedRemovals.size()
                 || spawnUpdates.size() < SpawnProbe.EXPECTED.size() || !commandError || !worldEffects.complete
-                || !bossBarsVerified) {
+                || !bossBarsVerified || !scoreboardsVerified) {
                 var packet = client.receivePlayPacket();
                 if (packet instanceof ClientboundBossEventPacket boss) boss.dispatch(bossPackets);
+                scoreboardPackets.read(packet);
                 if (motionCommandSent) worldEffects.read(packet, observedPlayer, true);
                 if (packet instanceof ClientboundSetDefaultSpawnPositionPacket spawnPacket && motionCommandSent) {
                     spawnUpdates.add(spawnPacket.respawnData());
@@ -1655,6 +1783,10 @@ final class LiveApiProbe {
                 }
                 if (packet instanceof ClientboundSystemChatPacket chat && !chat.overlay()) {
                     var message = chat.content().getString();
+                    if (message.equals(SCOREBOARDS_END)) {
+                        scoreboardPackets.verify();
+                        scoreboardsVerified = true;
+                    }
                     if (message.equals(BOSS_BARS_END)) {
                         bossPackets.verify();
                         bossBarsVerified = true;
@@ -1704,14 +1836,19 @@ final class LiveApiProbe {
             var observerMetadata = new MotionMetadata();
             var observerPotions = new PotionMetadata();
             var observerEffects = new WorldEffectsPackets();
+            var observerScoreboards = new ScoreboardPackets();
             while (!observerMetadata.complete() || !observerPotions.flagsComplete() || !observerPotions.particlesComplete()
                 || !observerEffects.complete) {
                 var packet = observer.receivePlayPacket();
                 observerEffects.read(packet, playerId, false);
+                observerScoreboards.read(packet);
                 if (packet instanceof ClientboundSetEntityDataPacket data && data.id() == playerId) {
                     if (observerMetadata.complete()) observerPotions.read(data);
                     else observerMetadata.read(data);
                 }
+            }
+            if (!observerScoreboards.updates.isEmpty()) {
+                throw new AssertionError("Observer received another board's packets " + observerScoreboards.updates);
             }
             if (!addedEffects.equals(expectedUpdates) || !removedEffects.equals(expectedRemovals)) {
                 throw new AssertionError("Unexpected live effect packets " + addedEffects + " and " + removedEffects);

@@ -2,11 +2,13 @@
 use super::PlayerEntities;
 use crate::nbt::{Tag, read_network, read_network_prefix};
 use crate::protocol::boss::{BOSS_EVENT, Color, Overlay};
-use crate::protocol::{Packet, pack_position, put_varint, varint};
+use crate::protocol::{Packet, pack_position, put_varint, read_string, varint};
+use crate::protocol_game::{CLIENTBOUND_TEMPLATE, game_packet_types};
 use crate::registry::RegistrySnapshot;
 
 pub enum ViewerChange {
     BossEvent(BossEventPayload),
+    Scoreboard(ScoreboardPayload),
     Block {
         pos: [i32; 3],
         state: u32,
@@ -72,6 +74,7 @@ pub enum ViewerChange {
 }
 
 pub struct BossEventPayload(Vec<u8>);
+pub struct ScoreboardPayload(Packet);
 
 fn boss_progress(bytes: &[u8]) -> bool {
     <[u8; 4]>::try_from(bytes).is_ok_and(|value| (0.0..=1.0).contains(&f32::from_be_bytes(value)))
@@ -94,6 +97,69 @@ fn component<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
     let (value, next) = input.split_at(size);
     *input = next;
     Some(value)
+}
+
+fn byte(input: &mut &[u8]) -> Option<u8> {
+    let (&value, rest) = input.split_first()?;
+    *input = rest;
+    Some(value)
+}
+
+fn ordinal(input: &mut &[u8], max: u8) -> Option<()> {
+    (byte(input)? <= max).then_some(())
+}
+
+fn optional(input: &mut &[u8], field: impl FnOnce(&mut &[u8]) -> Option<()>) -> Option<()> {
+    match byte(input)? {
+        0 => Some(()),
+        1 => field(input),
+        _ => None,
+    }
+}
+
+fn score_name(input: &mut &[u8]) -> Option<()> {
+    read_string(input, 32767).ok().map(|_| ())
+}
+
+fn number_format(input: &mut &[u8]) -> Option<()> {
+    optional(input, |input| match byte(input)? {
+        0 => Some(()), // blank
+        1 => {
+            // styled
+            let (tag, size) = read_network_prefix(input, Default::default()).ok()?;
+            *input = input.get(size..)?;
+            matches!(tag, Tag::Compound(_)).then_some(())
+        }
+        2 => component(input).map(|_| ()), // fixed
+        _ => None,
+    })
+}
+
+fn team(input: &mut &[u8]) -> Option<()> {
+    score_name(input)?;
+    let method = byte(input)?;
+    if method > 4 {
+        return None;
+    }
+    if matches!(method, 0 | 2) {
+        for _ in 0..3 {
+            component(input)?;
+        }
+        ordinal(input, 3)?; // name tag visibility
+        ordinal(input, 3)?; // collision rule
+        optional(input, |input| ordinal(input, 15))?;
+        ordinal(input, 3)?; // friendly fire and invisibility flags
+    }
+    if matches!(method, 0 | 3 | 4) {
+        let count = varint(input, 5).ok()? as usize;
+        if count > input.len() {
+            return None;
+        }
+        for _ in 0..count {
+            score_name(input)?;
+        }
+    }
+    Some(())
 }
 
 impl ViewerChange {
@@ -121,6 +187,60 @@ impl ViewerChange {
         valid.then(|| Self::BossEvent(BossEventPayload(bytes.to_vec())))
     }
 
+    pub fn scoreboard(mode: i32, bytes: &[u8]) -> Option<Self> {
+        use game_packet_types::*;
+        if bytes.len() > 1024 * 1024 {
+            return None;
+        }
+        let mut input = bytes;
+        let packet_type = match mode {
+            24 => {
+                score_name(&mut input)?;
+                match byte(&mut input)? {
+                    0 | 2 => {
+                        component(&mut input)?;
+                        ordinal(&mut input, 1)?;
+                        number_format(&mut input)?;
+                    }
+                    1 => {}
+                    _ => return None,
+                }
+                CLIENTBOUND_SET_OBJECTIVE
+            }
+            25 => {
+                ordinal(&mut input, 18)?;
+                score_name(&mut input)?;
+                CLIENTBOUND_SET_DISPLAY_OBJECTIVE
+            }
+            26 => {
+                score_name(&mut input)?;
+                score_name(&mut input)?;
+                varint(&mut input, 5).ok()?;
+                optional(&mut input, |input| component(input).map(|_| ()))?;
+                number_format(&mut input)?;
+                CLIENTBOUND_SET_SCORE
+            }
+            27 => {
+                score_name(&mut input)?;
+                optional(&mut input, score_name)?;
+                CLIENTBOUND_RESET_SCORE
+            }
+            28 => {
+                team(&mut input)?;
+                CLIENTBOUND_SET_PLAYER_TEAM
+            }
+            _ => return None,
+        };
+        if !input.is_empty() {
+            return None;
+        }
+        let id = CLIENTBOUND_TEMPLATE.id(packet_type)? as u32;
+        Some(Self::Scoreboard(ScoreboardPayload(Packet {
+            id,
+            payload: bytes.to_vec(),
+        })))
+    }
+
     fn packet(self, registry: &RegistrySnapshot) -> Option<Packet> {
         let mut payload = Vec::new();
         let id = match self {
@@ -130,6 +250,7 @@ impl ViewerChange {
                     payload: bytes,
                 });
             }
+            Self::Scoreboard(ScoreboardPayload(packet)) => return Some(packet),
             Self::Message {
                 component: bytes,
                 overlay,

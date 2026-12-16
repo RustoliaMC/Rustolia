@@ -12,6 +12,13 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientboundResetScorePacket;
+import net.minecraft.network.protocol.game.ClientboundSetDisplayObjectivePacket;
+import net.minecraft.network.protocol.game.ClientboundSetObjectivePacket;
+import net.minecraft.network.protocol.game.ClientboundSetPlayerTeamPacket;
+import net.minecraft.network.protocol.game.ClientboundSetScorePacket;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundBossEventPacket;
 import net.minecraft.world.level.block.Block;
@@ -127,6 +134,34 @@ final class ViewerChanges {
             var request = ByteBuffer.allocate(out.writerIndex());
             out.getBytes(0, request);
             for (var viewer : viewers) writer.sendBytes(viewer.getEntityId(), BOSS_EVENT, request);
+        } finally {
+            out.release();
+        }
+    }
+
+    void scoreboard(int id, Packet<?> packet) {
+        switch (packet) {
+            case ClientboundSetObjectivePacket objective ->
+                scoreboard(id, 24, ClientboundSetObjectivePacket.STREAM_CODEC, objective);
+            case ClientboundSetDisplayObjectivePacket display ->
+                scoreboard(id, 25, ClientboundSetDisplayObjectivePacket.STREAM_CODEC, display);
+            case ClientboundSetScorePacket score ->
+                scoreboard(id, 26, ClientboundSetScorePacket.STREAM_CODEC, score);
+            case ClientboundResetScorePacket reset ->
+                scoreboard(id, 27, ClientboundResetScorePacket.STREAM_CODEC, reset);
+            case ClientboundSetPlayerTeamPacket team ->
+                scoreboard(id, 28, ClientboundSetPlayerTeamPacket.STREAM_CODEC, team);
+            default -> throw new IllegalArgumentException("Unexpected scoreboard packet " + packet.type());
+        }
+    }
+
+    private <T> void scoreboard(int id, int mode, StreamCodec<? super RegistryFriendlyByteBuf, T> codec, T packet) {
+        var out = new RegistryFriendlyByteBuf(Unpooled.buffer(128, LIMIT), CraftRegistry.getMinecraftRegistry());
+        try {
+            codec.encode(out, packet);
+            submit(id, mode, out);
+        } catch (IndexOutOfBoundsException | io.netty.handler.codec.EncoderException invalid) {
+            // A packet exceeding the viewer bridge's limits cannot be submitted.
         } finally {
             out.release();
         }

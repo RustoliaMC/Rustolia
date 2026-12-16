@@ -11740,5 +11740,71 @@
     "kind": "unit",
     "behavior": "The viewer decoder accepts all six operation shapes and rejects oversized bodies, unknown or noncanonical operations, truncation, trailing data, malformed title tags, invalid progress, unknown style ordinals and unused property bits.",
     "test": "parity/jvm/src/api_bridge/tests.rs#boss_event_viewer_payload_checks_bounds_and_actions"
+  },
+  {
+    "source": "canvas-server/paper-patches/base/0002-Region-Threading.patch::src/main/java/org/bukkit/craftbukkit/scoreboard/CraftScoreboardManager.java",
+    "kind": "integration",
+    "behavior": "The JVM LiveApiProbe checks main and custom board identity, default player membership, exact null, foreign and owner errors, and switch and detach packet order.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/paper-patches/base/0002-Region-Threading.patch::src/main/java/org/bukkit/craftbukkit/scoreboard/CraftObjective.java",
+    "kind": "integration",
+    "behavior": "The JVM LiveApiProbe decodes tracked objective creation, display, name, render and blank format changes, and removal over TCP.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/scores/Scoreboard.java",
+    "kind": "integration",
+    "behavior": "The JVM LiveApiProbe decodes Alice's initial and updated score, her reset and a board-wide entry reset over TCP.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/scores/PlayerTeam.java",
+    "kind": "integration",
+    "behavior": "The JVM LiveApiProbe decodes team registration, prefix, suffix, color, membership changes and removal over TCP.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/ServerScoreboard.java",
+    "kind": "integration",
+    "behavior": "The JVM LiveApiProbe compares the complete ordered switch and mutation stream over TCP through a marker sent after detached-board mutations and checks that a simultaneous main-board observer receives none of the private packets.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetObjectivePacket.java",
+    "kind": "integration",
+    "behavior": "The native active-session test compares the protocol 777 packet ID and body over TCP. The JVM LiveApiProbe decodes the corresponding Canvas-encoded Bukkit updates.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetDisplayObjectivePacket.java",
+    "kind": "integration",
+    "behavior": "The native active-session test compares the protocol 777 packet ID and body over TCP. The JVM LiveApiProbe decodes the corresponding Canvas-encoded Bukkit updates.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetScorePacket.java",
+    "kind": "integration",
+    "behavior": "The native active-session test compares the protocol 777 packet ID and body over TCP. The JVM LiveApiProbe decodes the corresponding Canvas-encoded Bukkit updates.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundResetScorePacket.java",
+    "kind": "integration",
+    "behavior": "The native active-session test compares the protocol 777 packet ID and body over TCP. The JVM LiveApiProbe decodes the corresponding Canvas-encoded Bukkit updates.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetPlayerTeamPacket.java",
+    "kind": "integration",
+    "behavior": "The native active-session test compares the protocol 777 packet ID and body over TCP. The JVM LiveApiProbe decodes the corresponding Canvas-encoded Bukkit updates.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/ServerScoreboard.java",
+    "kind": "unit",
+    "behavior": "The viewer validator accepts all five payload shapes and rejects oversized bodies, truncation, trailing data, invalid UTF-8 and NBT, invalid option flags and out-of-range enum values.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#scoreboard_viewer_payload_checks_packet_shapes_and_bounds"
   }
 ]

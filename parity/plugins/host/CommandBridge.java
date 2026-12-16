@@ -53,6 +53,7 @@ final class CommandBridge {
     final PlayerPresentation presentation;
     final PlayerDisconnects disconnects;
     final PluginBossBars bossBars;
+    final PluginScoreboards scoreboards;
     final PlayerOperators operators;
     final PlayerChannels channels;
     final PlayerResourcePacks packs;
@@ -69,7 +70,9 @@ final class CommandBridge {
         tags = new PlayerTags(host, symbols);
         presentation = new PlayerPresentation(host, symbols);
         disconnects = new PlayerDisconnects(host, symbols);
-        bossBars = new PluginBossBars(new ViewerChanges(symbols));
+        var viewerChanges = new ViewerChanges(symbols);
+        bossBars = new PluginBossBars(viewerChanges);
+        scoreboards = new PluginScoreboards(host, viewerChanges);
         operators = new PlayerOperators(host, symbols);
         channels = new PlayerChannels(host, symbols);
         packs = new PlayerResourcePacks(host, symbols);
@@ -199,7 +202,7 @@ final class CommandBridge {
             .thenAnswer(call -> editEffect(player, RustApiBridge.EffectEdit.CLEAR, -1, null));
     }
 
-    void attach(Player player) {
+    void attach(org.bukkit.craftbukkit.entity.CraftPlayer player) {
         int id = player.getEntityId();
         when(player.getVelocity()).thenAnswer(call -> {
             var velocity = host.api.playerVelocity(id);
@@ -238,6 +241,7 @@ final class CommandBridge {
         presentation.attach(player, id);
         disconnects.attach(player, id);
         bossBars.attach(player);
+        scoreboards.attach(player);
         inventory.attach(player, host);
         menus.attach(player);
         var personal = ender.view(player, id);
