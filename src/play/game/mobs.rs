@@ -1796,3 +1796,123 @@ impl Observed {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn ageable_subclass_metadata_follows_age_locked() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let visuals = crate::config::Visuals::default();
+        for kind in [
+            Kind::Rabbit,
+            Kind::HappyGhast,
+            Kind::PolarBear,
+            Kind::Ocelot,
+            Kind::Armadillo,
+            Kind::Goat,
+            Kind::Fox,
+            Kind::Panda,
+        ] {
+            let mut mob = Mob::new(5, kind, EntityPose::default(), false)?;
+            let old = Metadata::of(&mob, &visuals, Metadata::INITIAL, &registry);
+            let mut expected = vec![5]; // Entity ID
+            match kind {
+                Kind::Rabbit => {
+                    mob.rabbit.variant = 4;
+                    expected.extend([18, 1, 4]);
+                }
+                Kind::HappyGhast => {
+                    mob.brain.ghast.holder_ticks = 1;
+                    mob.brain.ghast.still = 1;
+                    expected.extend([18, 8, 1, 19, 8, 1]);
+                }
+                Kind::PolarBear => {
+                    mob.bear_standing = true;
+                    expected.extend([18, 8, 1]);
+                }
+                Kind::Ocelot => {
+                    mob.cat.trusting = true;
+                    expected.extend([18, 8, 1]);
+                }
+                Kind::Armadillo => {
+                    mob.armadillo
+                        .as_mut()
+                        .unwrap()
+                        .switch(crate::mobs::Shell::Scared);
+                    expected.extend([18, 36, 2]);
+                }
+                Kind::Goat => {
+                    let goat = mob.goat.as_mut().unwrap();
+                    goat.screaming = !goat.screaming;
+                    goat.horns = goat.horns.map(|horn| !horn);
+                    expected.extend([
+                        18,
+                        8,
+                        u8::from(goat.screaming),
+                        19,
+                        8,
+                        u8::from(goat.horns[0]),
+                        20,
+                        8,
+                        u8::from(goat.horns[1]),
+                    ]);
+                }
+                Kind::Fox => {
+                    let fox = mob.fox.as_mut().unwrap();
+                    fox.snow = !fox.snow;
+                    fox.flags ^= 32;
+                    fox.trusted = [Some([1; 16]), Some([2; 16])];
+                    expected.extend([18, 1, u8::from(fox.snow), 19, 0, fox.flags]);
+                    expected.extend([20, 13, 1]);
+                    expected.extend([1; 16]);
+                    expected.extend([21, 13, 1]);
+                    expected.extend([2; 16]);
+                }
+                Kind::Panda => {
+                    let panda = mob.panda.as_mut().unwrap();
+                    panda.unhappy = 128;
+                    panda.sneeze = 2;
+                    panda.eat = 3;
+                    panda.genes = panda.genes.map(|gene| (gene + 1) % 7);
+                    panda.flags ^= 2;
+                    expected.extend([
+                        18,
+                        1,
+                        128,
+                        1,
+                        19,
+                        1,
+                        2,
+                        20,
+                        1,
+                        3,
+                        21,
+                        0,
+                        panda.genes[0],
+                        22,
+                        0,
+                        panda.genes[1],
+                        23,
+                        0,
+                        panda.flags,
+                    ]);
+                }
+                _ => unreachable!(),
+            }
+            mob.age_locked = !mob.age_locked;
+            expected.extend([17, 8, u8::from(mob.age_locked), 0xff]);
+            let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+            Metadata::of(&mob, &visuals, old, &registry).send(&mut conn, &mob, old, &registry)?;
+            let transport::Transport::Memory(bytes) = conn.stream() else {
+                unreachable!();
+            };
+            let packet = Connection::new(io::Cursor::new(bytes.get_ref().clone())).receive()?;
+            assert_eq!(packet.id, wire::SET_ENTITY_DATA, "{kind:?}");
+            assert_eq!(packet.payload, expected, "{kind:?}");
+        }
+        Ok(())
+    }
+}

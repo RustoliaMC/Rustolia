@@ -7,6 +7,19 @@ use world::streaming::{Column, Job, Limiter, Load, Stamp};
 
 mod spectator;
 
+const MAX_IN_FLIGHT_JOBS: usize = 4;
+const COLUMNS_PER_TILE: usize = 9;
+
+fn distance(center: ChunkPos, pos: ChunkPos) -> (u32, u64, ChunkPos) {
+    let x = center.x.abs_diff(pos.x);
+    let z = center.z.abs_diff(pos.z);
+    (
+        x.max(z),
+        u64::from(x).pow(2).saturating_add(u64::from(z).pow(2)),
+        pos,
+    )
+}
+
 fn visible(center: ChunkPos, p: ChunkPos, radius: u8) -> bool {
     let x = p.x.abs_diff(center.x);
     let z = p.z.abs_diff(center.z);
@@ -22,7 +35,7 @@ pub(super) struct Stream {
     waiting: VecDeque<ChunkPos>,
     refresh: VecDeque<ChunkPos>,
     ready: VecDeque<(ChunkPos, Column)>,
-    job: Option<Job>,
+    jobs: Vec<Job>,
     last_tick: Option<i64>,
     rate: f32,
     quota: f32,
@@ -40,7 +53,7 @@ impl Default for Stream {
             waiting: Default::default(),
             refresh: Default::default(),
             ready: Default::default(),
-            job: None,
+            jobs: Vec::new(),
             last_tick: None,
             rate: 9.,
             quota: 0.,
@@ -128,11 +141,11 @@ impl Stream {
             stamp.release_outside(load);
         }
         self.ready.retain(|(_, column)| outer(column.pos));
-        if self.job.as_ref().is_some_and(|job| {
-            !load.contains(job.center) || !visible(center, job.center, radius + 2)
-        }) {
-            self.job = None;
-        }
+        self.jobs.retain(|job| load.covers(job.center));
+        self.order_jobs(center, outer);
+        self.ready
+            .make_contiguous()
+            .sort_unstable_by_key(|(_, column)| distance(center, column.pos));
         let r = i32::from(radius) + 1;
         let mut pending = Vec::new();
         for x in center.x - r..=center.x + r {
@@ -146,11 +159,7 @@ impl Stream {
                 }
             }
         }
-        pending.sort_unstable_by_key(|p| {
-            let x = p.x.abs_diff(center.x);
-            let z = p.z.abs_diff(center.z);
-            (x + z, x.max(z), p.z, p.x)
-        });
+        pending.sort_unstable_by_key(|&p| distance(center, p));
         self.waiting = pending.into();
         self.refresh = self.sent.keys().copied().collect();
         self.location = Some((center, radius, load));
@@ -169,6 +178,19 @@ impl Stream {
         self.sent.contains_key(&pos)
     }
 
+    fn order_jobs(&mut self, center: ChunkPos, outer: impl Fn(ChunkPos) -> bool) {
+        self.jobs.sort_unstable_by_key(|job| {
+            let nearest = job
+                .wanted
+                .iter()
+                .copied()
+                .filter(|&p| outer(p))
+                .map(|p| distance(center, p))
+                .min();
+            (nearest.is_none(), nearest)
+        });
+    }
+
     fn poll(
         &mut self,
         level: &Arc<World>,
@@ -179,9 +201,10 @@ impl Stream {
         let Some((center, radius, load)) = self.location else {
             return Ok(0);
         };
-        let tile = |p| load.tile(p);
-        if !generate && self.job.as_ref().is_some_and(|job| job.generate) {
-            self.job = None;
+        let outer =
+            |pos| load.covers(pos) && visible(center, pos, radius) && !world::visible(center, pos);
+        if !generate {
+            self.jobs.retain(|job| !job.generate);
         }
         if self.pending >= self.limit {
             return Ok(0);
@@ -191,7 +214,9 @@ impl Stream {
             self.last_tick = Some(tick);
             self.quota = (self.quota + self.rate).min(self.rate.max(1.));
             // Tile revisions include edits in adjacent light columns.
-            if (self.waiting.is_empty() || !generate) && self.ready.is_empty() && self.job.is_none()
+            if (self.waiting.is_empty() || !generate)
+                && self.ready.is_empty()
+                && self.jobs.is_empty()
             {
                 for _ in 0..self.refresh.len().min(96) {
                     let p = self.refresh.pop_front().unwrap();
@@ -205,13 +230,19 @@ impl Stream {
                 }
             }
         }
-        if let Some(job) = &self.job
+        // Drain in priority order even when a farther worker finishes first.
+        while let Some(job) = self.jobs.first()
             && let Some(columns) = job.poll()?
         {
-            let tile = job.center;
-            self.job = None;
+            let tile = self.jobs.remove(0).center;
             for column in columns {
-                if visible(center, column.pos, radius) && !world::visible(center, column.pos) {
+                if outer(column.pos)
+                    && !self.ready.iter().any(|(_, ready)| ready.pos == column.pos)
+                    && self
+                        .sent
+                        .get(&column.pos)
+                        .is_none_or(|stamp| stamp.changed(column.pos))
+                {
                     self.waiting.retain(|p| *p != column.pos);
                     self.ready.push_back((tile, column));
                 }
@@ -226,35 +257,59 @@ impl Stream {
             self.waiting.push_front(column.pos);
             false
         });
-        if self.ready.len() < 9 && self.job.is_none() && !self.waiting.is_empty() {
-            let selected = if generate {
-                self.waiting.front().copied().map(tile)
-            } else if next_tick {
-                // Unfinished or absent terrain must not block ready columns
-                // farther down the queue. Bound the search per player tick.
-                let scan = self.waiting.len().min(96);
-                let available =
-                    level.first_loaded_tile(self.waiting.iter().take(scan).copied().map(tile));
-                if available.is_none() {
-                    self.waiting.rotate_left(scan);
-                }
-                available
-            } else {
-                None
-            };
-            if let Some(center) = selected {
-                let wanted = self
-                    .waiting
-                    .iter()
-                    .copied()
-                    .filter(|p| tile(*p) == center)
-                    .collect();
-                self.job = level.request_terrain(center, wanted, generate)?;
-            }
+        if self.ready.len() < COLUMNS_PER_TILE && (generate || next_tick) {
+            self.fill_pipeline(level, load, generate)?;
+            self.order_jobs(center, outer);
         }
+        self.ready
+            .make_contiguous()
+            .sort_unstable_by_key(|(_, column)| distance(center, column.pos));
         Ok(self
             .send_limit
             .take(self.ready.len().min(self.quota as usize), send_rate))
+    }
+
+    fn fill_pipeline(&mut self, level: &Arc<World>, load: Load, generate: bool) -> io::Result<()> {
+        let scan = if generate {
+            self.waiting.len()
+        } else {
+            // The simulation loader owns generation in mounted worlds.
+            // Look past unfinished tiles, with a bounded search each tick.
+            self.waiting.len().min(96)
+        };
+        while self.jobs.len() < MAX_IN_FLIGHT_JOBS {
+            let available = |p| !self.jobs.iter().any(|job| job.wanted.contains(&p));
+            let mut candidates = self
+                .waiting
+                .iter()
+                .take(scan)
+                .copied()
+                .filter(|&p| available(p))
+                .map(|p| load.tile(p))
+                .filter(|tile| !self.jobs.iter().any(|job| job.center == *tile));
+            let selected = if generate {
+                candidates.next()
+            } else {
+                level.first_loaded_tile(candidates)
+            };
+            let Some(tile) = selected else {
+                if !generate && self.jobs.is_empty() {
+                    self.waiting.rotate_left(scan);
+                }
+                break;
+            };
+            let wanted = self
+                .waiting
+                .iter()
+                .copied()
+                .filter(|&p| load.tile(p) == tile && available(p))
+                .collect();
+            let Some(job) = level.request_terrain(tile, wanted, generate)? else {
+                break;
+            };
+            self.jobs.push(job);
+        }
+        Ok(())
     }
 }
 
@@ -364,3 +419,6 @@ impl Session<'_> {
         self.refresh_fringe()
     }
 }
+
+#[cfg(test)]
+mod tests;

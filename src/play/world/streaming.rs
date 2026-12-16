@@ -86,12 +86,77 @@ impl TrackingView<'_> {
 
 pub(super) struct Worker {
     input: mpsc::SyncSender<Request>,
-    join: JoinHandle<()>,
+    joins: Vec<JoinHandle<()>>,
+    stopped: Arc<AtomicBool>,
+    tiles: HashMap<ChunkPos, Weak<Mutex<()>>>,
+}
+
+impl Worker {
+    fn start(level: Weak<World>) -> io::Result<Self> {
+        let count = thread::available_parallelism()
+            .map(|n| (n.get() / 4).clamp(2, 4))
+            .unwrap_or(2);
+        let (input, queue) = mpsc::sync_channel::<Request>(64);
+        let queue = Arc::new(Mutex::new(queue));
+        let mut pool = Self {
+            input,
+            joins: Vec::with_capacity(count),
+            stopped: Arc::new(AtomicBool::new(false)),
+            tiles: HashMap::new(),
+        };
+        for i in 0..count {
+            let (level, queue, stopped) = (level.clone(), queue.clone(), pool.stopped.clone());
+            match thread::Builder::new()
+                .name(format!("terrain-stream-{i}"))
+                .spawn(move || {
+                    loop {
+                        // Release the receiver before preparing a tile.
+                        let request = queue.lock().unwrap().recv();
+                        let Ok(request) = request else { break };
+                        let cancelled = || {
+                            request.cancelled.load(Ordering::Acquire)
+                                || stopped.load(Ordering::Acquire)
+                        };
+                        if cancelled() {
+                            continue;
+                        }
+                        let Some(world) = level.upgrade() else { break };
+                        // Viewers can request different subsets of the same tile.
+                        // Serialize those requests while allowing other tiles to run.
+                        let _tile = request.tile.lock().unwrap();
+                        if !cancelled() {
+                            let result = world.prepare_terrain(&request, &stopped);
+                            let _ = request.reply.send(result);
+                        }
+                    }
+                }) {
+                Ok(join) => pool.joins.push(join),
+                Err(error) => {
+                    let _ = pool.stop();
+                    return Err(error);
+                }
+            }
+        }
+        Ok(pool)
+    }
+
+    fn stop(self) -> io::Result<()> {
+        self.stopped.store(true, Ordering::Release);
+        drop(self.input);
+        let mut result = Ok(());
+        for join in self.joins {
+            if join.join().is_err() {
+                result = Err(io::Error::other("terrain worker failed"));
+            }
+        }
+        result
+    }
 }
 
 struct Request {
     center: ChunkPos,
-    wanted: Vec<ChunkPos>,
+    wanted: Arc<[ChunkPos]>,
+    tile: Arc<Mutex<()>>,
     generate: bool,
     reply: mpsc::Sender<io::Result<Vec<Column>>>,
     cancelled: Arc<AtomicBool>,
@@ -281,6 +346,7 @@ impl Fringe {
 pub(in crate::play) struct Job {
     pub center: ChunkPos,
     pub generate: bool,
+    pub wanted: Arc<[ChunkPos]>,
     receiver: mpsc::Receiver<io::Result<Vec<Column>>>,
     cancelled: Arc<AtomicBool>,
 }
@@ -319,35 +385,32 @@ impl World {
         }
         let mut slot = self.stream_worker.lock().unwrap();
         if slot.is_none() {
-            let (input, queue) = mpsc::sync_channel::<Request>(32);
-            let level = Arc::downgrade(self);
-            let join = thread::Builder::new()
-                .name("terrain-stream".into())
-                .spawn(move || {
-                    while let Ok(request) = queue.recv() {
-                        if request.cancelled.load(Ordering::Acquire) {
-                            continue;
-                        }
-                        let Some(world) = level.upgrade() else { break };
-                        let result = world.prepare_terrain(&request);
-                        let _ = request.reply.send(result);
-                    }
-                })?;
-            *slot = Some(Worker { input, join });
+            *slot = Some(Worker::start(Arc::downgrade(self))?);
         }
+        let pool = slot.as_mut().unwrap();
+        pool.tiles.retain(|_, tile| tile.strong_count() != 0);
+        let entry = pool.tiles.entry(center).or_default();
+        let tile = entry.upgrade().unwrap_or_else(|| {
+            let tile = Arc::new(Mutex::new(()));
+            *entry = Arc::downgrade(&tile);
+            tile
+        });
         let (reply, receiver) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
+        let wanted: Arc<[_]> = wanted.into();
         let request = Request {
             center,
-            wanted,
+            wanted: wanted.clone(),
+            tile,
             generate,
             reply,
             cancelled: cancelled.clone(),
         };
-        match slot.as_ref().unwrap().input.try_send(request) {
+        match pool.input.try_send(request) {
             Ok(()) => Ok(Some(Job {
                 center,
                 generate,
+                wanted,
                 receiver,
                 cancelled,
             })),
@@ -359,11 +422,9 @@ impl World {
     }
 
     pub(in crate::play) fn stop_streaming(&self) -> io::Result<()> {
-        let worker = self.stream_worker.lock().unwrap().take();
-        if let Some(Worker { input, join }) = worker {
-            drop(input);
-            join.join()
-                .map_err(|_| io::Error::other("terrain worker failed"))?;
+        let mut slot = self.stream_worker.lock().unwrap();
+        if let Some(pool) = slot.take() {
+            pool.stop()?;
         }
         Ok(())
     }
@@ -382,7 +443,12 @@ impl World {
     // RegionizedPlayerChunkLoader processes each selected FULL column
     // before its first packet, including columns outside ticking range.
     // The tile keeps the complete one-chunk halo on its owner throughout.
-    fn before_send(&self, request: &Request, tile: &simulation::Tile) -> io::Result<bool> {
+    fn before_send(
+        &self,
+        request: &Request,
+        tile: &simulation::Tile,
+        stopped: &Arc<AtomicBool>,
+    ) -> io::Result<bool> {
         if self.fluid_post_processing.is_none()
             || self.liquid.get().is_none()
             || self.ground.get().is_none()
@@ -400,13 +466,14 @@ impl World {
         let ground = self.ground.clone();
         let wanted = request.wanted.clone();
         let cancelled = request.cancelled.clone();
+        let stopped = stopped.clone();
         let result = self.dispatch(request.center, RequestMode::FullTile, move |chunks| {
-            if cancelled.load(Ordering::Acquire) {
+            if cancelled.load(Ordering::Acquire) || stopped.load(Ordering::Acquire) {
                 return Ok(());
             }
             flow.get()
                 .unwrap()
-                .finish_posts(chunks, ground.get().unwrap(), wanted.into_iter())
+                .finish_posts(chunks, ground.get().unwrap(), wanted.iter().copied())
         })?;
         match result {
             // Leave the send queue intact if a staged write still owns the
@@ -416,12 +483,17 @@ impl World {
         }
     }
 
-    fn prepare_terrain(&self, request: &Request) -> io::Result<Vec<Column>> {
+    fn prepare_terrain(
+        &self,
+        request: &Request,
+        stopped: &Arc<AtomicBool>,
+    ) -> io::Result<Vec<Column>> {
         let registry = self
             .registry
             .as_deref()
             .ok_or_else(|| invalid("terrain registry unavailable"))?;
-        let cancelled = || request.cancelled.load(Ordering::Acquire);
+        let cancelled =
+            || request.cancelled.load(Ordering::Acquire) || stopped.load(Ordering::Acquire);
         let tile = if request.generate && !self.staged_loading() {
             self.full_tile(request.center, true, None, cancelled)?
         } else {
@@ -432,7 +504,7 @@ impl World {
         let Some(tile) = tile else {
             return Ok(Vec::new());
         };
-        if cancelled() || !self.before_send(request, &tile)? || cancelled() {
+        if cancelled() || !self.before_send(request, &tile, stopped)? || cancelled() {
             return Ok(Vec::new());
         }
         // Capture revisions before reading the publications. A concurrent
@@ -458,6 +530,9 @@ impl World {
             dim.sections(),
             dim.skylight(),
         )?;
+        if cancelled() {
+            return Ok(Vec::new());
+        }
         self.publish_light(chunks.iter(), &lights);
         let snapshots = self
             .anti_xray
@@ -491,3 +566,6 @@ impl World {
         Ok(packets)
     }
 }
+
+#[cfg(test)]
+mod tests;
