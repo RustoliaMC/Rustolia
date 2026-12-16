@@ -45,7 +45,10 @@ fn decode(data: &[u8]) -> io::Result<Compound> {
 
 impl Catalog {
     fn load() -> io::Result<Self> {
-        let bytes = read_bounded("target/registry/place.bin", LIMIT)?;
+        let bytes = read_bounded(
+            crate::assets_path::resolve("target/registry/place.bin"),
+            LIMIT,
+        )?;
         let mut root = decode(bounded_payload(&bytes, b"RPLC", 1, LIMIT)?)?;
         let Some(Tag::Compound(templates)) = root.remove("templates") else {
             return Err(invalid("missing templates"));

@@ -386,7 +386,19 @@ fn server_cli_runs_unmodified_paper_plugin_over_live_tcp() {
     let jars = build_paper_workflow(&mut paper_workflow_gradle(), &root.join("jvm.args"));
     let config = root.join("server config");
     fs::create_dir(&config).unwrap();
-    fs::write(config.join("server.properties"), "server-port=0\n").unwrap();
+    fs::write(
+        config.join("server.properties"),
+        "server-port=0\nonline-mode=false\nwhite-list=false\ngamemode=creative\n",
+    )
+    .unwrap();
+    let world = config.join("world");
+    let registry = std::sync::Arc::new(
+        rustolia::registry::RegistrySnapshot::load(rustolia::registry::VANILLA_SNAPSHOT).unwrap(),
+    );
+    rustolia::play::LocalServer::start(&world, 0, registry)
+        .unwrap()
+        .shutdown()
+        .unwrap();
     let sessions = root.join("sessions");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap();
     let cli = |jar: &str| {
@@ -440,7 +452,7 @@ fn server_cli_runs_unmodified_paper_plugin_over_live_tcp() {
         root.join("workflow-client.log"),
     );
     client.wait(&["CLIENT VERIFIED PAPER WORKFLOW"], Some(true));
-    verify_workflow_shutdown(&mut host, &session.join("world"));
+    verify_workflow_shutdown(&mut host, &world);
 }
 
 fn workflow_port(startup: &str) -> u16 {

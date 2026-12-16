@@ -70,8 +70,10 @@ impl Save {
             journal: storage::PairJournal::open(&directory)?,
             directory,
             marker,
-            lock: Arc::new(lock),
+            lock: Some(Arc::new(lock)),
             session: None,
+            java: None,
+            java_hardcore: None,
             copies: Default::default(),
             poi: Default::default(),
             pristine: Default::default(),
@@ -97,6 +99,13 @@ impl Save {
     }
 
     pub(super) fn check_dimension(&self) -> io::Result<()> {
+        if let Some(java) = &self.java {
+            java.check()?;
+            if java.layout(self.dimension())?.region_dir() != self.directory {
+                return Err(invalid("Java dimension directory changed while mounted"));
+            }
+            return level::check_directory(&self.directory);
+        }
         if self.is_copy() {
             return self.check_copied_path();
         }

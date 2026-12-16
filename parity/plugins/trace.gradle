@@ -23,7 +23,8 @@ gradle.beforeProject { project ->
             }
             def host = project.tasks.register('compileRustoliaPluginHost', JavaCompile) {
                 dependsOn 'classes'
-                classpath = project.sourceSets.main.runtimeClasspath + project.configurations.testRuntimeClasspath
+                def api = root.project(':canvas-api').sourceSets.main
+                classpath = project.sourceSets.main.runtimeClasspath + project.configurations.testRuntimeClasspath + api.compileClasspath
                 source = root.fileTree('parity/plugins/host') { include '*.java' }
                 source root.file('parity/play/LocalClient.java')
                 source root.file('parity/registry/RegistryDump.java')

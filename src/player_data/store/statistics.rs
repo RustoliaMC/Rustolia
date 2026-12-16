@@ -22,6 +22,11 @@ fn read_json(path: &Path) -> io::Result<Option<Vec<u8>>> {
 impl PlayerStore {
     fn json_path(&self, uuid: [u8; 16], folder: &str) -> io::Result<PathBuf> {
         self.paths(uuid)?;
+        let folder = if self.data.ends_with("playerdata") {
+            folder.trim_start_matches("players/")
+        } else {
+            folder
+        };
         let dir = self.root.join(folder);
         directory(&dir)?;
         Ok(dir.join(file_name(uuid)).with_extension("json"))

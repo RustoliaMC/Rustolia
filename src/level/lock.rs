@@ -69,6 +69,22 @@ impl Drop for SessionLock {
 }
 
 impl SessionLock {
+    pub(crate) fn open(directory: &Path) -> io::Result<Self> {
+        match Self::try_existing(directory) {
+            Err(e) if e.kind() == ErrorKind::NotFound => match Self::create_new(directory) {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => Self::try_existing(directory),
+                result => result,
+            },
+            result => result,
+        }
+        .map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("{}: {e}", directory.join("session.lock").display()),
+            )
+        })
+    }
+
     /// Only create a new lock file. An existing lock marker is never replaced.
     pub fn create_new(directory: impl AsRef<Path>) -> io::Result<Self> {
         let directory = directory.as_ref();

@@ -3,6 +3,7 @@
 pub mod advancements;
 pub mod anvil;
 pub mod armor;
+pub mod assets_path;
 mod attributes;
 pub mod auxiliary;
 pub mod block_state;

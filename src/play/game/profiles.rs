@@ -431,3 +431,181 @@ fn raid_omen_origin_is_only_consumed_by_an_eligible_final_tick() -> io::Result<(
 
 #[cfg(all(test, target_os = "linux"))]
 mod import_tests;
+
+#[test]
+#[cfg(any(target_os = "linux", windows))]
+fn dedicated_java_world_reopens_edits_and_playerdata_in_place() -> io::Result<()> {
+    use crate::chunk::{BlockState, DATA_VERSION};
+    use crate::level::{ANVIL_VERSION, LevelMetadata, SessionLock};
+    use crate::nbt::{Compound, Tag};
+    use crate::play::{DedicatedWorld, LocalServer};
+    use crate::properties::ServerProperties;
+    use crate::storage::{Compression, flat_chunk, write_new_chunks};
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let world_path = root.join("existing");
+    let region = world_path.join("region");
+    std::fs::create_dir_all(&region)?;
+    let data = [
+        ("DataVersion", Tag::Int(DATA_VERSION)),
+        (
+            "Version",
+            Tag::Compound([("Id", Tag::Int(DATA_VERSION))].into_iter().collect()),
+        ),
+        ("version", Tag::Int(ANVIL_VERSION)),
+        ("SpawnX", Tag::Int(40)),
+        ("SpawnY", Tag::Int(64)),
+        ("SpawnZ", Tag::Int(40)),
+        ("Time", Tag::Long(200)),
+        ("RandomSeed", Tag::Long(1234)),
+        ("Difficulty", Tag::Byte(3)),
+        ("DifficultyLocked", Tag::Byte(1)),
+        ("raining", Tag::Byte(1)),
+        ("rainTime", Tag::Int(2000)),
+        ("BorderSize", Tag::Double(400.0f64.to_bits())),
+        (
+            "GameRules",
+            Tag::Compound(
+                [("keepInventory", Tag::String("true".into()))]
+                    .into_iter()
+                    .collect(),
+            ),
+        ),
+    ]
+    .into_iter()
+    .collect::<Compound>();
+    let metadata = LevelMetadata::from_nbt([("Data", Tag::Compound(data))].into_iter().collect())?;
+    // Exercise recovery from level.dat_old as well as both dimension layouts.
+    let level = world_path.join("level.dat_old");
+    metadata.write_new(&level)?;
+    let original_level = std::fs::read(&level)?;
+    let nether = root.join("existing_nether/DIM-1");
+    let end = world_path.join("DIM1");
+    std::fs::create_dir_all(&nether)?;
+    std::fs::create_dir_all(&end)?;
+    let key = ChunkPos::new(2, 2);
+    let at = [40, 64, 40];
+    let mut chunk = flat_chunk(key);
+    let gold = BlockState::new("minecraft:gold_block");
+    let diamond = BlockState::new("minecraft:diamond_block");
+    chunk
+        .set_block(at[0], at[1], at[2], gold.clone())
+        .map_err(io::Error::other)?;
+    write_new_chunks(&region, key.into(), &[chunk], Compression::Deflate, 0)?;
+
+    let player_dir = world_path.join("playerdata");
+    std::fs::create_dir(&player_dir)?;
+    let profile = Profile {
+        name: "Traveler".into(),
+        id: [5; 16],
+        properties: Vec::new(),
+    };
+    let file = player_dir.join("05050505-0505-0505-0505-050505050505.dat");
+    let mut saved = PlayerData::new_creative(
+        &profile.name,
+        profile.id,
+        PlayerPose {
+            pos: [41.5, 66., 42.5],
+            rotation: [12., 0.],
+            grounded: false,
+        },
+    )?;
+    saved.set_stack(
+        0,
+        Some(crate::player_data::Item::new("minecraft:stone", 3)?),
+    )?;
+    std::fs::write(&file, crate::nbt::encode_gzip_save(saved.as_nbt())?)?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::assets_path::resolve(
+        crate::registry::VANILLA_SNAPSHOT,
+    ))?);
+    let properties = ServerProperties::from_bytes(
+        b"level-name=existing\nonline-mode=false\nserver-port=0\nserver-ip=127.0.0.1\n",
+    )?;
+    let settings = PlaySettings::default();
+    let boot = || {
+        LocalServer::with_properties(
+            DedicatedWorld::resolve(root, &properties)?,
+            registry.clone(),
+            settings.clone(),
+        )
+    };
+    for reopen in [false, true] {
+        let server = boot()?;
+        let world = &server.world;
+        assert!(SessionLock::is_locked(&world_path)?);
+        assert!(SessionLock::is_locked(root.join("existing_nether"))?);
+        assert!(!world_path.join("DIM1/session.lock").exists());
+        let err = boot().err().expect("live world lock");
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        assert!(err.to_string().contains("session.lock"));
+        assert_eq!(world.seed(), Some(1234));
+        assert_eq!(world.spawn().pos, [40.5, 64., 40.5]);
+        assert_eq!(
+            world.difficulty(properties.difficulty),
+            (crate::properties::Difficulty::Hard, true)
+        );
+        assert_eq!(world.border_at(200).size, 400.);
+        assert!(world.initial_weather().clock.data.raining);
+        assert!(server.game_rules().keep_inventory);
+        assert_eq!(
+            server
+                .worlds
+                .get(BuiltinDimension::Nether)
+                .unwrap()
+                .directory,
+            nether
+        );
+        assert_eq!(
+            server.worlds.get(BuiltinDimension::End).unwrap().directory,
+            end
+        );
+        let (view, _) = world.watch(key)?;
+        assert_eq!(
+            view.block(at),
+            Some(if reopen {
+                diamond.clone()
+            } else {
+                gold.clone()
+            })
+        );
+        let (mut player, mut data) = Player::load(world, &profile, &settings, &registry)?;
+        assert_eq!(
+            player.pose.pos,
+            [if reopen { 43.5 } else { 41.5 }, 66., 42.5]
+        );
+        assert_eq!(
+            player.inventory[0].as_ref().unwrap().count,
+            if reopen { 5 } else { 3 }
+        );
+        if !reopen {
+            assert!(world.set_block(&view, at, diamond.clone())?);
+            player.pose.pos[0] = 43.5;
+            player.confirm_pose(world);
+            player.inventory[0] = Some(crate::player_data::Item::new("minecraft:stone", 5)?);
+            player.save(&world.players, &mut data, &registry)?;
+        }
+        drop(view);
+        server.save_all(true)?;
+        server.shutdown()?;
+        assert!(!SessionLock::is_locked(&world_path)?);
+    }
+    assert_eq!(std::fs::read(level)?, original_level);
+    assert!(file.with_extension("dat_old").is_file());
+    assert!(!world_path.join("rustolia.copy").exists());
+
+    let mut newer = metadata.into_nbt();
+    let Some(Tag::Compound(fields)) = newer.get_mut("Data") else {
+        unreachable!("level metadata has a Data compound");
+    };
+    fields.insert("DataVersion", Tag::Int(DATA_VERSION + 1));
+    std::fs::write(
+        world_path.join("level.dat"),
+        crate::nbt::encode_gzip_save(&newer)?,
+    )?;
+    let error = boot().err().expect("newer primary metadata cannot boot");
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert!(error.to_string().contains("DataVersion"));
+    assert!(!SessionLock::is_locked(&world_path)?);
+    Ok(())
+}

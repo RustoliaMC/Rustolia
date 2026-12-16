@@ -95,7 +95,9 @@ public final class PluginProbe {
         when(server.getWarningState()).thenReturn(org.bukkit.Warning.WarningState.DEFAULT);
         when(server.getName()).thenReturn("Rustolia");
         when(server.getBukkitVersion()).thenReturn("26.3");
-        when(server.getPluginsFolder()).thenReturn(new File("plugins"));
+        var serverRoot = System.getenv("RUSTOLIA_PLUGIN_SERVER_ROOT");
+        when(server.getPluginsFolder()).thenReturn(
+                serverRoot == null ? new File("plugins") : new File(serverRoot, "plugins"));
         when(server.getPluginManager()).thenAnswer(call -> manager);
         when(server.getRegionScheduler()).thenAnswer(call -> scheduler);
         when(server.getGlobalRegionScheduler()).thenAnswer(call -> global);

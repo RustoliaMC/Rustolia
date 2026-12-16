@@ -1520,7 +1520,11 @@ impl World {
         let persistent_data = save::WorldPersistentData::open(&save)?;
         let forced = forced::Forced::open(&save)?;
         let compass = Arc::new(save::Compass::new(&save, &world_spawn));
-        let players = crate::player_data::PlayerStore::open_disposable(directory)?;
+        let players = if let Some(mount) = &save.java {
+            crate::player_data::PlayerStore::open_java(mount.clone())?
+        } else {
+            crate::player_data::PlayerStore::open_disposable(directory)?
+        };
         let treasure = Arc::new(treasure::Treasure::open(save.root(), &save)?);
         let effects = Arc::new(openers::Effects::new()?);
         let mut scheduler = Scheduler::default();

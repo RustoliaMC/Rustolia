@@ -1149,6 +1149,7 @@ impl LocalServer {
             None,
             None,
             false,
+            false,
         )
     }
 
@@ -1164,6 +1165,7 @@ impl LocalServer {
             properties,
             directory,
             seed,
+            java,
         } = world;
         let port = properties.port()?;
         settings.terrain_seed = seed;
@@ -1201,6 +1203,7 @@ impl LocalServer {
             Some(admission),
             Some(root),
             shared_time,
+            java,
         )
     }
 
@@ -1217,6 +1220,7 @@ impl LocalServer {
         admission: Option<Arc<Admission>>,
         root: Option<&Path>,
         shared_time: bool,
+        java: bool,
     ) -> io::Result<Self> {
         let dedicated = admission.is_some();
         let max_players = usize::try_from(properties.max_players)
@@ -1236,6 +1240,9 @@ impl LocalServer {
                 &config_root.join("config"),
             )?));
         }
+        let java = java
+            .then(|| crate::level::MountedJava::primary(directory.as_ref()))
+            .transpose()?;
         let listener = if !properties.server_ip.is_empty() {
             TcpListener::bind((properties.server_ip.as_str(), port))?
         } else if dedicated {
@@ -1276,7 +1283,10 @@ impl LocalServer {
                     World::terrain(directory.as_ref(), &settings, generator)?
                 }
             }
-            None => World::configured(directory.as_ref(), &settings)?,
+            None => match java {
+                Some(mount) => World::open_java(mount, &settings)?,
+                None => World::configured(directory.as_ref(), &settings)?,
+            },
         };
         if dedicated && let Some(operators) = settings.operators.clone() {
             world.protect_spawn(properties.spawn_protection, operators);
@@ -1287,7 +1297,7 @@ impl LocalServer {
             crate::difficulty::SavedDifficulty::open_disposable(
                 directory.as_ref(),
                 world.difficulty(settings.difficulty),
-                properties.hardcore,
+                world.java_hardcore().unwrap_or(properties.hardcore),
             )?,
         ));
         world.shared_time = shared_time;
@@ -1626,6 +1636,16 @@ impl LocalServer {
     }
 
     fn save_with_pearls(&self, flush: bool, pearls: PearlSave) -> io::Result<()> {
+        if crate::scheduler::TickWorld::is_worker() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "cannot save-all on a tick worker",
+            ));
+        }
+        let _disk = self
+            .region_save_io
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _pause = self
             .roster
             .checkpoints

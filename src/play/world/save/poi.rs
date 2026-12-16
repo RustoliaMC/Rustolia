@@ -106,7 +106,11 @@ impl Save {
     fn write_poi(&self, positions: &[ChunkPos], tickets: &Tickets) -> io::Result<()> {
         self.check_writer()?;
         let profile = self.generator().expect("terrain save").preview_metadata();
-        let mut store = Auxiliary::terrain_poi(self.root(), &self.lock, profile)?;
+        let mut store = Auxiliary::terrain_poi(
+            self.root(),
+            self.lock.as_deref().expect("terrain marker lock"),
+            profile,
+        )?;
         for batch in positions.chunks(32) {
             let (stored, _) = self.read_columns(batch.iter().copied(), None)?;
             for entry in stored.into_iter().filter(|p| p.editable && !p.generated) {

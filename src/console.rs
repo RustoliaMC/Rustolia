@@ -252,14 +252,37 @@ fn server_properties(root: &Path, output: ConsoleOutput) -> io::Result<ServerPro
 }
 
 /// Run the playable server, with status and login sharing one listener.
-pub fn server(root: &Path, plugins: &[PathBuf]) -> Result<(), Box<dyn Error>> {
-    if !plugins.is_empty() {
+pub fn server(root: &Path, plugins: Option<&[PathBuf]>) -> Result<(), Box<dyn Error>> {
+    std::fs::create_dir_all(root)?;
+    if !root.symlink_metadata()?.is_dir() {
+        return Err("expected a local server directory".into());
+    }
+    for marker in [
+        "level.dat",
+        "level.dat_old",
+        "rustolia.flat",
+        "rustolia.terrain",
+        "rustolia.copy",
+    ] {
+        if root.join(marker).try_exists()? {
+            return Err("pass the parent server directory, not the world directory".into());
+        }
+    }
+    let plugin_dir = root.join("plugins");
+    std::fs::create_dir_all(&plugin_dir)?;
+    let auto = [plugin_dir];
+    let mut canvas = rustolia::config::CanvasConfig::load(root)?;
+    let output = clean_dedicated_logs(root, &canvas)?;
+    let properties = server_properties(root, output)?;
+    if let Some(paths) = plugins {
+        let plugins = if paths.is_empty() { &auto } else { paths };
         let plan = preflight_server_plugins(plugins).map_err(|error| error.to_string())?;
         if let Some(spec) = SidecarLaunchSpec::build(root, &plan)? {
-            let canvas = rustolia::config::CanvasConfig::load(root)?;
-            clean_dedicated_logs(root, &canvas)?;
             let mut command = spec.command();
-            // The adapter owns the loopback server and the console. On Unix,
+            command
+                .env("RUSTOLIA_PLUGIN_SERVER_ROOT", root.canonicalize()?)
+                .env("RUSTOLIA_PLUGIN_LEVEL_NAME", &properties.level_name);
+            // The adapter owns the server listener and the console. On Unix,
             // keep the same PID so signals reach the launcher and then Java.
             #[cfg(unix)]
             {
@@ -278,24 +301,6 @@ pub fn server(root: &Path, plugins: &[PathBuf]) -> Result<(), Box<dyn Error>> {
         }
     }
     let registry = registry()?;
-    std::fs::create_dir_all(root)?;
-    if !root.symlink_metadata()?.is_dir() {
-        return Err("expected a local server directory".into());
-    }
-    for marker in [
-        "level.dat",
-        "level.dat_old",
-        "rustolia.flat",
-        "rustolia.terrain",
-        "rustolia.copy",
-    ] {
-        if root.join(marker).try_exists()? {
-            return Err("pass the parent server directory, not the world directory".into());
-        }
-    }
-    let mut canvas = rustolia::config::CanvasConfig::load(root)?;
-    let output = clean_dedicated_logs(root, &canvas)?;
-    let properties = server_properties(root, output)?;
     let world = DedicatedWorld::resolve(root, &properties)?;
     let directory = world.directory();
     canvas.apply_dimension(directory)?;
@@ -359,10 +364,14 @@ fn clean_dedicated_logs(
 }
 
 fn registry() -> io::Result<Arc<RegistrySnapshot>> {
-    RegistrySnapshot::load(VANILLA_SNAPSHOT).map(Arc::new).map_err(|e| {
+    let path = rustolia::assets_path::resolve(VANILLA_SNAPSHOT);
+    RegistrySnapshot::load(&path).map(Arc::new).map_err(|e| {
         io::Error::new(
             e.kind(),
-            format!("Cannot load {VANILLA_SNAPSHOT} ({e}). Run scripts/start-rustolia.sh to prepare the vanilla data."),
+            format!(
+                "Cannot load {} ({e}). Install the vanilla data or run scripts/start-rustolia.sh.",
+                path.display()
+            ),
         )
     })
 }

@@ -15,7 +15,8 @@ use std::sync::mpsc;
 
 const USAGE: &str = "Rustolia | Canvas 26.3 port in progress
 
-  rustolia server [root] [--plugins <path>...]   Local server (Rustolia-server) with optional plugin host
+  rustolia                                  Start the server in the current directory
+  rustolia server [root] [--no-plugins | --plugins <path>...]   Start the server (root defaults to .)
   rustolia preflight-plugins <path>...           Validate local plugin JARs or directories
   rustolia play [dir] [port] [config-root]   Local flat world or copy (run/flat, 25565)
   rustolia terrain <dir> <seed> [port] [config-root]   Local overworld preview
@@ -37,6 +38,7 @@ Play defaults to offline login. A config root enables server.properties online-m
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.first().and_then(|arg| arg.to_str()) {
+        None if args.is_empty() => return server(&[]),
         Some("server") => return server(&args[1..]),
         Some("preflight-plugins") if args.len() >= 2 => {
             let paths: Vec<_> = args[1..].iter().map(PathBuf::from).collect();
@@ -83,7 +85,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         Some("migrate-ground") if args.len() == 2 => {
             use rustolia::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
-            let registry = RegistrySnapshot::load(VANILLA_SNAPSHOT)?;
+            let registry =
+                RegistrySnapshot::load(rustolia::assets_path::resolve(VANILLA_SNAPSHOT))?;
             let count = rustolia::play::migrate_ground(&args[1], std::sync::Arc::new(registry))?;
             if count == 0 {
                 println!("No legacy ground entities need migration.");
@@ -96,7 +99,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         Some("import-player") if args.len() == 5 => {
             use rustolia::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
-            let registry = RegistrySnapshot::load(VANILLA_SNAPSHOT)?;
+            let registry =
+                RegistrySnapshot::load(rustolia::assets_path::resolve(VANILLA_SNAPSHOT))?;
             let path =
                 rustolia::play::import_player(&args[1], &args[2], &args[3], &args[4], &registry)?;
             println!("Imported {} into {}", args[4], path.display());
@@ -166,7 +170,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                         }
                     };
                     Generator::load(
-                        std::sync::Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?),
+                        std::sync::Arc::new(RegistrySnapshot::load(
+                            rustolia::assets_path::resolve(VANILLA_SNAPSHOT),
+                        )?),
                         preset,
                         args[4].parse()?,
                     )?
@@ -234,7 +240,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
-        None | Some("-h" | "--help") => {
+        Some("-h" | "--help" | "help") => {
             println!("{USAGE}");
             Ok(())
         }
@@ -243,8 +249,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn server(mut args: &[OsString]) -> Result<(), Box<dyn Error>> {
-    const SERVER_USAGE: &str = "Usage: rustolia server [root] [--plugins <path>...]";
-    let mut root = Path::new("Rustolia-server");
+    const SERVER_USAGE: &str = "Usage: rustolia server [root] [--no-plugins | --plugins <path>...]";
+    let mut root = Path::new(".");
     if let Some((first, rest)) = args.split_first()
         && !first.to_string_lossy().starts_with('-')
     {
@@ -252,7 +258,13 @@ fn server(mut args: &[OsString]) -> Result<(), Box<dyn Error>> {
         args = rest;
     }
     let mut paths = Vec::new();
+    let mut disabled = false;
     while let Some((flag, rest)) = args.split_first() {
+        if flag == "--no-plugins" {
+            disabled = true;
+            args = rest;
+            continue;
+        }
         let count = rest
             .iter()
             .take_while(|arg| !arg.to_string_lossy().starts_with('-'))
@@ -263,7 +275,10 @@ fn server(mut args: &[OsString]) -> Result<(), Box<dyn Error>> {
         paths.extend(rest[..count].iter().map(PathBuf::from));
         args = &rest[count..];
     }
-    console::server(root, &paths)
+    if disabled && !paths.is_empty() {
+        return Err(SERVER_USAGE.into());
+    }
+    console::server(root, (!disabled).then_some(paths.as_slice()))
 }
 
 fn demo() -> Result<(), Box<dyn Error>> {

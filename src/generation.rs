@@ -4,6 +4,7 @@
 pub mod brute;
 pub(crate) mod dimension;
 mod flat;
+use crate::assets_path::resolve;
 pub(crate) use flat::{PROFILE_LIMIT, is_superflat};
 pub(crate) mod locate;
 mod place;
@@ -353,8 +354,8 @@ impl Generator {
         preset: BiomePreset,
         seed: i64,
     ) -> io::Result<Self> {
-        let terrain = Terrain::load(VANILLA_TERRAIN)?;
-        let climate = Climate::load(VANILLA_CLIMATE, &registry)?;
+        let terrain = Terrain::load(resolve(VANILLA_TERRAIN))?;
+        let climate = Climate::load(resolve(VANILLA_CLIMATE), &registry)?;
         use BaseBlock::*;
         let mut materials = [0; 6];
         for block in [Air, Stone, Netherrack, Water, Lava, EndStone] {
@@ -385,10 +386,14 @@ impl Generator {
         let features = || {
             if Stage::ROOM_STAGES.contains(&stage) {
                 if self.flat.is_some() {
-                    return TerrainDecorator::load_superflat(VANILLA_MONSTER_ROOMS, registry, seed);
+                    return TerrainDecorator::load_superflat(
+                        resolve(VANILLA_MONSTER_ROOMS),
+                        registry,
+                        seed,
+                    );
                 }
                 let mut rooms = TerrainDecorator::load_monster_rooms(
-                    VANILLA_MONSTER_ROOMS,
+                    resolve(VANILLA_MONSTER_ROOMS),
                     registry,
                     preset,
                     seed,
@@ -401,43 +406,51 @@ impl Generator {
                 stage,
                 Stage::EndFeatures | Stage::EndCities | Stage::Fortresses | Stage::Bastions
             ) {
-                TerrainDecorator::load_end_features(VANILLA_END_FEATURES, registry, preset, seed)
+                TerrainDecorator::load_end_features(
+                    resolve(VANILLA_END_FEATURES),
+                    registry,
+                    preset,
+                    seed,
+                )
             } else if matches!(stage, Stage::NetherFeatures | Stage::NetherTerrain) {
                 TerrainDecorator::load_nether_features(
-                    VANILLA_NETHER_FEATURES,
+                    resolve(VANILLA_NETHER_FEATURES),
                     registry,
                     preset,
                     seed,
                 )
             } else if stage == Stage::NetherPatches {
                 TerrainDecorator::load_nether_patches(
-                    VANILLA_NETHER_PATCHES,
+                    resolve(VANILLA_NETHER_PATCHES),
                     registry,
                     preset,
                     seed,
                 )
             } else if stage == Stage::Stalks {
-                TerrainDecorator::load_stalks(VANILLA_STALKS, registry, preset, seed)
+                TerrainDecorator::load_stalks(resolve(VANILLA_STALKS), registry, preset, seed)
             } else if stage == Stage::Aquatic {
-                TerrainDecorator::load_aquatic(VANILLA_AQUATIC, registry, preset, seed)
+                TerrainDecorator::load_aquatic(resolve(VANILLA_AQUATIC), registry, preset, seed)
             } else {
-                TerrainDecorator::load_caverns(VANILLA_CAVERNS, registry, preset, seed)
+                TerrainDecorator::load_caverns(resolve(VANILLA_CAVERNS), registry, preset, seed)
             }
         };
         self.strongholds.take();
         self.decoration = match stage {
             Stage::Carved => Decoration::None,
-            Stage::Ores => {
-                Decoration::Ores(OreDecorator::load(VANILLA_ORES, registry, preset, seed)?)
-            }
+            Stage::Ores => Decoration::Ores(OreDecorator::load(
+                resolve(VANILLA_ORES),
+                registry,
+                preset,
+                seed,
+            )?),
             Stage::Springs => Decoration::Features(TerrainDecorator::load(
-                VANILLA_DECORATIONS,
+                resolve(VANILLA_DECORATIONS),
                 registry,
                 preset,
                 seed,
             )?),
             Stage::Vegetation => Decoration::Features(TerrainDecorator::load_vegetation(
-                VANILLA_VEGETATION,
+                resolve(VANILLA_VEGETATION),
                 registry,
                 preset,
                 seed,
@@ -452,7 +465,7 @@ impl Generator {
                 if matches!(stage, Stage::CavernsAndRooms | Stage::BiomeFeatures)
                     && !matches!(preset, BiomePreset::End | BiomePreset::Nether)
                 {
-                    AncientCityCatalog::load(VANILLA_ANCIENT_CITIES, registry)?
+                    AncientCityCatalog::load(resolve(VANILLA_ANCIENT_CITIES), registry)?
                         .install_sculk(&mut decorator, registry)?;
                 }
                 Decoration::Features(decorator)
@@ -464,25 +477,30 @@ impl Generator {
                 Decoration::Structures(
                     features()?,
                     Box::new(
-                        StructureCatalog::load(VANILLA_STRUCTURES, registry)?
-                            .with_end_cities(CityCatalog::load(VANILLA_CITIES, registry)?),
+                        StructureCatalog::load(resolve(VANILLA_STRUCTURES), registry)?
+                            .with_end_cities(CityCatalog::load(resolve(VANILLA_CITIES), registry)?),
                     ),
                 )
             }
             stage if stage.includes_fossils() && preset == BiomePreset::Nether => {
-                let mut structures = StructureCatalog::load(VANILLA_STRUCTURES, registry)?
-                    .with_fossils(FossilCatalog::load(VANILLA_FOSSILS, registry)?);
+                let mut structures = StructureCatalog::load(resolve(VANILLA_STRUCTURES), registry)?
+                    .with_fossils(FossilCatalog::load(resolve(VANILLA_FOSSILS), registry)?);
                 if matches!(
                     stage,
                     Stage::Fortresses | Stage::Bastions | Stage::MonsterRooms
                 ) {
-                    structures = structures
-                        .with_fortresses(FortressCatalog::load(VANILLA_FORTRESSES, registry)?);
+                    structures = structures.with_fortresses(FortressCatalog::load(
+                        resolve(VANILLA_FORTRESSES),
+                        registry,
+                    )?);
                 }
                 if matches!(stage, Stage::Bastions | Stage::MonsterRooms) {
                     structures = structures
-                        .with_templates(TemplateCatalog::load(VANILLA_TEMPLATES, registry)?)
-                        .with_bastions(BastionCatalog::load(VANILLA_BASTIONS, registry)?);
+                        .with_templates(TemplateCatalog::load(
+                            resolve(VANILLA_TEMPLATES),
+                            registry,
+                        )?)
+                        .with_bastions(BastionCatalog::load(resolve(VANILLA_BASTIONS), registry)?);
                 }
                 Decoration::Structures(features()?, Box::new(structures))
             }
@@ -501,54 +519,64 @@ impl Generator {
             | Stage::MonsterRooms
             | Stage::Villages
             | Stage::TrialChambers => {
-                let mut structures = StructureCatalog::load(VANILLA_STRUCTURES, registry)?
-                    .with_temples(TempleCatalog::load(VANILLA_TEMPLES, registry)?);
+                let mut structures = StructureCatalog::load(resolve(VANILLA_STRUCTURES), registry)?
+                    .with_temples(TempleCatalog::load(resolve(VANILLA_TEMPLES), registry)?);
                 if stage != Stage::Temples {
-                    structures = structures
-                        .with_templates(TemplateCatalog::load(VANILLA_TEMPLATES, registry)?);
+                    structures = structures.with_templates(TemplateCatalog::load(
+                        resolve(VANILLA_TEMPLATES),
+                        registry,
+                    )?);
                 }
                 if stage == Stage::Ruins || stage.includes_fossils() {
-                    structures = structures.with_ruins(RuinCatalog::load(VANILLA_RUINS, registry)?);
+                    structures =
+                        structures.with_ruins(RuinCatalog::load(resolve(VANILLA_RUINS), registry)?);
                 }
                 if stage == Stage::TrialChambers {
                     structures = structures.with_trial_chambers(TrialChamberCatalog::load(
-                        VANILLA_TRIAL_CHAMBERS,
+                        resolve(VANILLA_TRIAL_CHAMBERS),
                         registry,
                     )?);
                 }
                 if matches!(stage, Stage::Villages | Stage::TrialChambers) {
-                    structures =
-                        structures.with_villages(VillageCatalog::load(VANILLA_VILLAGES, registry)?);
+                    structures = structures
+                        .with_villages(VillageCatalog::load(resolve(VANILLA_VILLAGES), registry)?);
                 }
                 let mut decorator = features()?;
                 if stage == Stage::TrialChambers {
-                    let cities = AncientCityCatalog::load(VANILLA_ANCIENT_CITIES, registry)?;
+                    let cities =
+                        AncientCityCatalog::load(resolve(VANILLA_ANCIENT_CITIES), registry)?;
                     cities.install_sculk(&mut decorator, registry)?;
                     structures = structures
-                        .with_outposts(OutpostCatalog::load(VANILLA_OUTPOSTS, registry)?)
-                        .with_camps(CampCatalog::load(VANILLA_CAMPS, registry)?)
+                        .with_outposts(OutpostCatalog::load(resolve(VANILLA_OUTPOSTS), registry)?)
+                        .with_camps(CampCatalog::load(resolve(VANILLA_CAMPS), registry)?)
                         .with_ancient_cities(cities)
-                        .with_trail_ruins(TrailRuinsCatalog::load(VANILLA_TRAIL_RUINS, registry)?)
+                        .with_trail_ruins(TrailRuinsCatalog::load(
+                            resolve(VANILLA_TRAIL_RUINS),
+                            registry,
+                        )?)
                         .with_monuments(registry)?
                         .with_mineshafts(registry)?
-                        .with_mansions(MansionCatalog::load(VANILLA_MANSIONS, registry)?);
+                        .with_mansions(MansionCatalog::load(resolve(VANILLA_MANSIONS), registry)?);
                 }
                 Decoration::Structures(decorator, Box::new(structures))
             }
             Stage::Treasure | Stage::SwampHuts | Stage::SwampHutsAndRooms => {
                 Decoration::Structures(
                     features()?,
-                    Box::new(StructureCatalog::load(VANILLA_STRUCTURES, registry)?),
+                    Box::new(StructureCatalog::load(
+                        resolve(VANILLA_STRUCTURES),
+                        registry,
+                    )?),
                 )
             }
             Stage::Frost => Decoration::Features(TerrainDecorator::load_frost(
-                VANILLA_FROST,
+                resolve(VANILLA_FROST),
                 registry,
                 preset,
                 seed,
             )?),
             Stage::Woodlands => Decoration::Features(TerrainDecorator::load_woodlands(
-                VANILLA_WOODLANDS,
+                resolve(VANILLA_WOODLANDS),
                 registry,
                 preset,
                 seed,
@@ -784,7 +812,7 @@ impl Generator {
         let catalog = match &self.decoration {
             Decoration::Structures(_, structures) => structures.as_ref(),
             _ => {
-                fallback = StructureCatalog::load(VANILLA_STRUCTURES, &self.registry)?;
+                fallback = StructureCatalog::load(resolve(VANILLA_STRUCTURES), &self.registry)?;
                 &fallback
             }
         };

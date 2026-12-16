@@ -135,12 +135,22 @@ impl WorldClocks {
         registry: &RegistrySnapshot,
         id: BuiltinDimension,
     ) -> io::Result<Self> {
+        let mount = crate::level::MountedJava::lookup(root)?;
         let root = SavedLevel::open(root, id)?;
         let mut result = Self::from_registry(registry)?;
         if let Some(saved) = root.read(FILE)? {
             result.load(saved)?;
         } else if let Some(world) = root.imported()? {
             result.seed_copy(&world, id)?;
+        }
+        if let Some(mount) = mount
+            && result.root.get(TIME).is_none()
+        {
+            let metadata = mount.metadata()?;
+            let layout = mount.layout(id)?;
+            result.game_time = layout
+                .level_overrides()?
+                .map_or(metadata.game_time, |local| local.game_time);
         }
         result.target = Some(root);
         Ok(result)

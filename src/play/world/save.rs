@@ -20,6 +20,7 @@ mod checkpoints;
 mod copied;
 mod dimension;
 mod import;
+mod java;
 mod poi;
 mod portal;
 #[cfg(all(test, target_os = "linux"))]
@@ -156,9 +157,11 @@ impl Prepared {
 pub(super) struct Save {
     directory: PathBuf,
     marker: PathBuf,
-    lock: Arc<MarkerLock>,
+    lock: Option<Arc<MarkerLock>>,
     journal: storage::PairJournal,
     session: Option<copied::Lease>,
+    pub(super) java: Option<Arc<level::MountedJava>>,
+    java_hardcore: Option<bool>,
     copies: Copies,
     generator: Option<Arc<Generator>>,
     // Only untouched generator output can enter this bounded halo cache.
@@ -186,11 +189,20 @@ impl World {
         const NAMESPACE: &str = "paper";
         use crate::level::saved::{data, read_saved_in, replace_saved_in};
         use crate::nbt::{Compound, Tag};
-        if self.save.is_copy() {
+        if self.save.session.is_some() {
             return Ok(());
         }
         let root = self.save.root();
-        let uuid = if let Some(document) = read_saved_in(root, NAMESPACE, FILE)? {
+        let mut modern = read_saved_in(root, NAMESPACE, FILE)?;
+        if modern.is_none()
+            && let Some(mount) = &self.save.java
+        {
+            let layout = mount.layout(mount.id)?;
+            if layout.path != root {
+                modern = read_saved_in(&layout.path, NAMESPACE, FILE)?;
+            }
+        }
+        let uuid = if let Some(document) = modern {
             let Some(Tag::IntArray(parts)) = data(&document)?.get("uuid") else {
                 return Err(invalid("missing Paper world UUID"));
             };
@@ -203,6 +215,15 @@ impl World {
                 bytes.copy_from_slice(&part.to_be_bytes());
             }
             uuid
+        } else if let Some(uid) = self
+            .save
+            .java
+            .as_ref()
+            .map(|mount| mount.legacy_uid())
+            .transpose()?
+            .flatten()
+        {
+            uid
         } else {
             let mut uuid = [0; 16];
             getrandom::fill(&mut uuid).map_err(io::Error::other)?;
@@ -269,8 +290,10 @@ impl Save {
             directory: directory.to_owned(),
             journal: storage::PairJournal::open(directory)?,
             marker,
-            lock: Arc::new(lock),
+            lock: Some(Arc::new(lock)),
             session: None,
+            java: None,
+            java_hardcore: None,
             copies: Default::default(),
             difficulty: None,
             view_distance: None,
@@ -287,8 +310,9 @@ impl Save {
         };
         let positions = (0..5).flat_map(|z| (0..5).map(move |x| ChunkPos::new(x, z)));
         if fresh {
-            (&save.lock.file).write_all(MARKER)?;
-            save.lock.file.sync_all()?;
+            let mut file = &save.lock.as_ref().expect("flat marker lock").file;
+            file.write_all(MARKER)?;
+            file.sync_all()?;
             let chunks = positions.map(storage::flat_chunk).collect::<Vec<_>>();
             storage::write_new_chunks(
                 directory,
@@ -377,8 +401,10 @@ impl Save {
             directory: directory.to_owned(),
             journal: storage::PairJournal::open(directory)?,
             marker,
-            lock: Arc::new(lock),
+            lock: Some(Arc::new(lock)),
             session: None,
+            java: None,
+            java_hardcore: None,
             copies: Default::default(),
             difficulty: None,
             view_distance: None,
@@ -512,8 +538,10 @@ impl Save {
             journal: storage::PairJournal::open(&directory)?,
             directory,
             marker: root.with_file_name("rustolia.copy"),
-            lock,
+            lock: Some(lock),
             session: Some(session),
+            java: None,
+            java_hardcore: None,
             copies: Default::default(),
             difficulty: Some((difficulty, locked)),
             view_distance: overrides.as_ref().and_then(|level| level.view_distance),
@@ -544,7 +572,7 @@ impl Save {
     }
 
     pub(super) fn is_copy(&self) -> bool {
-        self.session.is_some()
+        self.session.is_some() || self.java.is_some()
     }
 
     pub(super) fn generator_handle(&self) -> Option<Arc<Generator>> {
@@ -556,12 +584,20 @@ impl Save {
     }
 
     pub(super) fn is_flat(&self) -> bool {
-        self.session.is_none() && self.generator().is_none_or(|g| g.flat_height().is_some())
+        !self.is_copy() && self.generator().is_none_or(|g| g.flat_height().is_some())
     }
 
     /// Entity files use the same copied Java session as terrain. Re-check
     /// both locks and every path component before recovery or publication.
     pub(super) fn copied_entities(&self, root: &Path) -> io::Result<PathBuf> {
+        if self.java.is_some() {
+            self.check_writer()?;
+            let path = self.directory.with_file_name("entities");
+            if path.try_exists()? {
+                level::check_directory(&path)?;
+            }
+            return Ok(path);
+        }
         if !self.is_copy() || root.join("rustolia.copy") != self.marker {
             return Err(invalid(
                 "ground storage requires the matching disposable copy",
@@ -583,6 +619,10 @@ impl Save {
     pub(super) fn dimension(&self) -> crate::level::BuiltinDimension {
         if let Some(session) = &self.session {
             return session.id;
+        }
+        if let Some(java) = &self.java {
+            // The mount stores the ID independently of its directory name.
+            return java.id;
         }
         self.generator().map_or(
             crate::level::BuiltinDimension::Overworld,
@@ -685,7 +725,7 @@ impl Save {
             if let std::collections::hash_map::Entry::Vacant(slot) = regions.entry(key) {
                 slot.insert(self.open_region(region)?);
             }
-            let copied = self.session.is_some();
+            let copied = self.is_copy();
             let mut external = false;
             let mut copy = None;
             let value = if let Some(file) = regions.get_mut(&key).unwrap() {
@@ -854,7 +894,9 @@ impl Save {
         } else {
             MARKER
         };
-        self.lock.check(&self.marker, expected)?;
+        if let Some(lock) = &self.lock {
+            lock.check(&self.marker, expected)?;
+        }
         self.check_dimension()?;
         Ok(())
     }
@@ -1112,7 +1154,7 @@ mod tests {
         let save = Save::open(dir.path()).unwrap();
         // Model a child holding the same open file description during
         // fork/exec while the parent shuts down and reopens the world.
-        let inherited = save.lock.file.try_clone().unwrap();
+        let inherited = save.lock.as_ref().unwrap().file.try_clone().unwrap();
         assert_eq!(
             Save::open(dir.path()).err().unwrap().kind(),
             io::ErrorKind::WouldBlock

@@ -592,7 +592,27 @@ pub extern "C" fn rustolia_live_run_debug(
             .inspect_err(|err| eprintln!("Live registry load failed: {err}"))
             .ok()?;
         let registry = Arc::new(registry);
-        let directory = std::path::Path::new(&root);
+        let dedicated_root =
+            std::env::var_os("RUSTOLIA_PLUGIN_SERVER_ROOT").map(std::path::PathBuf::from);
+        let dedicated = dedicated_root
+            .as_deref()
+            .map(|root| {
+                rustolia::properties::ServerProperties::load(root.join("server.properties"))
+            })
+            .transpose()
+            .inspect_err(|err| eprintln!("Live server properties failed: {err}"))
+            .ok()?;
+        let dedicated_world = match (dedicated_root.as_deref(), dedicated.as_ref()) {
+            (Some(root), Some(properties)) => Some(
+                rustolia::play::DedicatedWorld::resolve(root, properties)
+                    .inspect_err(|err| eprintln!("Live world resolution failed: {err}"))
+                    .ok()?,
+            ),
+            _ => None,
+        };
+        let directory = dedicated_world
+            .as_ref()
+            .map_or(std::path::Path::new(&root), |world| world.directory());
         let config_root = std::env::var_os("RUSTOLIA_PLUGIN_CONFIG").map(std::path::PathBuf::from);
         let defaults = config_root.as_deref().or_else(|| directory.parent())?;
         let mut config = rustolia::config::CanvasConfig::load(defaults)
@@ -609,6 +629,12 @@ pub extern "C" fn rustolia_live_run_debug(
         let break_failure = failed.clone();
         let lifecycle_failure = failed.clone();
         let signal_failure = failed.clone();
+        let base = match dedicated.as_ref() {
+            Some(properties) => PlaySettings::from_config_at(properties, &config, defaults)
+                .inspect_err(|err| eprintln!("Live server configuration failed: {err}"))
+                .ok()?,
+            None => PlaySettings::default(),
+        };
         let mut settings = PlaySettings {
             dev_commands: debug == 1,
             rate: rustolia::tick::TickRate::from_config(
@@ -864,7 +890,7 @@ pub extern "C" fn rustolia_live_run_debug(
                     false
                 })
             })),
-            ..PlaySettings::default()
+            ..base
         };
         load_gameplay(&mut settings, &registry, buckets.is_some())?;
         settings.apply_world(&config.worlds);
@@ -878,9 +904,13 @@ pub extern "C" fn rustolia_live_run_debug(
             .ok()?;
         settings.config_root = config_root;
         let permissions = settings.player_permissions.clone();
-        let server = start_server(directory, registry.clone(), settings)
-            .inspect_err(|err| eprintln!("Live server start failed: {err}"))
-            .ok()?;
+        let is_dedicated = dedicated_world.is_some();
+        let server = match dedicated_world {
+            Some(world) => LocalServer::with_properties(world, registry.clone(), settings),
+            None => start_server(directory, registry.clone(), settings),
+        }
+        .inspect_err(|err| eprintln!("Live server start failed: {err}"))
+        .ok()?;
         let registration = register_server(
             &server,
             registry,
@@ -889,7 +919,7 @@ pub extern "C" fn rustolia_live_run_debug(
             permissions,
         );
         let address = server.address();
-        let status = if registration.is_some() && address.ip().is_loopback() {
+        let status = if registration.is_some() && (is_dedicated || address.ip().is_loopback()) {
             client(i32::from(address.port()))
         } else {
             -1

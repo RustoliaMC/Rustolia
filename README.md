@@ -7,7 +7,7 @@ Rustolia is a native Rust implementation of the region-threaded [CanvasMC](https
 
 ## Quick Start
 
-**Requirements:** Stable Rust & Cargo. JDK 25 is only needed to build the initial Minecraft registry snapshots, run Java parity checks, or host plugins via `--plugins`.
+**Requirements:** Stable Rust & Cargo. JDK 25 is only needed to build the initial Minecraft registry snapshots, run Java parity checks, or host plugins.
 
 ```sh
 scripts/start-rustolia.sh
@@ -15,13 +15,11 @@ scripts/start-rustolia.sh
 
 This prepares the local registry snapshots under `target/registry/`, builds Rustolia in release mode, and starts a server in `Rustolia-server/` (pass a directory as the first argument to use another location).
 
-Once snapshots are prepared, Rustolia runs standalone with zero JVMs:
+Run `./rustolia` from the server directory, or use `rustolia server [dir]` to select it explicitly. Rustolia creates `plugins/` and starts the JVM host when it finds plugin JARs there. Use `--plugins <jar-or-dir>...` to select the inputs, `--no-plugins` for native startup, or `preflight-plugins <path>...` to check JARs without starting a server.
 
-```sh
-cargo run --locked --release -- server [dir]
-```
+For a standalone installation, place the registry, gameplay, and terrain snapshots under `data/` beside the binary. For plugins, also install JDK 25 and place `launch.sh`, the `rustolia_jvm` shared library, and the host runtime JARs under `plugin-host/`. The launcher also accepts dependency JARs under `plugin-host/lib/` and an optional `plugin-host/jvm.args`. Set `RUSTOLIA_DATA_DIR` or `RUSTOLIA_PLUGIN_HOST_DIR` to override these locations.
 
-Pass `--plugins <jar-or-dir>...` to enable the optional JVM plugin host, or `preflight-plugins <path>...` to validate plugin JARs without starting a server.
+A compatible Java 26.3 world opens directly under its configured `level-name`. Rustolia holds its `session.lock` while the server runs and saves supported chunk and player edits in place.
 
 ## Verification
 

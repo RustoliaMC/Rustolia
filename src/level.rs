@@ -8,6 +8,8 @@ pub use copy::copy_world;
 mod dimension;
 mod lock;
 mod metadata;
+mod mounted;
+pub(crate) use mounted::MountedJava;
 pub(crate) mod saved;
 mod upgrade;
 pub use upgrade::upgrade_world_save;
@@ -32,6 +34,10 @@ pub const MCREGION_VERSION: i32 = 19132;
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, message.into())
+}
+
+pub(crate) fn has_level_data(path: &Path) -> io::Result<bool> {
+    Ok(path.join("level.dat").try_exists()? || path.join("level.dat_old").try_exists()?)
 }
 
 pub(crate) fn check_directory(path: &Path) -> io::Result<()> {

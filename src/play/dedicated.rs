@@ -46,6 +46,7 @@ pub struct DedicatedWorld<'a> {
     pub(super) properties: &'a ServerProperties,
     pub(super) directory: PathBuf,
     pub(super) seed: Option<i64>,
+    pub(super) java: bool,
 }
 
 impl<'a> DedicatedWorld<'a> {
@@ -57,12 +58,23 @@ impl<'a> DedicatedWorld<'a> {
         };
         crate::level::check_directory(root)?;
         properties.port()?;
-        let (directory, seed) = select(root, properties)?;
+        let directory = directory(root, properties)?;
+        let java = crate::level::has_level_data(&directory)?
+            && !marker(&directory.join("rustolia.copy"))?
+            && !marker(&directory.join("rustolia.terrain"))?
+            && !marker(&directory.join("rustolia.flat"))?;
+        let seed = if java {
+            crate::level::check_directory(&directory)?;
+            None
+        } else {
+            select(&directory, properties)?
+        };
         Ok(Self {
             root,
             properties,
             directory,
             seed,
+            java,
         })
     }
 
@@ -71,7 +83,7 @@ impl<'a> DedicatedWorld<'a> {
     }
 }
 
-fn select(root: &Path, properties: &ServerProperties) -> io::Result<(PathBuf, Option<i64>)> {
+fn directory(root: &Path, properties: &ServerProperties) -> io::Result<PathBuf> {
     let name = properties.level_name.as_str();
     if name.trim().is_empty()
         || Path::new(name).file_name() != Some(name.as_ref())
@@ -80,6 +92,10 @@ fn select(root: &Path, properties: &ServerProperties) -> io::Result<(PathBuf, Op
     {
         return Err(invalid("level-name must be a single safe directory name"));
     }
+    Ok(root.join(name))
+}
+
+fn select(directory: &Path, properties: &ServerProperties) -> io::Result<Option<i64>> {
     let preset = match properties.level_type.as_str() {
         "minecraft:flat" | "flat" => None,
         name => Some(generation::terrain_preset(name)?),
@@ -87,13 +103,14 @@ fn select(root: &Path, properties: &ServerProperties) -> io::Result<(PathBuf, Op
     if preset.is_some() && !properties.generator_settings.is_empty() {
         return Err(invalid("custom generator-settings are unsupported"));
     }
-    let directory = root.join(name);
-    if kind(&directory)?.is_none() || crate::level::fresh_world(&directory)? {
-        return Ok((directory, Some(properties.world_seed)));
+    if kind(directory)?.is_none() || crate::level::fresh_world(directory)? {
+        return Ok(Some(properties.world_seed));
     }
     for java in ["level.dat", "level.dat_old", "session.lock"] {
         if kind(&directory.join(java))?.is_some() {
-            return Err(invalid("stage Java saves with copy-world before play"));
+            return Err(invalid(
+                "Java metadata conflicts with Rustolia world markers",
+            ));
         }
     }
     let metadata = directory.join("terrain.seed");
@@ -130,5 +147,5 @@ fn select(root: &Path, properties: &ServerProperties) -> io::Result<(PathBuf, Op
         }
         _ => return Err(invalid("missing or conflicting Rustolia world markers")),
     };
-    Ok((directory, seed))
+    Ok(seed)
 }

@@ -92,7 +92,7 @@ impl World {
         let root = self.save.root();
         let Some(save) = Save::open_copy(
             root.join("world"),
-            self.save.lock.clone(),
+            self.save.lock.as_ref().expect("copy marker lock").clone(),
             session.child(id)?,
         )?
         else {

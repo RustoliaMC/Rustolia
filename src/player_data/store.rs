@@ -1,10 +1,10 @@
 use super::{PlayerData, check_uuid, invalid};
-use crate::level::{check_directory, open_regular, read_gzip};
+use crate::level::{MountedJava, check_directory, open_regular, read_gzip};
 use crate::nbt;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 mod statistics;
 
@@ -72,6 +72,8 @@ fn directory(path: &Path) -> io::Result<()> {
 #[derive(Debug)]
 pub struct PlayerStore {
     root: PathBuf,
+    data: PathBuf,
+    java: Option<Arc<MountedJava>>,
     writer: Mutex<()>,
 }
 
@@ -83,17 +85,56 @@ impl PlayerStore {
         directory(&root.join("players"))?;
         directory(&root.join("players/data"))?;
         Ok(Self {
+            data: root.join("players/data"),
             root,
+            java: None,
             writer: Mutex::new(()),
         })
     }
 
+    pub(crate) fn open_java(mount: Arc<MountedJava>) -> io::Result<Self> {
+        mount.check()?;
+        let root = mount.primary_path().to_owned();
+        let legacy = root.join("playerdata");
+        let current = root.join("players/data");
+        let data = if !legacy.try_exists()? && current.try_exists()? {
+            check_directory(&root.join("players"))?;
+            current
+        } else {
+            legacy
+        };
+        directory(&data)?;
+        Ok(Self {
+            root,
+            data,
+            java: Some(mount),
+            writer: Mutex::new(()),
+        })
+    }
+
+    pub(crate) fn flush_directory(&self) -> io::Result<()> {
+        check_directory(&self.data)?;
+        sync_directory(&self.data)?;
+        if self.data.ends_with("players/data") {
+            let players = self.root.join("players");
+            check_directory(&players)?;
+            sync_directory(&players)?;
+        }
+        Ok(())
+    }
+
     fn paths(&self, uuid: [u8; 16]) -> io::Result<(PathBuf, PathBuf)> {
         check_uuid(uuid)?;
-        check_lab(&self.root)?;
-        check_directory(&self.root.join("players"))?;
-        check_directory(&self.root.join("players/data"))?;
-        let path = player_path(&self.root, uuid);
+        if let Some(mount) = &self.java {
+            mount.check()?;
+        } else {
+            check_lab(&self.root)?;
+        }
+        if self.data.ends_with("players/data") {
+            check_directory(&self.root.join("players"))?;
+        }
+        check_directory(&self.data)?;
+        let path = self.data.join(file_name(uuid));
         let backup = path.with_extension("dat_old");
         Ok((path, backup))
     }

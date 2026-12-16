@@ -32,9 +32,19 @@ impl SavedWeather {
     }
 
     pub fn from_dimension(dimension: &Dimension) -> io::Result<Self> {
+        Self::from_dimension_or(dimension, || Ok(WeatherData::default()))
+    }
+
+    pub(crate) fn from_dimension_or(
+        dimension: &Dimension,
+        initial: impl FnOnce() -> io::Result<WeatherData>,
+    ) -> io::Result<Self> {
         match dimension.weather_document()? {
             Some(root) => Self::from_nbt(root),
-            None => Ok(Self::default()),
+            None => Ok(Self {
+                clock: WeatherClock::new(initial()?),
+                ..Self::default()
+            }),
         }
     }
 

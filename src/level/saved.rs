@@ -44,7 +44,17 @@ impl SavedLevel {
     }
 
     pub fn read(&self, file: &str) -> io::Result<Option<Compound>> {
-        read_saved_in(&self.root, self.namespace, file)
+        let local = read_saved_in(&self.root, self.namespace, file)?;
+        if local.is_none()
+            && self.namespace == "minecraft"
+            && let Some(mount) = super::MountedJava::lookup(&self.root)?
+        {
+            let layout = mount.layout(self.dimension)?;
+            if layout.path != self.root {
+                return read_saved(&layout.path, file);
+            }
+        }
+        Ok(local)
     }
 
     pub fn write(&self, file: &str, value: &Compound) -> io::Result<()> {
@@ -103,9 +113,12 @@ pub(crate) fn lab_is_copy(root: &Path) -> io::Result<bool> {
         }
         return Err(invalid("invalid disposable world marker"));
     }
+    if super::MountedJava::lookup(root)?.is_some() {
+        return Ok(false);
+    }
     Err(io::Error::new(
         ErrorKind::PermissionDenied,
-        "saved data persistence requires a disposable world marker",
+        "saved data persistence requires a world marker or mounted Java session",
     ))
 }
 

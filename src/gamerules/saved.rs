@@ -87,6 +87,7 @@ impl SavedRules {
         advance_time: bool,
         id: BuiltinDimension,
     ) -> io::Result<Self> {
+        let mount_root = root;
         let root = SavedLevel::open(root, id)?;
         let mut source = root.read(FILE)?;
         if source.is_none()
@@ -99,6 +100,11 @@ impl SavedRules {
             }
             let dimension = level.dimensions.iter().find(|d| d.id == id.id());
             source = read_dimension(&world, dimension, id, FILE)?;
+        }
+        if source.is_none()
+            && let Some(mount) = crate::level::MountedJava::lookup(mount_root)?
+        {
+            source = level_rules(&mount.metadata()?);
         }
         let mut store = match source {
             Some(tag) => Self::from_nbt(tag)?,
@@ -124,4 +130,53 @@ impl SavedRules {
         })?;
         root.write(FILE, &self.to_nbt()?)
     }
+}
+
+fn level_rules(level: &crate::level::LevelMetadata) -> Option<Compound> {
+    use crate::datafix_fixes_eo::{DataFix, Dynamic, Target, find};
+    let data = level.fields();
+    let rules = if let Some(Tag::Compound(rules)) = data.get("game_rules") {
+        rules.clone()
+    } else if let Some(Tag::Compound(legacy)) = data.get("GameRules") {
+        let legacy = Dynamic::Compound(
+            legacy
+                .iter()
+                .filter_map(|(key, value)| {
+                    let Tag::String(value) = value else {
+                        return None;
+                    };
+                    Some((
+                        key.to_string_lossy(),
+                        Dynamic::string(value.to_string_lossy()),
+                    ))
+                })
+                .collect(),
+        );
+        let mut data = Dynamic::compound([("GameRules", legacy)]);
+        find("GameRuleRegistryFix")
+            .expect("registered rule fix")
+            .apply(Target::Level, &mut data);
+        data.get("game_rules")?
+            .as_map()?
+            .iter()
+            .filter_map(|(key, value)| {
+                let value = match value {
+                    Dynamic::Byte(value) => Tag::Byte(*value),
+                    Dynamic::Int(value) => Tag::Int(*value),
+                    _ => return None,
+                };
+                Some((key.as_str(), value))
+            })
+            .collect()
+    } else {
+        return None;
+    };
+    Some(
+        [
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("data", Tag::Compound(rules)),
+        ]
+        .into_iter()
+        .collect(),
+    )
 }

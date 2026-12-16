@@ -102,3 +102,31 @@ fn command_permissions_follow_canvas_operator_levels() {
     );
     assert_eq!(std::fs::read(path).unwrap(), before);
 }
+
+#[test]
+fn zero_arg_server_discovers_plugins_in_its_working_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let plugins = root.path().join("plugins");
+    std::fs::create_dir(&plugins).unwrap();
+    std::fs::write(plugins.join("broken.jar"), b"invalid JAR").unwrap();
+    for args in [vec![], vec!["server", "."]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rustolia"))
+            .current_dir(root.path())
+            .args(args)
+            .output()
+            .unwrap();
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(message.contains("Plugin preflight failed"), "{message}");
+        assert!(message.contains("broken.jar"), "{message}");
+    }
+    for help in ["--help", "help"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rustolia"))
+            .current_dir(root.path())
+            .arg(help)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("rustolia server [root]"));
+    }
+}

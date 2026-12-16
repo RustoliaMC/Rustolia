@@ -8,7 +8,10 @@ usage() {
         'A fresh loopback session starts under target/plugin-host/. Supply --seed for generated worlds. Type stop or send EOF to exit.'
 }
 
-root=$(cd "$(dirname "$0")/../.." && pwd -P)
+launcher_dir=$(cd "$(dirname "$0")" && pwd -P)
+root=$(cd "$launcher_dir/../.." && pwd -P)
+host_dir=${RUSTOLIA_PLUGIN_HOST_DIR:-$launcher_dir}
+if [[ -d "$host_dir" ]]; then host_dir=$(cd "$host_dir" && pwd -P); fi
 plugins=()
 fixture=false
 seed=
@@ -44,7 +47,9 @@ fi
 if [[ -n "${RUSTOLIA_PLUGIN_CONFIG:-}" && "$RUSTOLIA_PLUGIN_CONFIG" != /* ]]; then
     export RUSTOLIA_PLUGIN_CONFIG="$PWD/$RUSTOLIA_PLUGIN_CONFIG"
 fi
-cd "$root"
+if [[ -n "${RUSTOLIA_DATA_DIR:-}" && "$RUSTOLIA_DATA_DIR" != /* ]]; then
+    export RUSTOLIA_DATA_DIR="$PWD/$RUSTOLIA_DATA_DIR"
+fi
 if [[ -n "${JAVA_HOME:-}" ]]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
 case "$(uname -s)" in
     Linux) extension=so ;;
@@ -52,6 +57,48 @@ case "$(uname -s)" in
     *) echo 'Use Linux or macOS for the JVM host.' >&2; exit 1 ;;
 esac
 echo 'Local plugins run with your full permissions. Use trusted JARs only.' >&2
+if [[ ! -f "$host_dir/librustolia_jvm.$extension" ]]; then host_dir=$launcher_dir; fi
+native="$host_dir/librustolia_jvm.$extension"
+if [[ "$fixture" == false && -f "$native" ]]; then
+    # Bundled JVM distributions ship the host classes and runtime dependencies
+    # as JARs here or under lib/. An optional argfile supplies extra JVM options.
+    if [[ -z "${RUSTOLIA_PLUGIN_REGISTRY:-}" ]]; then
+        for data in "${RUSTOLIA_DATA_DIR:-$host_dir/../data}" "$host_dir/../data" "$host_dir/../target" "$PWD/target"; do
+            for snapshots in "$data" "$data/registry"; do
+                if [[ -f "$snapshots/vanilla.bin" ]]; then
+                    export RUSTOLIA_PLUGIN_REGISTRY="$(cd "$snapshots" && pwd -P)/vanilla.bin"
+                    break 2
+                fi
+            done
+        done
+    fi
+    : "${RUSTOLIA_PLUGIN_REGISTRY:?Cannot find vanilla.bin for the packaged plugin host}"
+    export RUSTOLIA_DATA_DIR="${RUSTOLIA_DATA_DIR:-$(dirname "$RUSTOLIA_PLUGIN_REGISTRY")}"
+    export RUSTOLIA_PLUGIN_GAMEPLAY=1
+    parent="${RUSTOLIA_PLUGIN_TMPDIR:-${TMPDIR:-/tmp}/rustolia-plugin-host}"
+    mkdir -p "$parent"
+    session=$(mktemp -d "$(cd "$parent" && pwd -P)/session.XXXXXXXX")
+    export RUSTOLIA_PLUGIN_SAVE="$session/world"
+    mkdir "$RUSTOLIA_PLUGIN_SAVE" "$session/plugins"
+    echo "RUSTOLIA SESSION $session"
+    options=(--enable-native-access=ALL-UNNAMED -cp "$host_dir/*:$host_dir/lib/*")
+    if [[ -f "$host_dir/jvm.args" ]]; then
+        options+=("@$host_dir/jvm.args")
+    else
+        for agent in "$host_dir"/mockito-core-*.jar "$host_dir"/lib/mockito-core-*.jar; do
+            if [[ -f "$agent" ]]; then options+=("-javaagent:$agent"); break; fi
+        done
+    fi
+    unset RUSTOLIA_PLUGIN_SEED
+    if [[ -n "$seed" ]]; then export RUSTOLIA_PLUGIN_SEED="$seed"; fi
+    cd "$session"
+    exec java "${options[@]}" PluginLauncher "$native" "${plugins[@]}"
+fi
+if [[ ! -f "$root/gradlew" ]]; then
+    echo "Cannot find packaged JVM host library: $native" >&2
+    exit 1
+fi
+cd "$root"
 cargo build --locked -p rustolia-jvm </dev/null
 native="$(cd "${CARGO_TARGET_DIR:-target}/debug" && pwd -P)/librustolia_jvm.$extension"
 source scripts/rustolia-snapshots.sh
@@ -69,8 +116,10 @@ gameplay_snapshots snapshot
 map_color_snapshot snapshot
 unset RUSTOLIA_PLUGIN_SEED
 if [[ -n "$seed" ]]; then
-    generation_snapshots snapshot
     export RUSTOLIA_PLUGIN_SEED="$seed"
+fi
+if [[ -n "$seed" || -n "${RUSTOLIA_PLUGIN_SERVER_ROOT:-}" ]]; then
+    generation_snapshots snapshot
 fi
 
 parent="${RUSTOLIA_PLUGIN_TMPDIR:-$root/target/plugin-host}"

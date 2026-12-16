@@ -157,6 +157,15 @@ fn level_difficulty(data: &Compound) -> Option<(String, bool, bool)> {
     Some((name, flag("locked")?, flag("hardcore")?))
 }
 
+fn saved_document(data: Compound) -> Compound {
+    [
+        ("DataVersion", Tag::Int(DATA_VERSION)),
+        ("data", Tag::Compound(data)),
+    ]
+    .into_iter()
+    .collect()
+}
+
 fn game_type(fields: &Compound, key: &str) -> io::Result<i32> {
     // GameType.byId uses survival when an integer is out of bounds.
     Ok(match int(fields, key, 0)? {
@@ -214,13 +223,40 @@ impl LevelMetadata {
         }
         let empty = Compound::new();
         let version = compound(data, "Version")?.unwrap_or(&empty);
-        let (difficulty, difficulty_locked, hardcore) =
-            level_difficulty(data).unwrap_or_else(|| ("normal".into(), false, false));
+        let (difficulty, difficulty_locked, hardcore) = match level_difficulty(data) {
+            Some(settings) => settings,
+            None => {
+                let name = match int(data, "Difficulty", 2)? {
+                    0 => "peaceful",
+                    1 => "easy",
+                    3 => "hard",
+                    _ => "normal",
+                };
+                (
+                    name.into(),
+                    boolean(data, "DifficultyLocked", false)?,
+                    boolean(data, "hardcore", false)?,
+                )
+            }
+        };
         let game_type = game_type(data, "GameType")?;
         let spawn = compound(data, "spawn")?
             .map(Spawn::parse)
             .transpose()?
-            .unwrap_or_default();
+            .unwrap_or(Spawn {
+                pos: [
+                    int(data, "SpawnX", 0)?,
+                    int(data, "SpawnY", 0)?,
+                    int(data, "SpawnZ", 0)?,
+                ],
+                yaw: if data.get("SpawnAngle").is_some() {
+                    float(data, "SpawnAngle")?
+                } else {
+                    0.
+                },
+                ..Spawn::default()
+            });
+        spawn.validate()?;
         let paper_spawn_dimension = string(data, "paperSpawnDimension", &spawn.dimension)?;
         dimension_path(".", &paper_spawn_dimension)?;
         Ok(LevelInfo {
@@ -283,6 +319,71 @@ impl LevelMetadata {
                 ),
             )),
         }
+    }
+
+    pub(crate) fn fields(&self) -> &Compound {
+        let Some(Tag::Compound(data)) = self.root.get("Data") else {
+            unreachable!("validated level metadata");
+        };
+        data
+    }
+
+    pub(crate) fn world_seed(&self) -> io::Result<Option<i64>> {
+        let data = self.fields();
+        if let Some(settings) =
+            compound(data, "world_gen_settings")?.or(compound(data, "WorldGenSettings")?)
+            && settings.get("seed").is_some()
+        {
+            return integer(settings, "seed", 0).map(Some);
+        }
+        data.get("RandomSeed")
+            .map(|_| integer(data, "RandomSeed", 0))
+            .transpose()
+    }
+
+    pub(crate) fn weather(&self) -> io::Result<super::WeatherData> {
+        let data = self.fields();
+        if let Some(fields) = compound(data, "weather_data")? {
+            return super::WeatherData::from_nbt(&saved_document(fields.clone()));
+        }
+        Ok(super::WeatherData {
+            clear_weather_time: int(data, "clearWeatherTime", 0)?,
+            rain_time: int(data, "rainTime", 0)?,
+            thunder_time: int(data, "thunderTime", 0)?,
+            raining: boolean(data, "raining", false)?,
+            thundering: boolean(data, "thundering", false)?,
+        })
+    }
+
+    pub(crate) fn world_border(&self, game_time: i64) -> io::Result<super::WorldBorder> {
+        let fields = self.fields();
+        if let Some(fields) = compound(fields, "world_border")? {
+            return super::WorldBorder::from_nbt(&saved_document(fields.clone()), game_time);
+        }
+        let mut border = super::WorldBorder::default().at(game_time);
+        for (name, value) in [
+            ("BorderCenterX", &mut border.center_x),
+            ("BorderCenterZ", &mut border.center_z),
+            ("BorderDamagePerBlock", &mut border.damage_per_block),
+            ("BorderSafeZone", &mut border.safe_zone),
+            ("BorderSize", &mut border.size),
+            ("BorderSizeLerpTarget", &mut border.lerp_target),
+        ] {
+            if let Some(tag) = fields.get(name) {
+                *value = match *tag {
+                    Tag::Double(bits) => f64::from_bits(bits),
+                    Tag::Float(bits) => f64::from(f32::from_bits(bits)),
+                    _ => return Err(invalid(format!("invalid {name}"))),
+                };
+            }
+        }
+        border.lerp_time = integer(fields, "BorderSizeLerpTime", 0)? / 50;
+        border.warning_blocks = int(fields, "BorderWarningBlocks", border.warning_blocks)?;
+        border.warning_time =
+            int(fields, "BorderWarningTime", border.warning_time / 20)?.saturating_mul(20);
+        let mut data = Compound::new();
+        border.write(&mut data);
+        super::WorldBorder::from_nbt(&saved_document(data), game_time)
     }
 
     fn data_mut(&mut self) -> &mut Compound {

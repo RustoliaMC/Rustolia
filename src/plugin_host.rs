@@ -1,4 +1,4 @@
-//! Native descriptor preflight and the opt-in JVM adapter command.
+//! Native descriptor preflight and JVM adapter launch configuration.
 
 mod zip;
 
@@ -348,10 +348,18 @@ impl SidecarLaunchSpec {
         if plan.ordered.is_empty() {
             return Ok(None);
         }
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("parity/plugins/launch.sh");
-        if !script.metadata()?.is_file() {
-            return Err(invalid("expected a regular parity/plugins/launch.sh"));
-        }
+        let script = [
+            std::env::var_os("RUSTOLIA_PLUGIN_HOST_DIR").map(PathBuf::from),
+            crate::assets_path::executable_directory().map(|dir| dir.join("plugin-host")),
+            Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("parity/plugins")),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join("launch.sh"))
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "cannot find plugin-host/launch.sh")
+        })?;
         let mut args = vec![script.into_os_string()];
         for plugin in &plan.ordered {
             args.push("--plugin".into());
@@ -369,6 +377,11 @@ impl SidecarLaunchSpec {
         command
             .args(&self.args)
             .env("RUSTOLIA_PLUGIN_CONFIG", &self.config_root);
+        if let Ok(registry) =
+            crate::assets_path::resolve(crate::registry::VANILLA_SNAPSHOT).canonicalize()
+        {
+            command.env("RUSTOLIA_PLUGIN_REGISTRY", registry);
+        }
         command
     }
 }
@@ -384,6 +397,20 @@ fn invalid(message: impl Into<String>) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_jars_are_discovered_in_filename_order() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        for name in ["z.jar", "ignored.txt", "a.JAR", "b.jar"] {
+            fs::write(directory.path().join(name), [])?;
+        }
+        let jars = discover_plugin_jars(&[directory.path().to_owned()])?;
+        assert_eq!(
+            jars,
+            ["a.JAR", "b.jar", "z.jar"].map(|name| directory.path().join(name))
+        );
+        Ok(())
+    }
 
     #[test]
     fn empty_plan_needs_no_launcher() {

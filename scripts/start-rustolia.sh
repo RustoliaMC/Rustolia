@@ -75,4 +75,4 @@ if [[ $prepare_only == true ]]; then
     echo "Rustolia snapshots are ready in target/registry."
     exit 0
 fi
-exec cargo run --locked --release -- server "$@"
+exec cargo run --locked --release -- server "${1-Rustolia-server}"

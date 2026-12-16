@@ -1,0 +1,170 @@
+use super::{
+    BuiltinDimension, Dimension, LevelMetadata, SessionLock, check_directory, dimension_path,
+};
+use std::collections::HashMap;
+use std::io::{self, ErrorKind, Read};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
+
+static MOUNTS: LazyLock<Mutex<HashMap<PathBuf, Weak<MountedJava>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Authorizes the existing SavedData stores for a Java dimension only while
+/// its Java session is held by this process.
+#[derive(Debug)]
+pub(crate) struct MountedJava {
+    pub path: PathBuf,
+    pub id: BuiltinDimension,
+    primary: Arc<SessionLock>,
+    primary_path: PathBuf,
+    local: Option<(PathBuf, SessionLock)>,
+}
+
+impl MountedJava {
+    pub fn primary(path: &Path) -> io::Result<Arc<Self>> {
+        let path = path.canonicalize()?;
+        let primary = Arc::new(SessionLock::open(&path)?);
+        Ok(Self::register(Self {
+            path: path.clone(),
+            id: BuiltinDimension::Overworld,
+            primary,
+            primary_path: path,
+            local: None,
+        }))
+    }
+
+    pub fn dimension(&self, id: BuiltinDimension) -> io::Result<Option<Arc<Self>>> {
+        self.check()?;
+        let root = &self.primary_path;
+        let (suffix, vanilla) = match id {
+            BuiltinDimension::Nether => ("_nether", "DIM-1"),
+            BuiltinDimension::End => ("_the_end", "DIM1"),
+            BuiltinDimension::Overworld => return Ok(None),
+        };
+        let mut name = root
+            .file_name()
+            .expect("world directory name")
+            .to_os_string();
+        name.push(suffix);
+        let sibling = root.with_file_name(name);
+        let (path, local) = if present(&sibling)? {
+            let lock = SessionLock::open(&sibling)?;
+            let nested = sibling.join(vanilla);
+            let namespaced = dimension_path(&sibling, id.id())?;
+            let path = if present(&nested)? {
+                nested
+            } else if namespaced_present(&sibling, &namespaced)? {
+                namespaced
+            } else {
+                sibling.clone()
+            };
+            (path, Some((sibling, lock)))
+        } else if present(&root.join(vanilla))? {
+            (root.join(vanilla), None)
+        } else {
+            let path = dimension_path(root, id.id())?;
+            if !namespaced_present(root, &path)? {
+                return Ok(None);
+            }
+            (path, None)
+        };
+        Ok(Some(Self::register(Self {
+            path,
+            id,
+            primary: self.primary.clone(),
+            primary_path: root.clone(),
+            local,
+        })))
+    }
+
+    pub fn layout(&self, id: BuiltinDimension) -> io::Result<Dimension> {
+        self.check()?;
+        let mut path = self.path.clone();
+        if id == BuiltinDimension::Overworld && !present(&path.join("region"))? {
+            let namespaced = dimension_path(&path, id.id())?;
+            if namespaced_present(&path, &namespaced)? {
+                path = namespaced;
+            }
+        }
+        Ok(Dimension {
+            id: id.id().into(),
+            path,
+        })
+    }
+
+    pub fn primary_path(&self) -> &Path {
+        &self.primary_path
+    }
+
+    pub fn legacy_uid(&self) -> io::Result<Option<[u8; 16]>> {
+        let root = self.local.as_ref().map_or(&self.path, |(root, _)| root);
+        match super::open_regular(&root.join("uid.dat"), false) {
+            Ok(mut file) => {
+                let mut uid = [0; 16];
+                file.read_exact(&mut uid)?;
+                Ok(Some(uid))
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn metadata(&self) -> io::Result<LevelMetadata> {
+        self.check()?;
+        if let Some((root, _)) = &self.local
+            && super::has_level_data(root)?
+        {
+            return Ok(super::LevelSave::inspect(root)?.metadata);
+        }
+        Ok(super::LevelSave::inspect(&self.primary_path)?.metadata)
+    }
+
+    pub fn check(&self) -> io::Result<()> {
+        check_directory(&self.path)?;
+        if !self.primary.guards(&self.primary_path)?
+            || match &self.local {
+                Some((path, lock)) => !lock.guards(path)?,
+                None => false,
+            }
+        {
+            return Err(super::invalid("Java world session.lock was replaced"));
+        }
+        Ok(())
+    }
+
+    fn register(mount: Self) -> Arc<Self> {
+        let mount = Arc::new(mount);
+        let mut active = MOUNTS.lock().unwrap();
+        active.retain(|_, mount| mount.strong_count() != 0);
+        active.insert(mount.path.clone(), Arc::downgrade(&mount));
+        mount
+    }
+
+    pub fn lookup(path: &Path) -> io::Result<Option<Arc<Self>>> {
+        let path = path.canonicalize()?;
+        let mount = MOUNTS.lock().unwrap().get(&path).and_then(Weak::upgrade);
+        if let Some(mount) = &mount {
+            mount.check()?;
+        }
+        Ok(mount)
+    }
+}
+
+fn present(path: &Path) -> io::Result<bool> {
+    match check_directory(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn namespaced_present(root: &Path, path: &Path) -> io::Result<bool> {
+    let mut current = root.to_owned();
+    for part in path.strip_prefix(root).expect("dimension under world") {
+        current.push(part);
+        if !present(&current)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}

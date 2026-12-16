@@ -206,12 +206,18 @@ final class RustWorld {
             case 2 -> "the_end";
             default -> "overworld";
         });
+        var levelName = System.getenv().getOrDefault("RUSTOLIA_PLUGIN_LEVEL_NAME", "fixture");
+        var worldName = switch (dimension) {
+            case 1 -> levelName + "_nether";
+            case 2 -> levelName + "_the_end";
+            default -> levelName;
+        };
         world = adapter(World.class, (proxy, method, args) -> switch (method.getName()) {
             case "getPersistentDataContainer" -> {
                 requireLive();
                 yield new LivePersistentData(api, RustApiBridge.PersistentHolder.WORLD, dimension, 0, 0);
             }
-            case "getName" -> dimension == 0 ? "fixture" : dimension == 1 ? "fixture_nether" : "fixture_the_end";
+            case "getName" -> worldName;
             case "getKey", "key" -> key;
             case "getEnvironment" -> dimension == 0 ? World.Environment.NORMAL
                 : dimension == 1 ? World.Environment.NETHER : World.Environment.THE_END;

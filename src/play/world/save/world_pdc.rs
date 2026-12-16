@@ -21,6 +21,15 @@ impl WorldPersistentData {
         let data = if let Some(overlay) = &overlay {
             if let Some(root) = overlay.read(PAPER_FILE)? {
                 level::saved::data(&root)?.clone()
+            } else if let Some(mount) = &save.java {
+                let dimension = mount.layout(save.dimension())?;
+                match level::saved::read_saved_in(&dimension.path, "paper", PAPER_FILE)? {
+                    Some(root) => level::saved::data(&root)?.clone(),
+                    None if save.dimension() == level::BuiltinDimension::Overworld => {
+                        level_pdc(mount.metadata()?.as_nbt())
+                    }
+                    None => Compound::new(),
+                }
             } else {
                 let world = save.root().join("world");
                 let dimension = level::dimension_path(&world, save.dimension().id())?;

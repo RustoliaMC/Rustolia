@@ -184,6 +184,11 @@ impl Worlds {
                         executor,
                         crate::level::dimension_path(root, id.id())?,
                     )
+                } else if primary.in_place_java() {
+                    let Some(level) = primary.open_java_dimension(&child, id)? else {
+                        continue;
+                    };
+                    level
                 } else {
                     let Some((world, executor)) = primary.open_copied_dimension(&child, id)? else {
                         continue;
@@ -242,7 +247,11 @@ impl Worlds {
                 child.orb_settings.min_y = id.build_range().start;
                 world.players = primary.players.clone();
                 world.shared_time = primary.shared_time;
-                let store = if world.copied() { root } else { &directory };
+                let store = if world.copied() && !world.in_place_java() {
+                    root
+                } else {
+                    &directory
+                };
                 world.time = Some(
                     primary
                         .time
@@ -277,7 +286,7 @@ impl Worlds {
             world.spawn_limits = Some(Arc::new(super::limits::WorldLimits::new(
                 roster.limits.clone(),
             )));
-            let store = if world.copied() {
+            let store = if world.copied() && !world.in_place_java() {
                 root
             } else {
                 directory.as_path()
@@ -339,11 +348,7 @@ impl Worlds {
     // earlier flush failed so a fault in one region file can't skip the rest.
     pub fn save(&self, time: &time::Time, pearls: PearlSave) -> io::Result<()> {
         let primary = self.primary();
-        crate::scheduler::TickGuard::ensure_global_or_startup(
-            &primary.live,
-            "Cannot pack clocks async",
-        )
-        .map_err(io::Error::other)?;
+        // Time::save takes a coherent snapshot under the clock mutex.
         let mut result = time
             .save()
             .and(
@@ -364,6 +369,10 @@ impl Worlds {
 
     pub fn flush_directories(&self) -> io::Result<()> {
         for entry in self.active_levels() {
+            if entry.world.in_place_java() {
+                entry.world.flush_java_directories()?;
+                continue;
+            }
             let directory = &entry.directory;
             if entry.world.dimension() == BuiltinDimension::Overworld {
                 for path in [directory.join("data"), directory.join("players")] {

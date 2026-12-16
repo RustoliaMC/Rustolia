@@ -56,7 +56,7 @@ impl Storage {
             return Ok(Some(cached.root.clone()));
         }
         let mut saved = read_saved_in(directory, namespace, FILE)?;
-        if copy && saved.is_none() {
+        if copy && saved.is_none() && crate::level::MountedJava::lookup(directory)?.is_none() {
             let world = directory.join("world");
             let level = LevelSave::inspect(&world)?;
             level.metadata.require_current()?;
