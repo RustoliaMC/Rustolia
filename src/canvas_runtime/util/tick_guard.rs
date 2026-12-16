@@ -162,13 +162,35 @@ impl TickGuard {
         describe_target: impl FnOnce() -> String,
         log: impl FnOnce(TickDiagnostic),
     ) -> Result<(), TickGuardError> {
+        Self::guard_target_with_context(
+            severity,
+            || context.is_tick_thread,
+            owns_target,
+            || context.thread_context.to_owned(),
+            describe_target,
+            reason,
+            log,
+        )
+    }
+
+    /// The general tick predicate, owner predicate and diagnostic context
+    /// are sampled only on the branches that use them.
+    pub fn guard_target_with_context(
+        severity: GuardSeverity,
+        is_tick_thread: impl FnOnce() -> bool,
+        owns_target: impl FnOnce() -> bool,
+        thread_context: impl FnOnce() -> String,
+        describe_target: impl FnOnce() -> String,
+        reason: &str,
+        log: impl FnOnce(TickDiagnostic),
+    ) -> Result<(), TickGuardError> {
         let main_thread_check = || {
             format!(
                 "Thread failed main thread check: {reason}, context={}",
-                context.thread_context,
+                thread_context(),
             )
         };
-        if severity != GuardSeverity::Throw && !context.is_tick_thread {
+        if severity != GuardSeverity::Throw && !is_tick_thread() {
             log(TickDiagnostic {
                 level: TickLogLevel::Error,
                 message: main_thread_check(),
@@ -196,6 +218,23 @@ impl TickGuard {
         Ok(())
     }
 
+    pub fn ensure_is_tick_thread(
+        is_tick_thread: impl FnOnce() -> bool,
+        thread_context: impl FnOnce() -> String,
+        reason: &str,
+        log: impl FnOnce(TickDiagnostic),
+    ) -> Result<(), TickGuardError> {
+        Self::guard_target_with_context(
+            GuardSeverity::Silent,
+            is_tick_thread,
+            || true,
+            thread_context,
+            String::new,
+            reason,
+            log,
+        )
+    }
+
     pub fn ensure_global_or_startup(
         started: bool,
         thread: TickThread,
@@ -211,20 +250,59 @@ impl TickGuard {
         reason: &str,
         log: impl FnOnce(TickDiagnostic),
     ) -> Result<(), TickGuardError> {
-        if thread == TickThread::Shutdown
-            || (started && thread == TickThread::Global)
-            || (!started && thread == TickThread::Startup)
-        {
+        Self::ensure_global_or_startup_live(
+            || thread == TickThread::Shutdown,
+            || started,
+            || thread == TickThread::Global,
+            || thread == TickThread::Startup,
+            || thread_context.to_owned(),
+            reason,
+            log,
+        )
+    }
+
+    /// Startup owns the server until regions start, then only the global
+    /// tick owns this check. The shutdown thread bypasses both branches.
+    pub fn ensure_global_or_startup_live(
+        is_shutdown: impl FnOnce() -> bool,
+        has_started: impl FnOnce() -> bool,
+        is_global_tick: impl FnOnce() -> bool,
+        is_startup_thread: impl FnOnce() -> bool,
+        thread_context: impl FnOnce() -> String,
+        reason: &str,
+        log: impl FnOnce(TickDiagnostic),
+    ) -> Result<(), TickGuardError> {
+        if is_shutdown() {
             return Ok(());
         }
-        let message = if started {
-            reason.into()
-        } else {
-            format!("Thread failed startup thread check: {reason}, context={thread_context}")
-        };
+        if has_started() {
+            return Self::ensure_global_tick_thread(is_global_tick, reason, log);
+        }
+        if is_startup_thread() {
+            return Ok(());
+        }
         log(TickDiagnostic {
             level: TickLogLevel::Error,
-            message,
+            message: format!(
+                "Thread failed startup thread check: {reason}, context={}",
+                thread_context(),
+            ),
+            cause: TickLogCause::Throwable,
+        });
+        Err(TickGuardError(reason.into()))
+    }
+
+    pub fn ensure_global_tick_thread(
+        is_global_tick: impl FnOnce() -> bool,
+        reason: &str,
+        log: impl FnOnce(TickDiagnostic),
+    ) -> Result<(), TickGuardError> {
+        if is_global_tick() {
+            return Ok(());
+        }
+        log(TickDiagnostic {
+            level: TickLogLevel::Error,
+            message: reason.into(),
             cause: TickLogCause::Throwable,
         });
         Err(TickGuardError(reason.into()))
@@ -245,17 +323,26 @@ impl TickGuard {
         reason: &str,
         log: impl FnOnce(TickDiagnostic),
     ) -> Result<(), TickGuardError> {
-        if started && !owns_target() {
-            log(TickDiagnostic {
-                level: TickLogLevel::Error,
-                message: format!(
-                    "Thread failed main thread check: {reason}, context={thread_context}"
-                ),
-                cause: TickLogCause::Throwable,
-            });
-            return Err(TickGuardError(reason.into()));
+        Self::hard_throw_if_started_live(
+            || started,
+            owns_target,
+            || thread_context.to_owned(),
+            reason,
+            log,
+        )
+    }
+
+    pub fn hard_throw_if_started_live(
+        has_started: impl FnOnce() -> bool,
+        owns_target: impl FnOnce() -> bool,
+        thread_context: impl FnOnce() -> String,
+        reason: &str,
+        log: impl FnOnce(TickDiagnostic),
+    ) -> Result<(), TickGuardError> {
+        if !has_started() {
+            return Ok(());
         }
-        Ok(())
+        Self::ensure_is_tick_thread(owns_target, thread_context, reason, log)
     }
 }
 
@@ -305,5 +392,126 @@ mod tests {
         assert!(TickGuard::ensure_global_or_startup(false, TickThread::Startup, "").is_ok());
         assert!(TickGuard::ensure_global_or_startup(true, TickThread::Startup, "").is_err());
         assert!(TickGuard::ensure_global_or_startup(true, TickThread::Shutdown, "").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod live_guard_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn live_phase_seams_check_only_the_current_owner_in_canvas_order() {
+        TickGuard::ensure_global_or_startup_live(
+            || true,
+            || panic!("shutdown already owns the server"),
+            || panic!("shutdown never checks global"),
+            || panic!("shutdown never checks startup"),
+            || panic!("no logging context"),
+            "shutdown",
+            |_| panic!("shutdown must pass"),
+        )
+        .unwrap();
+
+        let events = RefCell::new(Vec::new());
+        let error = TickGuard::ensure_global_or_startup_live(
+            || {
+                events.borrow_mut().push("shutdown");
+                false
+            },
+            || {
+                events.borrow_mut().push("started");
+                true
+            },
+            || {
+                events.borrow_mut().push("global");
+                false
+            },
+            || panic!("regions already started"),
+            || panic!("global failure logs plain reason"),
+            "mutation",
+            |diagnostic| {
+                assert_eq!(diagnostic.level, TickLogLevel::Error);
+                assert_eq!(diagnostic.cause, TickLogCause::Throwable);
+                assert_eq!(diagnostic.message, "mutation");
+                events.borrow_mut().push("log");
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.0, "mutation");
+        assert_eq!(
+            events.into_inner(),
+            ["shutdown", "started", "global", "log"]
+        );
+
+        TickGuard::ensure_global_or_startup_live(
+            || false,
+            || false,
+            || panic!("not started"),
+            || true,
+            || panic!("startup succeeded"),
+            "load",
+            |_| panic!("no warning"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn strict_target_guard_checks_ownership_before_accessing_diagnostics() {
+        let events = RefCell::new(Vec::new());
+        let error = TickGuard::guard_target_with_context(
+            GuardSeverity::Throw,
+            || panic!("strict mode delegates to owner check"),
+            || {
+                events.borrow_mut().push("owns");
+                false
+            },
+            || {
+                events.borrow_mut().push("context");
+                "region worker".into()
+            },
+            || {
+                events.borrow_mut().push("target");
+                ", world=test, chunk_pos=[-1, 2]".into()
+            },
+            "block edit",
+            |diagnostic| {
+                assert_eq!(diagnostic.cause, TickLogCause::ThreadViolationException);
+                events.borrow_mut().push("log");
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.0,
+            "Thread failed main thread check: block edit, context=region worker, world=test, chunk_pos=[-1, 2]"
+        );
+        assert_eq!(events.into_inner(), ["owns", "context", "target", "log"]);
+    }
+
+    #[test]
+    fn started_guard_skips_ownership_until_start_and_preserves_error_reason() {
+        TickGuard::hard_throw_if_started_live(
+            || false,
+            || panic!("startup must skip ownership"),
+            || panic!("startup must skip diagnostics"),
+            "edit",
+            |_| panic!("no log"),
+        )
+        .unwrap();
+        let error = TickGuard::hard_throw_if_started_live(
+            || true,
+            || false,
+            || "other".into(),
+            "edit",
+            |diagnostic| {
+                assert_eq!(
+                    diagnostic.message,
+                    "Thread failed main thread check: edit, context=other"
+                );
+                assert_eq!(diagnostic.cause, TickLogCause::Throwable);
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.0, "edit");
     }
 }

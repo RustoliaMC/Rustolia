@@ -1946,3 +1946,103 @@ mod migration_notice_contracts {
         assert_eq!(warnings.load(Ordering::Relaxed), 2);
     }
 }
+
+mod pearl_cleanup_contracts {
+    use crate::canvas_runtime::util::migration::{
+        CanvasFileMigration, LegacyPearlsCleanup, MigrationHost, MigrationLogLevel,
+        PearlsMigration, WorldMigrationContext,
+    };
+    use std::fs;
+    use std::io;
+
+    #[test]
+    fn legacy_pearls_remain_after_failed_write_and_are_deleted_after_success() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let context = WorldMigrationContext::new(folder.path(), folder.path())?;
+        let source = context.old_pearls_path();
+        let target = context.new_pearls_path();
+        fs::write(source, "legacy")?;
+        fs::create_dir_all(target.parent().unwrap())?;
+        let cleanup = LegacyPearlsCleanup::DeleteAfterWrite(&context);
+
+        let error = PearlsMigration::write_then_cleanup::<()>(cleanup, || {
+            Err(io::Error::other("write failed"))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "write failed");
+        assert_eq!(fs::read_to_string(source)?, "legacy");
+        assert!(!target.exists());
+
+        let imported = PearlsMigration::write_then_cleanup(cleanup, || {
+            assert!(source.is_file());
+            fs::write(target, "modern")?;
+            Ok(7)
+        })?;
+        assert_eq!(imported, 7);
+        assert!(!source.exists());
+        assert_eq!(fs::read_to_string(target)?, "modern");
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_preserves_the_destination_when_both_paths_are_the_same() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let destination_dir = folder.path().join("data/canvas");
+        fs::create_dir_all(&destination_dir)?;
+        let context = WorldMigrationContext::new(folder.path(), &destination_dir)?;
+        assert_eq!(context.old_pearls_path(), context.new_pearls_path());
+        PearlsMigration::write_then_cleanup(
+            LegacyPearlsCleanup::DeleteAfterWrite(&context),
+            || fs::write(context.new_pearls_path(), "modern"),
+        )?;
+        assert_eq!(fs::read_to_string(context.new_pearls_path())?, "modern");
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct Host(Vec<String>);
+
+    impl MigrationHost for Host {
+        fn log(&mut self, _: MigrationLogLevel, message: &str) {
+            self.0.push(message.into());
+        }
+
+        fn migration_delay_disabled(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn live_import_always_commits_before_cleanup_and_reports_delete_failure() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let context = WorldMigrationContext::new(folder.path(), folder.path())?;
+        let source = context.old_pearls_path();
+        let target = context.new_pearls_path();
+        fs::write(source, "legacy")?;
+        fs::create_dir_all(target.parent().unwrap())?;
+
+        let coordinator = CanvasFileMigration::default();
+        let mut host = Host::default();
+        coordinator.import_pearls(&mut host, || fs::write(target, "copied"))?;
+        assert_eq!(fs::read_to_string(source)?, "legacy");
+        assert_eq!(fs::read_to_string(target)?, "copied");
+
+        fs::remove_file(source)?;
+        host.0.clear();
+        let error = coordinator
+            .import_pearls_with_cleanup(
+                &mut host,
+                LegacyPearlsCleanup::DeleteAfterWrite(&context),
+                || fs::write(target, "committed"),
+            )
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(error.to_string(), "Couldn't conduct pearl migration");
+        assert_eq!(fs::read_to_string(target)?, "committed");
+        assert_eq!(
+            host.0.last().map(String::as_str),
+            Some("Conducting PEARLS migration")
+        );
+        Ok(())
+    }
+}

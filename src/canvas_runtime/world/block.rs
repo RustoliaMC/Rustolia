@@ -65,6 +65,84 @@ impl BlockTags {
     }
 }
 
+/// Optional values supplied by a host with custom fluid tags or block classes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlockTagOverrides {
+    pub randomly_ticking: Option<bool>,
+    pub water: Option<bool>,
+    pub lava: Option<bool>,
+    pub can_hold_any_fluid: Option<bool>,
+    pub interacts_with_precipitation: Option<bool>,
+}
+
+impl BlockTagOverrides {
+    fn apply(self, mut flags: u8) -> u8 {
+        for (mask, override_value) in [
+            (BlockTags::RANDOMLY_TICKING, self.randomly_ticking),
+            (BlockTags::WATER, self.water),
+            (BlockTags::LAVA, self.lava),
+            (BlockTags::CAN_HOLD_ANY_FLUID, self.can_hold_any_fluid),
+            (
+                BlockTags::INTERACTS_WITH_PRECIPITATION,
+                self.interacts_with_precipitation,
+            ),
+        ] {
+            if let Some(value) = override_value {
+                flags = (flags & !mask) | (u8::from(value) * mask);
+            }
+        }
+        flags
+    }
+}
+
+/// One precomputed byte per runtime ID, built from a matched registry and fluid
+/// snapshot. Rebuild the table when those snapshots or host overrides change.
+#[derive(Clone, Debug)]
+pub struct BlockTagCache {
+    tags: Box<[u8]>,
+}
+
+impl BlockTagCache {
+    const MISSING: u8 = u8::MAX;
+
+    pub fn new(registry: &RegistrySnapshot, fluids: &Fluids) -> Self {
+        Self::with_overrides(registry, fluids, |_| BlockTagOverrides::default())
+    }
+
+    pub fn with_overrides(
+        registry: &RegistrySnapshot,
+        fluids: &Fluids,
+        mut overrides: impl FnMut(u32) -> BlockTagOverrides,
+    ) -> Self {
+        Self::build(registry.block_states().len(), |state_id| {
+            let flags = BlockTags::init(registry, fluids, state_id)?;
+            Some(overrides(state_id).apply(flags))
+        })
+    }
+
+    fn build(states: usize, mut classify: impl FnMut(u32) -> Option<u8>) -> Self {
+        let tags = (0..states)
+            .map(|id| classify(id as u32).unwrap_or(Self::MISSING))
+            .collect();
+        Self { tags }
+    }
+
+    pub fn get(&self, state_id: u32) -> Option<u8> {
+        self.tags
+            .get(state_id as usize)
+            .copied()
+            .filter(|&flags| flags != Self::MISSING)
+    }
+
+    pub fn len(&self) -> usize {
+        self.tags.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tags.is_empty()
+    }
+}
+
 pub trait BlockEntityTicker<E> {
     fn tick(&mut self, entity: &mut E);
 }
@@ -435,5 +513,87 @@ mod tests {
         assert!(pending.tick(&mut state).is_none());
         assert_eq!(state.entity.1, 1);
         assert!(state.tick_wrapper().is_none());
+    }
+}
+
+#[cfg(test)]
+mod block_tag_cache_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn cache_retains_all_flags_and_distinguishes_missing_states_from_zero() {
+        let visits = Cell::new(0);
+        let cache = BlockTagCache::build(4, |id| {
+            visits.set(visits.get() + 1);
+            match id {
+                0 => Some(0),
+                1 => Some(BlockTags::flags(
+                    "minecraft:water",
+                    BlockTags::WATER,
+                    true,
+                    true,
+                )),
+                2 => Some(
+                    BlockTagOverrides {
+                        lava: Some(true),
+                        water: Some(false),
+                        interacts_with_precipitation: Some(false),
+                        ..BlockTagOverrides::default()
+                    }
+                    .apply(0x1f),
+                ),
+                _ => None,
+            }
+        });
+        assert!(!cache.is_empty());
+        assert_eq!(cache.len(), 4);
+        for _ in 0..4 {
+            assert_eq!(cache.get(0), Some(0));
+            assert_eq!(cache.get(1), Some(0x1b));
+            assert_eq!(cache.get(2), Some(0x0d));
+            assert_eq!(cache.get(3), None);
+            assert_eq!(cache.get(u32::MAX), None);
+        }
+        assert_eq!(visits.get(), 4);
+        assert!(BlockTagCache::build(0, |_| -> Option<u8> { unreachable!() }).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires vanilla registry and fluids snapshots"]
+    fn cache_matches_snapshot_classification_and_applies_per_state_overrides() -> std::io::Result<()>
+    {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let fluids = Fluids::load(crate::fluids::VANILLA_FLUIDS, &registry)?;
+        let base = BlockTagCache::new(&registry, &fluids);
+        let water = registry.default_block_state("minecraft:water").unwrap();
+        let overridden = BlockTagCache::with_overrides(&registry, &fluids, |id| {
+            if id == water {
+                BlockTagOverrides {
+                    lava: Some(true),
+                    ..BlockTagOverrides::default()
+                }
+            } else {
+                BlockTagOverrides::default()
+            }
+        });
+        for id in 0..registry.block_states().len() as u32 {
+            assert_eq!(base.get(id), BlockTags::init(&registry, &fluids, id));
+            assert_eq!(
+                overridden.get(id),
+                base.get(id).map(|flags| {
+                    if id == water {
+                        flags | BlockTags::LAVA
+                    } else {
+                        flags
+                    }
+                })
+            );
+        }
+        assert_eq!(
+            overridden.get(water).unwrap() & BlockTags::FLUID,
+            BlockTags::FLUID
+        );
+        Ok(())
     }
 }

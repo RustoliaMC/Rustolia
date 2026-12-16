@@ -139,9 +139,19 @@ impl CanvasFileMigration {
         host: &mut impl MigrationHost,
         import: impl FnOnce() -> io::Result<T>,
     ) -> io::Result<T> {
+        self.import_pearls_with_cleanup(host, LegacyPearlsCleanup::Keep, import)
+    }
+
+    pub fn import_pearls_with_cleanup<T>(
+        &self,
+        host: &mut impl MigrationHost,
+        cleanup: LegacyPearlsCleanup<'_>,
+        import: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
         let _migration = lock(&self.migration);
         self.conduct_pearls(host, || {
-            import().map_err(MigrationError::wrap("Couldn't conduct pearl migration"))
+            PearlsMigration::write_then_cleanup(cleanup, import)
+                .map_err(MigrationError::wrap("Couldn't conduct pearl migration"))
         })
         .map_err(|error| io::Error::new(error.cause.kind(), error))
     }
@@ -188,6 +198,13 @@ impl CanvasFileMigration {
     }
 }
 
+/// The caller selects removal only when the import came from the legacy path.
+#[derive(Clone, Copy)]
+pub enum LegacyPearlsCleanup<'a> {
+    Keep,
+    DeleteAfterWrite(&'a WorldMigrationContext),
+}
+
 pub struct PearlsMigration;
 
 impl PearlsMigration {
@@ -223,6 +240,21 @@ impl PearlsMigration {
         write_gzip(path, Self::migrate_pearls_tag(&mut tag))
     }
 
+    /// Commits the destination before deleting the original legacy file.
+    /// Deletion errors are returned after the destination has been written.
+    pub fn write_then_cleanup<T>(
+        cleanup: LegacyPearlsCleanup<'_>,
+        write: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        let result = write()?;
+        if let LegacyPearlsCleanup::DeleteAfterWrite(context) = cleanup
+            && context.old_pearls_path() != context.new_pearls_path()
+        {
+            fs::remove_file(context.old_pearls_path())?;
+        }
+        Ok(result)
+    }
+
     fn conduct_io(context: &WorldMigrationContext) -> io::Result<()> {
         let target = context.new_pearls_path();
         fs::create_dir_all(target.parent().expect("pearl file has a parent"))?;
@@ -231,8 +263,9 @@ impl PearlsMigration {
             Self::migrate_pearls_file(target)
         } else {
             let mut tag = read_gzip(context.old_pearls_path())?;
-            write_gzip(target, Self::migrate_pearls_tag(&mut tag))?;
-            fs::remove_file(context.old_pearls_path())
+            Self::write_then_cleanup(LegacyPearlsCleanup::DeleteAfterWrite(context), || {
+                write_gzip(target, Self::migrate_pearls_tag(&mut tag))
+            })
         }
     }
 }
