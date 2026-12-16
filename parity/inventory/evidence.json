@@ -11278,5 +11278,35 @@
     "kind": "integration",
     "behavior": "The real rustolia server CLI rejects the unmarked PaperWorkflow v1 JAR in native preflight with the Canvas refusal text. With an empty PATH, it exits unsuccessfully without creating a session or announcing readiness.",
     "test": "tests/plugin_launcher.rs#server_cli_runs_unmodified_paper_plugin_over_live_tcp"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundJigsawGeneratePacket.java",
+    "kind": "integration",
+    "behavior": "Dispatch packet 27 through the live ready creative operator gate and generate a saved-template chain.",
+    "test": "src/play/game/operator_packets/tests.rs#operator_protocol_generation_and_structure_entity_round_trip"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/network/ServerGamePacketListenerImpl.java",
+    "kind": "integration",
+    "behavior": "Exercise the JigsawBlockEntity.generate path on the owning region using named sockets in saved templates. Rotate a two-piece chain, keep or replace its jigsaws, publish watcher changes, and reopen the placed blocks in Anvil.",
+    "test": "src/play/game/operator_packets/tests.rs#operator_jigsaw_owner_generates_rotated_pieces_and_reopens_anvil"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/pools/JigsawPlacement.java",
+    "kind": "unit",
+    "behavior": "Attach oppositely facing sockets by target name and match the rotated top for aligned joints.",
+    "test": "src/play/world/operator/templates/jigsaw.rs#operator_jigsaw_respects_aligned_and_rollable_sockets"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplate.java",
+    "kind": "integration",
+    "behavior": "Save and load a live pig through the structure editor, honor ignore_entities in both directions, and respawn with transformed fractional position and yaw and fresh identity while skipping an unsupported type.",
+    "test": "src/play/game/operator_packets/tests.rs#operator_protocol_generation_and_structure_entity_round_trip"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplate.java",
+    "kind": "unit",
+    "behavior": "Encode relative double pos and integer blockPos, remove UUID, and transform fractional coordinates and yaw about the template pivot.",
+    "test": "src/play/world/operator/templates/entities.rs#operator_template_entity_layout_and_transforms"
   }
 ]

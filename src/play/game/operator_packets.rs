@@ -20,7 +20,7 @@ enum Action {
     Debug(ServerboundDebugSubscriptionRequestPacket),
     Edit(Edit),
     Disabled(&'static str),
-    Unsupported,
+    Generate(ServerboundJigsawGeneratePacket),
     Pong,
 }
 
@@ -35,10 +35,7 @@ impl Action {
                 ));
             }
             23 => Self::Debug(ServerboundDebugSubscriptionRequestPacket::decode(body)?),
-            27 => {
-                ServerboundJigsawGeneratePacket::decode(body)?;
-                Self::Unsupported
-            }
+            27 => Self::Generate(ServerboundJigsawGeneratePacket::decode(body)?),
             45 => {
                 ServerboundPongPacket::decode(body)?;
                 Self::Pong
@@ -80,7 +77,7 @@ impl Player {
             return Ok(());
         };
         let feedback = match action {
-            Action::Pong | Action::Unsupported => None,
+            Action::Pong => None,
             Action::Disabled(message) => Some(Feedback::Literal(message)),
             Action::Debug(packet) => {
                 self.debug_subscriptions.clear();
@@ -97,7 +94,7 @@ impl Player {
                 }
                 None
             }
-            Action::Edit(edit) => {
+            Action::Edit(_) | Action::Generate(_) => {
                 if self.waiting
                     || !self.client_load.ready()
                     || self.watching_credits()
@@ -107,7 +104,15 @@ impl Player {
                 {
                     return Ok(());
                 }
-                match session.world.edit_operator_block(&session.view, edit)? {
+                let update = match action {
+                    Action::Edit(edit) => session.world.edit_operator_block(&session.view, edit)?,
+                    Action::Generate(packet) => {
+                        session.world.generate_jigsaw(&session.view, packet)?;
+                        OperatorUpdate::None
+                    }
+                    _ => unreachable!(),
+                };
+                match update {
                     OperatorUpdate::None => None,
                     OperatorUpdate::Message(key, argument) => {
                         Some(Feedback::Translated(key, argument))

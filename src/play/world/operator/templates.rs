@@ -12,6 +12,9 @@ use std::fs::File;
 use std::ops::Range;
 use std::path::PathBuf;
 
+mod entities;
+mod jigsaw;
+
 const VOID: &str = "minecraft:structure_void";
 const MAX_SIZE: i32 = 48;
 type Pos = [i32; 3];
@@ -24,12 +27,16 @@ pub(super) struct TemplateFile {
 }
 
 impl TemplateFile {
-    pub(super) fn new(root: &Path, name: Identifier) -> io::Result<Self> {
+    fn resource(name: &Identifier) -> io::Result<ResourceId> {
         let (namespace, path) = name.as_str().split_once(':').unwrap();
         if !crate::packs::valid_segment(namespace) || !crate::packs::valid_path(path) {
             return Err(invalid("invalid structure resource location"));
         }
-        let resource = ResourceId::new(namespace, path)?;
+        ResourceId::new(namespace, path)
+    }
+
+    pub(super) fn new(root: &Path, name: Identifier) -> io::Result<Self> {
+        let resource = Self::resource(&name)?;
         let paths = TemplatePathFactory::new("generated");
         let relative = paths.path_for_template(
             &resource,
@@ -64,6 +71,7 @@ impl TemplateFile {
                         entity: None,
                     }],
                     palettes: vec![vec![BlockState::new("minecraft:air")]],
+                    entities: Vec::new(),
                 })
             }
             Err(error) => Err(error),
@@ -81,6 +89,7 @@ pub(super) struct Template {
     pub size: Pos,
     blocks: Vec<TemplateBlock>,
     palettes: Vec<Vec<BlockState>>,
+    entities: Vec<entities::TemplateEntity>,
 }
 
 struct TemplateBlock {
@@ -189,6 +198,7 @@ impl Template {
             size,
             blocks,
             palettes,
+            entities: entities::read(fields.get("entities")),
         })
     }
 
@@ -198,8 +208,8 @@ impl Template {
         live: &TickWorld,
         dirty: &Dirty,
         range: &Range<i32>,
-        origin: Pos,
-        packet: &ServerboundSetStructureBlockPacket,
+        (origin, packet): (Pos, &ServerboundSetStructureBlockPacket),
+        mobs: Option<&mobs::Simulation>,
     ) -> io::Result<()> {
         let mirror = Mirror::ALL[packet.mirror as usize];
         let rotation = Rotation::from_id(packet.rotation as i32);
@@ -226,7 +236,12 @@ impl Template {
             .iter()
             .map(|state| transform_state(state, mirror, rotation))
             .collect();
-        let mut staged = BTreeMap::new();
+        let mut batch = BlockBatch::default();
+        let area = EditableArea {
+            chunks,
+            live,
+            range,
+        };
         for block in self.blocks {
             let state = &palette[block.state];
             if *state.name() == VOID || (integrity && random.next_float() > packet.integrity) {
@@ -234,42 +249,84 @@ impl Template {
             }
             let pos = crate::blocks_extra::offset(origin, transform.rotate_vector(block.pos))
                 .ok_or_else(unavailable)?;
-            let key = chunk_at(pos, range)?;
-            let loaded = chunks.get(&key).ok_or_else(unavailable)?;
-            if loaded
-                .registry
-                .as_ref()
-                .is_some_and(|registry| registry.block_id(state).is_none())
-            {
-                return Err(invalid("unknown structure palette state"));
-            }
-            let (snapshot, updates): &mut (ChunkData, Vec<_>) = match staged.entry(key) {
-                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    editable(chunks, live, key).ok_or_else(unavailable)?;
-                    let snapshot = chunks
-                        .get(&key)
-                        .unwrap()
-                        .chunk
-                        .read()
-                        .unwrap()
-                        .as_ref()
-                        .clone();
-                    entry.insert((snapshot, Vec::new()))
-                }
+            batch.stage(&area, pos, state, block.entity)?;
+        }
+        batch.commit(chunks, dirty, packet.flags.strict);
+        if !packet.flags.ignore_entities
+            && let Some(sim) = mobs
+        {
+            let area = EditableArea {
+                chunks,
+                live,
+                range,
             };
-            let before = snapshot.block_revision();
-            let old = snapshot.place_structure_block(pos, state.clone(), block.entity)?;
-            let revision = snapshot.block_revision();
-            if revision != before {
-                updates.push((pos, old, state.clone(), revision));
+            for entity in self.entities {
+                entity.place(&area, sim, origin, mirror, rotation);
             }
         }
-        let count = staged.values().map(|(_, updates)| updates.len()).sum();
-        let mut publication = watchers::Publication::bulk(count, packet.flags.strict);
+        Ok(())
+    }
+}
+
+pub(super) struct EditableArea<'a> {
+    pub chunks: &'a Chunks,
+    pub live: &'a TickWorld,
+    pub range: &'a Range<i32>,
+}
+
+impl EditableArea<'_> {
+    fn key(&self, pos: Pos) -> io::Result<ChunkPos> {
+        let key = chunk_at(pos, self.range)?;
+        editable(self.chunks, self.live, key).ok_or_else(unavailable)?;
+        Ok(key)
+    }
+}
+
+type BlockUpdate = (Pos, BlockState, BlockState, u64);
+
+#[derive(Default)]
+struct BlockBatch(BTreeMap<ChunkPos, (ChunkData, Vec<BlockUpdate>)>);
+
+impl BlockBatch {
+    fn stage(
+        &mut self,
+        area: &EditableArea<'_>,
+        pos: Pos,
+        state: &BlockState,
+        entity: Option<Compound>,
+    ) -> io::Result<()> {
+        let key = chunk_at(pos, area.range)?;
+        let loaded = area.chunks.get(&key).ok_or_else(unavailable)?;
+        if loaded
+            .registry
+            .as_ref()
+            .is_some_and(|registry| registry.block_id(state).is_none())
+        {
+            return Err(invalid("unknown structure palette state"));
+        }
+        let (snapshot, updates) = match self.0.entry(key) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                area.key(pos)?;
+                let snapshot = loaded.chunk.read().unwrap().as_ref().clone();
+                entry.insert((snapshot, Vec::new()))
+            }
+        };
+        let before = snapshot.block_revision();
+        let old = snapshot.place_structure_block(pos, state.clone(), entity)?;
+        let revision = snapshot.block_revision();
+        if revision != before {
+            updates.push((pos, old, state.clone(), revision));
+        }
+        Ok(())
+    }
+
+    fn commit(self, chunks: &mut Chunks, dirty: &Dirty, strict: bool) {
+        let count = self.0.values().map(|(_, updates)| updates.len()).sum();
+        let mut publication = watchers::Publication::bulk(count, strict);
         let _pending = dirty.publication();
-        let mut edits = Vec::with_capacity(staged.len());
-        for (key, (snapshot, updates)) in staged {
+        let mut edits = Vec::with_capacity(self.0.len());
+        for (key, (snapshot, updates)) in self.0 {
             if updates.is_empty() {
                 continue;
             }
@@ -288,7 +345,6 @@ impl Template {
             }
         }
         publication.finish();
-        Ok(())
     }
 }
 
@@ -307,25 +363,28 @@ fn chunk_at([x, y, z]: Pos, range: &Range<i32>) -> io::Result<ChunkPos> {
 }
 
 pub(super) fn save(
-    chunks: &Chunks,
-    live: &TickWorld,
-    range: &Range<i32>,
+    area: &EditableArea<'_>,
     file: &TemplateFile,
     origin: Pos,
     size: Pos,
+    mobs: Option<&mobs::Simulation>,
 ) -> io::Result<()> {
+    let mut residents = Vec::new();
     let mut blocks = Vec::new();
     let mut palette = Vec::new();
     let mut indices = BTreeMap::new();
     if size.into_iter().all(|axis| axis > 0) {
         let end = std::array::from_fn(|axis| origin[axis] + size[axis] - 1);
-        let first = chunk_at(origin, range)?;
-        let last = chunk_at(end, range)?;
+        let first = chunk_at(origin, area.range)?;
+        let last = chunk_at(end, area.range)?;
         for cx in first.x..=last.x {
             for cz in first.z..=last.z {
                 let key = ChunkPos::new(cx, cz);
-                editable(chunks, live, key).ok_or_else(unavailable)?;
-                let chunk = chunks.get(&key).unwrap().chunk.read().unwrap();
+                editable(area.chunks, area.live, key).ok_or_else(unavailable)?;
+                if let Some(sim) = mobs {
+                    residents.extend(sim.capture_template_entities(key, origin, size));
+                }
+                let chunk = area.chunks[&key].chunk.read().unwrap();
                 let entities = block_entities(&chunk)?;
                 for y in origin[1]..=end[1] {
                     for z in origin[2].max(cz << 4)..=end[2].min((cz << 4) + 15) {
@@ -360,6 +419,7 @@ pub(super) fn save(
             }
         }
     }
+    residents.sort_unstable_by_key(|(id, _, _)| *id);
     let fields = [
         ("DataVersion", Tag::Int(crate::chunk::DATA_VERSION)),
         (
@@ -368,7 +428,15 @@ pub(super) fn save(
         ),
         ("palette", Tag::List(palette)),
         ("blocks", Tag::List(blocks)),
-        ("entities", Tag::List(Vec::new())),
+        (
+            "entities",
+            Tag::List(
+                residents
+                    .into_iter()
+                    .map(|(_, pos, nbt)| entities::TemplateEntity::capture(pos, origin, nbt))
+                    .collect(),
+            ),
+        ),
     ]
     .into_iter()
     .collect();

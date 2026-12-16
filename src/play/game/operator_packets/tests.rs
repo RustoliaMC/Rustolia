@@ -3,6 +3,7 @@ use crate::nbt::Tag;
 use crate::protocol::{pack_position, put_string};
 use crate::protocol_game::{
     ClientboundGamePacket, Component, Identifier, Mirror, Rotation,
+    ServerboundJigsawGeneratePacket, ServerboundSetJigsawBlockPacket,
     ServerboundSetStructureBlockPacket, ServerboundTestInstanceBlockActionPacket, StructureMode,
     StructureUpdateType, TestInstanceAction, TestInstanceData, TestInstanceStatus, Vec3i,
     WireCodec,
@@ -110,8 +111,10 @@ fn operator_packet_owner_permissions_and_persistence() -> io::Result<()> {
         Some(BlockState::new(INSTANCE_KIND)),
     )?;
     assert_eq!(observer.changes()?.count(), 5);
-    let mut player = Player::default();
-    player.waiting = false;
+    let mut player = Player {
+        waiting: false,
+        ..Default::default()
+    };
     player.client_load.confirm();
 
     let error = player
@@ -497,4 +500,384 @@ fn typed_packet(id: u32, packet: &impl WireCodec) -> io::Result<Packet> {
         id,
         payload: packet.encode()?,
     })
+}
+
+#[test]
+fn operator_jigsaw_generate_packet_decodes_id_27() -> io::Result<()> {
+    let action = ServerboundJigsawGeneratePacket {
+        pos: [-19, 65, 23],
+        levels: 20,
+        keep_jigsaws: true,
+    };
+    let packet = typed_packet(27, &action)?;
+    assert!(matches!(
+        super::Action::decode(packet.id, &packet.payload)?,
+        Some(super::Action::Generate(decoded)) if decoded == action
+    ));
+    for end in 0..packet.payload.len() {
+        assert!(super::Action::decode(27, &packet.payload[..end]).is_err());
+    }
+    Ok(())
+}
+
+const JIGSAW: &str = "minecraft:jigsaw";
+const START: [i32; 3] = [40, 66, 40];
+const INLET: [i32; 3] = [41, 66, 40];
+const OUTLET: [i32; 3] = [42, 66, 40];
+const END: [i32; 3] = [43, 66, 40];
+
+fn integers(values: [i32; 3]) -> Tag {
+    Tag::List(values.map(Tag::Int).into())
+}
+
+fn doubles(values: [f64; 3]) -> Tag {
+    Tag::List(values.map(|value| Tag::Double(value.to_bits())).into())
+}
+
+fn open_jigsaw(world: &World, view: &View, pos: [i32; 3], pool: &str) -> io::Result<()> {
+    world.edit(
+        view,
+        pos,
+        Some(BlockState::new(JIGSAW).with_property("orientation", "east_up")),
+    )?;
+    world.edit_operator_block(
+        view,
+        crate::chunk::operator::Edit::Jigsaw(ServerboundSetJigsawBlockPacket {
+            pos,
+            name: "fixture:operator".parse()?,
+            target: "fixture:inlet".parse()?,
+            pool: pool.parse()?,
+            final_state: "minecraft:air".into(),
+            joint: crate::protocol_game::JigsawJoint::Aligned,
+            selection_priority: 0,
+            placement_priority: 0,
+        }),
+    )?;
+    Ok(())
+}
+
+fn jigsaw_templates(root: &std::path::Path) -> io::Result<()> {
+    let directory = root.join("generated/fixture/structures");
+    std::fs::create_dir_all(&directory)?;
+    let palette = ["north_up", "south_up"].map(|orientation| {
+        Tag::Compound(
+            [
+                ("Name", Tag::String(JIGSAW.into())),
+                (
+                    "Properties",
+                    Tag::Compound(
+                        [("orientation", Tag::String(orientation.into()))]
+                            .into_iter()
+                            .collect(),
+                    ),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    });
+    // The sockets point north and south in the file. Attaching to an
+    // east-facing starter forces a counterclockwise quarter-turn.
+    let blocks = [
+        (
+            [0, 0, 0],
+            0,
+            "fixture:inlet",
+            "minecraft:empty",
+            "minecraft:gold_block",
+        ),
+        (
+            [0, 0, 1],
+            1,
+            "fixture:outlet",
+            "fixture:end",
+            "minecraft:diamond_block",
+        ),
+    ];
+    for (name, size, count) in [("start", [1, 1, 2], 2), ("end", [1, 1, 1], 1)] {
+        let blocks = blocks[..count]
+            .iter()
+            .map(|&(pos, index, name, pool, final_state)| {
+                let nbt = [
+                    ("id", JIGSAW),
+                    ("name", name),
+                    ("pool", pool),
+                    ("target", "fixture:inlet"),
+                    ("joint", "aligned"),
+                    ("final_state", final_state),
+                ]
+                .into_iter()
+                .map(|(key, value)| (key, Tag::String(value.into())))
+                .collect();
+                Tag::Compound(
+                    [
+                        ("pos", integers(pos)),
+                        ("state", Tag::Int(index)),
+                        ("nbt", Tag::Compound(nbt)),
+                    ]
+                    .into_iter()
+                    .collect(),
+                )
+            });
+        let data = [
+            ("size", integers(size)),
+            ("palette", Tag::List(palette.to_vec())),
+            ("blocks", Tag::List(blocks.collect())),
+            ("entities", Tag::List(Vec::new())),
+        ]
+        .into_iter()
+        .collect();
+        std::fs::write(
+            directory.join(format!("{name}.nbt")),
+            crate::data_core::structures::write_nbt(&data)?,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn operator_jigsaw_owner_generates_rotated_pieces_and_reopens_anvil() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let settings = PlaySettings::default();
+    let (world, executor) = World::configured(dir.path(), &settings)?;
+    let center = world.spawn().chunk();
+    let (mut view, _) = world.watch(center)?;
+    let (observer, _) = world.watch(center)?;
+    jigsaw_templates(dir.path())?;
+    open_jigsaw(&world, &view, START, "fixture:start")?;
+    let remote = [START[0] + 16_384, START[1], START[2]];
+    let (other, _) = world.watch(ChunkPos::new(remote[0] >> 4, remote[2] >> 4))?;
+    assert_ne!(world.live.owner(center), world.live.owner(other.center));
+    open_jigsaw(&world, &other, remote, "fixture:start")?;
+    observer.changes()?.for_each(drop);
+
+    let mut packet = ServerboundJigsawGeneratePacket {
+        pos: remote,
+        levels: 1,
+        keep_jigsaws: true,
+    };
+    world.generate_jigsaw(&view, packet.clone())?;
+    assert_eq!(
+        *other
+            .block([remote[0] + 1, remote[1], remote[2]])
+            .unwrap()
+            .name(),
+        "minecraft:air"
+    );
+    // Keep the subscribed window but move the dispatch center to a
+    // separate live region. The source is visible yet owned elsewhere.
+    packet.pos = START;
+    view.center = other.center;
+    world.generate_jigsaw(&view, packet.clone())?;
+    view.center = center;
+    assert_eq!(*view.block(INLET).unwrap().name(), "minecraft:air");
+    for levels in [i32::MIN, 0] {
+        packet.levels = levels;
+        world.generate_jigsaw(&view, packet.clone())?;
+    }
+    assert_eq!(*view.block(INLET).unwrap().name(), "minecraft:air");
+
+    packet.levels = 1;
+    world.generate_jigsaw(&view, packet.clone())?;
+    for (pos, orientation) in [(INLET, "west_up"), (OUTLET, "east_up"), (END, "west_up")] {
+        assert_eq!(
+            view.block(pos)
+                .unwrap()
+                .property("orientation")
+                .unwrap()
+                .to_string_lossy(),
+            orientation
+        );
+        assert!(fields(&view, pos, JIGSAW).is_some());
+    }
+    assert_eq!(observer.changes()?.count(), 3);
+
+    packet.levels = i32::MAX;
+    packet.keep_jigsaws = false;
+    world.generate_jigsaw(&view, packet.clone())?;
+    assert_eq!(*view.block(INLET).unwrap().name(), "minecraft:gold_block");
+    assert_eq!(
+        *view.block(OUTLET).unwrap().name(),
+        "minecraft:diamond_block"
+    );
+    assert_eq!(*view.block(END).unwrap().name(), "minecraft:gold_block");
+    for pos in [INLET, OUTLET, END] {
+        assert!(fields(&view, pos, JIGSAW).is_none());
+    }
+
+    open_jigsaw(&world, &view, START, "fixture:../start")?;
+    observer.changes()?.for_each(drop);
+    world.generate_jigsaw(&view, packet.clone())?;
+    packet.pos = INLET;
+    world.generate_jigsaw(&view, packet.clone())?;
+    packet.pos = [START[0], i32::MAX, START[2]];
+    world.generate_jigsaw(&view, packet)?;
+    assert_eq!(observer.changes()?.count(), 0);
+    world.save_chunks()?;
+    drop((view, observer, other));
+    executor.shutdown().unwrap();
+    drop(world);
+
+    let (world, executor) = World::configured(dir.path(), &settings)?;
+    let (view, _) = world.watch(center)?;
+    assert_eq!(
+        *view.block(OUTLET).unwrap().name(),
+        "minecraft:diamond_block"
+    );
+    assert_eq!(*view.block(END).unwrap().name(), "minecraft:gold_block");
+    assert!(fields(&view, END, JIGSAW).is_none());
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn operator_protocol_generation_and_structure_entity_round_trip() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    let (mut world, executor) = World::configured(dir.path(), &settings)?;
+    world.registry = Some(registry.clone());
+    let time = time::Time::start(dir.path(), &registry, &world, None)?;
+    world.time = Some(time.clone());
+    let operators = Arc::new(Operators::empty(2));
+    let mut roster = Roster::default();
+    roster.operators = Some(operators.clone());
+    world.install_mobs(
+        dir.path(),
+        registry.clone(),
+        roster.entities(),
+        &settings,
+        false,
+    )?;
+    let profile = Profile {
+        id: crate::protocol::Profile::offline("Editor")?.id,
+        name: "Editor".into(),
+        properties: vec![],
+    };
+    let slot = roster.reserve(&world, &profile)?.unwrap();
+    let center = world.spawn().chunk();
+    let (view, _) = world.watch(center)?;
+    let mut conn = Connection::new(transport::Transport::Memory(std::io::Cursor::default()));
+    let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+
+    jigsaw_templates(dir.path())?;
+    open_jigsaw(&world, &session.view, START, "fixture:start")?;
+    let request = ServerboundJigsawGeneratePacket {
+        pos: START,
+        levels: 1,
+        keep_jigsaws: true,
+    };
+    let mut player = Player {
+        waiting: false,
+        ..Default::default()
+    };
+    player.abilities.mode = GameMode::Creative;
+    player.client_load.confirm();
+    player.handle(typed_packet(27, &request)?, &mut session)?;
+    assert_eq!(*session.view.block(INLET).unwrap().name(), "minecraft:air");
+    operators.update("Editor", true, false, Some(profile.id))?;
+    player.abilities.mode = GameMode::Survival;
+    player.handle(typed_packet(27, &request)?, &mut session)?;
+    player.abilities.mode = GameMode::Creative;
+    player.waiting = true;
+    player.handle(typed_packet(27, &request)?, &mut session)?;
+    assert_eq!(*session.view.block(INLET).unwrap().name(), "minecraft:air");
+    player.waiting = false;
+    player.handle(typed_packet(27, &request)?, &mut session)?;
+    assert!(fields(&session.view, END, JIGSAW).is_some());
+
+    let pos = [44, 66, 44];
+    let source = [45.25, 66., 44.25];
+    let command = crate::commands::CommandSet::all()
+        .parse(
+            "summon minecraft:pig 45.25 66 44.25 {NoAI:1b,NoGravity:1b,Rotation:[30.0f,0.0f]}",
+            source,
+            &registry,
+        )
+        .map_err(io::Error::other)?;
+    let crate::commands::Command::Summon { entity, pos: spawn } = command else {
+        panic!("expected summon");
+    };
+    let id = world.summon_command(&session.view, &entity, spawn)?;
+    world.edit(
+        &session.view,
+        pos,
+        Some(BlockState::new("minecraft:structure_block")),
+    )?;
+    let mut structure = ServerboundSetStructureBlockPacket::decode(&edit_packet(60, pos).payload)?;
+    structure.mode = StructureMode::Save;
+    structure.update_type = StructureUpdateType::SaveArea;
+    structure.size = [1, 1, 1];
+    structure.offset = [1, 0, 0];
+    structure.integrity = 1.;
+    for (name, ignore) in [("with_entities", false), ("blocks_only", true)] {
+        structure.flags.ignore_entities = ignore;
+        structure.name = format!("fixture:{name}");
+        player.handle(typed_packet(60, &structure)?, &mut session)?;
+        let file = dir
+            .path()
+            .join(format!("generated/fixture/structures/{name}.nbt"));
+        let mut saved = crate::data_core::structures::read_nbt(std::fs::File::open(&file)?)?;
+        let Some(Tag::List(entities)) = saved.get_mut("entities") else {
+            panic!("missing entities")
+        };
+        if ignore {
+            assert!(entities.is_empty());
+        } else {
+            let [Tag::Compound(entry)] = entities.as_slice() else {
+                panic!("expected one entity")
+            };
+            assert_eq!(entry.get("pos"), Some(&doubles([0.25, 0., 0.25])));
+            assert_eq!(entry.get("blockPos"), Some(&integers([0; 3])));
+            let Some(Tag::Compound(nbt)) = entry.get("nbt") else {
+                panic!("missing entity NBT")
+            };
+            assert_eq!(nbt.get("id"), Some(&Tag::String("minecraft:pig".into())));
+            assert_eq!(nbt.get("Pos"), Some(&doubles(source)));
+            assert!(nbt.get("UUID").is_none());
+            let mut unsupported = entry.clone();
+            let Some(Tag::Compound(nbt)) = unsupported.get_mut("nbt") else {
+                unreachable!()
+            };
+            nbt.insert("id", Tag::String("fixture:unsupported".into()));
+            entities.push(Tag::Compound(unsupported));
+            std::fs::write(file, crate::data_core::structures::write_nbt(&saved)?)?;
+        }
+    }
+
+    structure.name = "fixture:with_entities".into();
+    structure.mode = StructureMode::Load;
+    structure.update_type = StructureUpdateType::LoadArea;
+    structure.offset = [0, 0, 2];
+    structure.mirror = Mirror::FrontBack;
+    structure.rotation = Rotation::Clockwise90;
+    player.handle(typed_packet(60, &structure)?, &mut session)?;
+    let pigs = || {
+        world
+            .mob_snapshot(center)
+            .into_iter()
+            .flat_map(|group| {
+                group
+                    .iter()
+                    .filter(|mob| mob.kind == crate::mobs::Kind::Pig)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pigs().len(), 1);
+
+    structure.flags.ignore_entities = false;
+    player.handle(typed_packet(60, &structure)?, &mut session)?;
+    let pigs = pigs();
+    assert_eq!(pigs.len(), 2);
+    let original = pigs.iter().find(|mob| mob.id == id).unwrap();
+    let copy = pigs.iter().find(|mob| mob.id != id).unwrap();
+    assert_ne!(original.uuid, copy.uuid);
+    assert_eq!(copy.pose.pos, [44.75, 66., 46.75]);
+    assert_eq!(copy.pose.rotation, [60., 0.]);
+    assert!(copy.no_ai && copy.no_gravity);
+    executor.shutdown().unwrap();
+    Ok(())
 }

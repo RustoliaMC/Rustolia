@@ -38,6 +38,7 @@ impl World {
         let live = self.live.clone();
         let dirty = self.dirty.clone();
         let root = self.save.root().to_owned();
+        let mobs = self.mobs.clone();
         let range = self.dimension().build_range();
         self.dispatch(center, RequestMode::Resident, move |chunks| {
             if editable(chunks, &live, key).is_none() {
@@ -164,8 +165,18 @@ impl World {
             if let Some(file) = file.filter(|_| packet.update_type == StructureUpdateType::SaveArea)
             {
                 let saved = packet.mode == StructureMode::Save
-                    && templates::save(chunks, &live, &range, &file, origin, requested_area.1)
-                        .is_ok();
+                    && templates::save(
+                        &templates::EditableArea {
+                            chunks,
+                            live: &live,
+                            range: &range,
+                        },
+                        &file,
+                        origin,
+                        requested_area.1,
+                        mobs.get().filter(|_| !packet.flags.ignore_entities),
+                    )
+                    .is_ok();
                 Ok(OperatorUpdate::Message(
                     if saved {
                         "structure_block.save_success"
@@ -176,7 +187,7 @@ impl World {
                 ))
             } else if let Some(template) = placement
                 && template
-                    .place(chunks, &live, &dirty, &range, origin, &packet)
+                    .place(chunks, &live, &dirty, &range, (origin, &packet), mobs.get())
                     .is_ok()
             {
                 Ok(OperatorUpdate::Message(

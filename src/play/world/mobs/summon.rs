@@ -122,6 +122,93 @@ fn gear(fields: &mut Compound, registry: &RegistrySnapshot) -> io::Result<()> {
 }
 
 impl Simulation {
+    pub(in crate::play::world) fn capture_template_entities(
+        &self,
+        key: ChunkPos,
+        origin: [i32; 3],
+        size: [i32; 3],
+    ) -> Vec<(i32, [f64; 3], Compound)> {
+        let inside = |pos: [f64; 3]| {
+            (0..3).all(|axis| {
+                (f64::from(origin[axis])..f64::from(origin[axis] + size[axis])).contains(&pos[axis])
+            })
+        };
+        let mut entries: Vec<_> = self
+            .state
+            .lock()
+            .unwrap()
+            .by_chunk
+            .get(&key)
+            .into_iter()
+            .flat_map(|group| group.iter())
+            .filter(|mob| mob.health > 0. && inside(mob.pose.pos) && mob.pose.validate().is_ok())
+            .map(|mob| (mob.id, mob.pose.pos, mob.save()))
+            .collect();
+        entries.extend(
+            self.stands
+                .lock()
+                .unwrap()
+                .get(&key)
+                .into_iter()
+                .flatten()
+                .filter(|stand| inside(stand.pose.pos))
+                .filter_map(|stand| Some((stand.id, stand.pose.pos, stand.save().ok()?))),
+        );
+        entries
+    }
+
+    /// The caller validates the destination and runs on its region owner.
+    pub(in crate::play::world) fn place_template_entity(&self, pos: [f64; 3], mut nbt: Compound) {
+        let Some(Tag::String(name)) = nbt.get("id") else {
+            return;
+        };
+        let name = name.to_string_lossy();
+        if self.registry.id("minecraft:entity_type", &name).is_none() {
+            return;
+        }
+        let Ok(mut pose) = pose(pos, &mut nbt.clone()) else {
+            return;
+        };
+        if let Some(Tag::List(rotation)) = nbt.get("Rotation")
+            && let [Tag::Float(yaw), Tag::Float(pitch)] = rotation.as_slice()
+        {
+            pose.rotation = [*yaw, *pitch].map(f32::from_bits);
+        }
+        if name == armor_stands::ID {
+            if let Ok(stand) = self.template_stand(pose, &nbt) {
+                self.stands
+                    .lock()
+                    .unwrap()
+                    .entry(pose.chunk())
+                    .or_default()
+                    .push(stand);
+            }
+            return;
+        }
+        let Some(kind) = Kind::from_id(&name) else {
+            return;
+        };
+        let Ok(uuid) = identity::fresh() else { return };
+        let Ok(record) = crate::auxiliary::EntityRecord::create(&name, uuid, pose) else {
+            return;
+        };
+        for (key, value) in record.iter() {
+            nbt.insert(key.clone(), value.clone());
+        }
+        let Ok(id) = self.allocate() else { return };
+        let mob = Mob::load(id, &nbt).or_else(|_| {
+            for key in ["id", "Pos", "Motion", "Rotation", "OnGround", "UUID"] {
+                nbt.remove(key);
+            }
+            gear(&mut nbt, &self.registry)?;
+            self.summon_mob(kind, pose, &nbt, None)
+        });
+        if let Ok(mut mob) = mob {
+            mob.baby_speed = self.baby_zombie_movement_modifier;
+            self.state.lock().unwrap().insert(mob);
+        }
+    }
+
     pub(super) fn template_stand(
         &self,
         pose: EntityPose,
