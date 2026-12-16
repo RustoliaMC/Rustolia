@@ -1,8 +1,12 @@
 #![cfg(any(target_os = "linux", windows))]
 
+use rustolia::chunk_wire::ChunkIds;
 use rustolia::level::{copy_world, dimension_path};
 use rustolia::play::LocalServer;
+use rustolia::region::ChunkPos;
 use rustolia::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
+use rustolia::storage::{RegionFile, RegionPos};
+use rustolia::worldgen_core::heightmap::{Heightmap, HeightmapType, LIVE_TYPES};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -46,6 +50,44 @@ fn fixture(path: &Path, action: &str) {
     assert!(result.contains(&format!("TRACE save {action}")));
 }
 
+fn verify_live_heightmaps(copy: &Path, registry: &RegistrySnapshot) {
+    let directory = dimension_path(copy, "minecraft:overworld")
+        .unwrap()
+        .join("region");
+    let pos = ChunkPos::new(2, 2);
+    let chunk = RegionFile::open(&directory, RegionPos::from(pos))
+        .unwrap()
+        .read_chunk(pos)
+        .unwrap()
+        .unwrap();
+    for kind in LIVE_TYPES {
+        let mut expected = Heightmap::new(kind, -64, 384);
+        expected.prime(304, |kind, [x, y, z]| {
+            let state = chunk.block(32 + x, y, 32 + z).unwrap();
+            match kind {
+                HeightmapType::WorldSurface => !registry.is_air(state),
+                HeightmapType::OceanFloor => registry.blocks_motion(state),
+                HeightmapType::MotionBlocking => {
+                    registry.blocks_motion(state) || registry.has_fluid(state)
+                }
+                HeightmapType::MotionBlockingNoLeaves => {
+                    registry.blocks_motion_no_leaves(state) || registry.has_fluid(state)
+                }
+                _ => unreachable!(),
+            }
+        });
+        let words = chunk.stored_heightmap(kind.name()).unwrap();
+        assert_eq!(
+            words,
+            expected
+                .raw_data()
+                .iter()
+                .map(|&word| word as i64)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires JDK 25 and ./gradlew applyAllPatches"]
 fn java_can_reopen_the_disposable_copy_after_a_local_play_edit() {
@@ -80,6 +122,7 @@ fn java_can_reopen_the_disposable_copy_after_a_local_play_edit() {
             ],
         );
         server.shutdown().unwrap();
+        verify_live_heightmaps(&copy, &registry);
         assert!(result.contains(&format!("TRACE LocalClient {visit} verified 25 chunks")));
     }
     fixture(&copy, "verify");

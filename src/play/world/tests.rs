@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod copied_heightmaps;
 mod farm_reload;
 mod fire_schedule;
 mod lava_ignition;

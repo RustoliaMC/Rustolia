@@ -1,7 +1,9 @@
 //! Column heightmaps using Minecraft's non-straddling packed long format.
 
 pub use crate::worldgen_placement::Heightmap as HeightmapType;
-use crate::{phys::BlockPos, worldgen_placement::PredicateWorld};
+use crate::{
+    chunk::BlockState, chunk_wire::ChunkIds, phys::BlockPos, worldgen_placement::PredicateWorld,
+};
 use std::io;
 
 const MOTION: &str = "minecraft:blocks_motion_in_heightmap";
@@ -21,6 +23,13 @@ pub const TYPES: [HeightmapType; 6] = [
     HeightmapType::OceanFloor,
     HeightmapType::MotionBlocking,
     HeightmapType::MotionBlockingNoLeaves,
+];
+
+pub const LIVE_TYPES: [HeightmapType; 4] = [
+    HeightmapType::MotionBlocking,
+    HeightmapType::MotionBlockingNoLeaves,
+    HeightmapType::OceanFloor,
+    HeightmapType::WorldSurface,
 ];
 
 pub const fn type_from_id(id: i32) -> HeightmapType {
@@ -65,6 +74,15 @@ pub struct Opacity {
 }
 
 impl Opacity {
+    pub(crate) fn from_block(state: &BlockState, ids: &impl ChunkIds) -> Self {
+        Self {
+            non_air: !ids.is_air(state),
+            fluid: ids.has_fluid(state),
+            blocks_motion: ids.blocks_motion(state),
+            blocks_motion_no_leaves: ids.blocks_motion_no_leaves(state),
+        }
+    }
+
     pub fn matches(self, kind: HeightmapType) -> bool {
         match kind {
             HeightmapType::WorldSurfaceWg | HeightmapType::WorldSurface => self.non_air,
@@ -154,6 +172,22 @@ impl Heightmap {
         }
         self.data.copy_from_slice(data);
         Ok(())
+    }
+
+    pub(crate) fn load_packed(&mut self, words: &[i64], validate_range: bool) -> bool {
+        if self.data.len() != words.len() {
+            return false;
+        }
+        for (target, &word) in self.data.iter_mut().zip(words) {
+            *target = word as u64;
+        }
+        !validate_range
+            || (0..16).all(|z| {
+                (0..16).all(|x| {
+                    let (word, shift, mask) = self.slot(x, z);
+                    (self.data[word] >> shift) & mask <= self.height as u64
+                })
+            })
     }
 
     pub fn load_or_prime(

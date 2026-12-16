@@ -205,6 +205,13 @@ impl ChunkSection {
         }
     }
 
+    pub(super) fn fill_missing_palettes(&mut self, air: &BlockState, biome: &str) {
+        self.blocks
+            .get_or_insert_with(|| Palette::single(air.clone()));
+        self.biomes
+            .get_or_insert_with(|| Palette::single(biome.into()));
+    }
+
     pub(super) fn generated(
         y: i8,
         blocks: &[u32; 4096],

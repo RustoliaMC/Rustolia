@@ -12402,6 +12402,36 @@
     "test": "src/worldgen_core/heightmap.rs#heightmap_packed_update_keeps_adjacent_slots_and_padding"
   },
   {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/CombinedHeightmapUpdate.java",
+    "kind": "unit",
+    "behavior": "Verify the live write entry point preserves packed padding while raising and lowering all four maps through water, leaves, stone, a torch, air, and the vertical limits.",
+    "test": "src/chunk/heightmap.rs#live_heightmap_updates_match_prime_and_preserve_packed_padding"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/CombinedHeightmapUpdate.java",
+    "kind": "unit",
+    "behavior": "Verify live writes re-prime missing, mistyped, truncated, and out-of-range heightmaps using the chunk's dimension.",
+    "test": "src/chunk/heightmap.rs#live_heightmap_rebuilds_missing_malformed_and_out_of_range_data"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/CombinedHeightmapUpdate.java",
+    "kind": "unit",
+    "behavior": "Verify a terrain preview reload retains the edited live maps while discarding its worldgen maps.",
+    "test": "src/chunk/heightmap.rs#live_heightmaps_survive_terrain_preview_reload"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/CombinedHeightmapUpdate.java",
+    "kind": "integration",
+    "behavior": "Copy a synthetic Anvil world, place and break blocks across omitted sections, checkpoint an owner edit, persist a barrel inventory, and verify four exact maps, the chunk packet, clean reopen, and source file immutability.",
+    "test": "src/play/world/tests/copied_heightmaps.rs#copied_heightmaps_and_container_survive_checkpoint_and_clean_reopen"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/CombinedHeightmapUpdate.java",
+    "kind": "integration",
+    "behavior": "Verify all four packed maps after Java client placement and breaking in an Anvil copy and check that the pinned Java fixture can reopen the Rust-edited region.",
+    "test": "tests/copy_parity.rs#java_can_reopen_the_disposable_copy_after_a_local_play_edit"
+  },
+  {
     "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/chunk/NatureSpawnChunkMap.java",
     "kind": "unit",
     "behavior": "Verify every radius footprint and signed region boundaries.",

@@ -331,7 +331,15 @@ impl ChunkData {
         self.status = "minecraft:full".into();
         self.fields
             .insert("Status", Tag::String(self.status.clone()));
-        self.fields.remove("Heightmaps");
+        // Initial preview generation carries worldgen maps. An edited preview
+        // also carries the live maps saved by the region owner.
+        if let Some(Tag::Compound(maps)) = self.fields.get_mut("Heightmaps") {
+            maps.remove("WORLD_SURFACE_WG");
+            maps.remove("OCEAN_FLOOR_WG");
+            if maps.is_empty() {
+                self.fields.remove("Heightmaps");
+            }
+        }
         // Keep scheduled updates in the edited preview until they can run.
         Ok(())
     }

@@ -23,6 +23,7 @@ mod filled;
 mod furnace;
 mod gateway;
 pub(crate) mod heart;
+mod heightmap;
 mod hive;
 pub(crate) use hive::{Hive, Occupant};
 pub mod hopper;
@@ -165,6 +166,7 @@ pub struct ChunkData {
     by_y: BTreeMap<i8, usize>,
     invalidated: bool,
     block_revision: u64,
+    live_blocks: Option<heightmap::LiveBlocks>,
 }
 
 impl ChunkData {
@@ -175,19 +177,7 @@ impl ChunkData {
         let pos = ChunkPos::new(field_int(&fields, "xPos")?, field_int(&fields, "zPos")?);
         let min_y = field_int(&fields, "yPos")?;
         let status = field_string(&fields, "Status")?.clone();
-        if let Some(tag) = fields.get("Heightmaps") {
-            let Tag::Compound(maps) = tag else {
-                return Err(ChunkError::InvalidField("Heightmaps"));
-            };
-            for name in HEIGHTMAPS {
-                if let Some(value) = maps.get(name)
-                    && !matches!(value, Tag::LongArray(_))
-                {
-                    return Err(ChunkError::InvalidField("Heightmaps.*"));
-                }
-            }
-        }
-
+        // Derived heightmaps can be repaired independently of the section data.
         let raw = match fields.get_mut("sections") {
             None => Vec::new(),
             Some(Tag::List(tags)) => std::mem::take(tags),
@@ -218,6 +208,7 @@ impl ChunkData {
             by_y,
             invalidated: false,
             block_revision: 0,
+            live_blocks: None,
         })
     }
 
@@ -355,10 +346,12 @@ impl ChunkData {
         Ok(&mut self.sections[*index])
     }
 
-    /// All accessors use absolute block coordinates. An absent section or
-    /// absent palette is distinguishable from a stored air block.
+    /// Accessors use absolute coordinates. Active chunks treat omitted
+    /// sections inside the build range as air, as the wire encoder does.
     pub fn block(&self, x: i32, y: i32, z: i32) -> Option<&BlockState> {
-        self.at(x, y, z)?.block(x, y, z)
+        self.at(x, y, z)
+            .and_then(|section| section.block(x, y, z))
+            .or_else(|| self.implicit_air(x, y, z))
     }
 
     pub fn biome(&self, x: i32, y: i32, z: i32) -> Option<&NbtString> {
@@ -486,8 +479,9 @@ impl ChunkData {
         }
     }
 
-    /// Raw block edits invalidate this chunk's built-in heightmaps and
-    /// light arrays. Block entities and adjacent chunks are outside this API.
+    /// Live edits maintain the four heightmaps using the dimension and registry
+    /// bound at activation. Offline edits clear built-in maps. Block entities
+    /// and adjacent chunks are outside this API.
     pub fn set_block(
         &mut self,
         x: i32,
@@ -495,17 +489,24 @@ impl ChunkData {
         z: i32,
         state: BlockState,
     ) -> Result<BlockState, ChunkError> {
+        if let Some(air) = self.implicit_air(x, y, z)
+            && self
+                .at(x, y, z)
+                .and_then(ChunkSection::block_palette)
+                .is_none()
+        {
+            if &state == air {
+                return Ok(air.clone());
+            }
+            self.materialize_section(y);
+        }
         let old = self.at_mut(x, y, z)?.replace_block(x, y, z, &state)?;
         if old == state {
             return Ok(old);
         }
         self.block_revision = self.block_revision.wrapping_add(1);
+        self.refresh_heightmaps([x, y, z], &state);
         if !self.invalidated {
-            if let Some(Tag::Compound(maps)) = self.fields.get_mut("Heightmaps") {
-                for name in HEIGHTMAPS {
-                    maps.remove(name);
-                }
-            }
             self.fields.remove("isLightOn");
             self.fields.remove("starlight.light_version");
             for section in &mut self.sections {

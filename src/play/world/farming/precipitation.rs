@@ -151,8 +151,8 @@ fn layer(state: &BlockState, kind: &str) -> Option<BlockState> {
     Some(BlockState::new(kind).with_property("level", next))
 }
 
-// Block edits invalidate stored heightmaps. Only the selected column needs
-// a scan. Fluids and glass block precipitation even if they transmit light.
+// Scan the selected column when the stored heightmap is unavailable.
+// Fluids and glass block precipitation even if they transmit light.
 pub(in crate::play::world) fn surface(
     chunk: &ChunkData,
     registry: &RegistrySnapshot,

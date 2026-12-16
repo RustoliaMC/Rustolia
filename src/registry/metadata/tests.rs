@@ -80,6 +80,54 @@ pub(crate) fn terrain_registry(solid: &[&str]) -> RegistrySnapshot {
     }
 }
 
+pub(crate) fn heightmap_registry() -> RegistrySnapshot {
+    let mut registry = terrain_registry(&[
+        "minecraft:stone",
+        "minecraft:oak_leaves",
+        "minecraft:water",
+        "minecraft:barrel",
+        "minecraft:torch",
+    ]);
+    registry.fluids.entries.push(BlockState {
+        name: "minecraft:water".into(),
+        properties: Vec::new(),
+    });
+    let leaves = &mut registry.metadata.states[2];
+    leaves.blocks_motion_no_leaves = false;
+    leaves.motion_blocking_no_leaves = false;
+    let water = &mut registry.metadata.states[3];
+    water.fluid_state = 1;
+    water.has_fluid = true;
+    water.blocks_motion = false;
+    water.blocks_motion_no_leaves = false;
+    registry.metadata.states[4].has_block_entity = true;
+    let torch = &mut registry.metadata.states[5];
+    torch.blocks_motion = false;
+    torch.blocks_motion_no_leaves = false;
+    torch.motion_blocking = false;
+    torch.motion_blocking_no_leaves = false;
+    for (key, name) in [
+        ("minecraft:item", "minecraft:stone"),
+        ("minecraft:block_entity_type", "minecraft:barrel"),
+    ] {
+        Arc::get_mut(&mut registry.tables).unwrap().insert(
+            key.into(),
+            Table {
+                entries: vec![name.into()],
+                ids: [(name.into(), 0)].into(),
+            },
+        );
+    }
+    registry.metadata.items.push(ItemMetadata {
+        max_stack_size: 64,
+        max_damage: 0,
+        enabled: true,
+        equipment_slot: None,
+        crafting_remainder: None,
+    });
+    registry
+}
+
 fn unit_shape() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend(1u32.to_be_bytes());

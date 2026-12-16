@@ -2277,10 +2277,13 @@ impl World {
         let dirty = self.dirty.clone();
         let registry = self.registry.clone();
         let copied = self.save.is_copy();
-        if !copied && let Some(registry) = registry.as_deref() {
-            for entry in &mut prepared {
-                if entry.editable && !entry.generated {
-                    Arc::make_mut(&mut entry.data).reload_lectern_pages(registry);
+        if let Some(registry) = registry.as_ref() {
+            let dimension = self.dimension();
+            for entry in prepared.iter_mut().filter(|entry| entry.editable) {
+                let data = Arc::make_mut(&mut entry.data);
+                data.bind_live_blocks(dimension, registry.clone());
+                if !copied && !entry.generated {
+                    data.reload_lectern_pages(registry);
                 }
             }
         }

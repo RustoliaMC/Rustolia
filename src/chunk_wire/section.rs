@@ -32,19 +32,21 @@ impl Heightmaps {
         for ((id, name), calculated) in HEIGHTMAPS.into_iter().zip(&self.0) {
             put_varint(out, id);
             put_varint(out, count);
-            if let Some(stored) = chunk.stored_heightmap(name) {
-                if stored.len() != count
-                    || (0..256).any(|i| {
+            let stored = chunk.stored_heightmap(name);
+            let valid = stored.filter(|stored| {
+                stored.len() == count
+                    && (0..256).all(|i| {
                         ((stored[i / per_word] as u64 >> ((i % per_word) * bits))
                             & ((1 << bits) - 1))
-                            > u64::from(height)
+                            <= u64::from(height)
                     })
-                {
-                    return Err(ChunkWireError::InvalidHeightmap(name));
-                }
-                for word in stored {
+            });
+            if let Some(words) = valid {
+                for word in words {
                     out.extend_from_slice(&word.to_be_bytes());
                 }
+            } else if stored.is_some() && !chunk.has_live_blocks() {
+                return Err(ChunkWireError::InvalidHeightmap(name));
             } else {
                 pack(out, bits, 256, |i| calculated[i] as u32);
             }
@@ -114,17 +116,10 @@ struct Flags {
 
 impl Flags {
     fn new(state: &BlockState, ids: &impl ChunkIds) -> Self {
-        let nonempty = !ids.is_air(state);
-        let fluid = ids.has_fluid(state);
-        let opacity = Opacity {
-            non_air: nonempty,
-            fluid,
-            blocks_motion: ids.blocks_motion(state),
-            blocks_motion_no_leaves: ids.blocks_motion_no_leaves(state),
-        };
+        let opacity = Opacity::from_block(state, ids);
         Self {
-            nonempty,
-            fluid,
+            nonempty: opacity.non_air,
+            fluid: opacity.fluid,
             maps: [
                 HeightmapType::WorldSurface,
                 HeightmapType::MotionBlocking,
