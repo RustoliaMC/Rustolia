@@ -2,7 +2,7 @@
 //! entity and its equipment, including after an interrupted pair of saves.
 use super::*;
 use crate::auxiliary::EntityRecord;
-use openssl::sha::sha256;
+use crate::crypto::sha256;
 
 const CHECKSUM: &str = "rustolia:root_vehicle_sha256";
 

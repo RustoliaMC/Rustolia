@@ -4,10 +4,10 @@
 //! and inactive chunks remain in their original entity records.
 use super::*;
 use crate::auxiliary::{EntityChunk, EntityLimits, EntityRecord};
+use crate::crypto::sha256;
 use crate::level;
 use crate::nbt::Compound;
 use crate::storage::{Compression, PairJournal, RegionChunk, RegionFile, RegionPos};
-use openssl::sha::sha256;
 use std::collections::BTreeSet;
 use std::fs;
 

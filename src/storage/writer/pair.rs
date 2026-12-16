@@ -4,8 +4,9 @@
 //! into a private directory, synced, then published as one pending journal.
 //! Its presence on open always means rollback (even after all renames).
 use super::*;
+use crate::crypto::sha256;
 use crate::level;
-use openssl::sha::{Sha256, sha256};
+use sha2::{Digest as _, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::sync::{Mutex, MutexGuard};
@@ -158,7 +159,7 @@ fn fingerprint(path: &Path) -> io::Result<Option<Digest>> {
         hash.update(&buf[..n]);
         remaining -= n as u64;
     }
-    Ok(Some(hash.finish()))
+    Ok(Some(hash.finalize().into()))
 }
 
 struct Change {

@@ -3,11 +3,14 @@ mod last_seen;
 pub(crate) use last_seen::LastSeen;
 
 use super::{invalid, online::SessionVerifier, put_string, put_varint, read_string, varint};
-use openssl::{
-    hash::MessageDigest,
-    pkey::{PKey, Public},
-    sign::Verifier,
+use rsa::{
+    PublicKey,
+    pkcs1v15::{Signature as RsaSignature, VerifyingKey},
+    pkcs8::{EncodePublicKey, SubjectPublicKeyInfoRef},
+    signature::hazmat::PrehashVerifier,
+    traits::PublicKeyParts,
 };
+use sha2::{Digest, Sha256};
 use std::{
     io::{self, Read},
     sync::Arc,
@@ -62,7 +65,7 @@ impl SessionKey {
 
 struct Chain {
     session: Uuid,
-    public: PKey<Public>,
+    public: VerifyingKey<Sha256>,
     key: Arc<SessionKey>,
     next: Option<i32>,
     timestamp: i64,
@@ -94,10 +97,16 @@ impl Decoder {
         if !data.is_empty() {
             return Err(invalid("trailing chat session data"));
         }
-        let public =
-            PKey::public_key_from_der(der).map_err(|_| invalid("invalid chat public key"))?;
-        let rsa = public.rsa().map_err(|_| invalid("invalid chat RSA key"))?;
-        if rsa.size() != 256 || public.public_key_to_der().map_err(io::Error::other)? != der {
+        let spki = SubjectPublicKeyInfoRef::try_from(der)
+            .map_err(|_| invalid("invalid chat public key"))?;
+        let public = PublicKey::try_from(spki).map_err(|_| invalid("invalid chat RSA key"))?;
+        if public.size() != 256
+            || public
+                .to_public_key_der()
+                .map_err(io::Error::other)?
+                .as_bytes()
+                != der
+        {
             return Ok(KeyUpdate::Disconnect(
                 "multiplayer.disconnect.invalid_public_key_signature",
             ));
@@ -135,7 +144,7 @@ impl Decoder {
         });
         self.chain = Some(Chain {
             session,
-            public,
+            public: VerifyingKey::new(public),
             key: key.clone(),
             next: Some(0),
             timestamp: 0,
@@ -171,23 +180,23 @@ impl Decoder {
             return Err("chat.disabled.out_of_order_chat");
         }
         chain.timestamp = body.timestamp;
-        let verify = || -> Result<bool, openssl::error::ErrorStack> {
-            let mut validator = Verifier::new(MessageDigest::sha256(), &chain.public)?;
-            validator.update(&1i32.to_be_bytes())?;
-            validator.update(&sender)?;
-            validator.update(&chain.session)?;
-            validator.update(&index.to_be_bytes())?;
-            validator.update(&body.salt.to_be_bytes())?;
-            validator.update(&body.timestamp.div_euclid(1000).to_be_bytes())?;
-            validator.update(&(body.text.len() as i32).to_be_bytes())?;
-            validator.update(body.text.as_bytes())?;
-            validator.update(&(body.seen.len() as i32).to_be_bytes())?;
-            for seen in body.seen {
-                validator.update(seen.as_ref())?;
-            }
-            validator.verify(signature.as_ref())
-        };
-        if !verify().unwrap_or(false) {
+        let mut digest = Sha256::new();
+        digest.update(1i32.to_be_bytes());
+        digest.update(sender);
+        digest.update(chain.session);
+        digest.update(index.to_be_bytes());
+        digest.update(body.salt.to_be_bytes());
+        digest.update(body.timestamp.div_euclid(1000).to_be_bytes());
+        digest.update((body.text.len() as i32).to_be_bytes());
+        digest.update(body.text.as_bytes());
+        digest.update((body.seen.len() as i32).to_be_bytes());
+        for seen in body.seen {
+            digest.update(seen.as_ref());
+        }
+        let digest = digest.finalize();
+        if !RsaSignature::try_from(&signature[..])
+            .is_ok_and(|signature| chain.public.verify_prehash(&digest, &signature).is_ok())
+        {
             return Err("chat.disabled.invalid_signature");
         }
         chain.next = index.checked_add(1);

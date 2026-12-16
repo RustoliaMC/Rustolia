@@ -294,28 +294,9 @@ pub(super) fn created() -> io::Result<String> {
 }
 
 pub(in crate::play) fn format_date(seconds: u64) -> String {
-    let mut days = seconds / 86_400;
-    let mut year = 1970;
-    let february = loop {
-        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-        let length = if leap { 366 } else { 365 };
-        if days < length {
-            break if leap { 29 } else { 28 };
-        }
-        days -= length;
-        year += 1;
-    };
-    let mut month = 1;
-    for length in [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
-        if days < length {
-            break;
-        }
-        days -= length;
-        month += 1;
-    }
+    let (year, month, day) = crate::civil_time::civil_from_days((seconds / 86_400) as i64);
     format!(
-        "{year:04}-{month:02}-{:02} {:02}:{:02}:{:02} +0000",
-        days + 1,
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} +0000",
         seconds / 3600 % 24,
         seconds / 60 % 60,
         seconds % 60

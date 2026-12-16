@@ -16,7 +16,7 @@ fn fiddle(value: i64) -> f64 {
 
 impl BiomeZoom {
     pub fn new(seed: i64) -> Self {
-        let digest = openssl::sha::sha256(&seed.to_le_bytes());
+        let digest = crate::crypto::sha256(&seed.to_le_bytes());
         Self(i64::from_le_bytes(digest[..8].try_into().unwrap()))
     }
 

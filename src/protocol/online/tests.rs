@@ -1,5 +1,5 @@
 use super::*;
-use openssl::encrypt::Encrypter;
+use rsa::pkcs8::DecodePublicKey;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -63,21 +63,20 @@ fn response(client: TcpStream, valid_proof: bool, key: &[u8]) -> TcpStream {
     let mut data = hello.payload.as_slice();
     assert_eq!(read_string(&mut data, 20).unwrap(), "");
     let len = varint(&mut data, 5).unwrap() as usize;
-    let keypair = PKey::public_key_from_der(&data[..len]).unwrap();
+    let keypair = PublicKey::from_public_key_der(&data[..len]).unwrap();
     assert_eq!(data[len], 4);
     let mut proof = data[len + 1..len + 5].to_vec();
     assert_eq!(&data[len + 5..], &[1]);
     if !valid_proof {
         proof[0] ^= 1;
     }
-    let mut encrypt = Encrypter::new(&keypair).unwrap();
-    encrypt.set_rsa_padding(Padding::PKCS1).unwrap();
     let mut reply = Vec::new();
     for field in [key, &proof] {
-        let mut cipher = vec![0; keypair.size()];
-        let size = encrypt.encrypt(field, &mut cipher).unwrap();
-        put_varint(&mut reply, size);
-        reply.extend(&cipher[..size]);
+        let cipher = keypair
+            .encrypt(&mut SysRng, Pkcs1v15Encrypt, field)
+            .unwrap();
+        put_varint(&mut reply, cipher.len());
+        reply.extend_from_slice(&cipher);
     }
     client.send(1, &reply).unwrap();
     client.into_inner()

@@ -809,16 +809,16 @@ fn snapshot_inventory_and_live_inventory_mutate_at_different_times() {
 #[test]
 fn proxy_forwarding_verifies_signature_before_decoding() {
     use super::proxy::{ForwardingError, VelocityProxy};
-    use openssl::{hash::MessageDigest, pkey::PKey, sign::Signer};
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::Sha256;
 
-    let key = PKey::hmac(b"test secret").unwrap();
-    let mut signer = Signer::new(MessageDigest::sha256(), &key).unwrap();
+    let mut mac = Hmac::<Sha256>::new_from_slice(b"test secret").unwrap();
     let mut message = vec![1, 9];
     message.extend_from_slice(b"192.0.2.1");
     message.extend_from_slice(&ALICE);
     message.extend_from_slice(b"\x05Alice\x01\x08textures\x03xyz\x00");
-    signer.update(&message).unwrap();
-    let mut packet = signer.sign_to_vec().unwrap();
+    mac.update(&message);
+    let mut packet = mac.finalize().into_bytes().to_vec();
     packet.extend_from_slice(&message);
     let (data, trailing) = VelocityProxy::decode(&packet, b"test secret").unwrap();
     assert_eq!(data.address.to_string(), "192.0.2.1");

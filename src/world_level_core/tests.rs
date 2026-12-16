@@ -438,7 +438,7 @@ fn climate_boxes_match_the_full_canvas_export() {
         writeln!(records, "{} {}", point.offset, point.biome).unwrap();
         assert!(keys::ALL.contains(&point.biome));
     }
-    let digest: String = openssl::sha::sha256(records.as_bytes())
+    let digest: String = crate::crypto::sha256(records.as_bytes())
         .into_iter()
         .map(|x| format!("{x:02x}"))
         .collect();
@@ -901,7 +901,7 @@ fn validator_reports_raw_targets_and_never_walks_nested_links() {
 fn biome_keys_and_weather_match_canvas() {
     let mut records = keys::ALL.join("\n");
     records.push('\n');
-    let digest: String = openssl::sha::sha256(records.as_bytes())
+    let digest: String = crate::crypto::sha256(records.as_bytes())
         .into_iter()
         .map(|x| format!("{x:02x}"))
         .collect();

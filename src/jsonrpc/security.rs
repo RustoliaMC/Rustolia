@@ -1,13 +1,15 @@
 //! Management authentication and PKCS#12 TLS configuration.
 
-use std::{env, fs, io, path::Path};
+use std::{env, fs, io, path::Path, sync::Arc};
 
-use openssl::{
-    memcmp,
-    pkcs12::Pkcs12,
-    sha::sha256,
-    ssl::{SslAcceptor, SslMethod},
+use crate::crypto::sha256;
+use p12_keystore::Pkcs12Archive;
+use rustls::{
+    ServerConfig,
+    sign::{CertifiedKey, SingleCertAndKey},
 };
+use rustls_pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 pub struct SecurityConfig {
@@ -92,7 +94,7 @@ impl AuthenticationHandler {
         // Both operands have fixed width independent of the configured token.
         // The amount of hashing depends only on the caller-supplied input.
         let supplied_digest = Zeroizing::new(sha256(supplied.as_bytes()));
-        memcmp::eq(&*supplied_digest, &*self.config.digest)
+        bool::from(supplied_digest.ct_eq(&*self.config.digest))
     }
 
     pub fn authenticate(
@@ -128,7 +130,10 @@ pub struct JsonRpcSslContextProvider;
 impl JsonRpcSslContextProvider {
     pub const PASSWORD_ENV: &str = "MINECRAFT_MANAGEMENT_TLS_KEYSTORE_PASSWORD";
 
-    pub fn create_from(keystore: &Path, configured_password: &str) -> io::Result<SslAcceptor> {
+    pub fn create_from(
+        keystore: &Path,
+        configured_password: &str,
+    ) -> io::Result<Arc<ServerConfig>> {
         Self::create_with_password_override(keystore, configured_password, None)
     }
 
@@ -138,7 +143,7 @@ impl JsonRpcSslContextProvider {
         keystore: &Path,
         configured_password: &str,
         property_password: Option<&str>,
-    ) -> io::Result<SslAcceptor> {
+    ) -> io::Result<Arc<ServerConfig>> {
         if keystore.as_os_str().is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -156,27 +161,45 @@ impl JsonRpcSslContextProvider {
             ));
         }
         let bytes = Zeroizing::new(fs::read(keystore)?);
-        let certificate = Pkcs12::from_der(&bytes)
-            .and_then(|keystore| keystore.parse2(&password))
-            .map_err(io::Error::other)?;
-        let pkey = certificate.pkey.ok_or_else(|| {
+        // PKCS#12 bag IDs are optional. Match the first private key to the
+        // leaf by public key and retain the remaining certificate bags.
+        let archive = Pkcs12Archive::from_pkcs12(&bytes, &password).map_err(io::Error::other)?;
+        let key = archive.keys.first().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "Keystore has no private key")
         })?;
-        let cert = certificate.cert.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "Keystore has no certificate")
-        })?;
-        let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server())
+        let key = PrivatePkcs8KeyDer::from(key.key.as_der().to_vec());
+        let provider = crate::crypto::tls_provider();
+        let signing_key = provider
+            .key_provider
+            .load_private_key(key.into())
             .map_err(io::Error::other)?;
-        builder.set_private_key(&pkey).map_err(io::Error::other)?;
-        builder.set_certificate(&cert).map_err(io::Error::other)?;
-        if let Some(chain) = certificate.ca {
-            for cert in chain {
-                builder
-                    .add_extra_chain_cert(cert)
-                    .map_err(io::Error::other)?;
+        let mut certs: Vec<_> = archive
+            .certs
+            .iter()
+            .map(|bag| CertificateDer::from(bag.cert.as_der().to_vec()))
+            .collect();
+        let leaf = certs
+            .iter()
+            .position(|cert| {
+                CertifiedKey::new(vec![cert.clone()], signing_key.clone())
+                    .keys_match()
+                    .is_ok()
+            })
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "Keystore has no certificate")
+            })?;
+        let mut chain = vec![certs.remove(leaf)];
+        for cert in certs {
+            if !chain.contains(&cert) {
+                chain.push(cert);
             }
         }
-        builder.check_private_key().map_err(io::Error::other)?;
-        Ok(builder.build())
+        let identity = CertifiedKey::new(chain, signing_key);
+        let tls = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(io::Error::other)?
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(SingleCertAndKey::from(identity)));
+        Ok(Arc::new(tls))
     }
 }

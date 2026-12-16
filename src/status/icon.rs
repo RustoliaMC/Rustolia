@@ -1,4 +1,6 @@
 //! CraftServer loads server-icon.png once and sends a freshly encoded PNG.
+use base64::{Engine, engine::general_purpose::STANDARD};
+
 use crate::level::open_regular;
 use crate::protocol::invalid;
 use std::io::{self, Cursor, Read};
@@ -51,8 +53,5 @@ fn read(root: &Path) -> io::Result<String> {
     let mut writer = encoder.write_header()?;
     writer.write_image_data(&pixels[..frame.buffer_size()])?;
     writer.finish()?;
-    Ok(format!(
-        "data:image/png;base64,{}",
-        openssl::base64::encode_block(&png)
-    ))
+    Ok(format!("data:image/png;base64,{}", STANDARD.encode(&png)))
 }

@@ -1,6 +1,6 @@
 //! Detect drift in every public declaration of the assembled Canvas API JAR.
 //! The full list and the last independently verified copy stay under target/.
-use openssl::sha::sha256;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -11,7 +11,7 @@ const PINNED: &str = include_str!("../parity/api/snapshot.tsv");
 
 fn digest(data: &str) -> String {
     let mut value = String::with_capacity(64);
-    for byte in sha256(data.as_bytes()) {
+    for byte in Sha256::digest(data.as_bytes()) {
         write!(&mut value, "{byte:02x}").unwrap();
     }
     value

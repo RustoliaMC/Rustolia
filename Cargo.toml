@@ -20,15 +20,28 @@ getrandom = "0.4"
 lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-decode", "safe-encode"] }
 md5 = "0.8"
 mio = { version = "1.2.4", default-features = false, features = ["net", "os-poll"] }
-openssl = { version = "0.10.82", features = ["vendored"] }
+aes = { version = "0.9.4", features = ["zeroize"] }
+base64 = "0.23.1"
+cfb8 = { version = "0.9.1", features = ["zeroize"] }
+hmac = { version = "0.13.0", features = ["zeroize"] }
+p12-keystore = "0.4.3"
+rsa = { version = "0.10.0", features = ["sha1", "std", "getrandom", "pkcs1v15"] }
+rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
+rustls-pki-types = "1"
+sha1 = "0.11.0"
+sha2 = "0.11.3"
+subtle = "2.6.1"
 png = "0.18.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = { version = "3.1.0", default-features = false, features = ["deserialize", "serialize"] }
 serde_json = { version = "1.0.157", features = ["preserve_order", "arbitrary_precision"] }
 tempfile = "3"
-ureq = { version = "3.6.0", default-features = false, features = ["native-tls"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 xxhash-rust = { version = "0.8.21", features = ["xxh32"] }
 zeroize = "1.9.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.32.0", features = ["fs"] }
+
+[dev-dependencies]
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring", "pem"] }

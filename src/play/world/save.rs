@@ -1,12 +1,12 @@
 use super::super::roster::Pose;
 use super::*;
 use crate::chunk::DATA_VERSION;
+use crate::crypto::sha256;
 use crate::generation::{self, Generator};
 use crate::level::{self, LevelSave, LevelSource, MarkerLock, SessionLock};
 use crate::nbt;
 use crate::storage::{self, Compression, RegionChunk, RegionFile, RegionPos};
 use crate::weather::SavedWeather;
-use openssl::sha::sha256;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};

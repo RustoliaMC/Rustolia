@@ -1,3 +1,4 @@
+use sha1::{Digest, Sha1 as Sha1Hasher};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -13,7 +14,7 @@ use super::{
 pub type Sha1 = [u8; 20];
 
 pub fn sha1(bytes: &[u8]) -> Sha1 {
-    openssl::sha::sha1(bytes)
+    Sha1Hasher::digest(bytes).into()
 }
 
 fn hex(hash: Sha1) -> String {

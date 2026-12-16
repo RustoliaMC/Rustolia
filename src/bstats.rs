@@ -14,7 +14,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 use ureq::Agent;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 pub const SERVICE_ID: u32 = 36076;
 pub const REPORT_URL: &str = "https://bstats.org/api/v2/data/server-implementation";
@@ -171,12 +170,7 @@ fn payload(server_uuid: &str, snapshot: Snapshot) -> Value {
 
 fn agent() -> Agent {
     Agent::config_builder()
-        .tls_config(
-            TlsConfig::builder()
-                .provider(TlsProvider::NativeTls)
-                .root_certs(RootCerts::PlatformVerifier)
-                .build(),
-        )
+        .tls_config(crate::crypto::system_http_tls())
         .proxy(None)
         .max_redirects(0)
         .http_status_as_error(false)

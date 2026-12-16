@@ -1,7 +1,7 @@
 use super::*;
+use crate::crypto::sha256;
 use crate::play::admission::{expiry, format_date};
 use crate::player_data::PlayerStore;
-use openssl::sha::sha256;
 use serde_json::{Value, json};
 
 impl Progress {

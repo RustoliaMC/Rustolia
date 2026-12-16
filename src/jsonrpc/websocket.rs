@@ -2,11 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use openssl::{
-    base64::{decode_block, encode_block},
-    sha::sha1,
-};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
+use sha1::{Digest, Sha1};
 
 use super::security::{Authentication, AuthenticationHandler, Unauthorized};
 
@@ -18,7 +16,7 @@ pub fn accept_key(key: &str) -> String {
     let mut input = Vec::with_capacity(key.len() + GUID.len());
     input.extend_from_slice(key.as_bytes());
     input.extend_from_slice(GUID);
-    encode_block(&sha1(&input))
+    STANDARD.encode(Sha1::digest(input))
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -121,8 +119,9 @@ pub fn upgrade_response(
     }
     let key = header("sec-websocket-key").ok_or(UpgradeError::BadRequest)?;
     if key.len() != 24
-        || !decode_block(key)
-            .is_ok_and(|decoded| decoded.len() == 16 && encode_block(&decoded) == key)
+        || !STANDARD
+            .decode(key)
+            .is_ok_and(|decoded| decoded.len() == 16 && STANDARD.encode(&decoded) == key)
     {
         return Err(UpgradeError::BadRequest);
     }

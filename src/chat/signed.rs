@@ -3,12 +3,12 @@
 
 use super::{Component, ResolutionSource};
 use crate::protocol::put_varint;
-use openssl::{
-    hash::MessageDigest,
-    pkey::{PKey, Private, Public},
-    rand::rand_bytes,
-    sign::{Signer, Verifier},
+use rsa::{
+    PrivateKey, PublicKey,
+    pkcs1v15::{Signature, SigningKey, VerifyingKey},
+    signature::{SignatureEncoding, Signer, Verifier},
 };
+use sha2::Sha256;
 use std::{
     future::{Future, ready},
     io,
@@ -227,19 +227,16 @@ fn signature_payload(link: MessageLink, body: &SignedBody) -> io::Result<Vec<u8>
 }
 
 pub struct KeyBasedValidator {
-    public_key: PKey<Public>,
+    public_key: VerifyingKey<Sha256>,
     expired: Box<dyn Fn() -> bool + Send + Sync>,
     last: Option<SignedChatMessage>,
     valid: bool,
 }
 
 impl KeyBasedValidator {
-    pub fn new(
-        public_key: PKey<Public>,
-        expired: impl Fn() -> bool + Send + Sync + 'static,
-    ) -> Self {
+    pub fn new(public_key: PublicKey, expired: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         Self {
-            public_key,
+            public_key: VerifyingKey::new(public_key),
             expired: Box::new(expired),
             last: None,
             valid: true,
@@ -254,11 +251,9 @@ impl KeyBasedValidator {
         let Some(signature) = &message.signature else {
             return Ok(false);
         };
-        let mut verifier = Verifier::new(MessageDigest::sha256(), &self.public_key)?;
-        Ok(verifier.verify_oneshot(
-            signature.as_ref(),
-            &signature_payload(message.link, &message.body)?,
-        )?)
+        let payload = signature_payload(message.link, &message.body)?;
+        Ok(Signature::try_from(&signature[..])
+            .is_ok_and(|signature| self.public_key.verify(&payload, &signature).is_ok()))
     }
 
     pub fn update_and_validate(&mut self, message: SignedChatMessage) -> Option<SignedChatMessage> {
@@ -307,7 +302,7 @@ impl SignedMessageValidator {
 
 pub struct LocalChatSession {
     pub session_id: ChatUuid,
-    private_key: PKey<Private>,
+    private_key: PrivateKey,
     pub public_key: ProfilePublicKey,
 }
 
@@ -325,9 +320,9 @@ pub struct RemoteSessionData {
 }
 
 impl LocalChatSession {
-    pub fn create(private_key: PKey<Private>, public_key: ProfilePublicKey) -> io::Result<Self> {
+    pub fn create(private_key: PrivateKey, public_key: ProfilePublicKey) -> io::Result<Self> {
         let mut session_id = [0; 16];
-        rand_bytes(&mut session_id)?;
+        getrandom::fill(&mut session_id).map_err(io::Error::other)?;
         session_id[6] = (session_id[6] & 0x0f) | 0x40;
         session_id[8] = (session_id[8] & 0x3f) | 0x80;
         Ok(Self::with_id(session_id, private_key, public_key))
@@ -335,7 +330,7 @@ impl LocalChatSession {
 
     pub fn with_id(
         session_id: ChatUuid,
-        private_key: PKey<Private>,
+        private_key: PrivateKey,
         public_key: ProfilePublicKey,
     ) -> Self {
         Self {
@@ -352,7 +347,7 @@ impl LocalChatSession {
                 sender,
                 session_id: self.session_id,
             }),
-            key: self.private_key.clone(),
+            key: SigningKey::new(self.private_key.clone()),
         }
     }
 
@@ -366,7 +361,7 @@ impl LocalChatSession {
 
 pub struct MessageEncoder {
     next: Option<MessageLink>,
-    key: PKey<Private>,
+    key: SigningKey<Sha256>,
 }
 
 impl MessageEncoder {
@@ -381,9 +376,12 @@ impl MessageEncoder {
             .index
             .checked_add(1)
             .map(|index| MessageLink { index, ..link });
-        let mut signer = Signer::new(MessageDigest::sha256(), &self.key)?;
-        let bytes = signer.sign_oneshot_to_vec(&signature_payload(link, body)?)?;
-        let bytes: [u8; 256] = bytes.try_into().map_err(|_| {
+        let bytes = self
+            .key
+            .try_sign(&signature_payload(link, body)?)
+            .map_err(io::Error::other)?
+            .to_bytes();
+        let bytes: [u8; 256] = bytes.as_ref().try_into().map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "expected a 2048-bit signing key",
@@ -417,3 +415,104 @@ impl ChatDecorator for PlainChatDecorator {
 }
 
 pub const PLAIN: PlainChatDecorator = PlainChatDecorator;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{
+        chat::{Body, Decoder, KeyUpdate},
+        online::{AuthenticatedProfile, SessionVerifier},
+    };
+    use rsa::pkcs8::EncodePublicKey;
+    use std::net::IpAddr;
+
+    struct ProfileAuthority(VerifyingKey<sha1::Sha1>);
+
+    impl SessionVerifier for ProfileAuthority {
+        fn profile_key(&self, payload: &[u8], signature: &[u8]) -> io::Result<Option<bool>> {
+            let valid = Signature::try_from(signature)
+                .is_ok_and(|signature| self.0.verify(payload, &signature).is_ok());
+            Ok(Some(valid))
+        }
+
+        fn verify(&self, _: &str, _: &str, _: IpAddr) -> io::Result<Option<AuthenticatedProfile>> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn signed_chat_round_trips_through_the_protocol_decoder() {
+        let key = PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
+        let public = key.to_public_key();
+        let der = public.to_public_key_der().unwrap().to_vec();
+        let authority = ProfileAuthority(VerifyingKey::new(public.clone()));
+        let sender = [1; 16];
+        let session = [2; 16];
+        let expires_at_millis = i64::MAX;
+        let mut payload = sender.to_vec();
+        payload.extend(expires_at_millis.to_be_bytes());
+        payload.extend(&der);
+        let signature = key.pkcs1v15_sign::<sha1::Sha1>(&payload).unwrap();
+
+        let mut wire = session.to_vec();
+        wire.extend(expires_at_millis.to_be_bytes());
+        put_varint(&mut wire, der.len());
+        wire.extend(&der);
+        put_varint(&mut wire, signature.len());
+        wire.extend(&signature);
+
+        let mut decoder = Decoder::default();
+        assert!(matches!(
+            decoder.initialize(sender, &wire, Some(&authority)).unwrap(),
+            KeyUpdate::Publish(_)
+        ));
+        let local = LocalChatSession::with_id(
+            session,
+            key,
+            ProfilePublicKey {
+                expires_at_millis,
+                key_der: der,
+                authority_signature: signature,
+            },
+        );
+        let mut encoder = local.create_message_encoder(sender);
+        let body = SignedBody {
+            content: "héllo".to_owned(),
+            timestamp_millis: 1_234_567,
+            salt: -123,
+            last_seen: vec![Arc::new([9; 256])],
+        };
+        let (link, signature) = encoder.pack(&body).unwrap().unwrap();
+        let message = SignedChatMessage {
+            link,
+            body: body.clone(),
+            signature: Some(signature.clone()),
+            unsigned_content: None,
+            filter_mask: MessageFilterMask::PassThrough,
+        };
+        assert!(
+            KeyBasedValidator::new(public, || false)
+                .update_and_validate(message)
+                .is_some()
+        );
+        let packet_body = |text, signature| Body {
+            text,
+            timestamp: body.timestamp_millis,
+            salt: body.salt,
+            signature: Some(signature),
+            seen: &body.last_seen,
+        };
+        let decoded = decoder
+            .unpack(sender, packet_body(&body.content, signature), true, false)
+            .unwrap();
+        assert_eq!(decoded.text, body.content);
+
+        let (_, signature) = encoder.pack(&body).unwrap().unwrap();
+        assert_eq!(
+            decoder
+                .unpack(sender, packet_body("tampered", signature), true, false)
+                .unwrap_err(),
+            "chat.disabled.invalid_signature"
+        );
+    }
+}

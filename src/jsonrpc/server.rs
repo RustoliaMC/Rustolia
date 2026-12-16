@@ -10,7 +10,7 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use openssl::ssl::SslAcceptor;
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::Value;
 
 use super::connection::{Connection, JsonRpcLogger, PendingReply};
@@ -86,7 +86,7 @@ pub(super) struct Runtime {
     pub api: Arc<MinecraftApi>,
     logger: JsonRpcLogger,
     auth: AuthenticationHandler,
-    tls: Option<SslAcceptor>,
+    tls: Option<Arc<ServerConfig>>,
     clients: Mutex<Clients>,
     stopping: AtomicBool,
 }
@@ -140,7 +140,7 @@ impl ManagementServer {
         auth: AuthenticationHandler,
         api: Arc<MinecraftApi>,
         logger: JsonRpcLogger,
-        tls: SslAcceptor,
+        tls: Arc<ServerConfig>,
     ) -> io::Result<Self> {
         Self::start(address, auth, api, logger, Some(tls))
     }
@@ -150,7 +150,7 @@ impl ManagementServer {
         auth: AuthenticationHandler,
         api: Arc<MinecraftApi>,
         logger: JsonRpcLogger,
-        tls: Option<SslAcceptor>,
+        tls: Option<Arc<ServerConfig>>,
     ) -> io::Result<Self> {
         let listener = TcpListener::bind(address)?;
         let address = listener.local_addr()?;
@@ -333,7 +333,10 @@ fn serve(id: u64, runtime: &Runtime, socket: TcpStream, address: SocketAddr) -> 
 
     let control = socket.try_clone()?;
     let mut stream: Box<dyn Stream> = if let Some(tls) = &runtime.tls {
-        Box::new(tls.accept(socket).map_err(io::Error::other)?)
+        let mut socket = socket;
+        let mut connection = ServerConnection::new(tls.clone()).map_err(io::Error::other)?;
+        connection.complete_io(&mut socket)?;
+        Box::new(StreamOwned::new(connection, socket))
     } else {
         Box::new(socket)
     };

@@ -151,7 +151,7 @@ fn dimension_info(
     put_varint(&mut login, holder as usize);
     put_string(&mut login, dimension.id());
     let seed = seed.map_or(0i64, |seed| {
-        let digest = openssl::sha::sha256(&seed.to_le_bytes());
+        let digest = crate::crypto::sha256(&seed.to_le_bytes());
         i64::from_le_bytes(digest[..8].try_into().unwrap())
     });
     login.extend(seed.to_be_bytes());

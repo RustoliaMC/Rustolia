@@ -11,12 +11,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use openssl::{
-    asn1::Asn1Time,
-    hash::{Hasher, MessageDigest},
-};
+use crate::civil_time::civil_from_days;
 use serde::{Serialize, Serializer, ser::SerializeMap};
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use sha1::Sha1;
+use sha2::{Digest, Sha256, Sha512};
 
 use super::invalid;
 
@@ -117,12 +115,48 @@ pub enum DownloadHash {
 }
 
 impl DownloadHash {
-    fn digest(self) -> MessageDigest {
+    fn size(self) -> usize {
         match self {
-            Self::Sha1 => MessageDigest::sha1(),
-            Self::Sha256 => MessageDigest::sha256(),
-            Self::Sha512 => MessageDigest::sha512(),
-            Self::Md5 => MessageDigest::md5(),
+            Self::Sha1 => 20,
+            Self::Sha256 => 32,
+            Self::Sha512 => 64,
+            Self::Md5 => 16,
+        }
+    }
+
+    fn hasher(self) -> DownloadHasher {
+        match self {
+            Self::Sha1 => DownloadHasher::Sha1(Sha1::new()),
+            Self::Sha256 => DownloadHasher::Sha256(Sha256::new()),
+            Self::Sha512 => DownloadHasher::Sha512(Sha512::new()),
+            Self::Md5 => DownloadHasher::Md5(md5::Context::new()),
+        }
+    }
+}
+
+enum DownloadHasher {
+    Sha1(Sha1),
+    Sha256(Sha256),
+    Sha512(Sha512),
+    Md5(md5::Context),
+}
+
+impl DownloadHasher {
+    fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Sha1(hash) => hash.update(bytes),
+            Self::Sha256(hash) => hash.update(bytes),
+            Self::Sha512(hash) => hash.update(bytes),
+            Self::Md5(hash) => hash.consume(bytes),
+        }
+    }
+
+    fn finalize_hex(self) -> String {
+        match self {
+            Self::Sha1(hash) => hex(&hash.finalize()),
+            Self::Sha256(hash) => hex(&hash.finalize()),
+            Self::Sha512(hash) => hex(&hash.finalize()),
+            Self::Md5(hash) => hex(&hash.finalize().0),
         }
     }
 }
@@ -267,12 +301,7 @@ fn run_batch(
     let mut result = BatchResult::default();
     let agent = ureq::Agent::config_builder()
         .proxy(config.proxy.clone())
-        .tls_config(
-            TlsConfig::builder()
-                .provider(TlsProvider::NativeTls)
-                .root_certs(RootCerts::PlatformVerifier)
-                .build(),
-        )
+        .tls_config(crate::crypto::system_http_tls())
         .timeout_global(Some(Duration::from_secs(120)))
         .build()
         .new_agent();
@@ -334,22 +363,19 @@ fn uuid_string(bytes: DownloadId) -> String {
 
 fn timestamp(time: SystemTime) -> io::Result<String> {
     let time = time.duration_since(UNIX_EPOCH).map_err(io::Error::other)?;
-    let seconds = time.as_secs().try_into().map_err(io::Error::other)?;
-    let formatted = Asn1Time::from_unix(seconds)
-        .map_err(io::Error::other)?
-        .to_string();
-    let parts: Vec<_> = formatted.split_ascii_whitespace().collect();
-    let [month, day, clock, year, "GMT"] = parts.as_slice() else {
-        return Err(invalid("invalid ASN.1 date"));
-    };
-    let month = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ]
-    .iter()
-    .position(|name| name == month)
-    .ok_or_else(|| invalid("invalid ASN.1 month"))?
-        + 1;
-    let day: u8 = day.parse().map_err(io::Error::other)?;
+    let seconds = time.as_secs();
+    let (year, month, day) = civil_from_days((seconds / 86_400) as i64);
+    if year > 9999 {
+        return Err(io::Error::other(
+            "date is outside the supported calendar range",
+        ));
+    }
+    let clock = format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600 % 24,
+        seconds / 60 % 60,
+        seconds % 60
+    );
     let fractional = time.subsec_nanos();
     if fractional == 0 {
         Ok(format!("{year}-{month:02}-{day:02}T{clock}Z"))
@@ -369,16 +395,23 @@ fn hex(bytes: &[u8]) -> String {
     output
 }
 
-fn cached_file_valid(path: &Path, digest: MessageDigest, expected: &str, limit: u64) -> bool {
+fn cached_file_valid(path: &Path, digest: DownloadHash, expected: &str, limit: u64) -> bool {
     (|| -> io::Result<bool> {
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.is_file() || metadata.len() > limit {
             return Ok(false);
         }
-        let mut file = File::open(path)?;
-        let mut hash = Hasher::new(digest)?;
-        io::copy(&mut (&mut file).take(limit.saturating_add(1)), &mut hash)?;
-        Ok(hex(&hash.finish()?) == expected)
+        let mut file = File::open(path)?.take(limit.saturating_add(1));
+        let mut hash = digest.hasher();
+        let mut block = [0; 8196];
+        loop {
+            let read = file.read(&mut block)?;
+            if read == 0 {
+                break;
+            }
+            hash.update(&block[..read]);
+        }
+        Ok(hash.finalize_hex() == expected)
     })()
     .unwrap_or(false)
 }
@@ -395,7 +428,7 @@ fn download(
     request: &DownloadRequest,
     config: &BatchConfig,
 ) -> io::Result<PathBuf> {
-    let digest = config.hash_function.digest();
+    let digest = config.hash_function;
     let expected = request.hash.as_ref().map(|hash| hash.to_ascii_lowercase());
     if let Some(expected) = &expected
         && (expected.len() != digest.size() * 2 || !expected.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -436,7 +469,7 @@ fn download(
         .prefix("download")
         .suffix(".tmp")
         .tempfile_in(directory)?;
-    let mut hash = Hasher::new(digest)?;
+    let mut hash = digest.hasher();
     let mut reader = response.body_mut().as_reader();
     let mut block = [0; 8196];
     let mut total = 0;
@@ -452,10 +485,10 @@ fn download(
         if total > config.max_size {
             return Err(invalid("download exceeds size limit"));
         }
-        hash.update(&block[..read])?;
+        hash.update(&block[..read]);
         temporary.write_all(&block[..read])?;
     }
-    let actual = hex(&hash.finish()?);
+    let actual = hash.finalize_hex();
     if expected
         .as_ref()
         .is_some_and(|expected| *expected != actual)

@@ -1,5 +1,7 @@
 //! Source RCON transport and its server command source.
 
+use subtle::ConstantTimeEq;
+
 use crate::server_services::{core::ServerInterface, permissions::LevelBasedPermissionSet};
 use std::{
     io::{self, Read, Write},
@@ -192,7 +194,7 @@ pub struct RconClient {
 impl RconClient {
     pub fn new(password: &str) -> Self {
         Self {
-            password_hash: Zeroizing::new(openssl::sha::sha256(password.as_bytes())),
+            password_hash: Zeroizing::new(crate::crypto::sha256(password.as_bytes())),
             authenticated: false,
         }
     }
@@ -217,9 +219,9 @@ impl RconClient {
         };
         match packet.kind {
             AUTH => {
-                let input_hash = Zeroizing::new(openssl::sha::sha256(&body));
-                self.authenticated = openssl::memcmp::eq(&input_hash[..], &self.password_hash[..])
-                    & !body.is_empty();
+                let input_hash = Zeroizing::new(crate::crypto::sha256(&body));
+                self.authenticated =
+                    bool::from(input_hash.ct_eq(&*self.password_hash)) & !body.is_empty();
                 auth(if self.authenticated { id } else { -1 })
             }
             EXEC_COMMAND if !self.authenticated => auth(-1),
@@ -350,7 +352,7 @@ impl RconThread {
         }
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
-        let password_hash = Zeroizing::new(openssl::sha::sha256(password.as_bytes()));
+        let password_hash = Zeroizing::new(crate::crypto::sha256(password.as_bytes()));
         let worker = GenericThread::start("RCON Listener", move |running| {
             let mut clients: Vec<(TcpStream, JoinHandle<()>)> = Vec::new();
             while running.load(Ordering::Acquire) {

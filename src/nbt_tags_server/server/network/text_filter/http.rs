@@ -1,12 +1,11 @@
 //! JSON configuration and HTTP transport for the moderation services.
 
+use base64::{Engine, engine::general_purpose::STANDARD};
+
 use super::*;
 use serde_json::{Map, Value};
 use std::{io::Read, path::PathBuf, time::Duration};
-use ureq::{
-    http::Uri,
-    tls::{RootCerts, TlsConfig, TlsProvider},
-};
+use ureq::http::Uri;
 
 #[derive(Clone)]
 pub struct PlayerSafetyCredentials {
@@ -253,7 +252,7 @@ fn basic_header(key: &str) -> String {
         .chars()
         .map(|ch| if ch.is_ascii() { ch as u8 } else { b'?' })
         .collect();
-    format!("Basic {}", openssl::base64::encode_block(&bytes))
+    format!("Basic {}", STANDARD.encode(&bytes))
 }
 
 fn mask_indices(value: &Value) -> Result<Vec<i32>, RequestFailed> {
@@ -378,12 +377,7 @@ impl<T: PlayerSafetyTokenSource> FilterTransport for HttpFilterTransport<T> {
                 .collect(),
         );
         let agent = ureq::Agent::config_builder()
-            .tls_config(
-                TlsConfig::builder()
-                    .provider(TlsProvider::NativeTls)
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            )
+            .tls_config(crate::crypto::system_http_tls())
             .timeout_connect(Some(Duration::from_millis(
                 request.connect_timeout_ms.into(),
             )))

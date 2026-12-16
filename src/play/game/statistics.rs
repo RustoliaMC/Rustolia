@@ -1,9 +1,9 @@
 //! ServerStatsCounter. Persistent keys use identifiers, while the wire uses
 //! two independent registry indices. Only send dirty counters on request.
 use super::*;
+use crate::crypto::sha256;
 use crate::player_data::PlayerStore;
 use crate::registry::statistic_target as target;
-use openssl::sha::sha256;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::BTreeMap;

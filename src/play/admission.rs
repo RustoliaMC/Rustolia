@@ -3,9 +3,9 @@
 use super::PlayerSnapshot;
 use super::operators::parse_uuid;
 use super::{LocalServer, roster::Roster};
+use crate::civil_time::days_from_civil;
 use crate::level::{check_directory, open_regular};
 use crate::protocol::{Profile, invalid};
-use openssl::asn1::Asn1Time;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -242,11 +242,20 @@ pub(super) fn expiry(text: &str) -> Option<SystemTime> {
     {
         return None;
     }
-    // Use OpenSSL's calendar parser, handling offsets separately since its
-    // timezone field stops at 12 hours and Java can also emit +1300 or +1400.
-    let compact = text[..19].replace(['-', ' ', ':'], "");
-    let local = Asn1Time::from_str(&format!("{compact}Z")).ok()?;
-    let delta = Asn1Time::from_unix(0).ok()?.diff(&local).ok()?;
+    let year = text[..4].parse::<i64>().ok()?;
+    let month = text[5..7].parse::<i64>().ok()?;
+    let day = text[8..10].parse::<i64>().ok()?;
+    let hour = text[11..13].parse::<i64>().ok()?;
+    let minute = text[14..16].parse::<i64>().ok()?;
+    let second = text[17..19].parse::<i64>().ok()?;
+    if !(1..=12).contains(&month) || day == 0 || hour >= 24 || minute >= 60 || second >= 60 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    let next_month = days_from_civil(year + i64::from(month == 12), month % 12 + 1, 1);
+    if days >= next_month {
+        return None;
+    }
     let sign = if text.as_bytes()[20] == b'-' { -1 } else { 1 };
     let hours = text[21..23].parse::<i64>().ok()?;
     let minutes = text[23..].parse::<i64>().ok()?;
@@ -254,6 +263,27 @@ pub(super) fn expiry(text: &str) -> Option<SystemTime> {
         return None;
     }
     let offset = sign * (hours * 3600 + minutes * 60);
-    let seconds = i64::from(delta.days) * 86_400 + i64::from(delta.secs) - offset;
+    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset;
     UNIX_EPOCH.checked_add(Duration::from_secs(seconds.max(0) as u64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ban_dates_validate_the_calendar_and_preserve_offsets() {
+        let local = expiry("2000-02-29 12:34:56 +1400").unwrap();
+        let utc = local.duration_since(UNIX_EPOCH).unwrap();
+        assert_eq!(format_date(utc.as_secs()), "2000-02-28 22:34:56 +0000");
+        assert_eq!(expiry("1969-12-31 23:59:59 +0000"), Some(UNIX_EPOCH));
+        for invalid in [
+            "1900-02-29 12:00:00 +0000",
+            "2000-04-31 12:00:00 +0000",
+            "2000-02-29 12:00:60 +0000",
+            "2000-02-29 12:00:00 +2400",
+        ] {
+            assert_eq!(expiry(invalid), None, "{invalid}");
+        }
+    }
 }

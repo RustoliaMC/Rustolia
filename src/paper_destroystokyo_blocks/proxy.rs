@@ -2,7 +2,10 @@
 
 use std::net::IpAddr;
 
-use openssl::{hash::MessageDigest, memcmp, pkey::PKey, sign::Signer};
+use hmac::{Hmac, KeyInit, Mac};
+use rsa::{PublicKey, pkcs8::DecodePublicKey};
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
 
 use super::{
     Uuid,
@@ -50,14 +53,11 @@ impl VelocityProxy {
         let (signature, payload) = packet
             .split_at_checked(32)
             .ok_or(ForwardingError::Truncated)?;
-        let key = PKey::hmac(secret).map_err(|_| ForwardingError::Crypto)?;
-        let mut signer =
-            Signer::new(MessageDigest::sha256(), &key).map_err(|_| ForwardingError::Crypto)?;
-        signer
-            .update(payload)
-            .map_err(|_| ForwardingError::Crypto)?;
-        let expected = signer.sign_to_vec().map_err(|_| ForwardingError::Crypto)?;
-        if expected.len() != signature.len() || !memcmp::eq(signature, &expected) {
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(secret).map_err(|_| ForwardingError::Crypto)?;
+        mac.update(payload);
+        let expected = mac.finalize().into_bytes();
+        if !bool::from(signature.ct_eq(&expected)) {
             return Err(ForwardingError::InvalidSignature);
         }
         Ok(payload)
@@ -177,7 +177,7 @@ impl<'a> ForwardedData<'a> {
     pub fn read_forwarded_key(&mut self) -> Result<ForwardedKey, ForwardingError> {
         let expires_at_millis = i64::from_be_bytes(self.array()?);
         let public_key_der = self.bytes(512)?.to_vec();
-        PKey::public_key_from_der(&public_key_der).map_err(|_| ForwardingError::Malformed)?;
+        PublicKey::from_public_key_der(&public_key_der).map_err(|_| ForwardingError::Malformed)?;
         let signature = self.bytes(4096)?.to_vec();
         Ok(ForwardedKey {
             expires_at_millis,

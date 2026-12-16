@@ -6,13 +6,21 @@
 mod tests;
 
 use super::{AuthenticatedProfile, ProfileProperty, SessionVerifier, invalid, name_valid};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use rsa::{
+    PublicKey,
+    pkcs1v15::{Signature, VerifyingKey},
+    pkcs8::DecodePublicKey,
+    signature::Verifier,
+};
 use serde::Deserialize;
+use sha1::Sha1;
 use std::io;
 use std::net::IpAddr;
 use std::sync::OnceLock;
 use std::time::Duration;
 use ureq::http::{Response, StatusCode, Uri};
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::tls::RootCerts;
 use ureq::{Agent, Body};
 
 const DISCOVERY: &str = "https://discovery.minecraftservices.com/minecraft/client";
@@ -30,12 +38,7 @@ pub struct MinecraftSessionVerifier {
 
 fn client(roots: RootCerts) -> Agent {
     Agent::config_builder()
-        .tls_config(
-            TlsConfig::builder()
-                .provider(TlsProvider::NativeTls)
-                .root_certs(roots)
-                .build(),
-        )
+        .tls_config(crate::crypto::http_tls(roots))
         .https_only(true)
         .proxy(None)
         .max_redirects(0)
@@ -123,12 +126,9 @@ impl MinecraftSessionVerifier {
 
 impl SessionVerifier for MinecraftSessionVerifier {
     fn profile_key(&self, payload: &[u8], signature: &[u8]) -> io::Result<Option<bool>> {
-        use openssl::hash::MessageDigest;
-        use openssl::pkey::{PKey, Public};
-        use openssl::sign::Verifier;
         use std::sync::{Arc, Mutex};
         use std::time::Instant;
-        type Keys = Arc<[PKey<Public>]>;
+        type Keys = Arc<[VerifyingKey<Sha1>]>;
         static CERTIFICATES: Mutex<Option<(Instant, Keys)>> = Mutex::new(None);
 
         let cached = CERTIFICATES
@@ -158,10 +158,9 @@ impl SessionVerifier for MinecraftSessionVerifier {
                 let encoded = entry["publicKey"]
                     .as_str()
                     .ok_or_else(|| invalid("invalid services public key"))?;
-                let der = openssl::base64::decode_block(encoded).map_err(unavailable)?;
-                let key = PKey::public_key_from_der(&der).map_err(unavailable)?;
-                key.rsa().map_err(unavailable)?;
-                keys.push(key);
+                let der = STANDARD.decode(encoded.trim()).map_err(unavailable)?;
+                let key = PublicKey::from_public_key_der(&der).map_err(unavailable)?;
+                keys.push(VerifyingKey::new(key));
             }
             if keys.is_empty() {
                 return Ok(None);
@@ -170,14 +169,11 @@ impl SessionVerifier for MinecraftSessionVerifier {
             *CERTIFICATES.lock().unwrap() = Some((Instant::now(), keys.clone()));
             keys
         };
-        for key in keys.iter() {
-            let mut validator = Verifier::new(MessageDigest::sha1(), key).map_err(unavailable)?;
-            validator.update(payload).map_err(unavailable)?;
-            if validator.verify(signature).unwrap_or(false) {
-                return Ok(Some(true));
-            }
-        }
-        Ok(Some(false))
+        let valid = Signature::try_from(signature).is_ok_and(|signature| {
+            keys.iter()
+                .any(|key| key.verify(payload, &signature).is_ok())
+        });
+        Ok(Some(valid))
     }
 
     fn verify(

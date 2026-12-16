@@ -120,7 +120,7 @@ impl<R: BiomeResolver> BiomeManager<R> {
 }
 
 pub fn obfuscate_seed(seed: i64) -> i64 {
-    let [a, b, c, d, e, f, g, h, ..] = openssl::sha::sha256(&seed.to_le_bytes());
+    let [a, b, c, d, e, f, g, h, ..] = crate::crypto::sha256(&seed.to_le_bytes());
     i64::from_le_bytes([a, b, c, d, e, f, g, h])
 }
 

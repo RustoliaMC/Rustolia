@@ -10,14 +10,14 @@ pub use authority::MinecraftSessionVerifier;
 pub use stream::EncryptedStream;
 
 use super::{Connection, frame, invalid, put_string, put_varint, read_string, varint};
-use openssl::encrypt::Decrypter;
-use openssl::pkey::{PKey, Private};
-use openssl::rsa::{Padding, Rsa};
-use openssl::sha::Sha1;
+use getrandom::SysRng;
+use rsa::{Pkcs1v15Encrypt, PrivateKey, PublicKey, pkcs8::EncodePublicKey, traits::PublicKeyParts};
+use sha1::{Digest, Sha1};
 use std::fmt::Write;
 use std::io;
 use std::net::{IpAddr, TcpStream};
 use std::time::Duration;
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -53,7 +53,7 @@ pub trait SessionVerifier {
 }
 
 pub struct OnlineSession {
-    key: PKey<Private>,
+    key: Box<PrivateKey>,
     public_der: Vec<u8>,
     session_id: [u8; 16],
     threshold: i32,
@@ -108,14 +108,17 @@ impl OnlineSession {
     /// The key and server session UUID are shared across connections.
     /// Each handshake uses an independent four-byte challenge.
     pub fn new(threshold: i32) -> io::Result<Self> {
-        let key = PKey::from_rsa(Rsa::generate(1024)?)?;
-        let public_der = key.public_key_to_der()?;
+        let key = PrivateKey::new(&mut SysRng, 1024).map_err(io::Error::other)?;
+        let public_der = PublicKey::from(&key)
+            .to_public_key_der()
+            .map_err(io::Error::other)?
+            .to_vec();
         let mut session_id = [0; 16];
-        openssl::rand::rand_bytes(&mut session_id)?;
+        getrandom::fill(&mut session_id).map_err(io::Error::other)?;
         session_id[6] = session_id[6] & 0x0f | 0x40;
         session_id[8] = session_id[8] & 0x3f | 0x80;
         Ok(Self {
-            key,
+            key: Box::new(key),
             public_der,
             session_id,
             threshold,
@@ -177,7 +180,7 @@ impl OnlineSession {
 
     fn exchange(&self, stream: TcpStream) -> io::Result<(Connection<EncryptedStream>, String)> {
         let mut challenge = [0; 4];
-        openssl::rand::rand_bytes(&mut challenge)?;
+        getrandom::fill(&mut challenge).map_err(io::Error::other)?;
         let mut hello = vec![0]; // empty server ID
         put_varint(&mut hello, self.public_der.len());
         hello.extend_from_slice(&self.public_der);
@@ -200,21 +203,28 @@ impl OnlineSession {
 
         // Process both fields before one generic failure. No plaintext or
         // cryptographic error details are returned to the peer.
-        let mut secret = Zeroizing::new(vec![0; self.key.size()]);
-        let mut proof = Zeroizing::new(vec![0; self.key.size()]);
-        let mut decrypt = Decrypter::new(&self.key)?;
-        decrypt.set_rsa_padding(Padding::PKCS1)?;
-        let key_len = decrypt.decrypt(encrypted_secret, &mut secret);
-        let proof_len = decrypt.decrypt(encrypted_challenge, &mut proof);
-        let matches = openssl::memcmp::eq(&proof[..challenge.len()], &challenge);
-        if !matches || !matches!(proof_len, Ok(4)) || !matches!(key_len, Ok(16)) {
+        let secret = self
+            .key
+            .decrypt(Pkcs1v15Encrypt, encrypted_secret)
+            .map(Zeroizing::new);
+        let proof = self
+            .key
+            .decrypt(Pkcs1v15Encrypt, encrypted_challenge)
+            .map(Zeroizing::new);
+        let matches = proof.as_ref().is_ok_and(|proof| {
+            bool::from(proof.get(..4).unwrap_or(&[0; 4]).ct_eq(&challenge)) && proof.len() == 4
+        });
+        let Ok(secret) = secret else {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        };
+        if !matches || secret.len() != 16 {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let mut digest = Sha1::new();
-        digest.update(&secret[..16]);
+        digest.update(&*secret);
         digest.update(&self.public_der);
-        let hash = signed_hex(digest.finish());
-        let stream = EncryptedStream::new(stream, &secret[..16])?;
+        let hash = signed_hex(digest.finalize().into());
+        let stream = EncryptedStream::new(stream, &secret)?;
         Ok((Connection::new(stream), hash))
     }
 

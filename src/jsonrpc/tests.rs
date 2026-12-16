@@ -820,63 +820,65 @@ fn live_websocket_request_and_notification_flow() {
 #[test]
 fn live_pkcs12_tls_upgrade() {
     use super::security::JsonRpcSslContextProvider;
-    use openssl::{
-        asn1::Asn1Time,
-        bn::BigNum,
-        hash::MessageDigest,
-        pkcs12::Pkcs12,
-        pkey::PKey,
-        rsa::Rsa,
-        ssl::{SslConnector, SslMethod},
-        x509::{X509, X509NameBuilder, extension::SubjectAlternativeName},
-    };
+    use p12_keystore::{Certificate, KeyStore, KeyStoreEntry, PrivateKey, PrivateKeyChain};
+    use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
+    use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
-    let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
-    let mut subject = X509NameBuilder::new().unwrap();
-    subject.append_entry_by_text("CN", "localhost").unwrap();
-    let subject = subject.build();
-    let mut cert = X509::builder().unwrap();
-    cert.set_version(2).unwrap();
-    cert.set_serial_number(&BigNum::from_u32(1).unwrap().to_asn1_integer().unwrap())
+    let mut root = CertificateParams::default();
+    root.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    root.distinguished_name = DistinguishedName::new();
+    root.distinguished_name
+        .push(DnType::CommonName, "Test Root");
+    let root = rcgen::CertifiedIssuer::self_signed(root, KeyPair::generate().unwrap()).unwrap();
+
+    let mut intermediate = CertificateParams::default();
+    intermediate.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    intermediate.distinguished_name = DistinguishedName::new();
+    intermediate
+        .distinguished_name
+        .push(DnType::CommonName, "Test Intermediate");
+    let intermediate =
+        rcgen::CertifiedIssuer::signed_by(intermediate, KeyPair::generate().unwrap(), &root)
+            .unwrap();
+    let key = KeyPair::generate().unwrap();
+    let cert = CertificateParams::new(vec!["localhost".into()])
+        .unwrap()
+        .signed_by(&key, &intermediate)
         .unwrap();
-    cert.set_subject_name(&subject).unwrap();
-    cert.set_issuer_name(&subject).unwrap();
-    cert.set_pubkey(&key).unwrap();
-    cert.set_not_before(&Asn1Time::days_from_now(0).unwrap())
-        .unwrap();
-    cert.set_not_after(&Asn1Time::days_from_now(1).unwrap())
-        .unwrap();
-    let san = SubjectAlternativeName::new()
-        .dns("localhost")
-        .build(&cert.x509v3_context(None, None))
-        .unwrap();
-    cert.append_extension(san).unwrap();
-    cert.sign(&key, MessageDigest::sha256()).unwrap();
-    let cert = cert.build();
 
     let folder = tempfile::tempdir().unwrap();
     let keystore = folder.path().join("test.p12");
     let password = std::env::var(JsonRpcSslContextProvider::PASSWORD_ENV)
         .unwrap_or_else(|_| "test-password".into());
-    let p12 = Pkcs12::builder()
-        .name("test")
-        .pkey(&key)
-        .cert(&cert)
-        .build2(&password)
-        .unwrap();
-    std::fs::write(&keystore, p12.to_der().unwrap()).unwrap();
+    let mut store = KeyStore::new();
+    let chain = PrivateKeyChain::new(
+        "test",
+        PrivateKey::from_der(&key.serialize_der()).unwrap(),
+        [
+            Certificate::from_der(cert.der()).unwrap(),
+            Certificate::from_der(intermediate.der()).unwrap(),
+        ],
+    );
+    store.add_entry("test", KeyStoreEntry::PrivateKeyChain(chain));
+    std::fs::write(&keystore, store.writer(&password).write().unwrap()).unwrap();
 
     let fixture = Fixture::new();
     let acceptor = JsonRpcSslContextProvider::create_from(&keystore, &password).unwrap();
     let server =
         ManagementServer::start_with_tls(("127.0.0.1", 0), auth(), fixture.api, logger(), acceptor)
             .unwrap();
-    let mut connector = SslConnector::builder(SslMethod::tls_client()).unwrap();
-    connector.cert_store_mut().add_cert(cert).unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add(root.der().clone()).unwrap();
+    let client = ClientConfig::builder_with_provider(crate::crypto::tls_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let connection = ClientConnection::new(client.into(), "localhost".try_into().unwrap()).unwrap();
     let tcp = TcpStream::connect(server.local_addr()).unwrap();
     tcp.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
     tcp.set_write_timeout(Some(Duration::from_secs(4))).unwrap();
-    let mut stream = BufReader::new(connector.build().connect("localhost", tcp).unwrap());
+    let mut stream = BufReader::new(StreamOwned::new(connection, tcp));
     stream
         .get_mut()
         .write_all(handshake(&format!("Authorization: Bearer {TOKEN}\r\n")).as_bytes())

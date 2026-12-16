@@ -1,7 +1,7 @@
 //! The advancement and statistics directories belong beside shared player data.
 //! Use the same lab lock, real directories and atomic publication as profiles.
 use super::*;
-use openssl::sha::sha256;
+use crate::crypto::sha256;
 
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 

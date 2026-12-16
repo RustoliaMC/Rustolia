@@ -1,15 +1,10 @@
 use super::*;
-use openssl::asn1::Asn1Time;
-use openssl::bn::BigNum;
-use openssl::hash::MessageDigest;
-use openssl::pkey::PKey;
-use openssl::rsa::Rsa;
-use openssl::ssl::{SslAcceptor, SslMethod};
-use openssl::x509::extension::SubjectAlternativeName;
-use openssl::x509::{X509, X509Name};
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use rustls_pki_types::PrivatePkcs8KeyDer;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+use std::sync::Arc;
 use std::thread;
 use ureq::tls::Certificate;
 
@@ -124,34 +119,18 @@ fn production_client_bounds_requests_and_responses() {
 
 // A disposable self-signed certificate trusted only by this test instance.
 // Both ends still complete a normal TLS handshake with hostname validation.
-fn local_authority() -> (SslAcceptor, Agent) {
-    let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
-    let mut name = X509Name::builder().unwrap();
-    name.append_entry_by_text("CN", "127.0.0.1").unwrap();
-    let name = name.build();
-    let mut cert = X509::builder().unwrap();
-    cert.set_version(2).unwrap();
-    cert.set_serial_number(&BigNum::from_u32(1).unwrap().to_asn1_integer().unwrap())
+fn local_authority() -> (Arc<ServerConfig>, Agent) {
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+    let key = PrivatePkcs8KeyDer::from(signing_key.serialize_der());
+    let server = ServerConfig::builder_with_provider(crate::crypto::tls_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.der().clone()], key.into())
         .unwrap();
-    cert.set_subject_name(&name).unwrap();
-    cert.set_issuer_name(&name).unwrap();
-    cert.set_pubkey(&key).unwrap();
-    cert.set_not_before(&Asn1Time::days_from_now(0).unwrap())
-        .unwrap();
-    cert.set_not_after(&Asn1Time::days_from_now(1).unwrap())
-        .unwrap();
-    let sans = SubjectAlternativeName::new()
-        .ip("127.0.0.1")
-        .build(&cert.x509v3_context(None, None))
-        .unwrap();
-    cert.append_extension(sans).unwrap();
-    cert.sign(&key, MessageDigest::sha256()).unwrap();
-    let cert = cert.build();
-    let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
-    acceptor.set_private_key(&key).unwrap();
-    acceptor.set_certificate(&cert).unwrap();
-    let root = Certificate::from_der(&cert.to_der().unwrap()).to_owned();
-    (acceptor.build(), client(RootCerts::new_with_certs(&[root])))
+    let root = Certificate::from_der(cert.der()).to_owned();
+    (Arc::new(server), client(RootCerts::new_with_certs(&[root])))
 }
 
 #[test]
@@ -185,7 +164,8 @@ fn local_https_checks_hash_and_optional_address_for_each_login() {
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
-            let mut tls = acceptor.accept(stream).unwrap();
+            let mut tls =
+                StreamOwned::new(ServerConnection::new(acceptor.clone()).unwrap(), stream);
             let mut lines = BufReader::new(&mut tls).lines();
             let line = lines.next().unwrap().unwrap();
             assert_eq!(

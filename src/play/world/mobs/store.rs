@@ -1,13 +1,13 @@
 //! Checkpoint residents and both independent generation histories together.
 //! Only UUIDs survive a restart. The live entity allocator supplies fresh IDs.
 use crate::chunk::DATA_VERSION;
+use crate::crypto::sha256;
 use crate::level::{open_regular, saved::lab_is_copy};
 use crate::mobs::Mob;
 use crate::nbt::{self, Compound, Limits, Tag};
 use crate::region::ChunkPos;
 use crate::storage::Compression;
 use crate::thrown::{Kind as ShotKind, Thrown};
-use openssl::sha::sha256;
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};

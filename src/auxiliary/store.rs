@@ -1,4 +1,5 @@
 use super::{Digest, EntityChunk, PoiChunk, invalid};
+use crate::crypto::sha256;
 use crate::generation::dimension::{directory, read_profile};
 use crate::level::{
     BuiltinDimension, COPY_MARKER, Dimension, LevelMetadata, MarkerLock, SessionLock,
@@ -7,7 +8,6 @@ use crate::level::{
 use crate::nbt::{self, Limits};
 use crate::region::ChunkPos;
 use crate::storage::{Compression, RegionChunk, RegionFile, RegionPos, SECTOR, replace_inline};
-use openssl::sha::sha256;
 use std::fs;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
