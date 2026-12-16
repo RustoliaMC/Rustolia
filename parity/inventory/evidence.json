@@ -11464,5 +11464,65 @@
     "kind": "unit",
     "behavior": "Inactive player state reads and writes return failure. Invalid field indices, IDs and flight encodings are rejected.",
     "test": "parity/jvm/src/api_bridge/tests.rs#player_state_abi_rejects_invalid_and_inactive_calls"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/CanonicalReference.java",
+    "kind": "unit",
+    "behavior": "Preserve null assignments as unset, report Canvas AlreadySet and NotSet errors, and recheck state after running the supplier.",
+    "test": "src/canvas_runtime/tests.rs#canonical_reference_preserves_null_and_reports_both_illegal_states"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/CanonicalReference.java",
+    "kind": "unit",
+    "behavior": "Recheck CanonicalReference after executing the supplier so concurrent initialization cannot overwrite an existing value.",
+    "test": "src/canvas_runtime/tests.rs#canonical_reference_checks_again_after_running_the_supplier"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/CollectingList.java",
+    "kind": "unit",
+    "behavior": "Preserve duplicates, insertion order, stable sorting, and Canvas index-out-of-bounds and empty-list errors.",
+    "test": "src/canvas_runtime/tests.rs#collecting_list_preserves_duplicates_order_and_stable_sorting"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/CollectingList.java",
+    "kind": "unit",
+    "behavior": "Stop checked casts on the first error and enforce cursor removal of only the current element.",
+    "test": "src/canvas_runtime/tests.rs#collecting_list_cast_stops_on_error_and_cursor_removes_only_current_item"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/ServerLocation.java",
+    "kind": "unit",
+    "behavior": "Canonicalize NaN, distinguish signed zero in equality and Java hash, and preserve position, yaw, and pitch fields.",
+    "test": "src/canvas_runtime/tests.rs#server_location_equality_and_hash_canonicalize_nan_and_distinguish_signed_zero"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/ServerLocation.java",
+    "kind": "unit",
+    "behavior": "Format Java floats and doubles, world names, and the exact MissingWorld error message.",
+    "test": "src/canvas_runtime/tests.rs#server_location_formats_java_numbers_world_names_and_missing_world_error"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/SilentLogger.java",
+    "kind": "unit",
+    "behavior": "Disable every SLF4J log level with or without a marker and accept formatted calls as no-ops.",
+    "test": "src/canvas_runtime/tests.rs#silent_logger_disables_every_level_with_or_without_a_marker"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/TickGuard.java",
+    "kind": "unit",
+    "behavior": "Validate chunk ownership checks in Canvas order and emit error or warning diagnostics matching guard severity.",
+    "test": "src/canvas_runtime/tests.rs#tick_guard_chunks_check_in_canvas_order_and_log_at_the_right_level"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/TickGuard.java",
+    "kind": "unit",
+    "behavior": "Emit Canvas entity, global, startup, and shutdown diagnostic messages according to phase and severity rules.",
+    "test": "src/canvas_runtime/tests.rs#tick_guard_entity_and_phase_diagnostics_follow_canvas_rules"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/TickGuard.java",
+    "kind": "unit",
+    "behavior": "Keep TickGuard scope thread-local and restore prior state cleanly when unwinding from a panic.",
+    "test": "src/canvas_runtime/tests.rs#tick_guard_scope_is_thread_local_and_resets_after_unwinding"
   }
 ]
