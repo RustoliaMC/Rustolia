@@ -6,6 +6,7 @@ use super::*;
 use crate::auxiliary::{EntityChunk, EntityLimits, EntityRecord};
 use crate::crypto::sha256;
 use crate::level;
+use crate::mobs::{Kind, Mob};
 use crate::nbt::Compound;
 use crate::storage::{Compression, PairJournal, RegionChunk, RegionFile, RegionPos};
 use std::collections::BTreeSet;
@@ -41,7 +42,9 @@ struct Slot {
 pub(super) struct Copied {
     journal: PairJournal,
     blocked: HashSet<ChunkPos>,
+    blocked_bytes: usize,
     protected: HashSet<Uuid>,
+    java_mobs: Mutex<Option<Vec<Mob>>>,
     slots: Mutex<BTreeMap<ChunkPos, Slot>>,
 }
 
@@ -217,7 +220,51 @@ fn standalone(entity: &EntityRecord, root: &Compound) -> bool {
         })
 }
 
+// A few loaders project a subset of a compound (for example VillagerData).
+// Require every input field to survive, including fields in nested records.
+fn preserved_fields(original: &Compound, saved: &Compound) -> bool {
+    original.iter().all(|(key, value)| {
+        saved
+            .get_utf16(key.as_utf16())
+            .is_some_and(|saved| preserved_tag(value, saved))
+    })
+}
+
+fn preserved_tag(original: &Tag, saved: &Tag) -> bool {
+    match (original, saved) {
+        (Tag::Compound(original), Tag::Compound(saved)) => preserved_fields(original, saved),
+        (Tag::List(original), Tag::List(saved)) => {
+            original.len() == saved.len()
+                && original.iter().zip(saved).all(|(a, b)| preserved_tag(a, b))
+        }
+        _ => original == saved,
+    }
+}
+
+fn java_mob(fields: &Compound, store: &Ground, save: &Save) -> Option<(Mob, Compound)> {
+    // The simulation supplies the live ID when it takes ownership at startup.
+    let mut mob = Mob::load(1, fields).ok()?;
+    mobs::prepare_saved_mob(&mut mob, &store.registry, save.dimension()).ok()?;
+    let canonical = mob.save();
+    preserved_fields(fields, &canonical).then_some((mob, canonical))
+}
+
 impl Copied {
+    pub(super) fn take_java_mobs(&self) -> Vec<Mob> {
+        // Keep Some after the handoff so a concurrent save cannot mistake
+        // the startup transfer for a ground-only mount.
+        self.java_mobs
+            .lock()
+            .unwrap()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn protects(&self, uuid: Uuid) -> bool {
+        self.protected.contains(&uuid)
+    }
+
     pub(super) fn writable(&self, pos: ChunkPos) -> bool {
         !self.blocked.contains(&pos)
     }
@@ -226,8 +273,10 @@ impl Copied {
         let dir = save.copied_entities(store.path.parent().unwrap())?;
         let journal = PairJournal::open(&dir)?;
         let mut blocked = HashSet::new();
+        let mut blocked_bytes = 0;
         let mut seen = HashSet::new();
         let mut slots = BTreeMap::new();
+        let mut java_mobs = Vec::new();
         let mut total = 0;
         let mut active = 0;
         let terrain = dir.with_file_name("region");
@@ -244,8 +293,10 @@ impl Copied {
                 let pos = entry.chunk;
                 if entry.external {
                     level::open_regular(&dir.join(format!("c.{}.{}.mcc", pos.x, pos.z)), false)?;
-                    blocked.insert(pos);
-                    continue;
+                    if !store.in_place_java {
+                        blocked.insert(pos);
+                        continue;
+                    }
                 }
                 let raw = file
                     .read_limited(pos, MAX_CHUNK_BYTES, MAX_CHUNK_BYTES)?
@@ -263,21 +314,36 @@ impl Copied {
                         return Err(invalid("duplicate entity UUID across copied chunks"));
                     }
                 }
+                // Keep external chunks and encodings the NBT reader cannot
+                // reproduce intact. The UUIDs still reserve their identities.
+                if entry.external
+                    || (store.in_place_java
+                        && nbt::write_file(chunk.as_nbt()).map_err(io::Error::other)? != raw)
+                {
+                    blocked.insert(pos);
+                    blocked_bytes += raw.len();
+                    continue;
+                }
                 let mut managed = BTreeMap::new();
                 let mut order = Vec::new();
                 let Some(Tag::List(records)) = chunk.as_nbt().get("Entities") else {
                     unreachable!()
                 };
                 let mut writable = None;
+                let mut mob_order = Vec::new();
                 for (entity, tag) in chunk.entities().iter().zip(records) {
                     let Tag::Compound(fields) = tag else {
                         unreachable!()
                     };
-                    if !matches!(
+                    let ground = matches!(
                         entity.id.as_str(),
                         "minecraft:item" | "minecraft:experience_orb"
-                    ) || !standalone(entity, fields)
-                    {
+                    );
+                    let adopt_mob = store.in_place_java
+                        && entity.passengers.is_empty()
+                        && fields.get("Passengers").is_none()
+                        && Kind::from_id(&entity.id).is_some();
+                    if !(adopt_mob || ground && standalone(entity, fields)) {
                         continue;
                     }
                     if writable.is_none() {
@@ -286,7 +352,17 @@ impl Copied {
                     if writable == Some(false) {
                         break;
                     }
-                    let canonical = if entity.id == "minecraft:item" {
+                    let canonical = if adopt_mob {
+                        let Some((mob, canonical)) = java_mob(fields, store, save) else {
+                            continue;
+                        };
+                        let Ok(raw) = encode(&canonical) else {
+                            continue;
+                        };
+                        java_mobs.push(mob);
+                        mob_order.push(entity.uuid);
+                        raw
+                    } else if entity.id == "minecraft:item" {
                         let Ok(item) = GroundItem::from_nbt(store.id()?, fields, &store.registry)
                         else {
                             continue;
@@ -306,9 +382,13 @@ impl Copied {
                     if active > MAX_ACTIVE {
                         return Err(invalid("active copied ground entity limit exceeded"));
                     }
-                    order.push(entity.uuid);
+                    if ground {
+                        order.push(entity.uuid);
+                    }
                     managed.insert(entity.uuid, sha256(&canonical));
                 }
+                mob_order.sort_unstable();
+                order.extend(mob_order);
                 slots.insert(
                     pos,
                     Slot {
@@ -328,7 +408,9 @@ impl Copied {
         Ok(Self {
             journal,
             blocked,
+            blocked_bytes,
             protected: seen,
+            java_mobs: Mutex::new((!java_mobs.is_empty()).then_some(java_mobs)),
             slots: Mutex::new(slots),
         })
     }

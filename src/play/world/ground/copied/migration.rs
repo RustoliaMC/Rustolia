@@ -200,7 +200,7 @@ pub fn migrate_ground(
         if !identical(&store.path, &original)? {
             return Err(invalid("missing legacy ground file"));
         }
-        copy.save(&save, &store)?;
+        copy.save(&save, &store, |_| unreachable!())?;
     } else if already != records.len() || !(staged || archived) {
         return Err(invalid(
             "legacy ground entity UUID collision or incomplete migration",

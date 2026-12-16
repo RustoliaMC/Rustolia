@@ -179,7 +179,17 @@ impl SaveContext {
                 sink.failure(FAILED, &error);
                 return Err(error);
             }
-            jobs.extend(world.live.region_ids().into_iter().filter_map(|id| {
+            let regions = world.live.region_ids();
+            if regions.is_empty() && world.in_place_java() {
+                // The last ticket may have gone away with unsaved residents.
+                if let Err(error) = self.checkpoint(&world.live, || {
+                    world.save_ground_and_chunks(PearlSave::KeepPrevious)
+                }) {
+                    sink.failure(FAILED, &error);
+                    return Err(error);
+                }
+            }
+            jobs.extend(regions.into_iter().filter_map(|id| {
                 self.region_job(world.dimension(), id, flush, PearlSave::KeepPrevious)
             }));
         }

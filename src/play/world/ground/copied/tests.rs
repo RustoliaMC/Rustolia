@@ -291,7 +291,7 @@ fn interrupted_ground_publication_recovers_before_loading_or_editing() {
         state.slices.remove(old[0].id());
         store.publish(vec![item(1, 0.25, 0.)]);
         copy.journal.after_rename = Some(|| std::process::exit(89));
-        copy.save(&save, &store).unwrap();
+        copy.save(&save, &store, |_| unreachable!()).unwrap();
         panic!("expected interrupted checkpoint");
     }
     let fixture = Fixture::new(seed);

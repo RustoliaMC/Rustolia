@@ -142,6 +142,12 @@ impl Ground {
         }
     }
 
+    pub(super) fn take_java_mobs(&self) -> Vec<crate::mobs::Mob> {
+        self.copied
+            .as_ref()
+            .map_or_else(Vec::new, copied::Copied::take_java_mobs)
+    }
+
     fn drop_rules(&self) -> DropSettings {
         self.reload.get(self.settings, |s| s.drop_settings)
     }
@@ -185,11 +191,15 @@ impl Ground {
         Ok(())
     }
 
+    pub(super) fn writable_entities(&self, pos: ChunkPos) -> bool {
+        self.copied
+            .as_ref()
+            .is_none_or(|storage| storage.writable(pos))
+    }
+
     fn can_store(&self, chunks: &Chunks, pos: ChunkPos) -> bool {
         chunks.get(&pos).is_some_and(|loaded| {
-            self.copied
-                .as_ref()
-                .is_none_or(|storage| loaded.editable && storage.writable(pos))
+            self.copied.is_none() || (loaded.editable && self.writable_entities(pos))
         })
     }
 
@@ -209,6 +219,13 @@ impl Ground {
     }
 
     pub(super) fn has_identity(&self, uuid: [u8; 16]) -> bool {
+        if self
+            .copied
+            .as_ref()
+            .is_some_and(|store| store.protects(uuid))
+        {
+            return true;
+        }
         let state = self.state.lock().unwrap();
         state.portals.reserved(uuid)
             || state
@@ -792,7 +809,7 @@ impl World {
         self.save_spike_crystals()?;
         let ground = self.ground.get().unwrap();
         if let Some(copied) = &ground.copied {
-            return copied.save(&self.save, ground);
+            return copied.save(&self.save, ground, |pos| self.ensure_java_mob_terrain(pos));
         }
         let snapshot = match self.mobs.get() {
             Some(mobs) => {

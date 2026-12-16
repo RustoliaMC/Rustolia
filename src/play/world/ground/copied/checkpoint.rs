@@ -5,6 +5,7 @@ struct Current {
     records: BTreeMap<Uuid, Vec<u8>>,
     managed: BTreeMap<Uuid, Digest>,
     order: Vec<Uuid>,
+    has_mobs: bool,
 }
 
 struct Edit {
@@ -20,7 +21,7 @@ impl Copied {
         let mut result = BTreeMap::<ChunkPos, Current>::new();
         let mut seen = HashSet::new();
         let mut size = 0;
-        ground.saved_entities(Some(MAX_ACTIVE), |pos, id, fields| {
+        let mut emit = |pos, id, fields, mob| {
             if self.protected.contains(&id) || !seen.insert(id) || !self.writable(pos) {
                 return Err(invalid("duplicate or protected copied entity"));
             }
@@ -33,11 +34,44 @@ impl Copied {
                 return Err(invalid("copied ground entity checkpoint limit exceeded"));
             }
             let slot = result.entry(pos).or_default();
+            slot.has_mobs |= mob;
             slot.order.push(id);
             slot.managed.insert(id, sha256(&bytes));
             slot.records.insert(id, bytes);
             Ok(())
-        })?;
+        };
+        let simulation = ground.simulation.upgrade();
+        if ground.in_place_java
+            && let Some(sim) = simulation.as_ref().and_then(|sim| sim.get())
+        {
+            let (captured, groups) = sim.capture_java_mobs(|| ground.capture());
+            captured.encode(Some(MAX_ACTIVE), |pos, id, fields| {
+                emit(pos, id, fields, false)
+            })?;
+            let mut mobs = groups
+                .iter()
+                .flat_map(|group| group.iter())
+                .filter(|mob| mob.health > 0.)
+                .collect::<Vec<_>>();
+            if mobs.len() > MAX_ACTIVE {
+                return Err(invalid("active copied mob limit exceeded"));
+            }
+            mobs.sort_unstable_by_key(|mob| mob.uuid);
+            for mob in mobs {
+                mob.pose.validate()?;
+                if !(0..=i32::from(i16::MAX)).contains(&mob.hurt_ticks) {
+                    return Err(invalid("mob hurt time cannot be stored as an NBT short"));
+                }
+                emit(mob.pose.chunk(), mob.uuid, mob.save(), true)?;
+            }
+        } else {
+            if self.java_mobs.lock().unwrap().is_some() {
+                return Err(invalid("Java mob simulation has not been installed"));
+            }
+            ground.saved_entities(Some(MAX_ACTIVE), |pos, id, fields| {
+                emit(pos, id, fields, false)
+            })?;
+        }
         Ok(result)
     }
 
@@ -45,6 +79,7 @@ impl Copied {
         &self,
         save: &Save,
         ground: &Ground,
+        ensure_mob_terrain: impl Fn(ChunkPos) -> io::Result<()>,
     ) -> io::Result<()> {
         // Serialize checkpoints, including the selection of the snapshot.
         let mut prior = self.slots.lock().unwrap();
@@ -61,7 +96,7 @@ impl Copied {
             return Err(invalid("copied entity chunk limit exceeded"));
         }
         let mut changes = BTreeMap::new();
-        let mut total = 0;
+        let mut total = self.blocked_bytes;
         for pos in positions {
             let old = prior.get(&pos);
             let current = active.remove(&pos).unwrap_or_default();
@@ -91,9 +126,13 @@ impl Copied {
             return Err(invalid("copied entity region limit exceeded"));
         }
         let mut edits = BTreeMap::new();
+        let mut mob_columns = Vec::new();
         for ((x, z), updates) in changes {
             let mut file = open_region(&dir, RegionPos { x, z })?;
             for (pos, current) in updates {
+                if current.has_mobs {
+                    mob_columns.push(pos);
+                }
                 let edit = update(file.as_mut(), pos, prior.get(&pos), current)?;
                 total += edit.bytes.len();
                 if total > MAX_TOTAL_BYTES {
@@ -101,6 +140,9 @@ impl Copied {
                 }
                 edits.insert(pos, edit);
             }
+        }
+        for pos in mob_columns {
+            ensure_mob_terrain(pos)?;
         }
         save.copied_entities(ground.path.parent().unwrap())?;
         if !dir.try_exists()? {

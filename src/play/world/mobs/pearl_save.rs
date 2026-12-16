@@ -50,6 +50,10 @@ impl World {
         let Some(sim) = self.mobs.get() else {
             return Ok(Vec::new());
         };
-        sim.store.lock().unwrap().saved_pearls()
+        sim.store
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or_else(|| Ok(Vec::new()), store::Store::saved_pearls)
     }
 }

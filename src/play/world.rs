@@ -2391,7 +2391,7 @@ impl World {
         } else {
             HashMap::new()
         };
-        let frames = match residents.get() {
+        let frames = match residents.get().filter(|_| !copied) {
             Some(sim) => sim.frame_plan(&prepared)?,
             None => Vec::new(),
         };

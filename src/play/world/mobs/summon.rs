@@ -616,7 +616,9 @@ impl World {
         entity: &crate::commands::SummonEntity,
         pos: [f64; 3],
     ) -> io::Result<i32> {
-        if self.copied()
+        let name = entity.id.as_str();
+        let simple_mob = entity.data.is_none() && Kind::from_id(name).is_some();
+        if self.copied() && !(self.in_place_java() && simple_mob)
             || !game::allowed(pos)
             || !self
                 .dimension()
@@ -625,8 +627,7 @@ impl World {
         {
             return Err(invalid("summon position outside writable world"));
         }
-        let name = entity.id.as_str();
-        if entity.data.is_none() && Kind::from_id(name).is_some() {
+        if simple_mob {
             return self.summon(view, name, pos);
         }
         let mut data = entity.data.as_deref().cloned().unwrap_or_default();

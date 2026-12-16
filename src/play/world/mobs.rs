@@ -183,6 +183,69 @@ struct State {
     removed: VecDeque<Mob>,
 }
 
+pub(super) fn prepare_saved_mob(
+    mob: &mut Mob,
+    registry: &RegistrySnapshot,
+    dimension: crate::level::BuiltinDimension,
+) -> io::Result<()> {
+    if registry
+        .id("minecraft:entity_type", mob.kind.id())
+        .is_none()
+    {
+        return Err(invalid("saved mob absent from active registry"));
+    }
+    if matches!(
+        mob.kind,
+        Kind::Villager | Kind::ZombieVillager | Kind::WanderingTrader
+    ) {
+        mob.villager.set_dimension(dimension)?;
+        mob.villager.trades.validate(registry)?;
+        for stack in mob.villager.inventory.iter().flatten() {
+            if !crate::menu::supported_with_registry(stack, registry) {
+                return Err(invalid("invalid saved villager inventory"));
+            }
+        }
+    }
+    if matches!(mob.kind, Kind::Witch | Kind::CopperGolem)
+        && let Some(stack) = mob.carried_item()
+    {
+        crate::menu::metadata(registry, stack)?;
+    }
+    if mob.kind == Kind::CopperGolem
+        && let Some(poppy) = &mob.saddle
+    {
+        crate::menu::metadata(registry, poppy)?;
+    }
+    if let Some(item) = mob.mouth.as_deref() {
+        if !crate::menu::supported_with_registry(item, registry) {
+            return Err(invalid("unsupported animal mouth stack"));
+        }
+        crate::menu::metadata(registry, item)?;
+    }
+    for stack in mob.allay.held.iter().chain(&mob.allay.cargo) {
+        if !crate::menu::supported_with_registry(stack, registry) {
+            return Err(invalid("invalid allay item"));
+        }
+        crate::menu::metadata(registry, stack)?;
+    }
+    if let Some(armor) = &mob.wolf.armor {
+        crate::menu::metadata(registry, armor)?;
+    }
+    if mob.kind.horse_family() || mob.kind.nautilus() || mob.kind == Kind::HappyGhast {
+        for stack in mob
+            .horse
+            .slots
+            .iter()
+            .flatten()
+            .chain(mob.horse.armor.iter())
+            .chain(mob.saddle.iter())
+        {
+            crate::menu::metadata(registry, stack)?;
+        }
+    }
+    Ok(())
+}
+
 impl State {
     fn insert(&mut self, mob: Mob) {
         if mob.attributes.has(crate::attributes::Key::Transmit) {
@@ -409,7 +472,7 @@ pub(super) struct Simulation {
     pub(super) rewards: std::sync::RwLock<()>,
     next: AtomicI32,
     state: Mutex<State>,
-    store: Mutex<store::Store>,
+    store: Mutex<Option<store::Store>>,
 }
 
 impl Mob {
@@ -751,6 +814,9 @@ impl Simulation {
         save: &Save,
     ) -> io::Result<Vec<Population>> {
         use crate::level::BuiltinDimension;
+        if save.is_copy() {
+            return Ok(Vec::new());
+        }
         // End noise settings disable original mob generation. Structure
         // marker spawns are independent of that pass and the mob-spawn rule.
         let generator = save
@@ -762,18 +828,16 @@ impl Simulation {
             let requests = match self.dimension {
                 BuiltinDimension::Overworld => {
                     let mut requests = chunk.data.hut_spawns()?;
-                    if !save.is_copy() {
-                        requests.extend(chunk.data.elder_spawns()?);
-                        requests.extend(chunk.data.template_resident_spawns()?);
-                    }
+                    requests.extend(chunk.data.elder_spawns()?);
+                    requests.extend(chunk.data.template_resident_spawns()?);
                     requests
                 }
                 BuiltinDimension::End => chunk.data.sentry_spawns()?,
                 BuiltinDimension::Nether => Vec::new(),
             };
             let templates = match self.dimension {
-                BuiltinDimension::Overworld if !save.is_copy() => chunk.data.village_spawns()?,
-                BuiltinDimension::Nether if !save.is_copy() => chunk.data.bastion_residents()?,
+                BuiltinDimension::Overworld => chunk.data.village_spawns()?,
+                BuiltinDimension::Nether => chunk.data.bastion_residents()?,
                 _ => Vec::new(),
             };
             let markers = !requests.is_empty() || !templates.is_empty();
@@ -952,6 +1016,27 @@ impl Simulation {
         }
     }
 
+    pub(super) fn capture_java_mobs<T>(
+        &self,
+        ground: impl FnOnce() -> T,
+    ) -> (T, Vec<Arc<Vec<Mob>>>) {
+        let _rewards = self.rewards.write().unwrap();
+        let ground = ground();
+        let state = self.state.lock().unwrap();
+        let mut groups = state.by_chunk.values().cloned().collect::<Vec<_>>();
+        self.portals.snapshot(&mut groups);
+        let parked = state
+            .parked
+            .values()
+            .filter_map(|mount| match mount {
+                Parked::Animal(mob) | Parked::Boat(_, Some(mob)) => Some((**mob).clone()),
+                Parked::Boat(_, None) => None,
+            })
+            .collect();
+        groups.push(Arc::new(parked));
+        (ground, groups)
+    }
+
     pub(super) fn checkpoint<T>(
         &self,
         save: &save::Save,
@@ -961,6 +1046,9 @@ impl Simulation {
         // Serialize checkpoints before taking a snapshot. Never hold a
         // publication lock during encoding, file syncs or replacement.
         let store = self.store.lock().unwrap();
+        let store = store
+            .as_ref()
+            .ok_or_else(|| invalid("missing native mob store"))?;
         let (
             snapshot,
             raids,
@@ -1135,7 +1223,7 @@ impl Simulation {
         let mut wither_actions = Vec::new();
         let terrain: HashMap<_, _> = chunks
             .iter()
-            .filter(|(_, loaded)| loaded.editable)
+            .filter(|(pos, loaded)| loaded.editable && ground.writable_entities(**pos))
             .map(|(&pos, loaded)| (pos, loaded.chunk.read().unwrap().clone()))
             .collect();
         let climate = self.climate().with_neighbors(&terrain);
@@ -2815,6 +2903,9 @@ impl World {
             return Ok(());
         };
         let store = sim.store.lock().unwrap();
+        let Some(store) = store.as_ref() else {
+            return Ok(());
+        };
         let (owners, flights) = {
             let _rewards = sim.rewards.write().unwrap();
             let owners = sim.players.pearl_owners();
@@ -2940,7 +3031,8 @@ impl World {
         settings: &PlaySettings,
         dedicated: bool,
     ) -> io::Result<()> {
-        if self.copied() {
+        let mounted = self.in_place_java();
+        if self.copied() && !mounted {
             return Ok(());
         }
         let dimension = self.dimension();
@@ -3168,7 +3260,7 @@ impl World {
             } else {
                 dimension.sea_level()
             },
-            populate: dedicated && !self.flat(),
+            populate: dedicated && !self.copied() && !self.flat(),
             clock: self
                 .time
                 .clone()
@@ -3179,10 +3271,34 @@ impl World {
             rewards: Default::default(),
             next: AtomicI32::new(FIRST_ID),
             state: Mutex::default(),
-            store: Mutex::new(store::Store::open(directory)?),
+            store: Mutex::new(if mounted {
+                None
+            } else {
+                Some(store::Store::open(directory)?)
+            }),
         };
-        let (mut mobs, processed, populated, shots, clouds) =
-            sim.store.lock().unwrap().load(|| sim.allocate())?;
+        if mounted {
+            let ground = self
+                .ground
+                .get()
+                .ok_or_else(|| invalid("missing Java entity store"))?;
+            for mut mob in ground.take_java_mobs() {
+                mob.id = sim.allocate()?;
+                mob.baby_speed = sim.baby_zombie_movement_modifier;
+                sim.state.get_mut().unwrap().insert(mob);
+            }
+            return self
+                .mobs
+                .set(sim)
+                .map_err(|_| invalid("mob simulation already installed"));
+        }
+        let (mut mobs, processed, populated, shots, clouds) = sim
+            .store
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .load(|| sim.allocate())?;
         sim.load_raids(&self.save, &mut mobs)?;
         sim.load_placed_crystals(directory)?;
         let store::ResidentGroups {
@@ -3198,7 +3314,13 @@ impl World {
             eyes,
             fangs,
             ominous,
-        } = sim.store.lock().unwrap().take_residents();
+        } = sim
+            .store
+            .get_mut()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .take_residents();
         sim.restore_fangs(fangs)?;
         sim.publish_tnt(tnt);
         sim.restore_ominous(ominous)?;
@@ -3328,62 +3450,7 @@ impl World {
         sim.state.get_mut().unwrap().populated = populated;
         for mut mob in mobs {
             mob.baby_speed = sim.baby_zombie_movement_modifier;
-            if sim
-                .registry
-                .id("minecraft:entity_type", mob.kind.id())
-                .is_none()
-            {
-                return Err(invalid("saved mob absent from active registry"));
-            }
-            if matches!(
-                mob.kind,
-                Kind::Villager | Kind::ZombieVillager | Kind::WanderingTrader
-            ) {
-                mob.villager.set_dimension(sim.dimension)?;
-                mob.villager.trades.validate(&sim.registry)?;
-                for stack in mob.villager.inventory.iter().flatten() {
-                    if !crate::menu::supported_with_registry(stack, &sim.registry) {
-                        return Err(invalid("invalid saved villager inventory"));
-                    }
-                }
-            }
-            if matches!(mob.kind, Kind::Witch | Kind::CopperGolem)
-                && let Some(stack) = mob.carried_item()
-            {
-                crate::menu::metadata(&sim.registry, stack)?;
-            }
-            if mob.kind == Kind::CopperGolem
-                && let Some(poppy) = &mob.saddle
-            {
-                crate::menu::metadata(&sim.registry, poppy)?;
-            }
-            if let Some(item) = mob.mouth.as_deref() {
-                if !crate::menu::supported_with_registry(item, &sim.registry) {
-                    return Err(invalid("unsupported animal mouth stack"));
-                }
-                crate::menu::metadata(&sim.registry, item)?;
-            }
-            for stack in mob.allay.held.iter().chain(&mob.allay.cargo) {
-                if !crate::menu::supported_with_registry(stack, &sim.registry) {
-                    return Err(invalid("invalid allay item"));
-                }
-                crate::menu::metadata(&sim.registry, stack)?;
-            }
-            if let Some(armor) = &mob.wolf.armor {
-                crate::menu::metadata(&sim.registry, armor)?;
-            }
-            if mob.kind.horse_family() || mob.kind.nautilus() || mob.kind == Kind::HappyGhast {
-                for stack in mob
-                    .horse
-                    .slots
-                    .iter()
-                    .flatten()
-                    .chain(mob.horse.armor.iter())
-                    .chain(mob.saddle.iter())
-                {
-                    crate::menu::metadata(&sim.registry, stack)?;
-                }
-            }
+            prepare_saved_mob(&mut mob, &sim.registry, sim.dimension)?;
             if let Some(player) = boat_riders.remove(&mob.uuid) {
                 let Some(Parked::Boat(boat, rider)) =
                     sim.state.get_mut().unwrap().parked.get_mut(&player)
@@ -3524,6 +3591,8 @@ impl World {
             return Err(invalid("summon position outside loaded view"));
         }
         let simulation = self.mobs.clone();
+        let ground = self.ground.clone();
+        let mounted = self.in_place_java();
         // Resolve edge biomes before dispatch. No terrain generation on
         // the region owner and no neighbor chunk acquisition for a coat.
         let spawn_biome = if kind.wild_group()
@@ -3571,7 +3640,10 @@ impl World {
             }
             if !chunks
                 .get(&chunk)
-                .is_some_and(|c| c.editable && !(egg && c.copied))
+                .is_some_and(|c| c.editable && (!egg || !c.copied || mounted))
+                || ground
+                    .get()
+                    .is_some_and(|ground| !ground.writable_entities(chunk))
             {
                 return Err(invalid("summon position is not loaded"));
             }

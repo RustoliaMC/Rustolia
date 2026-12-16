@@ -39,6 +39,22 @@ impl World {
         self.save.java.is_some()
     }
 
+    // A mob can enter a generated column that has never needed a block save.
+    // Publish its terrain first so the next mount can adopt its entity record.
+    pub(in crate::play::world) fn ensure_java_mob_terrain(&self, pos: ChunkPos) -> io::Result<()> {
+        let _file = self.files[stripe(pos)].lock().unwrap();
+        let columns = self.save.load_columns(std::iter::once(pos), None)?;
+        let Some(column) = columns.first().filter(|c| c.editable) else {
+            return Err(invalid("Java mob occupies a read-only terrain column"));
+        };
+        if column.generated {
+            let pending = self.dirty.pending(pos);
+            let chunk = pending.as_ref().map(|chunk| chunk.read().unwrap().clone());
+            self.save.write(chunk.as_deref().unwrap_or(&column.data))?;
+        }
+        Ok(())
+    }
+
     pub(in crate::play) fn flush_java_directories(&self) -> io::Result<()> {
         self.save.check_writer()?;
         File::open(&self.save.directory)?.sync_all()?;
@@ -191,6 +207,215 @@ mod tests {
                 bytes: &nbt::write_file(fields).map_err(io::Error::other)?,
             },
         )
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn mounted_java_adopts_living_mobs_and_preserves_unknown_entities() -> io::Result<()> {
+        use crate::auxiliary::{EntityChunk, EntityPose};
+        use crate::mobs::{Kind, Mob};
+        use crate::player_data::Item;
+        use crate::trading::Offer;
+
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let region = root.join("region");
+        fs::rename(crate::play::world::tests::java_world(root), &region)?;
+        let level_path = root.join("level.dat");
+        let level_bytes = fs::read(&level_path)?;
+        let lock_path = root.join("session.lock");
+        fs::write(&lock_path, "mounted world")?;
+        let lock_bytes = fs::read(&lock_path)?;
+
+        let pos = ChunkPos::new(0, 0);
+        let mut chunk = storage::flat_chunk(pos);
+        chunk
+            .set_block(1, 64, 0, BlockState::new("minecraft:ender_chest"))
+            .map_err(io::Error::other)?;
+        assert!(chunk.set_ender_chest(1, 64, 0)?);
+        let mut terrain = chunk.into_nbt();
+        terrain.insert("foreign_chunk", Tag::Long(9876));
+        let Some(Tag::List(block_entities)) = terrain.get_mut("block_entities") else {
+            panic!("missing ender chest");
+        };
+        let [Tag::Compound(chest)] = block_entities.as_mut_slice() else {
+            panic!("expected exactly one block entity");
+        };
+        chest.insert("foreign_block_entity", Tag::Int(26));
+        write_record(&region, pos, &terrain)?;
+        let terrain_bytes = fs::read(region.join("r.0.0.mca"))?;
+
+        let pose = |x| EntityPose {
+            pos: [x, 64., 8.5],
+            ..Default::default()
+        };
+        let mut villager = Mob::new(1, Kind::Villager, pose(4.5), true)?;
+        villager.villager.profession = "minecraft:farmer";
+        villager.villager.level = 2;
+        villager.custom_name = Some("The farmer".into());
+        villager.villager.trades.offers = Some(Arc::from([Offer {
+            buy: Item::new("minecraft:wheat", 20)?,
+            buy_b: None,
+            sell: Item::new("minecraft:emerald", 1)?,
+            uses: 2,
+            max_uses: 16,
+            xp: 2,
+            multiplier: 0.05,
+            demand: 1,
+            special: 0,
+            reward_exp: true,
+            ignore_discounts: false,
+        }]));
+        let mut villager_tag = villager.save();
+        // Give the original record a different byte order from Mob::save.
+        let id = villager_tag.remove("id").unwrap();
+        villager_tag.insert("id", id);
+
+        let mut golem = Mob::new(2, Kind::IronGolem, pose(8.5), true)?;
+        golem.golem.player_created = true;
+        let zombie = Mob::new(3, Kind::Zombie, pose(12.5), true)?;
+        let mut zombie_tag = zombie.save();
+        zombie_tag.insert("SomeModData", Tag::String("keep-me".into()));
+        let mut entities = EntityChunk::new(pos);
+        entities.insert(villager_tag.clone())?;
+        entities.insert(zombie_tag.clone())?;
+        entities.insert(golem.save())?;
+        let directory = root.join("entities");
+        fs::create_dir(&directory)?;
+        write_record(&directory, pos, entities.as_nbt())?;
+
+        let settings = PlaySettings::default();
+        let registry = Arc::new(RegistrySnapshot::load(crate::assets_path::resolve(
+            VANILLA_SNAPSHOT,
+        ))?);
+        let roster = crate::play::Roster::default();
+        let read_entities = || {
+            let raw = RegionFile::open(&directory, pos.into())?
+                .read(pos)?
+                .unwrap();
+            let fields =
+                nbt::read_file(&raw, nbt::Limits::uncompressed()).map_err(io::Error::other)?;
+            EntityChunk::from_nbt(pos, fields)
+        };
+
+        let check = |world: &World, health| {
+            let groups = world.mob_snapshot(pos);
+            let active = groups
+                .iter()
+                .flat_map(|group| group.iter())
+                .collect::<Vec<_>>();
+            assert_eq!(active.len(), 2);
+            let farmer = active.iter().find(|mob| mob.uuid == villager.uuid).unwrap();
+            assert_eq!(farmer.villager.profession, "minecraft:farmer");
+            assert_eq!(farmer.villager.level, 2);
+            assert_eq!(farmer.custom_name.as_deref(), Some("The farmer"));
+            assert_eq!(farmer.save().get("Offers"), villager_tag.get("Offers"));
+            let iron = active.iter().find(|mob| mob.uuid == golem.uuid).unwrap();
+            assert!(iron.golem.player_created);
+            assert_eq!(iron.health, health);
+            assert!(!active.iter().any(|mob| mob.uuid == zombie.uuid));
+            iron.id
+        };
+        let mut checkpoint_bytes = None;
+        for round in 0..2 {
+            let (mut world, executor) = World::open_java(MountedJava::primary(root)?, &settings)?;
+            assert!(world.in_place_java());
+            world.registry = Some(registry.clone());
+            world.time = Some(crate::play::time::Time::start(
+                root, &registry, &world, None,
+            )?);
+            world.install_ground(
+                root,
+                registry.clone(),
+                settings.drop_settings,
+                settings.orb_settings,
+            )?;
+            let view = if round == 0 {
+                let (view, _) = world.watch(pos)?;
+                let control = world.live.control(pos).unwrap();
+                control.post(crate::tick::Action::Pause).unwrap();
+                world.call(pos, |_| ())?;
+                world.call(pos, |_| ())?;
+                assert!(control.is_frozen());
+                Some(view)
+            } else {
+                None
+            };
+            world.install_mobs(root, registry.clone(), roster.entities(), &settings, false)?;
+
+            let iron = check(&world, if round == 0 { 100. } else { 93. });
+            if let Some(view) = view {
+                let (hit, _) = world
+                    .hit_mob(
+                        &view,
+                        crate::play::world::Hit {
+                            entity: iron,
+                            player: 1,
+                            uuid: villager.uuid,
+                            eye: golem.pose.pos,
+                            reach: 3.,
+                            damage: 7.,
+                            knockback: [0.; 2],
+                            sweep: None,
+                            critical: false,
+                            cooled: 1.,
+                            disable_shield: false,
+                        },
+                    )?
+                    .unwrap();
+                assert!(hit.hurt);
+                check(&world, 93.);
+            }
+            world.save_ground_and_chunks(crate::play::PearlSave::All)?;
+            let bytes = fs::read(directory.join("r.0.0.mca"))?;
+            if let Some(previous) = checkpoint_bytes.replace(bytes) {
+                assert_eq!(fs::read(directory.join("r.0.0.mca"))?, previous);
+            }
+            let disk = read_entities()?;
+            assert_eq!(disk.entity_count(), 3);
+            let Some(Tag::List(records)) = disk.as_nbt().get("Entities") else {
+                panic!("missing entity records");
+            };
+            let by_uuid = |uuid| {
+                let index = disk.entities().iter().position(|e| e.uuid == uuid).unwrap();
+                let Tag::Compound(fields) = &records[index] else {
+                    panic!("expected a standalone entity");
+                };
+                fields
+            };
+            let [farmer, unknown, iron] = [villager.uuid, zombie.uuid, golem.uuid].map(by_uuid);
+            for (saved, original) in [(farmer, &villager_tag), (unknown, &zombie_tag)] {
+                assert_eq!(
+                    nbt::write_file(saved).map_err(io::Error::other)?,
+                    nbt::write_file(original).map_err(io::Error::other)?
+                );
+            }
+            assert_eq!(
+                unknown.get("SomeModData"),
+                Some(&Tag::String("keep-me".into()))
+            );
+            assert_eq!(iron.get("PlayerCreated"), Some(&Tag::Byte(1)));
+            assert_eq!(iron.get("Health"), Some(&Tag::Float(93_f32.to_bits())));
+            assert!(!root.join("rustolia.mobs.dat").exists());
+            assert_eq!(fs::read(&level_path)?, level_bytes);
+            assert_eq!(fs::read(&lock_path)?, lock_bytes);
+            assert_eq!(fs::read(region.join("r.0.0.mca"))?, terrain_bytes);
+            if round == 1 {
+                let (_view, _) = world.watch(pos)?;
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !world
+                    .mob_snapshot(pos)
+                    .iter()
+                    .flat_map(|group| group.iter())
+                    .any(|mob| mob.uuid == villager.uuid && mob.ticks > villager.ticks)
+                {
+                    assert!(Instant::now() < deadline, "mounted mobs did not tick");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            executor.shutdown().unwrap();
+        }
+        Ok(())
     }
 
     #[test]
