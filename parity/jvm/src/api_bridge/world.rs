@@ -4,6 +4,20 @@ use rustolia::{auxiliary::EntityPose, play::PluginBlockError, properties::Diffic
 
 use PluginBlockError::{Unavailable, WrongOwner};
 
+pub(crate) fn biome(dimension: i32, pos: [i32; 3], id: i32) -> Option<i32> {
+    let biome = match id {
+        -1 => None,
+        0.. => Some(id as u32),
+        _ => return None,
+    };
+    let live = crate::plugins::live_access()?;
+    match live.dimension(dimension)?.plugin_biome(pos, biome) {
+        Ok(id) => i32::try_from(id).ok(),
+        Err(WrongOwner) => Some(-2),
+        Err(Unavailable) => None,
+    }
+}
+
 pub(crate) fn create_explosion(
     dimension: i32,
     pos: [f64; 3],

@@ -1,3 +1,10 @@
+import io.papermc.paper.datacomponent.DataComponentTypes;
+import io.papermc.paper.datacomponent.item.UseCooldown;
+import io.papermc.paper.event.player.PlayerItemCooldownEvent;
+import io.papermc.paper.event.player.PlayerItemGroupCooldownEvent;
+import net.kyori.adventure.key.Key;
+import net.minecraft.network.protocol.game.ClientboundCooldownPacket;
+import org.bukkit.block.Biome;
 import io.canvasmc.canvas.WorldUnloadResult;
 import io.canvasmc.canvas.event.world.WorldUnloadAsyncEvent;
 import io.netty.buffer.Unpooled;
@@ -3198,6 +3205,163 @@ final class LiveApiProbe {
         }
     }
 
+    private static final NamespacedKey COOLDOWN_GROUP = new NamespacedKey("probe", "shared");
+    private static final NamespacedKey SHORT_COOLDOWN = new NamespacedKey("probe", "short");
+
+    private static void verifyBiomes(Player player) {
+        var world = player.getWorld();
+        var at = new Location(world, 40.75, 80.25, 40.5);
+        org.bukkit.RegionAccessor region = world;
+        var block = world.getBlockAt(at);
+        Biome original = region.getBiome(at);
+        Biome adjacent = world.getBiome(44, 80, 40);
+        var changed = original == Biome.BADLANDS ? Biome.CHERRY_GROVE : Biome.BADLANDS;
+        region.setBiome(at, changed);
+        if (block.getBiome() != changed || world.getBiome(43, 83, 43) != changed
+            || world.getBiome(44, 80, 40) != adjacent) {
+            throw new AssertionError("Live biome edit did not stay in its quart");
+        }
+        block.setBiome(original);
+        if (region.getBiome(40, 80, 40) != original) throw new AssertionError("Block biome edit was not visible");
+        var column = new ArrayList<Biome>();
+        for (int y = world.getMinHeight(); y < world.getMaxHeight(); y += 4) {
+            column.add(world.getBiome(40, y, 40));
+        }
+        var legacy = world.getBiome(40, 40);
+        world.setBiome(40, 40, changed);
+        if (world.getBiome(40, 40) != changed || world.getBiome(40, Integer.MIN_VALUE, 40) != changed
+            || world.getBiome(40, Integer.MAX_VALUE, 40) != changed) {
+            throw new AssertionError("Legacy biome column edit or height clamping failed");
+        }
+        for (int i = 0; i < column.size(); i++) {
+            world.setBiome(40, world.getMinHeight() + i * 4, 40, column.get(i));
+        }
+        if (world.getBiome(40, 40) != legacy) throw new AssertionError("Legacy biome read did not use Y=0");
+        world.setBiome(40, 80, 40, changed);
+        expectFailure(IllegalArgumentException.class, () -> region.setBiome(at, null));
+        expectFailure(IllegalArgumentException.class, () -> block.setBiome(Biome.CUSTOM));
+        CompletableFuture.runAsync(() -> {
+            expectFailure(IllegalStateException.class, () -> region.getBiome(at));
+            expectFailure(IllegalStateException.class, () -> region.setBiome(at, original));
+            expectFailure(IllegalStateException.class, block::getBiome);
+            expectFailure(IllegalStateException.class, () -> block.setBiome(original));
+        }).join();
+    }
+
+    private static void startLiveItemApis(LiveHost host, Plugin plugin, Player player) {
+        var apple = new ItemStack(Material.APPLE);
+        apple.setData(DataComponentTypes.USE_COOLDOWN, UseCooldown.useCooldown(1).cooldownGroup(COOLDOWN_GROUP));
+        expectFailure(IllegalArgumentException.class, () -> player.getCooldown((Material) null));
+        expectFailure(IllegalArgumentException.class, () -> player.hasCooldown((ItemStack) null));
+        expectFailure(IllegalArgumentException.class, () -> player.getCooldown((Key) null));
+        expectFailure(IllegalArgumentException.class, () -> player.setCooldown((Material) null, 1));
+        expectFailure(IllegalArgumentException.class, () -> player.setCooldown((ItemStack) null, 1));
+        expectFailure(IllegalArgumentException.class, () -> player.setCooldown((Key) null, 1));
+        expectFailure(IllegalArgumentException.class, () -> player.getCooldown(Material.WATER));
+        expectFailure(IllegalArgumentException.class, () -> player.setCooldown(Material.WATER, 1));
+        expectFailure(IllegalArgumentException.class, () -> player.setCooldown(apple, -1));
+        expectFailure(IllegalArgumentException.class, () -> player.setCooldown(COOLDOWN_GROUP, -1));
+        CompletableFuture.runAsync(() -> {
+            expectFailure(IllegalStateException.class, () -> player.hasCooldown(Material.SHIELD));
+            expectFailure(IllegalStateException.class, () -> player.getCooldown(apple));
+            expectFailure(IllegalStateException.class, () -> player.getCooldown(COOLDOWN_GROUP));
+            expectFailure(IllegalStateException.class, () -> player.setCooldown(Material.SHIELD, 2));
+            expectFailure(IllegalStateException.class, () -> player.setCooldown(COOLDOWN_GROUP, 2));
+            expectFailure(IllegalStateException.class, player::updateInventory);
+        }).join();
+        var events = new ArrayList<String>();
+        var listener = new Listener() {};
+        host.manager.registerEvent(PlayerItemGroupCooldownEvent.class, listener, EventPriority.NORMAL, (ignored, raw) -> {
+            var event = (PlayerItemGroupCooldownEvent) raw;
+            if (event.getPlayer() != player || !host.ownsEntity(player)) throw new AssertionError("Cooldown event owner");
+            var group = event.getCooldownGroup();
+            if (event instanceof PlayerItemCooldownEvent item && item.getType() == Material.SHIELD) {
+                events.add("cancel");
+                event.setCancelled(true);
+            } else if (event instanceof PlayerItemCooldownEvent item && item.getType() == Material.APPLE
+                && group.equals(COOLDOWN_GROUP) && event.getCooldown() == 160) {
+                events.add("edit");
+                event.setCooldown(120);
+            } else if (!(event instanceof PlayerItemCooldownEvent) && group.equals(SHORT_COOLDOWN)) {
+                events.add("group");
+            } else {
+                throw new AssertionError("Unexpected cooldown event " + group);
+            }
+        }, plugin, false);
+        try {
+            player.setCooldown(Material.SHIELD, 40);
+            if (player.hasCooldown(Material.SHIELD)) throw new AssertionError("Cancelled cooldown took effect");
+            player.setCooldown(apple, 160);
+            if (!player.hasCooldown(apple) || player.getCooldown(apple) != 120
+                || player.getCooldown(COOLDOWN_GROUP) != 120 || player.hasCooldown(Material.APPLE)) {
+                throw new AssertionError("Edited item cooldown group was not visible");
+            }
+            player.setCooldown(SHORT_COOLDOWN, 3);
+            if (player.getCooldown(SHORT_COOLDOWN) != 3 || !events.equals(List.of("cancel", "edit", "group"))) {
+                throw new AssertionError("Unexpected cooldown event ordering " + events);
+            }
+        } finally {
+            HandlerList.unregisterAll(listener);
+        }
+        player.getInventory().setItem(7, new ItemStack(Material.DIAMOND, 5));
+        player.getInventory().setItem(8, new ItemStack(Material.EMERALD, 2));
+        player.updateInventory();
+    }
+
+    private static void clearLiveCooldown(Player player) {
+        int remaining = player.getCooldown(COOLDOWN_GROUP);
+        if (remaining <= 0 || remaining >= 120 || player.getCooldown(SHORT_COOLDOWN) != 0) {
+            throw new AssertionError("Cooldown ticking or expiry failed " + remaining);
+        }
+        player.setCooldown(COOLDOWN_GROUP, 0);
+        if (player.getCooldown(COOLDOWN_GROUP) != 0) throw new AssertionError("Cooldown clear failed");
+        player.updateInventory();
+    }
+
+    private static void expectCooldown(LocalClient client, String group, int duration) throws Exception {
+        var packet = MenuProbe.next(client, ClientboundCooldownPacket.class);
+        if (!packet.cooldownGroup().toString().equals(group) || packet.duration() != duration) {
+            throw new AssertionError("Unexpected cooldown packet " + packet);
+        }
+    }
+
+    private static void verifyLiveItemApiPackets(LocalClient client) throws Exception {
+        client.command(PLAYER_STATE_COMMAND + " liveitems");
+        expectCooldown(client, "minecraft:shield", 0);
+        expectCooldown(client, COOLDOWN_GROUP.asString(), 120);
+        expectCooldown(client, SHORT_COOLDOWN.asString(), 3);
+        ClientboundContainerSetContentPacket before = null;
+        boolean shortExpired = false;
+        while (before == null || !shortExpired) {
+            // The short cooldown may expire before the inventory mailbox is drained.
+            var packet = client.receivePlayPacket();
+            if (packet instanceof ClientboundCooldownPacket cooldown) {
+                if (!cooldown.cooldownGroup().toString().equals(SHORT_COOLDOWN.asString()) || cooldown.duration() != 0) {
+                    throw new AssertionError("Unexpected cooldown expiry " + cooldown);
+                }
+                shortExpired = true;
+            } else if (packet instanceof ClientboundContainerSetContentPacket content && content.containerId() == 0
+                && content.items().get(43).is(Items.DIAMOND) && content.items().get(43).getCount() == 5) {
+                before = content;
+            }
+        }
+        if (before.items().size() != 46 || !before.items().get(44).is(Items.EMERALD)
+            || before.items().get(44).getCount() != 2 || !before.carriedItem().isEmpty()) {
+            throw new AssertionError("Inventory refresh did not send the current slots");
+        }
+        client.click(0, 32767, 44, 0, ContainerInput.PICKUP);
+        var picked = MenuProbe.content(client, 0);
+        client.command(PLAYER_STATE_COMMAND + " clearliveitems");
+        expectCooldown(client, COOLDOWN_GROUP.asString(), 0);
+        var refreshed = MenuProbe.content(client, 0);
+        if (refreshed.stateId() != ((picked.stateId() + 1) & 32767) || !refreshed.items().get(44).isEmpty()
+            || !refreshed.carriedItem().is(Items.EMERALD) || refreshed.carriedItem().getCount() != 2
+            || !refreshed.items().get(43).is(Items.DIAMOND) || refreshed.items().get(43).getCount() != 5) {
+            throw new AssertionError("Inventory refresh did not preserve the cursor, slots and state ID");
+        }
+        client.click(0, refreshed.stateId(), 44, 0, ContainerInput.PICKUP);
+    }
+
     static void verify(LiveHost host, Player player) {
         if (!previewVerified) throw new AssertionError("Missing live block placement preview");
         verifyAdmissionPlayer(player, false);
@@ -3422,6 +3586,15 @@ final class LiveApiProbe {
                     verifyVelocityAndSwing(host, plugin, player);
                     return true;
                 }
+                if (args.length == 1 && args[0].equals("liveitems")) {
+                    verifyBiomes(player);
+                    startLiveItemApis(host, plugin, player);
+                    return true;
+                }
+                if (args.length == 1 && args[0].equals("clearliveitems")) {
+                    clearLiveCooldown(player);
+                    return true;
+                }
                 if (args.length == 1 && args[0].equals("privateplayer")) {
                     verifyPrivatePlayerState(player);
                     return true;
@@ -3548,6 +3721,19 @@ final class LiveApiProbe {
     }
 
     public static void main(String[] args) throws Exception {
+        try {
+            run(args);
+        } catch (Exception | AssertionError failure) {
+            // Bootstrap redirects stderr through the server logger. Emit the
+            // failure synchronously so it survives a standalone client exit.
+            var trace = new java.io.StringWriter();
+            failure.printStackTrace(new java.io.PrintWriter(trace));
+            net.minecraft.server.Bootstrap.realStdoutPrintln(trace.toString());
+            throw failure;
+        }
+    }
+
+    private static void run(String[] args) throws Exception {
         if (args.length == 2 && args[0].equals("--inactive")) {
             try (var arena = Arena.ofConfined()) {
                 var symbols = SymbolLookup.libraryLookup(Path.of(args[1]), arena);
@@ -3833,6 +4019,7 @@ final class LiveApiProbe {
             client.command(PLAYER_STATE_COMMAND + " velocityswing");
             verifyVelocityAndSwingPackets(client, playerId);
             verifyVelocityAndSwingPackets(observer, playerId);
+            verifyLiveItemApiPackets(client);
             MenuProbe.verifyPackets(client);
             verifyDamagePackets(client, observer, playerId);
             verifySpawnedEntityPackets(client);

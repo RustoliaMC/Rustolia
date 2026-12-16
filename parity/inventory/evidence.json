@@ -12976,5 +12976,53 @@
     "kind": "unit",
     "behavior": "MinecraftServicesProfileRepository validates player names, batches 10-name pages, reports original-case misses, and retries HTTP 429 with fresh discovery after 750ms.",
     "test": "src/canvas_vendor_api/auth.rs#repository_retries_429_with_fresh_discovery_and_resets_per_page"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftRegionAccessor.java",
+    "kind": "integration",
+    "behavior": "The native world biome bridge reads and writes the same 4x4x4 noise biome cell and leaves the neighboring cells on all axes unchanged.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_biomes_item_cooldowns_and_inventory_refresh_over_tcp"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "The native biome bridge rejects off-owner writes and unregistered IDs. The dirty column is written to Anvil and the biome remains after server reopen.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_biomes_item_cooldowns_and_inventory_refresh_over_tcp"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlock.java",
+    "kind": "integration",
+    "behavior": "The native noise biome read and write shared by block and world adapters enforce the target region owner.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_biomes_item_cooldowns_and_inventory_refresh_over_tcp"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHumanEntity.java",
+    "kind": "unit",
+    "behavior": "The cooldown and inventory refresh ABI rejects inactive sessions and missing, oversized or malformed callback input.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#biome_cooldown_and_inventory_abis_reject_invalid_and_inactive_calls"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/item/ItemCooldowns.java",
+    "kind": "unit",
+    "behavior": "A cooldown blocks gameplay for its active group, ages across ticks, clears immediately at zero, and expires other groups only once.",
+    "test": "src/play/game/eating/cooldowns.rs#item_cooldown_clear_and_expiry_share_the_gameplay_state"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/item/ServerItemCooldowns.java",
+    "kind": "integration",
+    "behavior": "Synchronous native bridge decisions model cancellation and edited duration, with remaining ticks, expiry and an explicit zero observed through the live TCP cooldown packet.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_biomes_item_cooldowns_and_inventory_refresh_over_tcp"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
+    "kind": "integration",
+    "behavior": "The owner-routed inventory refresh sends the live slot contents and carried stack with the next container state ID, and rejects off-owner calls.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_biomes_item_cooldowns_and_inventory_refresh_over_tcp"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundContainerSetContentPacket.java",
+    "kind": "integration",
+    "behavior": "The TCP inventory refresh carries all 46 player menu slots, the picked-up cursor item and an incremented state ID.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_biomes_item_cooldowns_and_inventory_refresh_over_tcp"
   }
 ]

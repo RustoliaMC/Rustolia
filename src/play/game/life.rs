@@ -75,13 +75,10 @@ pub(super) struct Life {
     pub changing_dimension: bool,
     pub item_cooldowns: std::collections::BTreeMap<String, i32>,
     pub dismount_correction: Option<(u32, [f64; 3])>,
-    pub shield_ticks: i32,
     pub arrow_count: i32,
     pub(super) arrow_decay: i32,
     pub stinger_count: i32,
     pub(super) stinger_decay: i32,
-    pub pearl_ticks: Option<i32>,
-    pub wind_charge_ticks: Option<i32>,
     pub exposure: Exposure,
     pub cooldown: hazards::Cooldown,
     pub last_hurt_by_player: Option<([u8; 16], i32)>,
@@ -272,6 +269,7 @@ impl Player {
                 self.life.portal_cooldown -=
                     elapsed.min(i64::from(self.life.portal_cooldown)) as i32;
             }
+            self.tick_item_cooldowns(session, elapsed)?;
             self.life.advance_credit(elapsed);
             self.client_load.advance(elapsed);
             if self.confirmed.is_some() {
@@ -279,6 +277,7 @@ impl Player {
             }
         } else if elapsed > 0 {
             let regen = session.level_time.rules().natural_health_regeneration;
+            let mut cooldown_ticks = elapsed;
             for _ in 0..elapsed {
                 self.client_load.advance(1);
                 self.client_load.notify(session.slot)?;
@@ -343,9 +342,8 @@ impl Player {
                         break;
                     }
                 }
-                self.tick_item_cooldowns(session)?;
-                self.tick_shield_cooldown(session)?;
-                self.tick_pearl_cooldown(session)?;
+                self.tick_item_cooldowns(session, 1)?;
+                cooldown_ticks -= 1;
                 if self.waiting {
                     break;
                 }
@@ -356,6 +354,7 @@ impl Player {
                     }
                 }
             }
+            self.tick_item_cooldowns(session, cooldown_ticks)?;
         }
         if session.armor.is_some() || !self.attributes.empty() {
             let mut stats = session
@@ -1701,9 +1700,9 @@ impl Player {
             self.life.last_hurt_by_player = None;
             self.life.combat = Default::default();
             self.life.item_cooldowns.clear();
-            self.life.shield_ticks = 0;
-            self.life.pearl_ticks = None;
-            self.life.wind_charge_ticks = None;
+            session
+                .slot
+                .publish_item_cooldowns(&self.life.item_cooldowns, false);
             self.life.age = 0;
             self.life.last_mob_hurt = 0;
             self.life.last_level_up = 0;

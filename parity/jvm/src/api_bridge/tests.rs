@@ -5005,3 +5005,277 @@ fn admission_abi_persists_and_controls_tcp_logins() -> std::io::Result<()> {
     fs::remove_dir_all(&root)?;
     result
 }
+
+#[test]
+fn biome_cooldown_and_inventory_abis_reject_invalid_and_inactive_calls() {
+    use crate::{
+        rustolia_plugin_api_biome as biome, rustolia_plugin_api_player_cooldown as cooldown,
+        rustolia_plugin_api_player_update_inventory as update,
+    };
+
+    extern "C" fn group(offset: i32) -> i32 {
+        i32::from(b"probe:shared"[offset as usize])
+    }
+    extern "C" fn malformed(_: i32) -> i32 {
+        256
+    }
+    extern "C" fn decide(_: i32) -> i32 {
+        -2
+    }
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    assert_eq!(biome(0, 40, 64, 40, -1), -1);
+    assert_eq!(biome(0, 40, 64, 40, -2), -1);
+    assert_eq!(cooldown(1, -1, 12, Some(group), None), -1);
+    assert_eq!(cooldown(1, 12, 12, Some(group), Some(decide)), -1);
+    assert_eq!(cooldown(1, -1, 12, None, None), -1);
+    assert_eq!(cooldown(1, -1, 1, Some(malformed), None), -1);
+    assert_eq!(cooldown(1, -1, 32768, Some(group), None), -1);
+    assert_eq!(update(1), -1);
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn live_biomes_item_cooldowns_and_inventory_refresh_over_tcp() -> std::io::Result<()> {
+    use crate::{
+        plugins::rustolia_plugin_api_player_set_item as set_item,
+        rustolia_plugin_api_biome as biome, rustolia_plugin_api_player_cooldown as cooldown,
+        rustolia_plugin_api_player_update_inventory as update,
+    };
+    use rustolia::{
+        consumption::chorus::COOLDOWN,
+        menu,
+        play::{LocalServer, PlaySettings, PlayerEventKind},
+        protocol::Connection,
+        protocol_game::{ItemStack, PacketReader, PacketWriter, WireCodec},
+        storage::RegionFile,
+    };
+    use std::{fs, io, net::TcpStream};
+
+    const GROUP: &str = "probe:shared";
+    const SHORT: &str = "probe:short";
+    const POSITION: ChunkPos = ChunkPos::new(2, 2);
+    extern "C" fn group(offset: i32) -> i32 {
+        i32::from(GROUP.as_bytes()[offset as usize])
+    }
+    extern "C" fn short(offset: i32) -> i32 {
+        i32::from(SHORT.as_bytes()[offset as usize])
+    }
+    extern "C" fn cancel(_: i32) -> i32 {
+        -1
+    }
+    extern "C" fn shorten(ticks: i32) -> i32 {
+        ticks - 25
+    }
+    extern "C" fn keep(ticks: i32) -> i32 {
+        ticks
+    }
+    extern "C" fn item(offset: i32) -> i32 {
+        i32::from(b"diamond"[offset as usize])
+    }
+    extern "C" fn visit(_: i64, _: i64) {}
+
+    fn remaining(id: i32) -> i32 {
+        cooldown(id, -1, GROUP.len() as i32, Some(group), None)
+    }
+
+    fn receive_content(
+        client: &mut Connection<TcpStream>,
+        accept: impl Fn(&[ItemStack], &ItemStack) -> bool,
+    ) -> io::Result<i32> {
+        loop {
+            let packet = client.receive()?;
+            if packet.id != menu::SET_CONTENT {
+                continue;
+            }
+            let mut body = PacketReader::new(&packet.payload, None)?;
+            assert_eq!(body.var_int()?, 0);
+            let state = body.var_int()?;
+            assert_eq!(body.var_int()?, 46);
+            let slots = (0..46)
+                .map(|_| ItemStack::read(&mut body))
+                .collect::<io::Result<Vec<_>>>()?;
+            let cursor = ItemStack::read(&mut body)?;
+            body.finish()?;
+            if accept(&slots, &cursor) {
+                return Ok(state);
+            }
+        }
+    }
+
+    fn receive_cooldown(client: &mut Connection<TcpStream>, group: &str) -> io::Result<i32> {
+        loop {
+            let packet = client.receive()?;
+            if packet.id != COOLDOWN {
+                continue;
+            }
+            let mut body = PacketReader::new(&packet.payload, None)?;
+            let key = body.string(32767)?;
+            let ticks = body.var_int()?;
+            body.finish()?;
+            if key == group {
+                return Ok(ticks);
+            }
+        }
+    }
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    let path = std::env::var_os("RUSTOLIA_PLUGIN_REGISTRY")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(rustolia::registry::VANILLA_SNAPSHOT)
+        });
+    let registry = Arc::new(RegistrySnapshot::load(path)?);
+    let biome_id = |name| registry.id("minecraft:worldgen/biome", name).unwrap() as i32;
+    let (plains, badlands) = (biome_id("minecraft:plains"), biome_id("minecraft:badlands"));
+    let diamond = registry.id("minecraft:item", "minecraft:diamond").unwrap();
+    let count = |stack: &ItemStack| match stack {
+        ItemStack::Present(stack) if stack.item_id == diamond => stack.count,
+        _ => 0,
+    };
+    let root =
+        std::env::temp_dir().join(format!("rustolia-live-biome-items-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let result = (|| -> io::Result<()> {
+        for reopen in [false, true] {
+            let (send, receive) = mpsc::channel();
+            let server = LocalServer::with_settings(
+                &root,
+                0,
+                registry.clone(),
+                PlaySettings {
+                    threshold: -1,
+                    player_details: true,
+                    player_events: Some(Arc::new(move |event| {
+                        if event.kind == PlayerEventKind::Join {
+                            send.send(event.id).unwrap();
+                        }
+                    })),
+                    ..PlaySettings::default()
+                },
+            )?;
+            let registration = crate::live::register_server(
+                &server,
+                registry.clone(),
+                visit,
+                (&rustolia::config::ServerConfig::default()).into(),
+                None,
+            )
+            .unwrap();
+            let outcome = (|| -> io::Result<()> {
+                let mut client = connect_live_fixture(server.address(), "BiomeItems")?;
+                let id = receive
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(io::Error::other)?;
+                let scheduler = server.world_access().scheduler();
+                let on_owner = |step: Box<dyn Fn() + Send>| -> io::Result<()> {
+                    let (send, receive) = mpsc::channel();
+                    scheduler
+                        .schedule(POSITION, 1, None, move |_, _| {
+                            step();
+                            let _ = send.send(());
+                        })
+                        .map_err(io::Error::other)?;
+                    receive
+                        .recv_timeout(Duration::from_secs(5))
+                        .map_err(io::Error::other)
+                };
+                assert_eq!(biome(0, 40, 64, 40, -1), -2);
+                assert_eq!(biome(0, 40, 64, 40, plains), -2);
+                assert_eq!(remaining(id), -2);
+                assert_eq!(
+                    cooldown(id, 120, GROUP.len() as i32, Some(group), Some(keep)),
+                    -2
+                );
+                assert_eq!(update(id), -2);
+                on_owner(Box::new(move || {
+                    assert_eq!(
+                        biome(0, 40, 64, 40, -1),
+                        if reopen { badlands } else { plains }
+                    );
+                    assert_eq!(biome(0, 44, 64, 40, -1), plains);
+                    assert_eq!(biome(0, 40, 68, 40, -1), plains);
+                    assert_eq!(biome(0, 40, 64, 44, -1), plains);
+                    assert_eq!(biome(0, 4096, 64, 40, -1), -2);
+                    assert_eq!(biome(0, 40, 64, 40, i32::MAX), -1);
+                    if !reopen {
+                        assert_eq!(biome(0, 40, 64, 40, badlands), badlands);
+                    }
+                    assert_eq!(biome(0, 43, 67, 43, -1), badlands);
+                    assert_eq!(remaining(id), 0);
+                }))?;
+                if reopen {
+                    return Ok(());
+                }
+                on_owner(Box::new(move || {
+                    assert_eq!(
+                        cooldown(id, -2, GROUP.len() as i32, Some(group), Some(keep)),
+                        -1
+                    );
+                    assert_eq!(
+                        cooldown(id, 125, GROUP.len() as i32, Some(group), Some(cancel)),
+                        1
+                    );
+                    assert_eq!(remaining(id), 0);
+                    assert_eq!(
+                        cooldown(id, 125, GROUP.len() as i32, Some(group), Some(shorten)),
+                        1
+                    );
+                    assert_eq!(remaining(id), 100);
+                    assert_eq!(
+                        cooldown(id, 3, SHORT.len() as i32, Some(short), Some(keep)),
+                        1
+                    );
+                }))?;
+                assert_eq!(receive_cooldown(&mut client, GROUP)?, 0);
+                assert_eq!(receive_cooldown(&mut client, GROUP)?, 100);
+                assert_eq!(receive_cooldown(&mut client, SHORT)?, 3);
+                assert_eq!(receive_cooldown(&mut client, SHORT)?, 0);
+                on_owner(Box::new(move || {
+                    assert!((1..100).contains(&remaining(id)));
+                    assert_eq!(cooldown(id, -1, SHORT.len() as i32, Some(short), None), 0);
+                    assert_eq!(
+                        cooldown(id, 0, GROUP.len() as i32, Some(group), Some(keep)),
+                        1
+                    );
+                    assert_eq!(remaining(id), 0);
+                    assert_eq!(set_item(id, 7, 5, 7, Some(item)), 1);
+                    assert_eq!(set_item(id, 8, 2, 7, Some(item)), 1);
+                    assert_eq!(update(id), 1);
+                }))?;
+                assert_eq!(receive_cooldown(&mut client, GROUP)?, 0);
+                receive_content(&mut client, |slots, cursor| {
+                    count(&slots[43]) == 5 && count(&slots[44]) == 2 && count(cursor) == 0
+                })?;
+                let mut click = PacketWriter::new();
+                click.var_int(0)?;
+                click.var_int(32767)?; // Force a correction after picking up the stack.
+                click.put(&44i16.to_be_bytes())?;
+                click.put(&[0, 0, 0, 0])?;
+                client.send(menu::CONTAINER_CLICK, &click.finish())?;
+                let picked = |slots: &[ItemStack], cursor: &ItemStack| {
+                    count(&slots[43]) == 5
+                        && matches!(slots[44], ItemStack::Empty)
+                        && count(cursor) == 2
+                };
+                let state = receive_content(&mut client, picked)?;
+                on_owner(Box::new(move || assert_eq!(update(id), 1)))?;
+                assert_eq!(receive_content(&mut client, picked)?, (state + 1) & 32767);
+                Ok(())
+            })();
+            let shutdown = server.shutdown();
+            drop(registration);
+            outcome.and(shutdown)?;
+            if !reopen {
+                let column = RegionFile::open(&root, POSITION.into())?
+                    .read_chunk(POSITION)?
+                    .expect("biome edit saved a previously unmodified column");
+                assert_eq!(*column.biome(43, 67, 43).unwrap(), "minecraft:badlands");
+            }
+        }
+        Ok(())
+    })();
+    result.and(fs::remove_dir_all(root))
+}

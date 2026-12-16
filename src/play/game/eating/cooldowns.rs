@@ -44,12 +44,7 @@ impl Player {
     }
 
     fn remaining_cooldown(&self, group: &str) -> i32 {
-        match group {
-            "minecraft:ender_pearl" => self.life.pearl_ticks.unwrap_or(0),
-            "minecraft:wind_charge" => self.life.wind_charge_ticks.unwrap_or(0),
-            "minecraft:shield" => self.life.shield_ticks,
-            _ => self.life.item_cooldowns.get(group).copied().unwrap_or(0),
-        }
+        self.life.item_cooldowns.get(group).copied().unwrap_or(0)
     }
 
     pub(in crate::play::game) fn on_item_cooldown(&self, item: &Item) -> bool {
@@ -203,33 +198,88 @@ impl Player {
         key: &str,
         ticks: i32,
     ) -> io::Result<()> {
-        match key {
-            "minecraft:ender_pearl" => self.life.pearl_ticks = Some(ticks),
-            "minecraft:wind_charge" => self.life.wind_charge_ticks = Some(ticks),
-            "minecraft:shield" => self.life.shield_ticks = ticks,
-            _ => {
-                self.life.item_cooldowns.insert(key.to_owned(), ticks);
-            }
-        }
+        self.set_item_cooldown(key, ticks);
+        session
+            .slot
+            .publish_item_cooldowns(&self.life.item_cooldowns, false);
         send(session, key, ticks)
+    }
+
+    fn set_item_cooldown(&mut self, key: &str, ticks: i32) {
+        if ticks == 0 {
+            self.life.item_cooldowns.remove(key);
+        } else {
+            self.life.item_cooldowns.insert(key.to_owned(), ticks);
+        }
+    }
+
+    pub(in crate::play::game) fn apply_plugin_cooldown(
+        &mut self,
+        session: &mut Session<'_>,
+        key: &str,
+        ticks: Option<i32>,
+    ) -> io::Result<()> {
+        if let Some(ticks) = ticks {
+            self.set_item_cooldown(key, ticks);
+            session
+                .slot
+                .publish_item_cooldowns(&self.life.item_cooldowns, true);
+        }
+        send(session, key, self.remaining_cooldown(key))
     }
 
     pub(in crate::play::game) fn tick_item_cooldowns(
         &mut self,
         session: &mut Session<'_>,
+        elapsed: i64,
     ) -> io::Result<()> {
+        if elapsed <= 0 || self.life.item_cooldowns.is_empty() {
+            return Ok(());
+        }
         let mut result = Ok(());
+        self.elapse_item_cooldowns(elapsed, |key| {
+            if result.is_ok() {
+                result = send(session, key, 0);
+            }
+        });
+        session
+            .slot
+            .publish_item_cooldowns(&self.life.item_cooldowns, false);
+        result
+    }
+
+    pub(in crate::play::game) fn elapse_item_cooldowns(
+        &mut self,
+        elapsed: i64,
+        mut expire: impl FnMut(&str),
+    ) {
         self.life.item_cooldowns.retain(|key, ticks| {
-            if *ticks > 1 {
-                *ticks -= 1;
+            let left = i64::from(*ticks) - elapsed;
+            if left > 0 {
+                *ticks = left as i32;
                 true
             } else {
-                if result.is_ok() {
-                    result = send(session, key, 0);
-                }
+                expire(key);
                 false
             }
         });
-        result
     }
+}
+
+#[test]
+fn item_cooldown_clear_and_expiry_share_the_gameplay_state() {
+    let mut player = Player::default();
+    let pearl = Item::new("minecraft:ender_pearl", 1).unwrap();
+    player.set_item_cooldown(&pearl.id, 3);
+    player.set_item_cooldown("probe:group", 5);
+    player.elapse_item_cooldowns(2, |_| panic!("expired early"));
+    assert_eq!(player.remaining_cooldown(&pearl.id), 1);
+    assert!(player.on_item_cooldown(&pearl));
+    player.set_item_cooldown(&pearl.id, 0);
+    assert!(!player.on_item_cooldown(&pearl));
+    let mut expired = Vec::new();
+    player.elapse_item_cooldowns(3, |key| expired.push(key.to_owned()));
+    player.elapse_item_cooldowns(1, |_| panic!("expired twice"));
+    assert_eq!(expired, ["probe:group"]);
+    assert!(player.life.item_cooldowns.is_empty());
 }

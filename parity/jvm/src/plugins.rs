@@ -500,7 +500,7 @@ pub extern "C" fn rustolia_plugin_collect(id: i64) -> i32 {
 const MAX_DESCRIPTOR_BYTES: i32 = 256 * 1024;
 const MAX_PLUGINS: i32 = 4096;
 
-fn bridge_text(length: i32, limit: i32, read: impl FnMut(i32) -> i32) -> Option<String> {
+pub(crate) fn bridge_text(length: i32, limit: i32, read: impl FnMut(i32) -> i32) -> Option<String> {
     if !(0..=limit).contains(&length) {
         return None;
     }

@@ -251,6 +251,38 @@ pub extern "C" fn rustolia_plugin_api_create_explosion(
     })
 }
 
+// SAFETY: this library owns these symbols. Both cooldown callbacks are synchronous.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_biome(
+    dimension: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    id: i32,
+) -> i32 {
+    plugins::ffi(|| api_bridge::world::biome(dimension, [x, y, z], id))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_cooldown(
+    id: i32,
+    ticks: i32,
+    length: i32,
+    read: Option<extern "C" fn(i32) -> i32>,
+    decide: Option<extern "C" fn(i32) -> i32>,
+) -> i32 {
+    plugins::ffi(|| {
+        let read = read?;
+        let group = plugins::bridge_text(length, 32767, |offset| read(offset))?;
+        api_bridge::players::cooldown(id, &group, ticks, decide)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_update_inventory(id: i32) -> i32 {
+    plugins::ffi(|| api_bridge::players::update_inventory(id))
+}
+
 /// Read a signed player-state value. Widening leaves room for a failure sentinel.
 // SAFETY: this library owns this symbol with this primitive-only C ABI.
 #[unsafe(no_mangle)]

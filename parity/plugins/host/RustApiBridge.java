@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.IntBinaryOperator;
+import java.util.function.IntUnaryOperator;
 import org.bukkit.plugin.PluginLoadOrder;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
@@ -58,6 +59,7 @@ final class RustApiBridge {
 
     private final Linker linker = Linker.nativeLinker();
     private final MethodHandle preflight, blockState, blockAt, blockSet, spawnEntity, registry, health;
+    private final MethodHandle biome, playerCooldown, decideCooldown, updateInventory;
     private final MethodHandle playerState, editPlayerState, playerEffects, editPlayerEffect;
     private final MethodHandle projectedPlayerHealth, damagePlayer, checkMobOwner, setMobHealth, damageMob;
     private final MethodHandle playerVelocity, playerPing, checkPlayerOwner, setPlayerVelocity, swingPlayer;
@@ -85,6 +87,14 @@ final class RustApiBridge {
         FunctionDescriptor.ofVoid(JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE);
 
     RustApiBridge(SymbolLookup symbols) throws ReflectiveOperationException {
+        biome = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_biome"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        playerCooldown = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_cooldown"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
+        decideCooldown = MethodHandles.lookup().findVirtual(CooldownDecision.class, "apply",
+            READ_BYTE.toMethodType());
+        updateInventory = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_update_inventory"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT));
         unloadCheck = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_world_unload_check"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT));
         unloadWorld = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_world_unload"),
@@ -905,6 +915,64 @@ final class RustApiBridge {
         } catch (Throwable error) {
             throw new IllegalStateException("Rust entity removal failed", error);
         }
+    }
+
+    int biome(int dimension, int x, int y, int z, int id) {
+        int result;
+        try {
+            result = (int) biome.invokeExact(dimension, x, y, z, id);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust biome access failed", error);
+        }
+        if (result == -2) throw new IllegalStateException("Not on the biome's region owner");
+        if (result < 0) throw new IllegalStateException("Live biome is unavailable");
+        return result;
+    }
+
+    private static final class CooldownDecision {
+        final IntUnaryOperator listener;
+        Throwable failure;
+
+        CooldownDecision(IntUnaryOperator listener) {
+            this.listener = listener;
+        }
+
+        int apply(int ticks) {
+            try {
+                return listener.applyAsInt(ticks);
+            } catch (Throwable error) {
+                failure = error;
+                return -2;
+            }
+        }
+    }
+
+    int playerCooldown(int id, String group, int ticks, IntUnaryOperator listener) {
+        var reader = new TextReader(group, null);
+        var decision = listener == null ? null : new CooldownDecision(listener);
+        int result;
+        try (var arena = Arena.ofConfined()) {
+            var read = linker.upcallStub(MethodHandles.insertArguments(readKey.bindTo(reader), 0, 0), READ_BYTE, arena);
+            var decide = decision == null ? MemorySegment.NULL
+                : linker.upcallStub(decideCooldown.bindTo(decision), READ_BYTE, arena);
+            result = (int) playerCooldown.invokeExact(id, ticks, reader.first.length, read, decide);
+            if (reader.failure != null) throw reader.failure;
+            if (decision != null && decision.failure != null) throw decision.failure;
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player cooldown access failed", error);
+        }
+        if (listener != null || result < 0) requirePlayerAction(result, "Player cooldown is unavailable");
+        return result;
+    }
+
+    void updateInventory(int id) {
+        int status;
+        try {
+            status = (int) updateInventory.invokeExact(id);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust inventory refresh failed", error);
+        }
+        requirePlayerAction(status, "Player inventory refresh is unavailable");
     }
 
     int registryId(String registry, String entry) {

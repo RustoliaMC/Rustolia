@@ -60,6 +60,11 @@ pub(in crate::play) enum Request {
     PluginDamage(crate::play::roster::player_state::Damage),
     PluginState(crate::play::roster::player_state::Edit),
     PluginSwing(bool),
+    PluginCooldown {
+        group: String,
+        ticks: Option<i32>,
+    },
+    PluginUpdateInventory,
     PluginEffects(Arc<crate::play::roster::player_state::EffectBatch>),
     PluginSetItem {
         slot: usize,
@@ -734,6 +739,10 @@ impl Player {
                     let swing = self.held_swing(offhand);
                     self.swing_animation(session, swing, false, false)?;
                 }
+                Request::PluginCooldown { group, ticks } => {
+                    self.apply_plugin_cooldown(session, &group, ticks)?;
+                }
+                Request::PluginUpdateInventory => self.sync_contents(session)?,
                 Request::PluginSetItem { slot, item } => {
                     if slot >= 36 {
                         let mut inventory = self.inventory.clone();

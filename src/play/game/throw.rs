@@ -2,7 +2,6 @@
 //! then consumes the held item only after the owner accepts the launch.
 use super::*;
 use crate::auxiliary::EntityPose;
-use crate::consumption::chorus::COOLDOWN;
 use crate::protocol::sound;
 use crate::random::RandomSource;
 use crate::thrown::{Kind, Thrown};
@@ -11,43 +10,9 @@ const PEARL_TICKS: i32 = 20; // Items.ENDER_PEARL.useCooldown(1.0F)
 
 const WIND_TICKS: i32 = 10; // Items.WIND_CHARGE.useCooldown(0.5F)
 
-fn cooldown(session: &mut Session<'_>, kind: Kind, ticks: i32) -> io::Result<()> {
-    let mut body = Vec::new();
-    put_string(&mut body, kind.id());
-    put_varint(&mut body, ticks as usize);
-    session.conn.send(COOLDOWN, &body)
-}
-
 impl Player {
     pub(super) fn pearl_on_cooldown(&self, item: &Item) -> bool {
         self.on_item_cooldown(item)
-    }
-
-    fn expire_pearl_cooldown(&mut self) -> bool {
-        let Some(ticks) = &mut self.life.pearl_ticks else {
-            return false;
-        };
-        if *ticks > 1 {
-            *ticks -= 1;
-            return false;
-        }
-        self.life.pearl_ticks = None;
-        true
-    }
-
-    pub(super) fn tick_pearl_cooldown(&mut self, session: &mut Session<'_>) -> io::Result<()> {
-        if self.expire_pearl_cooldown() {
-            cooldown(session, Kind::Pearl, 0)?;
-        }
-        if let Some(ticks) = &mut self.life.wind_charge_ticks {
-            if *ticks > 1 {
-                *ticks -= 1;
-            } else {
-                self.life.wind_charge_ticks = None;
-                cooldown(session, Kind::WindCharge, 0)?;
-            }
-        }
-        Ok(())
     }
 
     fn reject_throw(
@@ -303,24 +268,19 @@ fn pearl_cooldown_follows_the_item_across_hands_and_expires_once() {
     let pearl = Item::new("minecraft:ender_pearl", 1).unwrap();
     let snowball = Item::new("minecraft:snowball", 1).unwrap();
     assert!(!player.pearl_on_cooldown(&pearl));
-    player.life.pearl_ticks = Some(PEARL_TICKS);
-    player.inventory[40] = Some(pearl.clone());
-    for _ in 1..20 {
+    player
+        .life
+        .item_cooldowns
+        .insert(pearl.id.clone(), PEARL_TICKS);
+    player.inventory[40] = Some(pearl);
+    for _ in 1..PEARL_TICKS {
         assert!(player.pearl_on_cooldown(player.inventory[40].as_ref().unwrap()));
         assert!(!player.pearl_on_cooldown(&snowball));
-        assert!(!player.expire_pearl_cooldown());
+        player.elapse_item_cooldowns(1, |_| panic!("expired early"));
     }
-    assert!(player.pearl_on_cooldown(&pearl));
-    assert!(player.expire_pearl_cooldown());
-    assert!(!player.pearl_on_cooldown(&pearl));
-    assert!(!player.expire_pearl_cooldown());
-}
-
-#[test]
-fn zero_duration_pearl_cooldown_expires_without_blocking() {
-    let mut player = Player::default();
-    player.life.pearl_ticks = Some(0);
-    assert!(!player.pearl_on_cooldown(&Item::new("minecraft:ender_pearl", 1).unwrap()));
-    assert!(player.expire_pearl_cooldown());
-    assert!(!player.expire_pearl_cooldown());
+    let mut expired = Vec::new();
+    player.elapse_item_cooldowns(1, |key| expired.push(key.to_owned()));
+    assert_eq!(expired, ["minecraft:ender_pearl"]);
+    assert!(!player.pearl_on_cooldown(player.inventory[40].as_ref().unwrap()));
+    player.elapse_item_cooldowns(1, |_| panic!("expired twice"));
 }

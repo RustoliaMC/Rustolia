@@ -10,6 +10,79 @@ pub(in crate::play::world) struct BiomeUpdates {
     order: Mutex<()>,
 }
 
+impl BiomeUpdates {
+    fn publish(&self, columns: impl IntoIterator<Item = Arc<Snapshot>>) {
+        let _order = self.order.lock().unwrap();
+        let next = self.published.load(Ordering::Relaxed).wrapping_add(1);
+        for column in columns {
+            column.biome_revision.store(next, Ordering::Release);
+        }
+        self.published.store(next, Ordering::Release);
+    }
+}
+
+impl WorldAccess {
+    /// Get or edit the noise biome of a resident column, on its current owner.
+    pub fn plugin_biome(
+        &self,
+        pos @ [x, y, z]: [i32; 3],
+        biome: Option<u32>,
+    ) -> Result<u32, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        let key = chunk(pos);
+        if !self.live.owns(key) {
+            return Err(WrongOwner);
+        }
+        let world = self.world.upgrade().ok_or(Unavailable)?;
+        let registry = world.registry.as_deref().ok_or(Unavailable)?;
+        let range = self.dimension.build_range();
+        let y = y.clamp(range.start, range.end - 1);
+        let Some(id) = biome else {
+            let column = self.owned_chunk(key).ok_or(Unavailable)?;
+            let name = column.biome(x, y, z).ok_or(Unavailable)?;
+            return registry
+                .biome_id(&name.to_string_lossy())
+                .ok_or(Unavailable);
+        };
+        let name = registry
+            .name("minecraft:worldgen/biome", id)
+            .filter(|name| *name != "minecraft:custom")
+            .ok_or(Unavailable)?;
+        if !self.is_chunk_loaded(key.x, key.z) {
+            return Ok(id);
+        }
+        if !self.live.owns_full_columns(std::iter::once(key)) {
+            return Err(Unavailable);
+        }
+        let owner = self.live.local_data_owner().ok_or(Unavailable)?;
+        let store = self
+            .chunk_stores
+            .lock()
+            .unwrap()
+            .get(&owner)
+            .and_then(Weak::upgrade)
+            .ok_or(Unavailable)?;
+        let columns = store.try_lock().map_err(|_| Unavailable)?;
+        let loaded = columns
+            .get(&key)
+            .filter(|column| {
+                column.editable && !column.copied && column.writing.strong_count() == 0
+            })
+            .ok_or(Unavailable)?;
+        let mut column = loaded.chunk.write().unwrap();
+        if *column.biome(x, y, z).ok_or(Unavailable)? != name {
+            Arc::make_mut(&mut column)
+                .set_biome(x, y, z, name)
+                .map_err(|_| Unavailable)?;
+            drop(column);
+            world.dirty.mark(key, loaded);
+            world.biome_updates.publish([loaded.chunk.clone()]);
+        }
+        Ok(id)
+    }
+}
+
 impl World {
     pub(in crate::play) fn fill_biomes(&self, request: FillBiome) -> Result<usize, FillError> {
         self.edit_bounds(request.from, request.to)?;
@@ -81,14 +154,7 @@ impl World {
                 dirty.mark(pos, loaded);
                 changed.push(loaded.chunk.clone());
             }
-            // Serialize only the release of the per-world cursor. Each
-            // connection samples it once, even for overlapping commands.
-            let _order = updates.order.lock().unwrap();
-            let next = updates.published.load(Ordering::Relaxed).wrapping_add(1);
-            for publication in changed {
-                publication.biome_revision.store(next, Ordering::Release);
-            }
-            updates.published.store(next, Ordering::Release);
+            updates.publish(changed);
             Ok(count)
         })?
     }

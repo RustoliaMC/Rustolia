@@ -50,9 +50,11 @@ import org.bukkit.FluidCollisionMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
+import org.bukkit.block.Biome;
 import org.bukkit.block.Block;
 import org.bukkit.block.TileState;
 import org.bukkit.craftbukkit.CraftRegistry;
+import org.bukkit.craftbukkit.block.CraftBiome;
 import org.bukkit.craftbukkit.block.CraftBlockState;
 import org.bukkit.entity.Entity;
 import org.bukkit.event.entity.EntityDamageEvent;
@@ -554,6 +556,25 @@ final class RustWorld {
                 Preconditions.checkArgument(chunk != null, "null chunk");
                 yield chunk.getWorld() == proxy && api.worldChunkLoaded(dimension, chunk.getX(), chunk.getZ());
             }
+            case "getBiome" -> {
+                if (method.isDefault()) yield InvocationHandler.invokeDefault(proxy, method, args);
+                yield biome((int) args[0], (int) args[1], (int) args[2]);
+            }
+            case "setBiome" -> {
+                if (method.isDefault()) yield InvocationHandler.invokeDefault(proxy, method, args);
+                int id = biomeId((Biome) args[args.length - 1]);
+                int x = (int) args[0];
+                if (args.length == 3) {
+                    int z = (int) args[1];
+                    var target = (World) proxy;
+                    for (int y = target.getMinHeight(); y < target.getMaxHeight(); y += 4) {
+                        api.biome(dimension, x, y, z, id);
+                    }
+                } else {
+                    api.biome(dimension, x, (int) args[1], (int) args[2], id);
+                }
+                yield null;
+            }
             case "getBlockAt" -> {
                 if (args.length == 1 && args[0] instanceof org.bukkit.Location at) {
                     yield block(at.getBlockX(), at.getBlockY(), at.getBlockZ());
@@ -571,6 +592,24 @@ final class RustWorld {
                 throw new UnsupportedOperationException(method.toString());
             }
         });
+    }
+
+    private Biome biome(int x, int y, int z) {
+        if (!live) throw new UnsupportedOperationException("Biomes require a live world");
+        int id = api.biome(dimension, x, y, z, -1);
+        var registry = CraftRegistry.getMinecraftRegistry(Registries.BIOME);
+        return CraftBiome.minecraftHolderToBukkit(registry.get(id).orElseThrow());
+    }
+
+    private int biomeId(Biome biome) {
+        if (!live) throw new UnsupportedOperationException("Biomes require a live world");
+        Preconditions.checkArgument(biome instanceof CraftBiome, "Cannot set the biome to %s", biome);
+        var holder = CraftBiome.bukkitToMinecraftHolder(biome);
+        var key = holder == null ? null : holder.unwrapKey().orElse(null);
+        Preconditions.checkArgument(key != null, "Cannot set the biome to %s", biome);
+        int id = api.registryId("minecraft:worldgen/biome", key.identifier().toString());
+        Preconditions.checkArgument(id >= 0, "Cannot set the biome to %s", biome);
+        return id;
     }
 
     private Location worldLocation(Location location) {
@@ -1314,6 +1353,11 @@ final class RustWorld {
             case "getWorld" -> world;
             case "getLocation" -> location(x, y, z, args);
             case "getChunk" -> chunk(x >> 4, z >> 4);
+            case "getBiome" -> biome(x, y, z);
+            case "setBiome" -> {
+                api.biome(dimension, x, y, z, biomeId((Biome) args[0]));
+                yield null;
+            }
             case "getType" -> read(x, y, z).getBukkitMaterial();
             case "getBlockData" -> read(x, y, z).asBlockData();
             case "getState" -> {

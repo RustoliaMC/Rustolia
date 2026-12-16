@@ -1,3 +1,6 @@
+import com.google.common.base.Preconditions;
+import io.papermc.paper.event.player.PlayerItemCooldownEvent;
+import io.papermc.paper.event.player.PlayerItemGroupCooldownEvent;
 import io.netty.buffer.Unpooled;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
@@ -20,6 +23,12 @@ import net.minecraft.world.entity.EntityEquipment;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemCooldowns;
+import net.kyori.adventure.key.Key;
+import org.bukkit.Material;
+import org.bukkit.craftbukkit.inventory.CraftItemType;
+import org.bukkit.craftbukkit.util.CraftNamespacedKey;
+import io.papermc.paper.adventure.PaperAdventure;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.inventory.CraftInventoryPlayer;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
@@ -291,9 +300,72 @@ final class PlayerInventoryView {
         return null;
     }
 
+    private static ItemStack cooldownStack(Material material) {
+        Preconditions.checkArgument(material != null, "Material cannot be null");
+        Preconditions.checkArgument(material.isItem(), "Material %s is not an item", material);
+        return CraftItemStack.asNMSCopy(new org.bukkit.inventory.ItemStack(material));
+    }
+
+    private static ItemStack cooldownStack(org.bukkit.inventory.ItemStack stack) {
+        Preconditions.checkArgument(stack != null, "Item cannot be null");
+        return CraftItemStack.asNMSCopy(stack);
+    }
+
+    private static net.minecraft.resources.Identifier cooldownGroup(Key key) {
+        Preconditions.checkArgument(key != null, "cooldownGroup cannot be null");
+        return PaperAdventure.asVanilla(key);
+    }
+
+    private int cooldown(Player player, ItemStack stack) {
+        var group = new ItemCooldowns().getCooldownGroup(stack);
+        return api.playerCooldown(player.getEntityId(), group.toString(), -1, null);
+    }
+
+    private void setCooldown(LiveHost host, Player player, ItemStack stack,
+            net.minecraft.resources.Identifier group, int ticks) {
+        Preconditions.checkArgument(ticks >= 0, "Cannot have negative cooldown");
+        api.playerCooldown(player.getEntityId(), group.toString(), ticks, requested -> {
+            var key = CraftNamespacedKey.fromMinecraft(group);
+            var event = stack == null ? new PlayerItemGroupCooldownEvent(player, key, requested)
+                : new PlayerItemCooldownEvent(player, CraftItemType.minecraftToBukkit(stack.getItem()), key, requested);
+            host.manager.callEvent(event);
+            return event.isCancelled() ? -1 : event.getCooldown();
+        });
+    }
+
+    private void setCooldown(LiveHost host, Player player, ItemStack stack, int ticks) {
+        setCooldown(host, player, stack, new ItemCooldowns().getCooldownGroup(stack), ticks);
+    }
+
     void attach(Player player, LiveHost host) {
         int id = player.getEntityId();
         var items = view(player, host, id);
+        when(player.hasCooldown(nullable(Material.class))).thenAnswer(call ->
+            cooldown(player, cooldownStack(call.<Material>getArgument(0))) > 0);
+        when(player.hasCooldown(nullable(org.bukkit.inventory.ItemStack.class))).thenAnswer(call ->
+            cooldown(player, cooldownStack(call.<org.bukkit.inventory.ItemStack>getArgument(0))) > 0);
+        when(player.getCooldown(nullable(Material.class))).thenAnswer(call ->
+            cooldown(player, cooldownStack(call.<Material>getArgument(0))));
+        when(player.getCooldown(nullable(org.bukkit.inventory.ItemStack.class))).thenAnswer(call ->
+            cooldown(player, cooldownStack(call.<org.bukkit.inventory.ItemStack>getArgument(0))));
+        when(player.getCooldown(nullable(Key.class))).thenAnswer(call ->
+            api.playerCooldown(id, cooldownGroup(call.getArgument(0)).toString(), -1, null));
+        doAnswer(call -> {
+            setCooldown(host, player, cooldownStack(call.<Material>getArgument(0)), call.getArgument(1));
+            return null;
+        }).when(player).setCooldown(nullable(Material.class), anyInt());
+        doAnswer(call -> {
+            setCooldown(host, player, cooldownStack(call.<org.bukkit.inventory.ItemStack>getArgument(0)), call.getArgument(1));
+            return null;
+        }).when(player).setCooldown(nullable(org.bukkit.inventory.ItemStack.class), anyInt());
+        doAnswer(call -> {
+            setCooldown(host, player, null, cooldownGroup(call.getArgument(0)), call.getArgument(1));
+            return null;
+        }).when(player).setCooldown(nullable(Key.class), anyInt());
+        doAnswer(call -> {
+            api.updateInventory(id);
+            return null;
+        }).when(player).updateInventory();
         when(player.getInventory()).thenReturn(items);
         when(player.getEquipment()).thenReturn((org.bukkit.inventory.EntityEquipment) items);
         when(player.getItemInHand()).thenAnswer(call -> items.getItemInMainHand());

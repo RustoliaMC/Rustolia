@@ -1,7 +1,7 @@
 //! Ordinary shields and Canvas temporary sword blocking. Melee hits reach this code only after the source,
 //! target, region, game rules and reach have been checked by the attack path.
 use super::*;
-use crate::consumption::{UseTick, chorus::COOLDOWN};
+use crate::consumption::UseTick;
 use crate::protocol::sound;
 use crate::random::RandomSource;
 
@@ -92,13 +92,6 @@ fn wear(blocked: f32) -> u32 {
     }
 }
 
-fn cooldown(session: &mut Session<'_>, ticks: i32) -> io::Result<()> {
-    let mut body = Vec::new();
-    put_string(&mut body, SHIELD);
-    put_varint(&mut body, ticks as usize);
-    session.conn.send(COOLDOWN, &body)
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct Block {
     slot: usize,
@@ -163,16 +156,6 @@ impl Player {
             origin: source,
             guard: *guard,
         })
-    }
-
-    pub(super) fn tick_shield_cooldown(&mut self, session: &mut Session<'_>) -> io::Result<()> {
-        if self.life.shield_ticks > 0 {
-            self.life.shield_ticks -= 1;
-            if self.life.shield_ticks == 0 {
-                cooldown(session, 0)?;
-            }
-        }
-        Ok(())
     }
 
     fn shield_sound(&mut self, session: &Session<'_>, name: &str, volume: f32) -> io::Result<()> {

@@ -85,3 +85,41 @@ pub fn edit_state(id: i32, field: i32, value: i32) -> Option<i32> {
         Err(Unavailable) => None,
     }
 }
+
+pub fn update_inventory(id: i32) -> Option<i32> {
+    owner_action(|players| players.plugin_update_inventory(id))
+}
+
+pub(crate) fn cooldown(
+    id: i32,
+    group: &str,
+    ticks: i32,
+    decide: Option<extern "C" fn(i32) -> i32>,
+) -> Option<i32> {
+    let key: rustolia::paper_api_registry::Key = group.parse().ok()?;
+    let group = key.to_string();
+    let live = crate::plugins::live_access()?;
+    let players = &live.players;
+    match (ticks, decide) {
+        (-1, None) => match players.plugin_item_cooldown(id, &group) {
+            Ok(ticks) => Some(ticks),
+            Err(WrongOwner) => Some(-2),
+            Err(Unavailable) => None,
+        },
+        (0.., Some(decide)) => match players.check_plugin_owner(id) {
+            Ok(()) => {
+                // The event may reenter the API on this owner. Hold no roster
+                // lock across the synchronous listener call.
+                let result = match decide(ticks) {
+                    -1 => None,
+                    value @ 0.. => Some(value),
+                    _ => return None,
+                };
+                owner_action(|players| players.plugin_set_item_cooldown(id, group, result))
+            }
+            Err(WrongOwner) => Some(-2),
+            Err(Unavailable) => None,
+        },
+        _ => None,
+    }
+}

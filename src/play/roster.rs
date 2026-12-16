@@ -6,6 +6,7 @@ mod cloud;
 pub(in crate::play) mod combat;
 mod connection;
 mod console;
+mod cooldowns;
 pub use connection::ConnectionInfo;
 pub(in crate::play) use connection::transfer_payload;
 mod criteria;
@@ -751,6 +752,15 @@ impl PlayerEntities {
             return None;
         }
         self.plugin_command(id, mailbox::Request::PluginSetItem { slot, item })
+    }
+
+    /// Resend the active menu after earlier edits on this login's mailbox.
+    pub fn plugin_update_inventory(&self, id: i32) -> Result<(), super::PluginBlockError> {
+        self.check_plugin_owner(id)?;
+        if self.plugin_command(id, mailbox::Request::PluginUpdateInventory) != Some(true) {
+            return Err(super::PluginBlockError::Unavailable);
+        }
+        Ok(())
     }
 
     /// Queue a validated plugin menu on its player's connection.
@@ -2009,6 +2019,7 @@ struct Staged {
     details: Option<Box<PlayerDetails>>,
     plugin_state: Option<player_state::Snapshot>,
     plugin_state_edits: VecDeque<player_state::Pending>,
+    item_cooldowns: cooldowns::View,
     xp_edits: Vec<ExperienceEdit>,
     mends: Vec<xp::Mend>,
 }
@@ -2302,6 +2313,10 @@ impl Slot {
             xp::project(&xp_edits, &mends, &mut current);
             current
         });
+        let item_cooldowns = staged
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.item_cooldowns))
+            .unwrap_or_default();
         *staged = Some(Staged {
             dimension: self.dimension(),
             pose,
@@ -2312,6 +2327,7 @@ impl Slot {
             details,
             plugin_state,
             plugin_state_edits,
+            item_cooldowns,
             xp_edits,
             mends,
         });
