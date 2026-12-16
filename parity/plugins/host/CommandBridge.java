@@ -62,6 +62,7 @@ final class CommandBridge {
     final PluginBossBars bossBars;
     final PluginScoreboards scoreboards;
     final PlayerOperators operators;
+    final PluginAdmission admission;
     final PlayerChannels channels;
     final PlayerResourcePacks packs;
     private final MethodHandle read, write, playerState, sleepTicks, living;
@@ -81,6 +82,7 @@ final class CommandBridge {
         bossBars = new PluginBossBars(viewerChanges);
         scoreboards = new PluginScoreboards(host, viewerChanges);
         operators = new PlayerOperators(host, symbols);
+        admission = new PluginAdmission(host);
         channels = new PlayerChannels(host, symbols);
         packs = new PlayerResourcePacks(host, symbols);
         var linker = Linker.nativeLinker();
@@ -236,6 +238,7 @@ final class CommandBridge {
     }
 
     void attach(org.bukkit.craftbukkit.entity.CraftPlayer player) {
+        admission.bindPlayer(player);
         int id = player.getEntityId();
         when(player.getVelocity()).thenAnswer(call -> {
             var velocity = host.api.playerVelocity(id);

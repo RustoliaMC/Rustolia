@@ -1,0 +1,374 @@
+import com.destroystokyo.paper.profile.CraftPlayerProfile;
+import com.google.common.base.Preconditions;
+import com.google.common.net.InetAddresses;
+import io.papermc.paper.ban.BanListType;
+import java.lang.reflect.Proxy;
+import java.net.InetAddress;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import net.minecraft.core.UUIDUtil;
+import org.bukkit.BanEntry;
+import org.bukkit.BanList;
+import org.bukkit.OfflinePlayer;
+import org.bukkit.Server;
+import org.bukkit.ban.IpBanList;
+import org.bukkit.ban.ProfileBanList;
+import org.bukkit.entity.Player;
+
+import static org.mockito.Mockito.*;
+
+/** Bukkit views over the login server's admission lists. */
+@SuppressWarnings("deprecation")
+final class PluginAdmission {
+    private static final String DEFAULT_SOURCE = "(Unknown)";
+    private static final long FOREVER_DATE = Instant.parse("1899-12-31T04:00:00Z").toEpochMilli();
+    private final LiveHost host;
+
+    PluginAdmission(LiveHost host) {
+        this.host = host;
+    }
+
+    void bind(Server server) {
+        when(server.hasWhitelist()).thenAnswer(call -> control(RustApiBridge.AdmissionControl.HAS_WHITELIST, false));
+        doAnswer(call -> {
+            boolean enabled = call.getArgument(0);
+            if (control(RustApiBridge.AdmissionControl.AVAILABLE, false)) {
+                new com.destroystokyo.paper.event.server.WhitelistToggleEvent(enabled).callEvent();
+                control(RustApiBridge.AdmissionControl.SET_WHITELIST, enabled);
+            }
+            return null;
+        }).when(server).setWhitelist(anyBoolean());
+        when(server.isWhitelistEnforced()).thenAnswer(call -> control(RustApiBridge.AdmissionControl.ENFORCED, false));
+        doAnswer(call -> {
+            control(RustApiBridge.AdmissionControl.SET_ENFORCED, call.getArgument(0));
+            return null;
+        }).when(server).setWhitelistEnforced(anyBoolean());
+        doAnswer(call -> {
+            control(RustApiBridge.AdmissionControl.RELOAD, false);
+            return null;
+        }).when(server).reloadWhitelist();
+
+        when(server.getWhitelistedPlayers()).thenAnswer(call -> offlineEntries(RustApiBridge.AdmissionList.WHITELIST));
+        when(server.getBannedPlayers()).thenAnswer(call -> offlineEntries(RustApiBridge.AdmissionList.PROFILE));
+        when(server.getIPBans()).thenAnswer(call -> {
+            var result = new HashSet<String>();
+            for (var row : rows(RustApiBridge.AdmissionList.IP)) result.add(row.target());
+            return result;
+        });
+        when(server.getBanList(nullable(BanList.Type.class))).thenAnswer(call -> {
+            BanList.Type type = call.getArgument(0);
+            Preconditions.checkArgument(type != null, "BanList.Type cannot be null");
+            return switch (type) {
+                case NAME -> banList(RustApiBridge.AdmissionList.NAME, ProfileBanList.class);
+                case PROFILE -> banList(RustApiBridge.AdmissionList.PROFILE, ProfileBanList.class);
+                case IP -> banList(RustApiBridge.AdmissionList.IP, IpBanList.class);
+            };
+        });
+        when(server.getBanList(nullable(BanListType.class))).thenAnswer(call -> {
+            BanListType<?> type = call.getArgument(0);
+            Preconditions.checkArgument(type != null, "BanList.BanType cannot be null");
+            if (type == BanListType.IP) return banList(RustApiBridge.AdmissionList.IP, IpBanList.class);
+            if (type == BanListType.PROFILE) return banList(RustApiBridge.AdmissionList.PROFILE, ProfileBanList.class);
+            throw new IllegalArgumentException("Unknown BanListType: " + type);
+        });
+        bindIp(server);
+        when(server.getOfflinePlayer(nullable(UUID.class))).thenAnswer(call -> {
+            UUID id = call.getArgument(0);
+            Preconditions.checkArgument(id != null, "UUID cannot be null");
+            return offline(new Identity(id, ""), true);
+        });
+        when(server.getOfflinePlayer(nullable(String.class))).thenAnswer(call -> {
+            String name = call.getArgument(0);
+            Preconditions.checkArgument(name != null, "Name cannot be null");
+            Preconditions.checkArgument(!name.isBlank(), "Name cannot be empty");
+            return offline(named(name), true);
+        });
+    }
+
+    private static void bindIp(Server server) {
+        doAnswer(call -> {
+            String address = call.getArgument(0);
+            Preconditions.checkArgument(address != null && !address.isBlank(), "Address cannot be null or blank.");
+            server.getBanList(BanListType.IP).addBan(address, null, (Date) null, null);
+            return null;
+        }).when(server).banIP(nullable(String.class));
+        doAnswer(call -> {
+            String address = call.getArgument(0);
+            Preconditions.checkArgument(address != null && !address.isBlank(), "Address cannot be null or blank.");
+            server.getBanList(BanListType.IP).pardon(address);
+            return null;
+        }).when(server).unbanIP(nullable(String.class));
+        doAnswer(call -> {
+            InetAddress address = call.getArgument(0);
+            Preconditions.checkArgument(address != null, "Address cannot be null");
+            server.getBanList(BanListType.IP).addBan(address, null, (Date) null, null);
+            return null;
+        }).when(server).banIP(nullable(InetAddress.class));
+        doAnswer(call -> {
+            InetAddress address = call.getArgument(0);
+            Preconditions.checkArgument(address != null, "Address cannot be null");
+            server.getBanList(BanListType.IP).pardon(address);
+            return null;
+        }).when(server).unbanIP(nullable(InetAddress.class));
+    }
+
+    void bindPlayer(Player player) {
+        var target = new Identity(player.getUniqueId(), player.getName());
+        when(player.isWhitelisted()).thenAnswer(call -> whitelisted(target));
+        doAnswer(call -> {
+            setWhitelisted(target, call.getArgument(0));
+            return null;
+        }).when(player).setWhitelisted(anyBoolean());
+        when(player.isBanned()).thenAnswer(call -> banned(RustApiBridge.AdmissionList.PROFILE, target));
+        when(player.getPlayerProfile()).thenAnswer(call -> profile(target));
+    }
+
+    private record Identity(UUID uuid, String name) {
+        RustApiBridge.AdmissionRow row() {
+            return new RustApiBridge.AdmissionRow(uuid, name, 0, null, null, null);
+        }
+
+        static Identity from(RustApiBridge.AdmissionRow row) {
+            return new Identity(row.uuid(), row.target());
+        }
+    }
+
+    private boolean control(RustApiBridge.AdmissionControl op, boolean value) {
+        return result(host.api.admissionControl(op, value));
+    }
+
+    private static boolean result(int status) {
+        if (status == -1) throw new IllegalStateException("Rust admission operation failed");
+        return status == 1;
+    }
+
+    private List<RustApiBridge.AdmissionRow> rows(RustApiBridge.AdmissionList kind) {
+        return host.api.admissionEntries(kind);
+    }
+
+    private Player online(UUID id) {
+        for (Player player : host.onlinePlayers()) {
+            if (id.equals(player.getUniqueId()) && player.isOnline()) return player;
+        }
+        return null;
+    }
+
+    private Identity named(String name) {
+        for (Player player : host.onlinePlayers()) {
+            if (name.equalsIgnoreCase(player.getName()) && player.isOnline()) {
+                return new Identity(player.getUniqueId(), player.getName());
+            }
+        }
+        for (var kind : List.of(RustApiBridge.AdmissionList.PROFILE, RustApiBridge.AdmissionList.WHITELIST)) {
+            for (var row : rows(kind)) {
+                if (name.equalsIgnoreCase(row.target())) return Identity.from(row);
+            }
+        }
+        return new Identity(UUIDUtil.createOfflinePlayerUUID(name), name);
+    }
+
+    private Identity current(Identity id) {
+        Player player = online(id.uuid());
+        if (player != null) return new Identity(id.uuid(), player.getName());
+        if (!id.name().isEmpty()) return id;
+        for (var kind : List.of(RustApiBridge.AdmissionList.WHITELIST, RustApiBridge.AdmissionList.PROFILE)) {
+            for (var row : rows(kind)) {
+                if (id.uuid().equals(row.uuid()) && !row.target().isEmpty()) return Identity.from(row);
+            }
+        }
+        return id;
+    }
+
+    private OfflinePlayer offline(Identity target, boolean preferOnline) {
+        Player player = online(target.uuid());
+        if (preferOnline && player != null) return player;
+        return (OfflinePlayer) Proxy.newProxyInstance(OfflinePlayer.class.getClassLoader(),
+            new Class<?>[] { OfflinePlayer.class }, (proxy, method, args) -> switch (method.getName()) {
+                case "getUniqueId" -> target.uuid();
+                case "getName" -> displayName(current(target));
+                case "getPlayer" -> online(target.uuid());
+                case "isOnline", "isConnected" -> online(target.uuid()) != null;
+                case "isWhitelisted" -> whitelisted(target);
+                case "setWhitelisted" -> {
+                    setWhitelisted(current(target), (boolean) args[0]);
+                    yield null;
+                }
+                case "isBanned" -> banned(RustApiBridge.AdmissionList.PROFILE, target);
+                case "getPlayerProfile" -> profile(current(target));
+                case "serialize" -> Map.of("UUID", target.uuid().toString());
+                case "equals" -> args[0] instanceof OfflinePlayer other && target.uuid().equals(other.getUniqueId());
+                case "hashCode" -> 97 * 5 + target.uuid().hashCode();
+                case "toString" -> "OfflinePlayer[" + target.uuid() + "]";
+                default -> throw new UnsupportedOperationException(method.getName());
+            });
+    }
+
+    private Set<OfflinePlayer> offlineEntries(RustApiBridge.AdmissionList kind) {
+        var result = new HashSet<OfflinePlayer>();
+        for (var row : rows(kind)) result.add(offline(Identity.from(row), false));
+        return result;
+    }
+
+    private static String displayName(Identity target) {
+        return target.name().isEmpty() ? null : target.name();
+    }
+
+    private static CraftPlayerProfile profile(Identity target) {
+        return new CraftPlayerProfile(target.uuid(), displayName(target));
+    }
+
+    private boolean whitelisted(Identity target) {
+        return result(host.api.admissionEdit(RustApiBridge.AdmissionEdit.WHITELISTED,
+            RustApiBridge.AdmissionList.WHITELIST, target.row()));
+    }
+
+    private void setWhitelisted(Identity target, boolean add) {
+        result(host.api.admissionEdit(add ? RustApiBridge.AdmissionEdit.WHITELIST : RustApiBridge.AdmissionEdit.UNWHITELIST,
+            RustApiBridge.AdmissionList.WHITELIST, target.row()));
+    }
+
+    private boolean banned(RustApiBridge.AdmissionList kind, Identity target) {
+        return result(host.api.admissionEdit(RustApiBridge.AdmissionEdit.BANNED, kind, target.row()));
+    }
+
+    private void pardon(RustApiBridge.AdmissionList kind, Identity target) {
+        result(host.api.admissionEdit(RustApiBridge.AdmissionEdit.PARDON, kind, target.row()));
+    }
+
+    private Identity banTarget(RustApiBridge.AdmissionList kind, Object target, boolean add) {
+        Preconditions.checkArgument(target != null, "Ban target cannot be null");
+        if (kind == RustApiBridge.AdmissionList.IP) {
+            var address = target instanceof InetAddress ip ? InetAddresses.toAddrString(ip) : (String) target;
+            Preconditions.checkArgument(!address.isEmpty(), "Address cannot be empty");
+            return new Identity(null, address);
+        }
+        if (target instanceof org.bukkit.profile.PlayerProfile profile) {
+            UUID id = profile.getUniqueId();
+            Preconditions.checkArgument(id != null, "The PlayerProfile UUID cannot be null");
+            return new Identity(id, profile.getName() == null ? "" : profile.getName());
+        }
+        String text = (String) target;
+        Preconditions.checkArgument(!text.isBlank(), "Ban target cannot be empty");
+        if (!add) {
+            try {
+                return new Identity(UUID.fromString(text), "");
+            } catch (IllegalArgumentException ignored) {
+                // The legacy API accepts either a UUID or a name for lookups.
+            }
+        }
+        return named(text);
+    }
+
+    private static Date expiration(Object value) {
+        return switch (value) {
+            case null -> null;
+            case Date date -> date;
+            case Instant instant -> Date.from(instant);
+            case Duration duration -> Date.from(Instant.now().plus(duration));
+            default -> throw new IllegalArgumentException("Invalid ban expiration");
+        };
+    }
+
+    private <T extends BanList<?>> T banList(RustApiBridge.AdmissionList kind, Class<T> type) {
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] { type }, (proxy, method, args) ->
+            switch (method.getName()) {
+                case "getEntries", "getBanEntries" -> {
+                    var result = new HashSet<BanEntry<?>>();
+                    for (var row : rows(kind)) result.add(entry(kind, row));
+                    yield Set.copyOf(result);
+                }
+                case "getBanEntry" -> {
+                    var target = banTarget(kind, args[0], false);
+                    BanEntry<?> match = null;
+                    for (var row : rows(kind)) {
+                        if (target.uuid() == null ? target.name().equals(row.target()) : target.uuid().equals(row.uuid())) {
+                            match = entry(kind, row);
+                            break;
+                        }
+                    }
+                    yield match;
+                }
+                case "addBan" -> {
+                    var target = banTarget(kind, args[0], true);
+                    var date = expiration(args[2]);
+                    var row = new RustApiBridge.AdmissionRow(target.uuid(), target.name(), System.currentTimeMillis(),
+                        date == null ? null : date.getTime(), defaultText((String) args[1], null),
+                        defaultText((String) args[3], DEFAULT_SOURCE));
+                    yield save(kind, row) ? entry(kind, row) : null;
+                }
+                case "isBanned" -> banned(kind, banTarget(kind, args[0], false));
+                case "pardon" -> {
+                    pardon(kind, banTarget(kind, args[0], false));
+                    yield null;
+                }
+                case "equals" -> proxy == args[0];
+                case "hashCode" -> System.identityHashCode(proxy);
+                case "toString" -> "BanList[" + kind + "]";
+                default -> throw new UnsupportedOperationException(method.getName());
+            }));
+    }
+
+    private static String defaultText(String text, String fallback) {
+        return text == null || text.isBlank() ? fallback : text;
+    }
+
+    private boolean save(RustApiBridge.AdmissionList kind, RustApiBridge.AdmissionRow row) {
+        int status = host.api.admissionEdit(RustApiBridge.AdmissionEdit.BAN, kind, row);
+        result(status);
+        return status == 0;
+    }
+
+    private BanEntry<?> entry(RustApiBridge.AdmissionList kind, RustApiBridge.AdmissionRow row) {
+        if (kind == RustApiBridge.AdmissionList.IP) {
+            return new Entry<>(kind, row, () -> InetAddresses.forString(row.target()));
+        }
+        return new Entry<>(kind, row, () -> profile(Identity.from(row)));
+    }
+
+    private final class Entry<T> implements BanEntry<T> {
+        private final RustApiBridge.AdmissionList kind;
+        private final Identity target;
+        private final java.util.function.Supplier<T> typedTarget;
+        private long created;
+        private Long expiration;
+        private String reason;
+        private String source;
+
+        Entry(RustApiBridge.AdmissionList kind, RustApiBridge.AdmissionRow row, java.util.function.Supplier<T> typedTarget) {
+            this.kind = kind;
+            this.typedTarget = typedTarget;
+            target = Identity.from(row);
+            created = row.created();
+            expiration = row.expiration();
+            reason = row.reason();
+            source = row.source();
+        }
+
+        @Override public String getTarget() { return target.name(); }
+        @Override public T getBanTarget() { return typedTarget.get(); }
+        @Override public Date getCreated() { return new Date(created); }
+        @Override public void setCreated(Date value) {
+            Preconditions.checkArgument(value != null, "Created date cannot be null");
+            created = value.getTime();
+        }
+        @Override public Date getExpiration() { return expiration == null ? null : new Date(expiration); }
+        @Override public void setExpiration(Date value) {
+            expiration = value == null || value.getTime() == FOREVER_DATE ? null : value.getTime();
+        }
+        @Override public String getReason() { return reason; }
+        @Override public void setReason(String value) { reason = value; }
+        @Override public String getSource() { return source; }
+        @Override public void setSource(String value) { source = value; }
+        @Override public void save() {
+            PluginAdmission.this.save(kind, new RustApiBridge.AdmissionRow(target.uuid(), target.name(), created,
+                expiration, reason, source == null ? DEFAULT_SOURCE : source));
+        }
+        @Override public void remove() { pardon(kind, target); }
+    }
+}

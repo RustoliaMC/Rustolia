@@ -341,3 +341,32 @@ pub extern "C" fn rustolia_plugin_api_menu_open(
 pub extern "C" fn rustolia_plugin_api_menu_close(id: i32, token: i32) -> i32 {
     api_bridge::menus::close(id, token)
 }
+
+/// Read or update whitelist configuration (boolean inputs are 0 or 1).
+/// SAFETY: this library owns the symbol and its ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_admission_control(op: i32, value: i32) -> i32 {
+    plugins::ffi(|| api_bridge::admission::control(op, value))
+}
+
+/// Read or edit one identity. The reader is called synchronously in 8-byte words.
+/// SAFETY: this library owns the symbol and never retains the reader.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_admission_edit(
+    op: i32,
+    kind: i32,
+    length: i32,
+    read: Option<api_bridge::menus::ReadWord>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::admission::edit(op, kind, length, read?))
+}
+
+/// Stream each whitelist or ban row to a synchronous visitor.
+/// SAFETY: this library owns the symbol and never retains the visitor.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_admission_entries(
+    kind: i32,
+    visit: Option<api_bridge::containers::VisitWord>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::admission::entries(kind, visit?))
+}

@@ -294,11 +294,196 @@ pub(super) fn created() -> io::Result<String> {
 }
 
 pub(in crate::play) fn format_date(seconds: u64) -> String {
-    let (year, month, day) = crate::civil_time::civil_from_days((seconds / 86_400) as i64);
+    format_signed_date(seconds as i64)
+}
+
+fn format_signed_date(seconds: i64) -> String {
+    let (year, month, day) = crate::civil_time::civil_from_days(seconds.div_euclid(86_400));
+    let seconds = seconds.rem_euclid(86_400);
     format!(
         "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} +0000",
         seconds / 3600 % 24,
         seconds / 60 % 60,
         seconds % 60
     )
+}
+
+#[derive(Clone, Copy)]
+pub enum BanTarget<'a> {
+    Player(Uuid),
+    Ip(&'a str),
+}
+
+pub struct BanRecord {
+    pub uuid: Option<Uuid>,
+    pub target: String,
+    pub created_ms: i64,
+    pub expires_ms: Option<i64>,
+    pub reason: Option<String>,
+    pub source: String,
+}
+
+impl BanRecord {
+    pub(super) fn from_row(
+        row: &Value,
+        target: String,
+        uuid: Option<Uuid>,
+        now: SystemTime,
+    ) -> Option<Self> {
+        let expires = row["expires"].as_str().and_then(expiry);
+        if expires.is_some_and(|end| end <= now) {
+            return None;
+        }
+        Some(Self {
+            uuid,
+            target,
+            created_ms: row["created"]
+                .as_str()
+                .and_then(expiry)
+                .map_or(0, epoch_millis),
+            expires_ms: expires.map(epoch_millis),
+            reason: row["reason"].as_str().map(str::to_owned),
+            source: row["source"].as_str().unwrap_or("(Unknown)").into(),
+        })
+    }
+
+    fn row(&self) -> io::Result<Value> {
+        let mut row = json!({
+            "created": format_millis(self.created_ms)?,
+            "expires": self.expires_ms.map(format_millis).transpose()?.unwrap_or_else(|| "forever".into()),
+            "source": self.source,
+        });
+        if let Some(reason) = &self.reason {
+            row["reason"] = json!(reason);
+        }
+        if let Some(id) = self.uuid {
+            row["uuid"] = json!(format_uuid(id));
+            row["name"] = json!(self.target);
+        } else {
+            row["ip"] = json!(self.target);
+        }
+        Ok(row)
+    }
+}
+
+fn epoch_millis(time: SystemTime) -> i64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_millis() as i64,
+        Err(error) => -(error.duration().as_millis() as i64),
+    }
+}
+
+fn format_millis(millis: i64) -> io::Result<String> {
+    let mut text = format_signed_date(millis.div_euclid(1_000));
+    if text.len() != 25 || text.starts_with("0000") || text.starts_with('-') {
+        return Err(invalid("ban date is outside the supported calendar"));
+    }
+    let fraction = millis.rem_euclid(1_000);
+    if fraction != 0 {
+        use std::fmt::Write as _;
+        write!(text, ".{fraction:03}").expect("writing to a String");
+    }
+    Ok(text)
+}
+
+pub(super) fn update_rows<T>(
+    root: &Path,
+    file: &str,
+    source: Option<&[u8]>,
+    row: Option<Value>,
+    parse: fn(Option<Vec<u8>>) -> io::Result<T>,
+    matches: impl Fn(&Value) -> bool,
+) -> io::Result<T> {
+    let mut rows = entries::<Value>(source, file)?;
+    rows.retain(|row| !matches(row));
+    rows.extend(row);
+    replace(root, file, source, &rows, parse)
+}
+
+impl Bans {
+    fn plugin_entries(&self) -> io::Result<Vec<BanRecord>> {
+        let now = SystemTime::now();
+        let mut records = HashMap::new();
+        for row in entries::<Value>(self.source.as_deref(), FILE)? {
+            if let Some(id) = row["uuid"].as_str().and_then(|s| parse_uuid(s).ok())
+                && self.contains(id)
+                && let Some(record) = BanRecord::from_row(
+                    &row,
+                    row["name"].as_str().unwrap_or_default().to_owned(),
+                    Some(id),
+                    now,
+                )
+            {
+                records.insert(id, record);
+            }
+        }
+        Ok(records.into_values().collect())
+    }
+
+    fn plugin_update(&self, root: &Path, id: Uuid, row: Option<Value>) -> io::Result<Self> {
+        let id = format_uuid(id);
+        update_rows(
+            root,
+            FILE,
+            self.source.as_deref(),
+            row,
+            Self::parse,
+            |entry| {
+                entry["uuid"]
+                    .as_str()
+                    .is_some_and(|uuid| uuid.eq_ignore_ascii_case(&id))
+            },
+        )
+    }
+}
+
+impl AdmissionAccess {
+    pub fn is_banned(&self, target: BanTarget<'_>) -> bool {
+        let rules = self.admission.rules.read().unwrap();
+        match target {
+            BanTarget::Player(id) => rules.bans.contains(id),
+            BanTarget::Ip(ip) => rules.ips.plugin_has(ip),
+        }
+    }
+
+    pub fn ban_entries(&self, ip: bool) -> io::Result<Vec<BanRecord>> {
+        let (players, ips) = {
+            let rules = self.admission.rules.read().unwrap();
+            (rules.bans.clone(), rules.ips.clone())
+        };
+        if ip {
+            ips.plugin_entries()
+        } else {
+            players.plugin_entries()
+        }
+    }
+
+    pub fn add_ban(&self, ban: BanRecord) -> io::Result<()> {
+        let target = ban
+            .uuid
+            .map_or(BanTarget::Ip(&ban.target), BanTarget::Player);
+        self.update_ban(target, Some(ban.row()?))
+    }
+
+    pub fn pardon(&self, target: BanTarget<'_>) -> io::Result<()> {
+        self.update_ban(target, None)
+    }
+
+    fn update_ban(&self, target: BanTarget<'_>, row: Option<Value>) -> io::Result<()> {
+        let access = &self.admission;
+        let _writer = access.writer.lock().unwrap();
+        match target {
+            BanTarget::Player(id) => {
+                let current = access.rules.read().unwrap().bans.clone();
+                let next = current.plugin_update(&access.root, id, row)?;
+                access.rules.write().unwrap().bans = Arc::new(next);
+            }
+            BanTarget::Ip(ip) => {
+                let current = access.rules.read().unwrap().ips.clone();
+                let next = current.plugin_update(&access.root, ip, row)?;
+                access.rules.write().unwrap().ips = Arc::new(next);
+            }
+        }
+        sync_directory(&access.root)
+    }
 }

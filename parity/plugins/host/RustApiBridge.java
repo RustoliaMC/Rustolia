@@ -34,6 +34,23 @@ final class RustApiBridge {
     private static final FunctionDescriptor READ_BYTE = FunctionDescriptor.of(JAVA_INT, JAVA_INT);
     private static final FunctionDescriptor READ_KEY = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT);
 
+    static final int ADMISSION_UNAVAILABLE = -2;
+    enum AdmissionControl { AVAILABLE, HAS_WHITELIST, SET_WHITELIST, ENFORCED, SET_ENFORCED, RELOAD }
+    enum AdmissionEdit { WHITELISTED, WHITELIST, UNWHITELIST, BANNED, BAN, PARDON }
+    enum AdmissionList {
+        WHITELIST(-1), NAME(0), PROFILE(1), IP(2);
+
+        final int code;
+
+        AdmissionList(int code) {
+            this.code = code;
+        }
+    }
+
+    record AdmissionRow(UUID uuid, String target, long created, Long expiration, String reason, String source) {}
+
+    private final MethodHandle admissionControl, admissionEdit, admissionEntries, receiveAdmission;
+
     private final Linker linker = Linker.nativeLinker();
     private final MethodHandle preflight, blockState, blockAt, blockSet, spawnEntity, registry, health;
     private final MethodHandle playerState, editPlayerState, playerEffects, editPlayerEffect;
@@ -55,6 +72,12 @@ final class RustApiBridge {
         FunctionDescriptor.ofVoid(JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE);
 
     RustApiBridge(SymbolLookup symbols) throws ReflectiveOperationException {
+        admissionControl = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_admission_control"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
+        admissionEdit = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_admission_edit"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        admissionEntries = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_admission_entries"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS));
         preflight = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_preflight"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
         blockState = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_block_state"),
@@ -144,6 +167,7 @@ final class RustApiBridge {
         var lookup = MethodHandles.lookup();
         menuWord = lookup.findStatic(RustApiBridge.class, "menuWord", MENU_WORD.toMethodType()
             .insertParameterTypes(0, byte[].class));
+        receiveAdmission = lookup.findVirtual(AdmissionRows.class, "receive", CONTAINER_WORD.toMethodType());
         receiveEntity = lookup.findVirtual(EntityViews.class, "receive", CONTAINER_WORD.toMethodType());
         receiveContainer = lookup.findVirtual(ContainerBytes.class, "receive", CONTAINER_WORD.toMethodType());
         readDescriptor = lookup.findVirtual(PreflightCallbacks.class, "read", READ_DESCRIPTOR.toMethodType());
@@ -160,6 +184,94 @@ final class RustApiBridge {
             word |= Byte.toUnsignedLong(payload[offset + n]) << (56 - n * 8);
         }
         return word;
+    }
+
+    int admissionControl(AdmissionControl op, boolean value) {
+        try {
+            return (int) admissionControl.invokeExact(op.ordinal(), value ? 1 : 0);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust admission control failed", error);
+        }
+    }
+
+    int admissionEdit(AdmissionEdit op, AdmissionList kind, AdmissionRow row) {
+        byte[] target = admissionText(row.target());
+        boolean ban = op == AdmissionEdit.BAN;
+        byte[] reason = ban && row.reason() != null ? admissionText(row.reason()) : null;
+        byte[] source = ban ? admissionText(row.source()) : null;
+        UUID id = row.uuid();
+        int size = 1 + (id == null ? 0 : 16) + 4 + target.length;
+        if (ban) size += 24 + (reason == null ? 0 : reason.length) + source.length;
+        var data = ByteBuffer.allocate(size);
+        data.put((byte) (id == null ? 0 : 1));
+        if (id != null) data.putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits());
+        data.putInt(target.length).put(target);
+        if (ban) {
+            data.putLong(row.created()).putLong(row.expiration() == null ? Long.MIN_VALUE : row.expiration());
+            data.putInt(reason == null ? -1 : reason.length);
+            if (reason != null) data.put(reason);
+            data.putInt(source.length).put(source);
+        }
+        try (var arena = Arena.ofConfined()) {
+            var read = linker.upcallStub(menuWord.bindTo(data.array()), MENU_WORD, arena);
+            int code = kind == AdmissionList.WHITELIST ? AdmissionList.PROFILE.code : kind.code;
+            return (int) admissionEdit.invokeExact(op.ordinal(), code, size, read);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust admission edit failed", error);
+        }
+    }
+
+    private static byte[] admissionText(String value) {
+        byte[] data = value.getBytes(StandardCharsets.UTF_8);
+        if (data.length > 32767) throw new IllegalArgumentException("Admission text exceeds 32767 UTF-8 bytes");
+        return data;
+    }
+
+    private static final class AdmissionRows {
+        final AdmissionList kind;
+        final List<AdmissionRow> rows = new ArrayList<>();
+        final ContainerBytes row = new ContainerBytes();
+        RuntimeException failure;
+
+        AdmissionRows(AdmissionList kind) {
+            this.kind = kind;
+        }
+
+        void receive(int length, int offset, long word) {
+            if (failure != null) return;
+            try {
+                row.receive(length, offset, word);
+                if (offset + Long.BYTES < length) return;
+                var buf = row.bytes.limit(length);
+                UUID id = buf.get() == 0 ? null : new UUID(buf.getLong(), buf.getLong());
+                String target = EntityViews.text(buf);
+                if (kind == AdmissionList.WHITELIST) {
+                    rows.add(new AdmissionRow(id, target, 0, null, null, null));
+                } else {
+                    long created = buf.getLong();
+                    long expires = buf.getLong();
+                    rows.add(new AdmissionRow(id, target, created, expires == Long.MIN_VALUE ? null : expires,
+                        EntityViews.text(buf), EntityViews.text(buf)));
+                }
+            } catch (RuntimeException error) {
+                failure = error;
+            }
+        }
+    }
+
+    List<AdmissionRow> admissionEntries(AdmissionList kind) {
+        var rows = new AdmissionRows(kind);
+        int status;
+        try (var arena = Arena.ofConfined()) {
+            var visit = linker.upcallStub(receiveAdmission.bindTo(rows), CONTAINER_WORD, arena);
+            status = (int) admissionEntries.invokeExact(kind.code, visit);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust admission list failed", error);
+        }
+        if (rows.failure != null) throw rows.failure;
+        if (status == ADMISSION_UNAVAILABLE) return List.of();
+        if (status != 0) throw new IllegalStateException("Rust admission list failed");
+        return rows.rows;
     }
 
     int openMenu(int id, int token, int size, byte[] payload, MemorySegment dispatch) {

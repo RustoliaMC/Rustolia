@@ -128,6 +128,13 @@ pub(super) fn live_access() -> Option<Arc<LiveAccess>> {
     }
 }
 
+pub(super) fn admission_access() -> Option<Option<Arc<rustolia::play::AdmissionAccess>>> {
+    let live = live_access()?;
+    Some(rustolia::play::AdmissionAccess::for_scheduler(
+        &live.world.scheduler(),
+    ))
+}
+
 impl Session {
     fn scheduler(&self, dimension: i32) -> Option<Arc<TickWorld>> {
         match &self.storage {

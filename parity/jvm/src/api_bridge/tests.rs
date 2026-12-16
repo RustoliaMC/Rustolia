@@ -2892,3 +2892,225 @@ fn lifecycle_dispatches_load_enable_and_reverse_shutdown_on_the_launcher_thread(
         ]
     );
 }
+
+#[test]
+fn admission_abi_rejects_inactive_sessions() {
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    use crate::{
+        rustolia_plugin_api_admission_control as control,
+        rustolia_plugin_api_admission_edit as edit,
+        rustolia_plugin_api_admission_entries as entries,
+    };
+    // Never invoke the reader or visitor after failing the session check.
+    assert_eq!(control(0, 0), -1);
+    assert_eq!(edit(0, 1, 5, Some(admission_word)), -1);
+    assert_eq!(entries(-1, Some(admission_visit)), -1);
+}
+
+#[test]
+fn admission_abi_rejects_invalid_arguments() {
+    use crate::{
+        rustolia_plugin_api_admission_control as control,
+        rustolia_plugin_api_admission_edit as edit,
+        rustolia_plugin_api_admission_entries as entries,
+    };
+    assert_eq!(control(6, 0), -1);
+    assert_eq!(control(2, 2), -1);
+    assert_eq!(edit(0, 1, 5, None), -1);
+    assert_eq!(edit(0, 1, -1, Some(admission_word)), -1);
+    assert_eq!(edit(4, 3, 5, Some(admission_word)), -1);
+    assert_eq!(edit(4, 2, i32::MAX, Some(admission_word)), -1);
+    assert_eq!(entries(3, Some(admission_visit)), -1);
+    assert_eq!(entries(-1, None), -1);
+}
+
+thread_local! {
+    static ADMISSION_REQUEST: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static ADMISSION_ROWS: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+}
+
+extern "C" fn admission_word(offset: i32) -> i64 {
+    ADMISSION_REQUEST.with_borrow(|request| {
+        let mut word = [0; 8];
+        if let Some(bytes) = request.get(offset as usize..) {
+            let count = bytes.len().min(8);
+            word[..count].copy_from_slice(&bytes[..count]);
+        }
+        i64::from_be_bytes(word)
+    })
+}
+
+extern "C" fn admission_visit(length: i32, offset: i32, word: i64) {
+    ADMISSION_ROWS.with_borrow_mut(|rows| {
+        if offset == 0 {
+            rows.push(Vec::with_capacity(length as usize));
+        }
+        let count = (length - offset).min(8) as usize;
+        rows.last_mut()
+            .unwrap()
+            .extend(&word.to_be_bytes()[..count]);
+    });
+}
+
+#[test]
+#[ignore = "requires the Canvas registry and terrain snapshots"]
+fn admission_abi_persists_and_controls_tcp_logins() -> std::io::Result<()> {
+    use crate::{
+        rustolia_plugin_api_admission_control as control,
+        rustolia_plugin_api_admission_edit as edit,
+        rustolia_plugin_api_admission_entries as entries,
+    };
+    use rustolia::{
+        play::{DedicatedWorld, LocalServer, PlaySettings},
+        properties::ServerProperties,
+        protocol::{Connection, Profile},
+    };
+    use std::{env, fs, net::TcpStream, path::PathBuf};
+
+    struct RestoreDirectory(PathBuf);
+    impl Drop for RestoreDirectory {
+        fn drop(&mut self) {
+            env::set_current_dir(&self.0).unwrap();
+        }
+    }
+    extern "C" fn task(_: i64, _: i64) {}
+    fn text(row: &mut Vec<u8>, value: &str) {
+        row.extend((value.len() as i32).to_be_bytes());
+        row.extend(value.as_bytes());
+    }
+    fn identity(id: Option<[u8; 16]>, target: &str) -> Vec<u8> {
+        let mut row = vec![u8::from(id.is_some())];
+        row.extend(id.into_iter().flatten());
+        text(&mut row, target);
+        row
+    }
+    fn call(op: i32, kind: i32, row: &[u8]) -> i32 {
+        ADMISSION_REQUEST.with_borrow_mut(|request| {
+            request.clear();
+            request.extend(row);
+        });
+        edit(op, kind, row.len() as i32, Some(admission_word))
+    }
+    fn rows(kind: i32) -> Vec<Vec<u8>> {
+        ADMISSION_ROWS.with_borrow_mut(Vec::clear);
+        assert_eq!(entries(kind, Some(admission_visit)), 0);
+        ADMISSION_ROWS.with_borrow_mut(std::mem::take)
+    }
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    let _directory = RestoreDirectory(env::current_dir()?);
+    let snapshot = env::var_os("RUSTOLIA_PLUGIN_REGISTRY")
+        .map(fs::canonicalize)
+        .transpose()?;
+    env::set_current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?;
+    let registry = Arc::new(RegistrySnapshot::load(
+        snapshot.unwrap_or_else(|| rustolia::registry::VANILLA_SNAPSHOT.into()),
+    )?);
+    let root = env::temp_dir().join(format!("rustolia-admission-abi-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let result = (|| -> std::io::Result<()> {
+        let properties = ServerProperties::from_bytes(
+            b"server-ip=127.0.0.1\nserver-port=0\nonline-mode=false\nwhite-list=false\nlevel-seed=-123456789\n\
+              generate-structures=false\nview-distance=2\nsimulation-distance=2\n",
+        )?;
+        properties.store(root.join("server.properties"))?;
+        let server = LocalServer::with_properties(
+            DedicatedWorld::resolve(&root, &properties)?,
+            registry.clone(),
+            PlaySettings {
+                threshold: -1,
+                ..Default::default()
+            },
+        )?;
+        let registration = crate::live::register_server(
+            &server,
+            registry,
+            task,
+            (&rustolia::config::ServerConfig::default()).into(),
+            None,
+        )
+        .unwrap();
+        let name = "AdmissionProbe";
+        let connect = |denial: Option<&str>| -> std::io::Result<()> {
+            let socket = TcpStream::connect(server.address())?;
+            socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut client = Connection::new(socket);
+            let mut handshake = b"\x89\x06\x09localhost".to_vec();
+            handshake.extend(server.address().port().to_be_bytes());
+            handshake.push(2);
+            client.send(0, &handshake)?;
+            let mut hello = vec![name.len() as u8];
+            hello.extend(name.as_bytes());
+            hello.extend([0; 16]);
+            client.send(0, &hello)?;
+            assert_eq!(client.receive()?.id, 2);
+            client.send(3, &[])?;
+            let packet = client.receive()?;
+            if let Some(denial) = denial {
+                assert_eq!(packet.id, 2);
+                assert!(String::from_utf8_lossy(&packet.payload).contains(denial));
+            } else {
+                assert_eq!(packet.id, 1); // The brand packet is sent only after admission.
+                assert!(String::from_utf8_lossy(&packet.payload).contains("Rustolia"));
+                let mut socket = client.into_inner();
+                socket.shutdown(std::net::Shutdown::Write)?;
+                std::io::copy(&mut socket, &mut std::io::sink())?;
+            }
+            Ok(())
+        };
+        let id = Profile::offline(name)?.id;
+        let player = identity(Some(id), name);
+        let ip = identity(None, "127.0.0.1");
+        assert_eq!(control(0, 0), 1);
+        assert_eq!(control(1, 0), 0);
+        assert_eq!(control(3, 0), 0);
+        assert_eq!(control(4, 1), 0);
+        assert_eq!(control(3, 0), 1);
+        assert_eq!(control(2, 1), 0);
+        assert_eq!(control(1, 0), 1);
+        assert!(fs::read_to_string(root.join("server.properties"))?.contains("white-list=true"));
+        connect(Some("You are not whitelisted"))?;
+        let invalid = identity(Some(id), &"a".repeat(32_768));
+        assert_eq!(call(1, 1, &invalid), -1);
+        assert_eq!(call(1, 1, &identity(None, name)), -1);
+        assert_eq!(call(1, 1, &player), 0);
+        assert_eq!(call(0, 1, &player), 1);
+        assert_eq!(rows(-1), vec![player.clone()]);
+        assert!(fs::read_to_string(root.join("whitelist.json"))?.contains(name));
+        assert_eq!(control(5, 0), 0);
+        connect(None)?;
+        for (kind, target, file) in [
+            (0, &player, "banned-players.json"),
+            (2, &ip, "banned-ips.json"),
+        ] {
+            let mut ban = target.clone();
+            ban.extend(1_234_i64.to_be_bytes());
+            ban.extend(4_102_444_800_987_i64.to_be_bytes());
+            text(&mut ban, "Admission probe reason");
+            text(&mut ban, "Admission probe source");
+            assert_eq!(call(4, kind, &ban), 0);
+            assert_eq!(call(3, kind, target), 1);
+            assert_eq!(rows(if kind == 0 { 1 } else { kind }), vec![ban.clone()]);
+            assert!(fs::read_to_string(root.join(file))?.contains("Admission probe reason"));
+            server.reload_admission()?;
+            assert_eq!(call(3, kind, target), 1);
+            assert_eq!(rows(kind), vec![ban]);
+            connect(Some("Admission probe reason"))?;
+            assert_eq!(call(5, kind, target), 0);
+            assert_eq!(call(3, kind, target), 0);
+            assert!(rows(kind).is_empty());
+            assert_eq!(fs::read_to_string(root.join(file))?, "[]");
+            connect(None)?;
+        }
+        assert_eq!(call(2, 1, &player), 0);
+        assert!(rows(-1).is_empty());
+        connect(Some("You are not whitelisted"))?;
+        assert_eq!(control(2, 0), 0);
+        connect(None)?;
+        drop(registration);
+        assert_eq!(control(0, 0), -1);
+        server.shutdown()
+    })();
+    fs::remove_dir_all(&root)?;
+    result
+}

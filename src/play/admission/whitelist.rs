@@ -62,15 +62,14 @@ impl Whitelist {
         // ordering. Remove every matching row so a duplicate cannot reappear.
         let mut rows = entries::<Value>(self.source.as_deref(), FILE)?;
         let uuid = format_uuid(id);
+        rows.retain(|row| {
+            !row["name"].is_string()
+                || !row["uuid"]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(&uuid))
+        });
         if add {
             rows.push(json!({ "uuid": uuid, "name": name }));
-        } else {
-            rows.retain(|row| {
-                !row["name"].is_string()
-                    || !row["uuid"]
-                        .as_str()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(&uuid))
-            });
         }
         replace(root, FILE, self.source.as_deref(), &rows, Self::parse)
     }
@@ -174,5 +173,74 @@ impl Roster {
         } else {
             format!("Removed {name} from the whitelist")
         })
+    }
+}
+
+impl AdmissionAccess {
+    pub fn has_whitelist(&self) -> bool {
+        self.admission.whitelist_enabled.load(Ordering::Acquire)
+    }
+
+    pub fn set_whitelist(&self, enabled: bool) -> io::Result<()> {
+        let _writer = self.admission.writer.lock().unwrap();
+        self.roster.limits.whitelist(enabled)?;
+        self.admission
+            .whitelist_enabled
+            .store(enabled, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn is_whitelist_enforced(&self) -> bool {
+        self.admission.enforce_whitelist.load(Ordering::Acquire)
+    }
+
+    pub fn set_whitelist_enforced(&self, enabled: bool) {
+        let _writer = self.admission.writer.lock().unwrap();
+        self.admission
+            .enforce_whitelist
+            .store(enabled, Ordering::Release);
+    }
+
+    pub fn is_whitelisted(&self, uuid: Uuid) -> bool {
+        self.admission
+            .rules
+            .read()
+            .unwrap()
+            .whitelist
+            .members
+            .contains_key(&uuid)
+    }
+
+    pub fn set_whitelisted(&self, uuid: Uuid, name: &str, add: bool) -> io::Result<()> {
+        let access = &self.admission;
+        let _writer = access.writer.lock().unwrap();
+        let current = access.rules.read().unwrap().whitelist.clone();
+        let stored = current.members.get(&uuid);
+        if (!add && stored.is_none())
+            || (add && stored.is_some_and(|old| old == name || name.is_empty()))
+        {
+            return Ok(());
+        }
+        let next = current.update(&access.root, uuid, name, add)?;
+        access.rules.write().unwrap().whitelist = Arc::new(next);
+        sync_directory(&access.root)
+    }
+
+    pub fn whitelisted_entries(&self) -> Vec<(Uuid, String)> {
+        let rules = self.admission.rules.read().unwrap();
+        rules
+            .whitelist
+            .members
+            .iter()
+            .map(|(&id, name)| (id, name.clone()))
+            .collect()
+    }
+
+    pub fn reload_whitelist(&self) -> io::Result<()> {
+        let access = &self.admission;
+        let _writer = access.writer.lock().unwrap();
+        let next = Whitelist::load(&access.root)?;
+        access.rules.write().unwrap().whitelist = Arc::new(next);
+        Ok(())
     }
 }

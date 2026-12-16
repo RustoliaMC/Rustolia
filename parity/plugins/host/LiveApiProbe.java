@@ -1720,8 +1720,264 @@ final class LiveApiProbe {
         }
     }
 
+    static final String ADMISSION_PLAYER = "AdmissionProbe";
+
+    static void verifyAdmissionPlayer(Player player, boolean whitelisted) {
+        var server = org.bukkit.Bukkit.getServer();
+        if (server.getOfflinePlayer(player.getUniqueId()) != player
+            || server.getOfflinePlayer(player.getName()) != player
+            || player.isWhitelisted() != whitelisted || player.isBanned()) {
+            throw new AssertionError("Invalid online admission player");
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    static void verifyAdmission(LiveHost host, int port) throws Exception {
+        var server = org.bukkit.Bukkit.getServer();
+        expectAdmissionArgument(() -> server.getOfflinePlayer((java.util.UUID) null), "UUID cannot be null");
+        expectAdmissionArgument(() -> server.getOfflinePlayer((String) null), "Name cannot be null");
+        expectAdmissionArgument(() -> server.getBanList((org.bukkit.BanList.Type) null), "BanList.Type cannot be null");
+        expectAdmissionArgument(() -> server.getBanList((io.papermc.paper.ban.BanListType<org.bukkit.ban.IpBanList>) null),
+            "BanList.BanType cannot be null");
+        var offline = server.getOfflinePlayer(ADMISSION_PLAYER);
+        if (offline.isOnline() || offline.getPlayer() != null || !offline.getName().equals(ADMISSION_PLAYER)
+            || !server.getOfflinePlayer(offline.getUniqueId()).equals(offline)) {
+            throw new AssertionError("Invalid offline identity");
+        }
+        var names = (org.bukkit.ban.ProfileBanList) server.getBanList(org.bukkit.BanList.Type.NAME);
+        var profiles = server.getBanList(io.papermc.paper.ban.BanListType.PROFILE);
+        var ips = server.getBanList(io.papermc.paper.ban.BanListType.IP);
+        if (host.api.admissionControl(RustApiBridge.AdmissionControl.AVAILABLE, false)
+                == RustApiBridge.ADMISSION_UNAVAILABLE) {
+            offline.setWhitelisted(true);
+            if (port != 0) throw new AssertionError("Configured host did not mount admission");
+            if (offline.isWhitelisted() || offline.isBanned() || server.hasWhitelist() || !server.getWhitelistedPlayers().isEmpty()
+                || !names.getEntries().isEmpty() || !profiles.getEntries().isEmpty() || !ips.getEntries().isEmpty()) {
+                throw new AssertionError("Bare host published admission changes");
+            }
+            return;
+        }
+
+        boolean whitelist = server.hasWhitelist();
+        boolean enforced = server.isWhitelistEnforced();
+        var date = new java.util.Date(System.currentTimeMillis() + 60_123);
+        var profile = offline.getPlayerProfile();
+        String testIp = "192.0.2.158";
+        try {
+            server.setWhitelistEnforced(false);
+            org.bukkit.Bukkit.setWhitelist(true);
+            if (port != 0) verifyAdmissionDenied(port, "You are not whitelisted");
+            offline.setWhitelisted(true);
+            if (!org.bukkit.Bukkit.hasWhitelist() || !offline.isWhitelisted()
+                || !server.getWhitelistedPlayers().contains(offline)) {
+                throw new AssertionError("Live whitelist did not publish");
+            }
+            server.reloadWhitelist();
+            var entry = names.addBan(offline.getName(), "probe reason", date, "probe source");
+            if (!names.isBanned(offline.getName()) || !profiles.isBanned(profile) || !offline.isBanned()
+                || !server.getBannedPlayers().contains(offline)) {
+                throw new AssertionError("NAME and PROFILE did not share player bans");
+            }
+            var stored = profiles.getBanEntry(profile);
+            if (!stored.getReason().equals("probe reason") || !stored.getSource().equals("probe source")
+                || !stored.getExpiration().equals(date) || !stored.getCreated().equals(entry.getCreated())
+                || !stored.getBanTarget().getId().equals(profile.getId())) {
+                throw new AssertionError("Player ban metadata did not round-trip");
+            }
+            stored.setReason("edited reason");
+            stored.setSource("edited source");
+            stored.setExpiration(null);
+            stored.save();
+            var edited = names.getBanEntry(offline.getName());
+            if (edited.getExpiration() != null || !edited.getCreated().equals(entry.getCreated())
+                || !edited.getReason().equals("edited reason") || !edited.getSource().equals("edited source")) {
+                throw new AssertionError("Player ban entry save did not persist");
+            }
+            if (port != 0) verifyAdmissionDenied(port, "edited reason");
+            profiles.pardon(profile);
+            if (names.isBanned(offline.getName()) || offline.isBanned()) {
+                throw new AssertionError("Player pardon did not publish");
+            }
+
+            var legacyIps = (org.bukkit.ban.IpBanList) server.getBanList(org.bukkit.BanList.Type.IP);
+            legacyIps.addBan(testIp, "IP reason", date, "IP source");
+            var ip = com.google.common.net.InetAddresses.forString(testIp);
+            var ipEntry = ips.getBanEntry(ip);
+            if (!ips.isBanned(ip) || !legacyIps.isBanned(testIp) || !server.getIPBans().contains(testIp)
+                || !ipEntry.getBanTarget().equals(ip) || !ipEntry.getReason().equals("IP reason")
+                || !ipEntry.getSource().equals("IP source") || !ipEntry.getExpiration().equals(date)) {
+                throw new AssertionError("IP ban metadata did not round-trip");
+            }
+            ipEntry.remove();
+            if (ips.isBanned(ip)) throw new AssertionError("IP removal did not publish");
+            var until = date.toInstant();
+            ips.addBan(ip, "Instant", until, null);
+            if (!ips.getBanEntry(ip).getExpiration().equals(date)) throw new AssertionError("Instant ban lost its expiration");
+            ips.addBan(ip, "Duration", java.time.Duration.ofMinutes(1), null);
+            if (!ips.isBanned(ip) || ips.getEntries().size() != 1 || ips.getBanEntries().size() != 1) {
+                throw new AssertionError("Duration ban did not replace the IP entry");
+            }
+            server.banIP(testIp);
+            server.unbanIP(testIp);
+            if (ips.isBanned(ip)) throw new AssertionError("Server IP pardon did not publish");
+
+            if (port != 0) {
+                server.banIP("127.0.0.1");
+                try {
+                    verifyAdmissionDenied(port, "Your IP address is banned");
+                } finally {
+                    server.unbanIP("127.0.0.1");
+                }
+                try (var socket = new Socket()) {
+                    verifyAdmissionAccepted(socket, port);
+                    Player player = null;
+                    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+                    while (player == null && System.nanoTime() < deadline && host.failure.get() == null) {
+                        player = server.getPlayer(offline.getUniqueId());
+                        if (player == null) Thread.sleep(10);
+                    }
+                    if (player == null) throw new AssertionError("TCP login did not reach the Bukkit roster", host.failure.get());
+                    verifyAdmissionPlayer(player, true);
+                    player.setWhitelisted(false);
+                    verifyAdmissionPlayer(player, false);
+                    player.setWhitelisted(true);
+                }
+            }
+        } finally {
+            ips.pardon(testIp);
+            profiles.pardon(profile);
+            offline.setWhitelisted(false);
+            server.setWhitelist(whitelist);
+            server.setWhitelistEnforced(enforced);
+        }
+    }
+
+    private static void expectAdmissionArgument(Runnable call, String message) {
+        try {
+            call.run();
+        } catch (IllegalArgumentException expected) {
+            if (message.equals(expected.getMessage())) return;
+            throw expected;
+        }
+        throw new AssertionError("Missing admission argument validation: " + message);
+    }
+
+    private static void verifyAdmissionDenied(int port, String reason) throws Exception {
+        try (var socket = new Socket()) {
+            var in = openAdmissionLogin(socket, port);
+            byte[] response = readAdmissionFrame(in);
+            if (response[0] != 0 || response[1] != 2
+                || !new String(response, java.nio.charset.StandardCharsets.UTF_8).contains(reason)) {
+                throw new AssertionError("Missing TCP admission denial: " + reason);
+            }
+        }
+    }
+
+    private static void verifyAdmissionAccepted(Socket socket, int port) throws Exception {
+        var in = openAdmissionLogin(socket, port);
+        var out = new java.io.DataOutputStream(socket.getOutputStream());
+        byte[] brand = readAdmissionFrame(in);
+        if (brand[0] != 0 || brand[1] != 1
+            || !new String(brand, java.nio.charset.StandardCharsets.UTF_8).contains("Rustolia")) {
+            throw new AssertionError("Admitted client did not receive the configuration brand");
+        }
+        awaitAdmissionPacket(in, 15); // ClientboundSelectKnownPacks
+        out.write(new byte[] { 3, 0, 7, 0 });
+        awaitAdmissionPacket(in, 3); // ClientboundFinishConfiguration
+        out.write(new byte[] { 2, 0, 3 });
+        byte[] teleport = awaitAdmissionPacket(in, 73);
+        // Echo teleport ID, position and rotation. Skip the velocity and relative flags.
+        out.writeByte(35);
+        out.writeByte(0);
+        out.writeByte(0);
+        out.write(teleport, 2, 25);
+        out.write(teleport, 51, 8);
+        out.write(new byte[] { 2, 0, 44 }); // ServerboundPlayerLoaded
+    }
+
+    private static java.io.DataInputStream openAdmissionLogin(Socket socket, int port) throws Exception {
+        socket.connect(new java.net.InetSocketAddress("127.0.0.1", port), 3000);
+        socket.setSoTimeout(10_000);
+        var in = new java.io.DataInputStream(new java.io.BufferedInputStream(socket.getInputStream()));
+        var out = new java.io.DataOutputStream(socket.getOutputStream());
+        // Protocol 777 handshake and login.
+        out.write(new byte[] { 16, 0, (byte) 0x89, 6, 9 });
+        out.writeBytes("localhost");
+        out.writeShort(port);
+        out.writeByte(2);
+        out.writeByte(18 + ADMISSION_PLAYER.length());
+        out.writeByte(0);
+        out.writeByte(ADMISSION_PLAYER.length());
+        out.writeBytes(ADMISSION_PLAYER);
+        out.write(new byte[16]);
+        if (readAdmissionFrame(in)[0] != 3) throw new AssertionError("Missing login compression");
+        byte[] login = readAdmissionFrame(in);
+        if (login[0] != 0 || login[1] != 2) throw new AssertionError("Missing login success");
+        out.write(new byte[] { 2, 0, 3 });
+        return in;
+    }
+
+    private static byte[] awaitAdmissionPacket(java.io.DataInputStream in, int id) throws Exception {
+        while (true) {
+            byte[] frame = readAdmissionFrame(in);
+            // The registry dumps may be compressed. Each barrier and the initial teleport fit in an uncompressed frame.
+            if (frame[0] == 0 && frame[1] == id) return frame;
+        }
+    }
+
+    private static byte[] readAdmissionFrame(java.io.DataInputStream in) throws Exception {
+        int size = 0;
+        for (int shift = 0; shift < 21; shift += 7) {
+            int part = in.readUnsignedByte();
+            size |= (part & 127) << shift;
+            if (part < 128) {
+                var frame = new byte[size];
+                in.readFully(frame);
+                return frame;
+            }
+        }
+        throw new AssertionError("Invalid admission frame length");
+    }
+
+    static void runConfiguredAdmission(String[] args, Path workspace) throws Exception {
+        Path root = java.nio.file.Files.createTempDirectory("rustolia-admission-probe-");
+        try {
+            String javaExecutable = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+            var command = new ArrayList<>(List.of(javaExecutable, "--enable-native-access=ALL-UNNAMED", "-cp",
+                System.getProperty("java.class.path"), "PluginLauncher"));
+            command.addAll(List.of(args));
+            Path target = java.nio.file.Files.createDirectory(root.resolve("target"));
+            java.nio.file.Files.createSymbolicLink(target.resolve("registry"), workspace.resolve("target/registry").toAbsolutePath());
+            var launcher = new ProcessBuilder(command).directory(root.toFile()).inheritIO();
+            launcher.environment().put("RUSTOLIA_PLUGIN_API_PROBE", "admission");
+            launcher.environment().put("RUSTOLIA_PLUGIN_SEED", "-123456789");
+            launcher.environment().put("RUSTOLIA_PLUGIN_SAVE", root.resolve("world").toString());
+            launcher.environment().put("RUSTOLIA_PLUGIN_CONFIG", root.toString());
+            var process = launcher.start();
+            try {
+                if (!process.waitFor(90, java.util.concurrent.TimeUnit.SECONDS) || process.exitValue() != 0) {
+                    throw new AssertionError("Configured JVM admission probe failed");
+                }
+            } finally {
+                if (process.isAlive()) process.destroyForcibly().waitFor();
+            }
+        } finally {
+            try (var paths = java.nio.file.Files.walk(root)) {
+                for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                    java.nio.file.Files.delete(path);
+                }
+            }
+        }
+    }
+
     static void verify(LiveHost host, Player player) {
         if (!previewVerified) throw new AssertionError("Missing live block placement preview");
+        verifyAdmissionPlayer(player, false);
+        try {
+            verifyAdmission(host, 0);
+        } catch (Exception error) {
+            throw new AssertionError("Bare host admission probe failed", error);
+        }
         sendBossBars(player);
         var api = host.api;
         var worlds = host.worlds;

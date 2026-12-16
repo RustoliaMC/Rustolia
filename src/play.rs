@@ -2,7 +2,7 @@
 //! share one listener. Dedicated mode also loads the host's admission rules.
 mod admission;
 mod configure;
-pub use admission::Admission;
+pub use admission::{Admission, AdmissionAccess, BanRecord, BanTarget};
 pub use configure::{ConfigureEvent, ConfigureEvents};
 pub mod assets;
 mod autosave;
@@ -1086,6 +1086,7 @@ pub struct LocalServer {
     time: time::Time,
     roster: Roster,
     admission: Option<Arc<Admission>>,
+    _admission_mount: Option<admission::AdmissionMount>,
     network: StatusService,
     executors: Vec<Executor>,
     worlds: Arc<dimensions::Worlds>,
@@ -1482,6 +1483,8 @@ impl LocalServer {
                 Arc::new(login),
             )?
         };
+        let admission_mount =
+            admission::AdmissionMount::new(&service.access().scheduler(), &roster);
         Ok(Self {
             world: service,
             directory,
@@ -1489,6 +1492,7 @@ impl LocalServer {
             time,
             roster,
             admission,
+            _admission_mount: admission_mount,
             network,
             executors,
             worlds,

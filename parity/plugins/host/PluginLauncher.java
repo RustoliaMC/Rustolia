@@ -50,6 +50,7 @@ public final class PluginLauncher extends LiveHost {
     private final CountDownLatch finished = new CountDownLatch(1);
     private final PluginSet plugins;
     private final boolean probeApi = "1".equals(System.getenv("RUSTOLIA_PLUGIN_API_PROBE"));
+    private final boolean probeAdmission = "admission".equals(System.getenv("RUSTOLIA_PLUGIN_API_PROBE"));
     private final PlayerStatistics statistics;
     final PlayerVisibility visibility;
     private final PlayerConnections connections;
@@ -80,6 +81,7 @@ public final class PluginLauncher extends LiveHost {
         when(org.bukkit.Bukkit.getServer().getAsyncScheduler()).thenReturn(async);
         when(org.bukkit.Bukkit.getServer().isStopping()).thenAnswer(c -> stop.getCount() == 0);
         directory(org.bukkit.Bukkit.getServer());
+        commands.admission.bind(org.bukkit.Bukkit.getServer());
         commands.channels.bind(org.bukkit.Bukkit.getServer());
     }
 
@@ -383,6 +385,11 @@ public final class PluginLauncher extends LiveHost {
     private void runPlugins(int port) throws Exception {
         when(org.bukkit.Bukkit.getServer().getPort()).thenReturn(port);
         scheduler.startup(this::startPlugins);
+        if (probeAdmission) {
+            LiveApiProbe.verifyAdmission(this, port);
+            Bootstrap.realStdoutPrintln("RUSTOLIA LIVE ADMISSION VERIFIED");
+            return;
+        }
         Bootstrap.realStdoutPrintln("RUSTOLIA READY 127.0.0.1:" + port);
         Thread.ofPlatform().name("Rustolia console").daemon(true).start(this::console);
         while (!stop.await(250, TimeUnit.MILLISECONDS)) {
@@ -465,6 +472,10 @@ public final class PluginLauncher extends LiveHost {
                     // The shutdown hook is already waiting for us.
                 }
             }
+        }
+        String workspace = System.getProperty("rustolia.probe.admissionWorkspace");
+        if (workspace != null && "1".equals(System.getProperty("rustolia.probe.configFlags"))) {
+            LiveApiProbe.runConfiguredAdmission(args, Path.of(workspace));
         }
     }
 }

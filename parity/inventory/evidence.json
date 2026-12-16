@@ -12310,5 +12310,35 @@
     "kind": "unit",
     "behavior": "Missing wrappers ignore rebind attempts and waking still clears the saved ticker.",
     "test": "src/canvas_runtime/world/block.rs#missing_wrapper_ignores_rebinds_and_wake_still_clears_saved_ticker"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftServer.java",
+    "kind": "integration",
+    "behavior": "Whitelist toggles, UUID entries and reload use the mounted admission snapshot. Real TCP configuration rejects an unlisted player and admits the same identity after the write.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#admission_abi_persists_and_controls_tcp_logins"
+  },
+  {
+    "source": "canvas-server/paper-patches/base/0002-Region-Threading.patch::src/main/java/org/bukkit/craftbukkit/CraftOfflinePlayer.java",
+    "kind": "integration",
+    "behavior": "Offline UUID and name membership edits persist in whitelist.json and change the admission decision for subsequent TCP logins.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#admission_abi_persists_and_controls_tcp_logins"
+  },
+  {
+    "source": "canvas-server/minecraft-patches/base/0004-Region-Threading.patch::net/minecraft/server/players/BanListEntry.java",
+    "kind": "integration",
+    "behavior": "NAME writes and PROFILE reads share the same UUID and preserve the target, reason, source and timestamps across a reload. A TCP login is rejected until the player ban is pardoned.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#admission_abi_persists_and_controls_tcp_logins"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftServer.java",
+    "kind": "integration",
+    "behavior": "An IP ban preserves its target, reason, source and timestamps in banned-ips.json across a reload. The same loopback login is rejected until pardon.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#admission_abi_persists_and_controls_tcp_logins"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftServer.java",
+    "kind": "unit",
+    "behavior": "The native admission ABI rejects invalid kinds, flags, callback arguments and payload lengths.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#admission_abi_rejects_invalid_arguments"
   }
 ]

@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub(super) mod admission;
 pub mod blocks;
 pub mod commands;
 pub(crate) mod containers;

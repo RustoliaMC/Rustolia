@@ -11,14 +11,53 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod bans;
-mod ips;
+mod ips {
+    include!("admission/ips.rs");
+
+    impl IpBans {
+        pub(super) fn plugin_entries(&self) -> io::Result<Vec<BanRecord>> {
+            let mut records = HashMap::new();
+            let now = SystemTime::now();
+            for row in entries::<Value>(self.source.as_deref(), FILE)? {
+                if let Some(ip) = row["ip"].as_str()
+                    && self.plugin_has(ip)
+                    && let Some(record) = BanRecord::from_row(&row, ip.to_owned(), None, now)
+                {
+                    records.insert(ip.to_owned(), record);
+                }
+            }
+            Ok(records.into_values().collect())
+        }
+
+        pub(super) fn plugin_has(&self, target: &str) -> bool {
+            self.get(target).is_some()
+        }
+
+        pub(super) fn plugin_update(
+            &self,
+            root: &Path,
+            target: &str,
+            row: Option<Value>,
+        ) -> io::Result<Self> {
+            bans::update_rows(
+                root,
+                FILE,
+                self.source.as_deref(),
+                row,
+                Self::parse,
+                |entry| entry["ip"].as_str() == Some(target),
+            )
+        }
+    }
+}
 pub(super) use bans::format_date;
 mod whitelist;
 use bans::Bans;
+pub use bans::{BanRecord, BanTarget};
 use whitelist::Whitelist;
 
 type Uuid = [u8; 16];
@@ -28,9 +67,58 @@ const UNLISTED: &str = "You are not whitelisted on this server!";
 pub struct Admission {
     root: PathBuf,
     whitelist_enabled: AtomicBool,
-    enforce_whitelist: bool,
+    enforce_whitelist: AtomicBool,
     rules: RwLock<Rules>,
     writer: Mutex<()>,
+}
+
+/// The configured roster and its admission lists, resolved by the live host's
+/// primary scheduler. The binding belongs to LocalServer and never keeps it alive.
+pub struct AdmissionAccess {
+    roster: Roster,
+    admission: Arc<Admission>,
+}
+
+type Scheduler = crate::scheduler::TickWorld;
+static MOUNTS: LazyLock<Mutex<HashMap<usize, Weak<AdmissionAccess>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(super) struct AdmissionMount {
+    key: usize,
+    _access: Arc<AdmissionAccess>,
+    _scheduler: Weak<Scheduler>,
+}
+
+impl AdmissionMount {
+    pub(super) fn new(scheduler: &Arc<Scheduler>, roster: &Roster) -> Option<Self> {
+        let access = Arc::new(AdmissionAccess {
+            admission: roster.admission.clone()?,
+            roster: roster.clone(),
+        });
+        let key = Arc::as_ptr(scheduler) as usize;
+        MOUNTS.lock().unwrap().insert(key, Arc::downgrade(&access));
+        Some(Self {
+            key,
+            _access: access,
+            _scheduler: Arc::downgrade(scheduler),
+        })
+    }
+}
+
+impl Drop for AdmissionMount {
+    fn drop(&mut self) {
+        MOUNTS.lock().unwrap().remove(&self.key);
+    }
+}
+
+impl AdmissionAccess {
+    pub fn for_scheduler(scheduler: &Arc<Scheduler>) -> Option<Arc<Self>> {
+        MOUNTS
+            .lock()
+            .unwrap()
+            .get(&(Arc::as_ptr(scheduler) as usize))?
+            .upgrade()
+    }
 }
 
 impl LocalServer {
@@ -62,7 +150,9 @@ impl Roster {
         let Some(access) = &self.admission else {
             return Ok(());
         };
-        if access.enforce_whitelist && access.whitelist_enabled.load(Ordering::Acquire) {
+        if access.enforce_whitelist.load(Ordering::Acquire)
+            && access.whitelist_enabled.load(Ordering::Acquire)
+        {
             let rules = access.rules.read().unwrap();
             self.kick_matching_with_cause(UNLISTED, "WHITELIST", |peer| {
                 let id = peer.profile.id;
@@ -117,13 +207,13 @@ impl Admission {
             rules: RwLock::new(Rules::load(&root)?),
             root,
             whitelist_enabled: AtomicBool::new(whitelist),
-            enforce_whitelist: false,
+            enforce_whitelist: AtomicBool::new(false),
             writer: Mutex::new(()),
         })
     }
 
-    pub(super) fn with_enforcement(mut self, enabled: bool) -> Self {
-        self.enforce_whitelist = enabled;
+    pub(super) fn with_enforcement(self, enabled: bool) -> Self {
+        self.enforce_whitelist.store(enabled, Ordering::Release);
         self
     }
 
@@ -228,9 +318,27 @@ fn replace<T>(
     Ok(next)
 }
 
+fn sync_directory(root: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(root)?.sync_all()?;
+    Ok(())
+}
+
 // BanListEntry writes yyyy-MM-dd HH:mm:ss Z. Missing or unparseable dates
 // (including "forever") denote a permanent ban.
 pub(super) fn expiry(text: &str) -> Option<SystemTime> {
+    // Canvas's date parser reads the timestamp prefix at second precision.
+    // Keep subsecond values in a suffix that its parser can ignore.
+    let (text, millis) = if text.len() > 25 {
+        let (prefix, suffix) = text.split_at_checked(25)?;
+        let digits = suffix.strip_prefix('.')?;
+        if digits.len() != 3 || !digits.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        (prefix, digits.parse::<u64>().ok()?)
+    } else {
+        (text, 0)
+    };
     if text.len() != 25
         || !text.bytes().enumerate().all(|(i, c)| match i {
             4 | 7 => c == b'-',
@@ -264,7 +372,13 @@ pub(super) fn expiry(text: &str) -> Option<SystemTime> {
     }
     let offset = sign * (hours * 3600 + minutes * 60);
     let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset;
-    UNIX_EPOCH.checked_add(Duration::from_secs(seconds.max(0) as u64))
+    let millis = seconds * 1_000 + millis as i64;
+    let elapsed = Duration::from_millis(millis.unsigned_abs());
+    if millis < 0 {
+        UNIX_EPOCH.checked_sub(elapsed)
+    } else {
+        UNIX_EPOCH.checked_add(elapsed)
+    }
 }
 
 #[cfg(test)]
@@ -276,7 +390,10 @@ mod tests {
         let local = expiry("2000-02-29 12:34:56 +1400").unwrap();
         let utc = local.duration_since(UNIX_EPOCH).unwrap();
         assert_eq!(format_date(utc.as_secs()), "2000-02-28 22:34:56 +0000");
-        assert_eq!(expiry("1969-12-31 23:59:59 +0000"), Some(UNIX_EPOCH));
+        assert_eq!(
+            expiry("1969-12-31 23:59:59 +0000"),
+            UNIX_EPOCH.checked_sub(Duration::from_secs(1))
+        );
         for invalid in [
             "1900-02-29 12:00:00 +0000",
             "2000-04-31 12:00:00 +0000",
