@@ -11896,5 +11896,77 @@
     "kind": "unit",
     "behavior": "The metadata ABI rejects inactive calls, invalid operations and values, oversized names, invalid UTF-8 and missing name readers.",
     "test": "parity/jvm/src/api_bridge/tests.rs#entity_metadata_abi_rejects_invalid_arguments_and_inactive_sessions"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/FasterRandomSource.java",
+    "kind": "unit",
+    "behavior": "Verify seeded long sequences, resetting, and mixed primitive draws against JDK 25.0.1 values.",
+    "test": "src/canvas_runtime/util/migration_random_tests.rs#faster_random_seed_reset_and_mixed_jdk_draws"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/FasterRandomSource.java",
+    "kind": "unit",
+    "behavior": "Verify rejection, power-of-two masking and overflowing range draws with JDK values and check subsequent stream positions.",
+    "test": "src/canvas_runtime/util/migration_random_tests.rs#faster_random_bounds_reject_and_cover_overflowing_ranges"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/FasterRandomSource.java",
+    "kind": "unit",
+    "behavior": "Check single-draw forks, coordinate wrapping, UTF-16 hashes, direct seeds and the parity configuration string.",
+    "test": "src/canvas_runtime/util/migration_random_tests.rs#faster_random_forks_use_one_parent_word_and_java_positional_hashing"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/FasterRandomSource.java",
+    "kind": "unit",
+    "behavior": "Match a digest of 250,000 Gaussian samples and the following long to JDK 25.0.1, including rare overhang and tail draws.",
+    "test": "src/canvas_runtime/util/migration_random_tests.rs#faster_random_gaussian_matches_jdk_ziggurat_stream"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/migration/Migration.java",
+    "kind": "unit",
+    "behavior": "Exercise all three trait methods with the Paper adapter and verify that the destination uses the world storage root.",
+    "test": "src/canvas_runtime/util/migration_random_tests.rs#pearl_migration_uses_the_working_file_and_level_root_even_for_other_dimensions"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/migration/CanvasFileMigration.java",
+    "kind": "unit",
+    "behavior": "Check the startup log sequence, an empty migration queue and a single eight-second delay across two worlds.",
+    "test": "src/canvas_runtime/util/migration_random_tests.rs#canvas_file_migration_logs_in_order_and_pauses_once_across_contexts"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/migration/CanvasFileMigration.java",
+    "kind": "unit",
+    "behavior": "Verify disabled delay and interrupted delay behavior, including retry with the warning already shown.",
+    "test": "src/canvas_runtime/util/migration_random_tests.rs#canvas_file_migration_handles_disabled_and_interrupted_delays"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/migration/PearlsMigration.java",
+    "kind": "unit",
+    "behavior": "Verify the working-directory file is removed only after writing the wrapped NBT to world data/canvas/pearls.dat.",
+    "test": "src/canvas_runtime/util/migration_random_tests.rs#pearl_migration_uses_the_working_file_and_level_root_even_for_other_dimensions"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/migration/PearlsMigration.java",
+    "kind": "unit",
+    "behavior": "Rewrite unwrapped destination data in place, retain the working-directory file and skip an already modern destination.",
+    "test": "src/canvas_runtime/util/migration_random_tests.rs#pearl_migration_prefers_existing_destination_and_retains_legacy_file"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/migration/PearlsMigration.java",
+    "kind": "unit",
+    "behavior": "Check malformed gzip and blocked target directory handling, exact exception messages and source retention.",
+    "test": "src/canvas_runtime/util/migration_random_tests.rs#pearl_migration_reports_read_and_write_failures_without_removing_the_source"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/PerWorldDistanceConfig.java",
+    "kind": "unit",
+    "behavior": "Round-trip the two optional field names through binary NBT, normalize the legacy sentinel and check malformed and numeric values.",
+    "test": "src/canvas_runtime/util/migration_random_tests.rs#distance_codec_round_trips_optional_fields_and_java_numeric_conversions"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/PerWorldDistanceConfig.java",
+    "kind": "unit",
+    "behavior": "Check raw snapshots, server property fallbacks and set/unset behavior across the signed integer range.",
+    "test": "src/canvas_runtime/util/migration_random_tests.rs#distance_snapshots_and_defaults_distinguish_missing_and_nonpositive_overrides"
   }
 ]

@@ -2,14 +2,17 @@
 
 pub mod codecs;
 pub mod map;
-/// Package boundary for world storage migration.
-pub mod migration {}
+pub mod migration;
+#[cfg(test)]
+mod migration_random_tests;
 mod misc;
+pub mod random;
 mod references;
 mod tick_guard;
 pub mod version;
 
 pub use misc::{MissingWorld, ServerLocation, SilentLogLevel, SilentLogger};
+pub use random::{FasterRandomSource, FasterRandomSourcePositionalRandomFactory};
 pub use references::{
     CanonicalReference, CanonicalReferenceError, LockedReference, WeakConcurrentCollection,
     WeakIter,

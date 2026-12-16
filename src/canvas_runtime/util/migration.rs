@@ -1,0 +1,268 @@
+//! Startup migration for Canvas saved data.
+
+use crate::canvas_runtime::lock;
+use crate::nbt::{self, Compound, Limits, Tag};
+use flate2::{Compression, read::MultiGzDecoder, write::GzEncoder};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+const PEARLS_FILE: &str = "pearls.dat";
+
+/// The working directory is captured at startup, independently of the world root.
+pub struct WorldMigrationContext {
+    old_pearls: PathBuf,
+    new_pearls: PathBuf,
+}
+
+impl WorldMigrationContext {
+    pub fn new(level_root: &Path, working_directory: &Path) -> io::Result<Self> {
+        Ok(Self {
+            old_pearls: absolute_normalized(&working_directory.join(PEARLS_FILE))?,
+            // LevelStorageAccess.getLevelPath(DATA) resolves against the level
+            // root even when the context describes a non-overworld dimension.
+            new_pearls: absolute_normalized(&level_root.join("data/canvas").join(PEARLS_FILE))?,
+        })
+    }
+
+    pub fn from_paper(
+        context: &crate::paper_server_runtime::world::WorldMigrationContext,
+        working_directory: &Path,
+    ) -> io::Result<Self> {
+        Self::new(&context.base_root, working_directory)
+    }
+
+    pub fn old_pearls_path(&self) -> &Path {
+        &self.old_pearls
+    }
+
+    pub fn new_pearls_path(&self) -> &Path {
+        &self.new_pearls
+    }
+}
+
+fn absolute_normalized(path: &Path) -> io::Result<PathBuf> {
+    let mut result = PathBuf::new();
+    for component in std::path::absolute(path)?.components() {
+        match component {
+            Component::ParentDir => {
+                result.pop();
+            }
+            Component::CurDir => {}
+            _ => result.push(component),
+        }
+    }
+    Ok(result)
+}
+
+#[derive(Debug)]
+pub struct MigrationError {
+    message: &'static str,
+    cause: io::Error,
+}
+
+impl MigrationError {
+    fn wrap(message: &'static str) -> impl FnOnce(io::Error) -> Self {
+        move |cause| Self { message, cause }
+    }
+}
+
+impl std::fmt::Display for MigrationError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(self.message)
+    }
+}
+
+impl std::error::Error for MigrationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+
+pub trait Migration {
+    fn conduct(&self, context: &WorldMigrationContext) -> Result<(), MigrationError>;
+    fn has_old_data(&self, context: &WorldMigrationContext) -> Result<bool, MigrationError>;
+    fn has_new_data(&self, context: &WorldMigrationContext) -> Result<bool, MigrationError>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MigrationLogLevel {
+    Info,
+    Warn,
+}
+
+pub trait MigrationHost {
+    fn log(&mut self, level: MigrationLogLevel, message: &str);
+    /// The host supplies the value of Paper's disableMigrationDelay option.
+    fn migration_delay_disabled(&self) -> bool;
+
+    fn wait_for_migration(&mut self, duration: Duration) -> io::Result<()> {
+        std::thread::sleep(duration);
+        Ok(())
+    }
+}
+
+/// One coordinator serves all levels in the server process.
+#[derive(Default)]
+pub struct CanvasFileMigration {
+    message_shown: Mutex<bool>,
+}
+
+pub static FILE_MIGRATION: CanvasFileMigration = CanvasFileMigration {
+    message_shown: Mutex::new(false),
+};
+
+impl CanvasFileMigration {
+    pub fn init_migration(
+        &self,
+        context: &WorldMigrationContext,
+        host: &mut impl MigrationHost,
+    ) -> Result<(), MigrationError> {
+        use MigrationLogLevel::{Info, Warn};
+
+        // Each registered type appears once, and startup migrations run serially.
+        let migrations: [(&str, &dyn Migration); 1] = [("PEARLS", &PearlsMigration)];
+        let mut shown = lock(&self.message_shown);
+        let mut todo = Vec::new();
+        for (name, migration) in migrations {
+            if migration.has_old_data(context)? && !migration.has_new_data(context)? {
+                todo.push((name, migration));
+            }
+        }
+        if todo.is_empty() {
+            return Ok(());
+        }
+
+        host.log(Info, "Beginning migration of Canvas filesave features");
+        let names = todo
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        host.log(
+            Info,
+            &format!(
+                "{} migration types awaiting conduction: [{names}]",
+                todo.len()
+            ),
+        );
+        if !*shown {
+            *shown = true;
+            host.log(
+                Warn,
+                "If you do not have a backup of these files, interrupt the server now.",
+            );
+            host.log(
+                Warn,
+                "Use Ctrl+C, your panel kill function, etc. Pausing for 8 seconds to wait",
+            );
+            if !host.migration_delay_disabled() {
+                host.wait_for_migration(Duration::from_secs(8))
+                    .map_err(MigrationError::wrap(
+                        "Interrupted while waiting before startup Canvas file migration",
+                    ))?;
+            }
+            host.log(Info, "Continuing with Canvas file migration, please wait");
+        }
+
+        for (name, migration) in todo {
+            host.log(Info, &format!("Conducting {name} migration"));
+            migration.conduct(context)?;
+        }
+        host.log(
+            Info,
+            "All Canvas features migrated successfully, continuing with startup",
+        );
+        Ok(())
+    }
+}
+
+pub struct PearlsMigration;
+
+impl PearlsMigration {
+    pub fn is_modern_pearls_tag(tag: &Compound) -> bool {
+        matches!(tag.get("data"), Some(Tag::Compound(_)))
+    }
+
+    pub fn migrate_pearls_tag(tag: &mut Compound) -> &mut Compound {
+        if !Self::is_modern_pearls_tag(tag) {
+            let version = tag.remove("DataVersion");
+            let data = std::mem::take(tag);
+            if let Some(version) = version {
+                tag.insert("DataVersion", version);
+            }
+            tag.insert("data", Tag::Compound(data));
+        }
+        tag
+    }
+
+    pub fn needs_migration(path: &Path) -> Result<bool, MigrationError> {
+        if !path.exists() {
+            return Ok(false);
+        }
+        read_gzip(path)
+            .map(|tag| !Self::is_modern_pearls_tag(&tag))
+            .map_err(MigrationError::wrap(
+                "Couldn't read pearl data for migration",
+            ))
+    }
+
+    pub fn migrate_pearls_file(path: &Path) -> io::Result<()> {
+        let mut tag = read_gzip(path)?;
+        write_gzip(path, Self::migrate_pearls_tag(&mut tag))
+    }
+
+    fn conduct_io(context: &WorldMigrationContext) -> io::Result<()> {
+        let target = context.new_pearls_path();
+        fs::create_dir_all(target.parent().expect("pearl file has a parent"))?;
+
+        if target.exists() {
+            Self::migrate_pearls_file(target)
+        } else {
+            let mut tag = read_gzip(context.old_pearls_path())?;
+            write_gzip(target, Self::migrate_pearls_tag(&mut tag))?;
+            fs::remove_file(context.old_pearls_path())
+        }
+    }
+}
+
+impl Migration for PearlsMigration {
+    fn conduct(&self, context: &WorldMigrationContext) -> Result<(), MigrationError> {
+        Self::conduct_io(context).map_err(MigrationError::wrap("Couldn't conduct pearl migration"))
+    }
+
+    fn has_old_data(&self, context: &WorldMigrationContext) -> Result<bool, MigrationError> {
+        Ok(context.old_pearls_path().exists() || Self::needs_migration(context.new_pearls_path())?)
+    }
+
+    fn has_new_data(&self, context: &WorldMigrationContext) -> Result<bool, MigrationError> {
+        let path = context.new_pearls_path();
+        Ok(path.exists() && !Self::needs_migration(path)?)
+    }
+}
+
+fn read_gzip(path: &Path) -> io::Result<Compound> {
+    let mut bytes = Vec::new();
+    MultiGzDecoder::new(File::open(path)?).read_to_end(&mut bytes)?;
+    let limits = Limits {
+        max_bytes: u64::MAX,
+        max_tags: usize::MAX,
+        ..Limits::default()
+    };
+    let root = match nbt::read_file(&bytes, limits) {
+        // NbtIo consumes one root from the stream.
+        Err(nbt::Error::TrailingData { offset }) => nbt::read_file(&bytes[..offset], limits),
+        result => result,
+    };
+    root.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+fn write_gzip(path: &Path, root: &Compound) -> io::Result<()> {
+    let bytes = nbt::write_file_with_fallback(root)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut gzip = GzEncoder::new(File::create(path)?, Compression::default());
+    gzip.write_all(&bytes)?;
+    gzip.finish()?.sync_all()
+}

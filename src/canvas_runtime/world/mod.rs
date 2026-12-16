@@ -4,3 +4,6 @@ pub mod block;
 /// Package boundary for chunk data.
 pub mod chunk {}
 pub mod chunk_system;
+pub mod distance;
+
+pub use distance::PerWorldDistanceConfig;
