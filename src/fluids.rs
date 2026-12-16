@@ -178,6 +178,7 @@ impl State {
 
 #[derive(Clone)]
 pub struct Fluids {
+    block_tags: Arc<crate::canvas_runtime::world::block::BlockTagCache>,
     states: Arc<[State]>,
     face_count: usize,
     pass: Arc<[u8]>,

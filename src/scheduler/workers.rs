@@ -143,6 +143,8 @@ impl Batch {
 /// finishes before returning. An observed ID may retire before the next call.
 pub struct TickWorld {
     batch: Mutex<Batch>,
+    startup_thread: thread::ThreadId,
+    started: AtomicBool,
     watchdog: FoliaWatchdogThread,
     watchdog_stopped: Arc<AtomicBool>,
     watchdog_world_name: OnceLock<Arc<str>>,
@@ -199,6 +201,8 @@ impl TickWorld {
         let queue_limit = limit.map_or(usize::MAX, NonZeroUsize::get);
         let watchdog_stopped = Arc::new(AtomicBool::new(false));
         Self {
+            startup_thread: thread::current().id(),
+            started: AtomicBool::new(false),
             epoch: world.epoch,
             policy: SchedulerPolicy::Edf,
             run_tasks_buffer_nanos: 0,
@@ -305,7 +309,11 @@ impl TickWorld {
     ) {
         let mut results = TickResults::default();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let _watchdog = self.track_region_tick(handle.data.owner(), center);
+            let _tick = crate::canvas_runtime::util::TickGuard::enter().expect("region tick scope");
+            let region = handle.data.owner();
+            TickGuard::ensure_region(self, region, "Cannot run region tick off its owner")
+                .unwrap_or_else(|error| panic!("{error}"));
+            let _watchdog = self.track_region_tick(region, center);
             if self
                 .extended_reports
                 .load(std::sync::atomic::Ordering::Relaxed)
@@ -361,7 +369,10 @@ impl TickWorld {
             sprinting: clock.state.is_sprinting(),
             start: control,
         };
+        let _tick = crate::canvas_runtime::util::TickGuard::enter().expect("global tick scope");
         let _owner = GlobalOwner(GLOBAL_OWNER.replace(std::ptr::from_ref(self)));
+        TickGuard::ensure_global_or_startup(self, "Cannot run global tick off its owner")
+            .unwrap_or_else(|error| panic!("{error}"));
         self.global.as_ref().unwrap().0.run_due(tick);
         visit(tick, self);
         let end = nanos(self.epoch);
@@ -428,6 +439,7 @@ impl TickWorld {
     ) -> thread::Result<()> {
         let pool = Self::new(std::mem::take(world), None);
         pool.lock().worker_target = workers.get();
+        pool.started.store(true, Ordering::Release);
         let retiring = AtomicBool::new(false);
         thread::scope(|scope| {
             for index in 0..workers.get() {

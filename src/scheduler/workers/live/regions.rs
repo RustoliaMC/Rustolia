@@ -73,7 +73,7 @@ impl TickWorld {
             batch.shutdown_region = Some((thread::current().id(), region));
         }
         let _reset = Reset(self);
-        visit();
+        TickGuard::with_shutdown_scope(false, visit);
         true
     }
 

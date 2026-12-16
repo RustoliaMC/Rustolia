@@ -338,6 +338,11 @@ impl Worlds {
     // earlier flush failed so a fault in one region file can't skip the rest.
     pub fn save(&self, time: &time::Time, pearls: PearlSave) -> io::Result<()> {
         let primary = self.primary();
+        crate::scheduler::TickGuard::ensure_global_or_startup(
+            &primary.live,
+            "Cannot pack clocks async",
+        )
+        .map_err(io::Error::other)?;
         let mut result = time
             .save()
             .and(

@@ -415,7 +415,7 @@ impl WorldAccess {
         let Some((key, _)) = sim.plugin_entity(id) else {
             return Ok(false);
         };
-        self.check_plugin_entity_owner(key)?;
+        self.check_plugin_entity_owner(key, id)?;
         Ok(true)
     }
 
@@ -442,7 +442,7 @@ impl WorldAccess {
             ..EntityPose::default()
         };
         let target = location.chunk();
-        self.with_plugin_entity_column(source, |chunks| {
+        self.with_plugin_entity_column(source, id, |chunks| {
             if !self.is_chunk_loaded(target.x, target.z) {
                 return Ok(false);
             }
@@ -530,7 +530,7 @@ impl WorldAccess {
         let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
         let sim = mobs.get().ok_or(Unavailable)?;
         let (key, group) = sim.plugin_entity(id).ok_or(Unavailable)?;
-        self.check_plugin_entity_owner(key)?;
+        self.check_plugin_entity_owner(key, id)?;
         match group {
             Group::Mob => sim
                 .state
@@ -572,7 +572,7 @@ impl WorldAccess {
         let Some((key, group)) = sim.plugin_entity(id) else {
             return Ok(false);
         };
-        self.with_plugin_entity_column(key, |_| {
+        self.with_plugin_entity_column(key, id, |_| {
             match group {
                 Group::Mob => {
                     let mut state = sim.state.lock().unwrap();
@@ -644,7 +644,7 @@ impl WorldAccess {
         let Some((key, Group::Mob)) = sim.plugin_entity(id) else {
             return Err(Unavailable);
         };
-        self.with_plugin_entity_column(key, |chunks| {
+        self.with_plugin_entity_column(key, id, |chunks| {
             let impact = sim
                 .state
                 .lock()
@@ -745,7 +745,7 @@ impl WorldAccess {
         let Some((key, group)) = sim.plugin_entity(id) else {
             return Ok(false);
         };
-        self.check_plugin_entity_owner(key)?;
+        self.check_plugin_entity_owner(key, id)?;
         match group {
             Group::Mob => {
                 let mut state = sim.state.lock().unwrap();

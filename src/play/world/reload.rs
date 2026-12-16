@@ -43,6 +43,10 @@ impl LiveConfig {
 }
 
 impl World {
+    pub(in crate::play) fn set_guard_severity(&self, severity: crate::config::GuardSeverity) {
+        *self.guard_severity.write().unwrap() = severity;
+    }
+
     pub(in crate::play) fn reload_settings(&self, settings: PlaySettings) {
         if let Some(sim) = self.mobs.get() {
             sim.configure_projectiles(&settings.projectiles);

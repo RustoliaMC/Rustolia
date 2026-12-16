@@ -204,7 +204,16 @@ impl<F: FnMut(i32, i32, i32) -> Option<u32>> Context<'_, F> {
             .passes(a.state.faces[face], b.state.faces[face ^ 1])
     }
     fn maybe(&self, a: Cell, b: Cell, face: usize, kind: FluidKind) -> bool {
-        !b.state.source(kind) && b.state.flags & 1 != 0 && self.pass(a, b, face)
+        use crate::canvas_runtime::world::block::BlockTags;
+
+        !b.state.source(kind)
+            && self
+                .table
+                .block_tags(b.id)
+                .map_or(b.state.flags & 1 != 0, |flags| {
+                    flags & BlockTags::CAN_HOLD_ANY_FLUID != 0
+                })
+            && self.pass(a, b, face)
     }
     fn hole(&mut self, a: Cell, kind: FluidKind) -> bool {
         let Some(b) = self.adjacent(a, DOWN) else {

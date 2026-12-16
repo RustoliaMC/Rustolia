@@ -12009,19 +12009,19 @@
     "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/migration/CanvasFileMigration.java",
     "kind": "unit",
     "behavior": "Startup can retry a failed coordinated pearl import, and skips rewriting an already modern world destination.",
-    "test": "src/play/dimensions/pearls.rs#live_pearls_migration_retains_working_file_and_prefers_world_saved_data"
+    "test": "src/play/dimensions/pearls.rs#live_pearls_migration_deletes_only_a_successfully_imported_legacy_source"
   },
   {
     "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/migration/PearlsMigration.java",
     "kind": "unit",
-    "behavior": "Live startup rejects invalid legacy pearl data before publishing the world destination and retains the original file on both failure and success.",
-    "test": "src/play/dimensions/pearls.rs#live_pearls_migration_retains_working_file_and_prefers_world_saved_data"
+    "behavior": "Live startup retains the working file when pearl decoding or the atomic SavedData write fails and deletes it after a successful import into the Overworld destination.",
+    "test": "src/play/dimensions/pearls.rs#live_pearls_migration_deletes_only_a_successfully_imported_legacy_source"
   },
   {
     "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/migration/PearlsMigration.java",
     "kind": "unit",
-    "behavior": "Startup wraps an existing unwrapped world destination even when a working-directory source exists, preserving destination precedence.",
-    "test": "src/play/dimensions/pearls.rs#live_pearls_migration_retains_working_file_and_prefers_world_saved_data"
+    "behavior": "Startup preserves destination precedence, wraps an unwrapped destination in place even when the working path resolves to that destination, and leaves a modern destination untouched.",
+    "test": "src/play/dimensions/pearls.rs#live_pearls_migration_deletes_only_a_successfully_imported_legacy_source"
   },
   {
     "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/ChunkRegionCenter.java",
@@ -12742,5 +12742,29 @@
     "kind": "unit",
     "behavior": "PearlsMigration deletes legacy pearls.dat only after successful destination write and preserves identical source/destination paths.",
     "test": "src/canvas_runtime/tests.rs#legacy_pearls_remain_after_failed_write_and_are_deleted_after_success"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/TickGuard.java",
+    "kind": "unit",
+    "behavior": "Exercise real executor global and region callbacks, reject a wrong startup or region owner, check entity warning context and Throw errors, and verify server-wide and scoped region shutdown ownership.",
+    "test": "src/scheduler/workers/guard.rs#live_tick_guard_checks_startup_global_region_and_shutdown_owners"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/block/BlockTags.java",
+    "kind": "unit",
+    "behavior": "Waterlogged blocks across a chunk seam irrigate farmland through the runtime-ID cache, with the same result from registry metadata when the optional fluid snapshot is absent.",
+    "test": "src/play/world/farming/soil.rs#cached_water_irrigates_farmland_across_a_chunk_seam"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/block/BlockTags.java",
+    "kind": "unit",
+    "behavior": "The live precipitation dispatch admits empty and layered cauldrons and skips ordinary blocks, lava cauldrons and liquids without changing fill draws.",
+    "test": "src/play/world/farming/precipitation.rs#cached_precipitation_dispatch_preserves_cauldron_and_liquid_behavior"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/block/BlockTags.java",
+    "kind": "unit",
+    "behavior": "The filtered post-processing path honors the cached fluid-holding flag independently of wall passage and fluid-specific holding behavior.",
+    "test": "src/fluids/engine/post.rs#post_filter_distinguishes_passage_replacement_and_source_shortcuts"
   }
 ]

@@ -15,12 +15,16 @@ impl BlockTags {
 
     /// Classify a state from the pinned block and fluid snapshots.
     pub fn init(registry: &RegistrySnapshot, fluids: &Fluids, state_id: u32) -> Option<u8> {
+        Self::classify(registry, state_id, fluids.can_hold_any_fluid(state_id)?)
+    }
+
+    fn classify(registry: &RegistrySnapshot, state_id: u32, can_hold: bool) -> Option<u8> {
         let state = registry.block_state(state_id)?;
         let metadata = registry.block_metadata(state_id)?;
         Some(Self::flags(
             &state.name,
             Self::contained_fluid(registry, metadata)?,
-            fluids.can_hold_any_fluid(state_id)?,
+            can_hold,
             metadata.randomly_ticking,
         ))
     }
@@ -106,7 +110,16 @@ impl BlockTagCache {
     const MISSING: u8 = u8::MAX;
 
     pub fn new(registry: &RegistrySnapshot, fluids: &Fluids) -> Self {
-        Self::with_overrides(registry, fluids, |_| BlockTagOverrides::default())
+        Self::from_fluid_holding(registry, |id| fluids.can_hold_any_fluid(id))
+    }
+
+    pub(crate) fn from_fluid_holding(
+        registry: &RegistrySnapshot,
+        mut can_hold: impl FnMut(u32) -> Option<bool>,
+    ) -> Self {
+        Self::build(registry.block_states().len(), |id| {
+            BlockTags::classify(registry, id, can_hold(id)?)
+        })
     }
 
     pub fn with_overrides(

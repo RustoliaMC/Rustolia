@@ -924,14 +924,14 @@ impl WorldAccess {
         if entity_id <= 0 {
             return Err(Unavailable);
         }
-        if !TickWorld::is_worker() {
-            return Err(WrongOwner);
-        }
         let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
         let sim = mobs.get().ok_or(Unavailable)?;
         if let Some((key, group)) = sim.plugin_entity(entity_id) {
-            self.check_plugin_entity_owner(key)?;
+            self.check_plugin_entity_owner(key, entity_id)?;
             return Ok(sim.plugin_discard(key, group, entity_id));
+        }
+        if !TickWorld::is_worker() {
+            return Err(WrongOwner);
         }
         if self.plugin_entities(entity_id).is_empty() {
             Ok(false)
@@ -940,19 +940,31 @@ impl WorldAccess {
         }
     }
 
-    fn check_plugin_entity_owner(&self, key: ChunkPos) -> Result<(), PluginBlockError> {
-        self.with_plugin_entity_column(key, |_| Ok(()))
+    fn check_plugin_entity_owner(
+        &self,
+        key: ChunkPos,
+        entity_id: i32,
+    ) -> Result<(), PluginBlockError> {
+        self.with_plugin_entity_column(key, entity_id, |_| Ok(()))
     }
 
     fn with_plugin_entity_column<T>(
         &self,
         key: ChunkPos,
+        entity_id: i32,
         apply: impl FnOnce(&Chunks) -> Result<T, PluginBlockError>,
     ) -> Result<T, PluginBlockError> {
         use PluginBlockError::{Unavailable, WrongOwner};
 
-        self.guard_chunk(key, "Cannot edit plugin entity async")
-            .map_err(|_| WrongOwner)?;
+        let severity = *self.guard_severity.read().unwrap();
+        TickGuard::guard_entity(
+            &self.live,
+            key,
+            entity_id,
+            severity,
+            "Cannot edit plugin entity async",
+        )
+        .map_err(|_| WrongOwner)?;
         if !TickWorld::is_worker() || !self.live.owns(key) {
             return Err(WrongOwner);
         }
@@ -1951,10 +1963,6 @@ impl World {
             ground: Arc::downgrade(&self.ground),
             liquid: Arc::downgrade(&self.liquid),
         }
-    }
-
-    pub(super) fn set_guard_severity(&self, severity: GuardSeverity) {
-        *self.guard_severity.write().unwrap() = severity;
     }
 
     pub(super) fn current_anti_xray(&self) -> Option<Arc<ChunkPacketBlockControllerAntiXray>> {

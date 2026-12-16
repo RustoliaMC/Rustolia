@@ -161,7 +161,12 @@ impl Fluids {
                 .default_block_state(name)
                 .ok_or_else(|| invalid("missing fluid interaction state"))
         };
+        let block_tags = crate::canvas_runtime::world::block::BlockTagCache::from_fluid_holding(
+            registry,
+            |id| states.get(id as usize).map(|state| state.flags & 1 != 0),
+        );
         Ok(Self {
+            block_tags: block_tags.into(),
             states: states.into(),
             face_count,
             pass: data.0.into(),

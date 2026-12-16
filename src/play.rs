@@ -1668,14 +1668,16 @@ impl LocalServer {
                     .map_err(|_| io::Error::other("world executor failed")),
             );
         }
-        after_workers();
-        let _save = self
-            .region_save_io
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        result
-            .and(self.worlds.save(&self.time, PearlSave::All))
-            .and(self.command_storage.save(&self.directory))
+        crate::scheduler::TickGuard::with_shutdown(|| {
+            after_workers();
+            let _save = self
+                .region_save_io
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            result
+                .and(self.worlds.save(&self.time, PearlSave::All))
+                .and(self.command_storage.save(&self.directory))
+        })
     }
 }
 

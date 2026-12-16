@@ -86,17 +86,33 @@ fn near_water(patch: &Patch<'_>, [x, y, z]: [i32; 3]) -> Option<bool> {
     for dz in -4..=4 {
         for dx in -4..=4 {
             for height in y..=(y + 1).min(319) {
-                let Some(meta) = patch
-                    .block([x + dx, height, z + dz])
-                    .and_then(|state| patch.registry.chunk_metadata(&state))
+                let pos = [x + dx, height, z + dz];
+                let Some(id) = patch
+                    .terrain
+                    .get(&cell(pos))
+                    .and_then(|chunk| chunk.block(pos[0], pos[1], pos[2]))
+                    .and_then(|state| patch.registry.block_id(state))
                 else {
                     complete = false;
                     continue;
                 };
                 // Canvas's water bit includes contained water in waterlogged blocks.
-                if CanvasBlockTags::contained_fluid(patch.registry, meta)? & CanvasBlockTags::WATER
-                    != 0
+                let flags = match patch
+                    .sim
+                    .fluids
+                    .as_ref()
+                    .and_then(|table| table.block_tags(id))
                 {
+                    Some(flags) => flags,
+                    None => {
+                        let Some(meta) = patch.registry.block_metadata(id) else {
+                            complete = false;
+                            continue;
+                        };
+                        CanvasBlockTags::contained_fluid(patch.registry, meta)?
+                    }
+                };
+                if flags & CanvasBlockTags::WATER != 0 {
                     return Some(true);
                 }
             }
@@ -211,4 +227,33 @@ mod tests {
             assert_eq!(moisture(&dry.clone().with_property("moisture", invalid)), 0);
         }
     }
+}
+
+#[test]
+#[ignore = "requires the pinned vanilla registry and fluids snapshots"]
+fn cached_water_irrigates_farmland_across_a_chunk_seam() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let fluids = crate::fluids::Fluids::load(crate::fluids::VANILLA_FLUIDS, &registry)?;
+    for fluids in [None, Some(Arc::new(fluids))] {
+        crops::with_owner(
+            PlaySettings {
+                fluids,
+                ..Default::default()
+            },
+            |patch| {
+                let soil = [47, 64, 47];
+                let neighbor = [48, 65, 48];
+                let dry = BlockState::new(FARMLAND).with_property("moisture", "0");
+                let slab = BlockState::new("minecraft:oak_slab").with_property("type", "bottom");
+                patch.set(soil, dry.clone())?;
+                patch.set(neighbor, slab.clone().with_property("waterlogged", "false"))?;
+                assert_eq!(near_water(patch, soil), Some(false));
+                patch.set(neighbor, slab.with_property("waterlogged", "true"))?;
+                random_tick(patch, soil, &dry)?;
+                assert_eq!(moisture(&patch.block(soil).unwrap()), 7);
+                Ok(())
+            },
+        )?;
+    }
+    Ok(())
 }

@@ -300,6 +300,12 @@ impl Executor {
             live,
             finished: false,
         };
+        TickGuard::ensure_global_or_startup(
+            &executor.live,
+            "Cannot start regions off startup thread",
+        )
+        .map_err(io::Error::other)?;
+        executor.live.started.store(true, Ordering::Release);
         executor.resize(workers)?;
         drop(visitors);
         Ok(executor)

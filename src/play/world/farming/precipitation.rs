@@ -124,6 +124,23 @@ fn receives(state: &BlockState) -> bool {
     [EMPTY, WATER, SNOW].iter().any(|name| state.name() == name)
 }
 
+fn receives_precipitation(patch: &Patch<'_>, state: &BlockState) -> bool {
+    use crate::canvas_runtime::world::block::BlockTags;
+
+    let tags = patch
+        .sim
+        .fluids
+        .as_ref()
+        .and_then(|table| table.block_tags(patch.registry.block_id(state)?));
+    tags.map_or_else(
+        || receives(state),
+        |flags| {
+            flags & (BlockTags::INTERACTS_WITH_PRECIPITATION | BlockTags::FLUID)
+                == BlockTags::INTERACTS_WITH_PRECIPITATION
+        },
+    )
+}
+
 fn fill(state: &BlockState, rain: bool, roll: f32) -> Option<BlockState> {
     let (kind, chance) = if rain { (WATER, 0.05) } else { (SNOW, 0.1) };
     if roll >= chance {
@@ -225,7 +242,10 @@ pub(super) fn tick<'a>(
             continue;
         }
         let chunk = &staged.terrain[&key];
-        let Some(state) = chunk.block(x, y, z).filter(|s| receives(s)) else {
+        let Some(state) = chunk
+            .block(x, y, z)
+            .filter(|state| receives_precipitation(staged, state))
+        else {
             continue;
         };
         let Some(rain) = sim.precipitation_at(&staged.terrain, top) else {
@@ -313,4 +333,37 @@ fn precipitation_chances_and_matching_cauldron_layers() {
         }
         assert_eq!(fill(&state, rain, 0.), None);
     }
+}
+
+#[test]
+#[ignore = "requires the pinned vanilla registry and fluids snapshots"]
+fn cached_precipitation_dispatch_preserves_cauldron_and_liquid_behavior() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let fluids = crate::fluids::Fluids::load(crate::fluids::VANILLA_FLUIDS, &registry)?;
+    crops::with_owner(
+        PlaySettings {
+            fluids: Some(Arc::new(fluids)),
+            ..Default::default()
+        },
+        |patch| {
+            for name in [EMPTY, WATER, SNOW] {
+                assert!(
+                    receives_precipitation(patch, &BlockState::new(name)),
+                    "{name}"
+                );
+            }
+            for name in [
+                "minecraft:air",
+                "minecraft:lava_cauldron",
+                "minecraft:water",
+                "minecraft:lava",
+            ] {
+                assert!(
+                    !receives_precipitation(patch, &BlockState::new(name)),
+                    "{name}"
+                );
+            }
+            Ok(())
+        },
+    )
 }

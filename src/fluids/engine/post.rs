@@ -49,6 +49,10 @@ impl UpdatedState {
 }
 
 impl Fluids {
+    pub(crate) fn block_tags(&self, id: u32) -> Option<u8> {
+        self.block_tags.get(id)
+    }
+
     pub(crate) fn liquid_block(&self, id: u32) -> bool {
         self.states.get(id as usize).is_some_and(|s| s.liquid)
     }
@@ -198,7 +202,7 @@ mod tests {
     #[ignore = "requires the pinned vanilla registry and fluids snapshots"]
     fn post_filter_distinguishes_passage_replacement_and_source_shortcuts() -> io::Result<()> {
         let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
-        let table = Fluids::load(VANILLA_FLUIDS, &registry)?;
+        let mut table = Fluids::load(VANILLA_FLUIDS, &registry)?;
         let id = |name, props: &[(&str, &str)]| registry.block_state_id(name, props).unwrap();
         let water = table.source_block(FluidKind::Water);
         let lava = table.source_block(FluidKind::Lava);
@@ -214,7 +218,7 @@ mod tests {
             water_source_conversion: false,
             ..Default::default()
         };
-        let check = |overrides: &[(Pos, u32)]| {
+        let check = |table: &Fluids, overrides: &[(Pos, u32)]| {
             table.needs_post_processing(&registry, &settings, pos, |x, y, z| {
                 Some(
                     overrides
@@ -224,25 +228,32 @@ mod tests {
                 )
             })
         };
-        assert!(check(&[(pos, air)])?);
-        assert!(check(&[(pos, flowing)])?);
-        assert!(!check(&[(pos, water)])?);
-        assert!(check(&[(pos, water), ([0, 63, 0], air)])?);
-        assert!(!check(&[(pos, water), ([0, 63, 0], flowing)])?);
-        assert!(check(&[(pos, lava), ([0, 63, 0], flowing)])?);
-        assert!(check(&[(pos, water), ([1, 64, 0], lava)])?);
-        assert!(!check(&[(pos, water), ([1, 64, 0], slab)])?);
-        assert!(check(&[
-            (pos, water),
-            ([1, 64, 0], slab),
-            ([2, 64, 0], water)
-        ])?);
+        assert!(check(&table, &[(pos, air)])?);
+        assert!(check(&table, &[(pos, flowing)])?);
+        assert!(!check(&table, &[(pos, water)])?);
+        assert!(check(&table, &[(pos, water), ([0, 63, 0], air)])?);
+        assert!(!check(&table, &[(pos, water), ([0, 63, 0], flowing)])?);
+        assert!(check(&table, &[(pos, lava), ([0, 63, 0], flowing)])?);
+        assert!(check(&table, &[(pos, water), ([1, 64, 0], lava)])?);
+        assert!(!check(&table, &[(pos, water), ([1, 64, 0], slab)])?);
+        assert!(check(
+            &table,
+            &[(pos, water), ([1, 64, 0], slab), ([2, 64, 0], water)]
+        )?);
         assert!(
             table
                 .needs_post_processing(&registry, &settings, pos, |_, _, _| Some(u32::MAX))
                 .is_err()
         );
         assert!(!table.needs_post_processing(&registry, &settings, pos, |_, _, _| None)?);
+        use crate::canvas_runtime::world::block::{BlockTagCache, BlockTagOverrides};
+        table.block_tags =
+            BlockTagCache::with_overrides(&registry, &table, |state| BlockTagOverrides {
+                can_hold_any_fluid: (state == air).then_some(false),
+                ..Default::default()
+            })
+            .into();
+        assert!(!check(&table, &[(pos, water), ([0, 63, 0], air)])?);
         Ok(())
     }
 }

@@ -120,7 +120,12 @@ impl GameRuleAccess {
 
     fn edit_clock(&self, edit: impl FnOnce(&mut WorldClocks) -> io::Result<()>) -> io::Result<()> {
         let owner = self.live.upgrade().ok_or_else(|| invalid("World closed"))?;
-        if !owner.owns_global() || owner.is_stopped() {
+        crate::scheduler::TickGuard::ensure_global(
+            &owner,
+            "Clock changes require the global owner",
+        )
+        .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))?;
+        if owner.is_stopped() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "Clock changes require the global owner",
