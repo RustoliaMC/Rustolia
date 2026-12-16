@@ -14,13 +14,16 @@ type Job = Box<dyn FnOnce(&World, &Arc<Checkpoints>) -> io::Result<()> + Send>;
 #[derive(Clone)]
 pub(in crate::play) struct Queue {
     running: Arc<AtomicBool>,
-    destinations: Arc<[BuiltinDimension]>,
+    destinations: Arc<[(BuiltinDimension, Weak<World>)]>,
     jobs: mpsc::SyncSender<(BuiltinDimension, Job)>,
 }
 
 impl Queue {
     pub(in crate::play) fn mounted(&self, target: BuiltinDimension) -> bool {
-        self.destinations.contains(&target) && self.running.load(Ordering::Acquire)
+        self.running.load(Ordering::Acquire)
+            && self.destinations.iter().any(|(id, world)| {
+                *id == target && world.upgrade().is_some_and(|world| world.mount.is_active())
+            })
     }
 
     pub(in crate::play) fn submit(
@@ -42,7 +45,7 @@ impl Worker {
         levels: &[Mounted],
         checkpoints: &Arc<Checkpoints>,
     ) -> io::Result<Option<Self>> {
-        let destinations: Vec<_> = levels
+        let destinations: Arc<[_]> = levels
             .iter()
             .filter(|level| !level.world.copied())
             .map(|level| (level.world.dimension(), Arc::downgrade(&level.world)))
@@ -55,7 +58,7 @@ impl Worker {
         let running = Arc::new(AtomicBool::new(true));
         let active = running.clone();
         let checkpoints = checkpoints.clone();
-        let enabled = destinations.iter().map(|(id, _)| *id).collect();
+        let enabled = destinations.clone();
         let handle = thread::Builder::new()
             .name("mob-portals".into())
             .spawn(move || {
@@ -69,7 +72,8 @@ impl Worker {
                                 .iter()
                                 .find(|(key, _)| *key == id)
                                 .and_then(|(_, world)| Weak::upgrade(world))
-                                && let Err(error) = job(&world, &checkpoints)
+                                && let Some(Err(error)) =
+                                    world.mount.with_portal_job(|| job(&world, &checkpoints))
                             {
                                 eprintln!("Mob portal transfer to {} failed: {error}", id.id());
                             }

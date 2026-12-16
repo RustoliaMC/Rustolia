@@ -126,7 +126,7 @@ final class RustScheduler extends FoliaGlobalRegionScheduler implements RegionSc
         scheduleEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_schedule_entity"),
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_LONG));
         blocks = clock == null ? RustWorld.live(symbols, api, 0) : new RustWorld(symbols, clock);
-        worlds = clock == null ? new MountedWorlds(symbols, api, blocks) : null;
+        worlds = clock == null ? new MountedWorlds(arena, symbols, api, blocks) : null;
     }
 
     private static int call(MethodHandle method, Object... args) {

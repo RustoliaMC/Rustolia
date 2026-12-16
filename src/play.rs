@@ -13,6 +13,7 @@ mod dedicated;
 pub use dedicated::DedicatedWorld;
 mod diagnostics;
 mod dimensions;
+pub use dimensions::{WorldUnloadAccess, WorldUnloadResult};
 pub use events::{CopperSortEvent, CopperSortEvents};
 pub use events::{CureEffectEvent, CureEffectEvents};
 pub use events::{GolemEvent, GolemEvents, MobRegainEvent, MobRegainEvents};
@@ -1088,7 +1089,6 @@ pub struct LocalServer {
     admission: Option<Arc<Admission>>,
     _admission_mount: Option<admission::AdmissionMount>,
     network: StatusService,
-    executors: Vec<Executor>,
     worlds: Arc<dimensions::Worlds>,
     // Fence asynchronous checkpoints before writing the final shutdown save.
     region_save_io: Arc<Mutex<()>>,
@@ -1315,7 +1315,7 @@ impl LocalServer {
             ));
         let capacity = roster.configure_limit(max_players, root, caps);
         roster.limits.init_idle(settings.player_idle_timeout);
-        let (worlds, executors) = dimensions::Worlds::open(
+        let worlds = dimensions::Worlds::open(
             (world, executor),
             &directory,
             &registry,
@@ -1494,7 +1494,6 @@ impl LocalServer {
             admission,
             _admission_mount: admission_mount,
             network,
-            executors,
             worlds,
             region_save_io: Arc::default(),
             live_config: Mutex::new(live_config),
@@ -1511,9 +1510,10 @@ impl LocalServer {
         &self,
         now: std::time::Instant,
     ) -> Vec<crate::moonrise_paper::runtime::WatchdogReport> {
-        self.executors
-            .iter()
-            .flat_map(|executor| executor.poll_watchdog(now))
+        self.worlds
+            .executors()
+            .filter_map(|executor| Some(executor.as_ref()?.poll_watchdog(now)))
+            .flatten()
             .collect()
     }
 
@@ -1524,7 +1524,7 @@ impl LocalServer {
         let rate = report
             .default_tick_rate
             .map(|change| TickRate::new(change.current).expect("validated tick rate"));
-        for mounted in &self.worlds.levels {
+        for mounted in self.worlds.active_levels() {
             let world = &mounted.world;
             if let Some(rate) = rate {
                 world.live.set_rate(rate).map_err(io::Error::other)?;
@@ -1640,16 +1640,23 @@ impl LocalServer {
     /// Give the plugin host a final synchronous shutdown context after all
     /// region workers stop, while held worlds are still available for saving.
     pub fn shutdown_with(self, after_workers: impl FnOnce()) -> io::Result<()> {
-        let mut result = self.network.shutdown();
+        let unloads = self.worlds.start_shutdown();
+        let mut result = self
+            .network
+            .shutdown()
+            .and(dimensions::Worlds::join_unloads(unloads));
         result = result.and(self.worlds.stop_transfers());
         // Gateway pairing can still be waiting on either region's owner.
-        for level in &self.worlds.levels {
+        for level in self.worlds.active_levels() {
             result = result.and(level.world.finish_gateway_searches());
             result = result.and(level.world.stop_forced_chunks());
             result = result.and(level.world.stop_simulation());
             result = result.and(level.world.stop_streaming());
         }
-        for executor in self.executors {
+        for slot in &self.worlds.executors {
+            let Some(executor) = slot.lock().unwrap().take() else {
+                continue;
+            };
             result = result.and(
                 executor
                     .shutdown()

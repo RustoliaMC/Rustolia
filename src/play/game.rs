@@ -205,7 +205,18 @@ fn enter(session: &mut Session<'_>, player: &Player, profile: &Profile) -> io::R
     // ClientboundLoginPacket and CommonPlayerSpawnInfo
     let mut login = slot.id.to_be_bytes().to_vec();
     login.push(0);
-    write_level_keys(&mut login, world.dimension(), world.login_dimensions())?;
+    let mounted: Vec<_> = session
+        .worlds
+        .into_iter()
+        .flat_map(|worlds| worlds.active_levels())
+        .map(|level| level.world.dimension())
+        .collect();
+    let levels = if session.worlds.is_some() {
+        &mounted
+    } else {
+        world.login_dimensions()
+    };
+    write_level_keys(&mut login, world.dimension(), levels)?;
     put_varint(&mut login, slot.max_players());
     login.extend([world.view_distance(), world.simulation_distance()]);
     login.extend(session.client_rules.login());
@@ -1033,6 +1044,7 @@ impl Player {
         session: &mut Session<'_>,
         settings: &PlaySettings,
     ) -> io::Result<()> {
+        session.slot.finish_joining();
         if let Some(events) = &settings.player_events {
             session.slot.join(session.world, events)?;
         }
@@ -1716,6 +1728,11 @@ impl<'a> Session<'a> {
                 .time
                 .as_ref()
                 .ok_or_else(|| invalid("destination clock unavailable"))?;
+            let _source = self
+                .world
+                .mount
+                .arrive()
+                .ok_or_else(|| invalid("source world is unloading"))?;
             self.slot.handoff(detached, destination, pose)?;
             if let Some((landing, old)) = driver
                 && !landing.publish(destination, &self.slot.roster.checkpoints)

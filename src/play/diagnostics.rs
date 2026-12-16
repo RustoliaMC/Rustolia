@@ -32,9 +32,11 @@ fn target_chunk(args: &[&str]) -> io::Result<ChunkPos> {
 impl LocalServer {
     /// Report a failed or stopped tick executor while the server is running.
     pub fn check_health(&self) -> io::Result<()> {
-        self.executors
-            .iter()
-            .try_for_each(|executor| executor.check_health())
+        self.worlds.executors().try_for_each(|executor| {
+            executor
+                .as_ref()
+                .map_or(Ok(()), |executor| executor.check_health())
+        })
     }
 
     /// Dedicated console arguments following the tick command. Schedule
@@ -49,7 +51,7 @@ impl LocalServer {
                     .filter(|_| value.bytes().all(|c| c.is_ascii_digit() || c == b'.'))
                     .and_then(|tps| TickRate::new(tps).ok())
                     .ok_or_else(|| invalid("Tick rate must be between 0.01 and 10000 TPS"))?;
-                for level in &self.worlds.levels {
+                for level in self.worlds.active_levels() {
                     level.world.live.set_rate(rate).map_err(io::Error::other)?;
                 }
                 return Ok(format!("Tick rate set to {} TPS", rate.tps()));
@@ -74,8 +76,10 @@ impl LocalServer {
             let Some(action) = action else {
                 return Ok(self.runtime_summary());
             };
-            for executor in &self.executors {
-                executor.post_console(action, scope.eq_ignore_ascii_case("server"))?;
+            for executor in self.worlds.executors() {
+                if let Some(executor) = executor.as_ref() {
+                    executor.post_console(action, scope.eq_ignore_ascii_case("server"))?;
+                }
             }
             return Ok(format!("Requested {} for {scope}", args[0]));
         }
@@ -106,7 +110,12 @@ impl LocalServer {
     }
 
     pub fn runtime_summary(&self) -> String {
-        let Some(runtime) = self.executors[0].snapshot() else {
+        let Some(runtime) = self.worlds.executors[0]
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|executor| executor.snapshot())
+        else {
             return "Scheduler busy, retry status".into();
         };
         let state = if runtime.stopped { "Stopped | " } else { "" };

@@ -176,6 +176,68 @@ pub(super) struct Save {
     pub(super) simulation_distance: Option<i32>,
 }
 
+impl World {
+    /// Native worlds use the same UUID data as CraftWorld. Copied worlds
+    /// retain the source identity, including copies without Paper metadata.
+    pub(in crate::play) fn ensure_paper_uid(&mut self) -> io::Result<()> {
+        const FILE: &str = "metadata.dat";
+        const NAMESPACE: &str = "paper";
+        use crate::level::saved::{data, read_saved_in, replace_saved_in};
+        use crate::nbt::{Compound, Tag};
+        if self.save.is_copy() {
+            return Ok(());
+        }
+        let root = self.save.root();
+        let uuid = if let Some(document) = read_saved_in(root, NAMESPACE, FILE)? {
+            let Some(Tag::IntArray(parts)) = data(&document)?.get("uuid") else {
+                return Err(invalid("missing Paper world UUID"));
+            };
+            let parts: &[i32; 4] = parts
+                .as_slice()
+                .try_into()
+                .map_err(|_| invalid("invalid Paper world UUID"))?;
+            let mut uuid = [0; 16];
+            for (bytes, part) in uuid.as_chunks_mut::<4>().0.iter_mut().zip(parts) {
+                bytes.copy_from_slice(&part.to_be_bytes());
+            }
+            uuid
+        } else {
+            let mut uuid = [0; 16];
+            getrandom::fill(&mut uuid).map_err(io::Error::other)?;
+            uuid[6] = (uuid[6] & 0x0f) | 0x40;
+            uuid[8] = (uuid[8] & 0x3f) | 0x80;
+            let fields: Compound = [(
+                "uuid",
+                Tag::IntArray(
+                    uuid.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(i32::from_be_bytes)
+                        .collect(),
+                ),
+            )]
+            .into_iter()
+            .collect();
+            let document = [
+                ("DataVersion", Tag::Int(crate::chunk::DATA_VERSION)),
+                ("data", Tag::Compound(fields)),
+            ]
+            .into_iter()
+            .collect();
+            replace_saved_in(root, NAMESPACE, FILE, &document, |previous| {
+                if previous.is_some() {
+                    return Err(invalid("Paper world UUID appeared during mount"));
+                }
+                Ok(())
+            })?;
+            uuid
+        };
+        self.uid = Some(uuid);
+        Ok(())
+    }
+}
+
 impl Save {
     pub(super) fn uid(&self) -> Option<[u8; 16]> {
         self.session.as_ref()?.uid

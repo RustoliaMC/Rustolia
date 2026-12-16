@@ -31,7 +31,14 @@ impl Player {
         kind: PortalKind,
     ) -> io::Result<Option<BuiltinDimension>> {
         let current = if post { to } else { from };
-        let mounted = &session.world.levels;
+        let mounted: std::sync::Arc<[_]> = if let Some(worlds) = session.worlds {
+            worlds
+                .active_levels()
+                .map(|level| level.world.dimension())
+                .collect()
+        } else {
+            session.world.levels.clone()
+        };
         if session.world.dimension() != current
             || session.slot.dimension() != current
             || !mounted.contains(&from)
@@ -43,7 +50,6 @@ impl Player {
         let Some(provider) = session.controls.cloned() else {
             return Ok(Some(to));
         };
-        let mounted = mounted.clone();
         let event = match (kind, post) {
             (PortalKind::Nether, false) => PlayerControl::PortalTransfer { from, to, mounted },
             (PortalKind::Nether, true) => PlayerControl::PostPortalTransfer { from, to, mounted },
@@ -75,7 +81,10 @@ impl Player {
         // after listeners, even when the requested world did not change.
         let target = reply.portal_destination.unwrap_or(to);
         Ok((!reply.cancelled
-            && session.world.levels.contains(&target)
+            && session.worlds.map_or_else(
+                || session.world.levels.contains(&target),
+                |worlds| worlds.get(target).is_some(),
+            )
             && self.portal_allowed(session, target))
         .then_some(target))
     }

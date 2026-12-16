@@ -8,6 +8,9 @@ use crate::player_data::PlayerData;
 use std::collections::HashSet;
 use std::path::PathBuf;
 mod pearls;
+mod unload;
+pub(super) use unload::Mount;
+pub use unload::{WorldUnloadAccess, WorldUnloadResult};
 pub(super) mod transfer;
 
 pub(super) struct Mounted {
@@ -20,6 +23,8 @@ pub(super) struct Worlds {
     transfers: Option<transfer::Worker>,
     pearls: Mutex<Option<pearls::Pearls>>,
     pub levels: Vec<Mounted>,
+    pub executors: Vec<Mutex<Option<Executor>>>,
+    unloads: Mutex<unload::Unloads>,
     pub command_storage: command_storage::Storage,
     logins: Mutex<HashSet<[u8; 16]>>,
 }
@@ -29,6 +34,24 @@ pub(super) struct Claim<'a>(&'a Worlds, [u8; 16]);
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
         self.0.logins.lock().unwrap().remove(&self.1);
+    }
+}
+
+impl Mounted {
+    fn save(&self, primary_time: &time::Time, pearls: PearlSave) -> io::Result<()> {
+        let world = &self.world;
+        let time = world.time.as_ref().unwrap_or(primary_time);
+        let local_time = if world.dimension() != BuiltinDimension::Overworld && world.time.is_some()
+        {
+            time.save()
+        } else {
+            Ok(())
+        };
+        local_time
+            .and(world.border.save(time.game_time()))
+            .and(world.save_spawn())
+            .and(world.save_forced_chunks())
+            .and(world.save_ground_and_chunks(pearls))
     }
 }
 
@@ -47,8 +70,9 @@ impl Worlds {
             .ok_or_else(|| invalid("missing server directory"))?;
         let config = crate::config::CanvasConfig::load(root)?;
         let server = &config.server;
-        let mut updates = Vec::with_capacity(self.levels.len());
-        for level in &self.levels {
+        let active: Vec<_> = self.active_levels().collect();
+        let mut updates = Vec::with_capacity(active.len());
+        for level in &active {
             let patch = config.for_dimension(&level.directory)?;
             let mut next = level.settings.clone();
             next.apply_world(&patch);
@@ -79,7 +103,7 @@ impl Worlds {
                 server.blacklist_non_player_entities_from_entering_gateway_portals;
             updates.push(next);
         }
-        for (level, next) in self.levels.iter().zip(updates) {
+        for (level, next) in active.into_iter().zip(updates) {
             level
                 .world
                 .time
@@ -114,7 +138,21 @@ impl Worlds {
     }
 
     pub fn get(&self, id: BuiltinDimension) -> Option<&Mounted> {
-        self.levels.iter().find(|m| m.world.dimension() == id)
+        self.active_levels().find(|m| m.world.dimension() == id)
+    }
+
+    pub fn active_levels(&self) -> impl Iterator<Item = &Mounted> {
+        self.levels
+            .iter()
+            .filter(|level| level.world.mount.is_active())
+    }
+
+    pub(super) fn executors(
+        &self,
+    ) -> impl Iterator<Item = std::sync::MutexGuard<'_, Option<Executor>>> {
+        self.executors
+            .iter()
+            .map(|executor| executor.lock().unwrap())
     }
 
     pub fn open(
@@ -124,7 +162,7 @@ impl Worlds {
         settings: &PlaySettings,
         roster: &Roster,
         properties: Option<&ServerProperties>,
-    ) -> io::Result<(Arc<Self>, Vec<Executor>)> {
+    ) -> io::Result<Arc<Self>> {
         let mut executors = vec![executor];
         let mut pending = Vec::with_capacity(3);
         // Flat test directories and copied saves cannot implicitly generate
@@ -261,7 +299,9 @@ impl Worlds {
                 &settings,
                 properties.is_some(),
             )?;
+            world.ensure_paper_uid()?;
             let world = Arc::new(world);
+            world.weak.set(Arc::downgrade(&world)).unwrap();
             world.bind_projectile_gateways();
             world.bind_simulation();
             levels.push(Mounted {
@@ -276,16 +316,18 @@ impl Worlds {
             level.world.load_forced_chunks()?;
         }
         let transfers = transfer::Worker::start(&levels, &roster.checkpoints)?;
-        Ok((
-            Arc::new(Self {
-                transfers,
-                pearls: Mutex::new(pearls),
-                levels,
-                logins: Mutex::default(),
-                command_storage: command_storage::Storage::default(),
-            }),
-            executors,
-        ))
+        Ok(Arc::new(Self {
+            transfers,
+            pearls: Mutex::new(pearls),
+            levels,
+            executors: executors
+                .into_iter()
+                .map(|executor| Mutex::new(Some(executor)))
+                .collect(),
+            unloads: Mutex::default(),
+            logins: Mutex::default(),
+            command_storage: command_storage::Storage::default(),
+        }))
     }
 
     pub(super) fn save_canvas_pearls(&self) -> io::Result<()> {
@@ -314,22 +356,8 @@ impl Worlds {
                     .map_or(Ok(()), |level| level.save()),
             )
             .and(primary.save_maps());
-        for level in &self.levels {
-            if level.world.dimension() != BuiltinDimension::Overworld
-                && let Some(local) = &level.world.time
-            {
-                result = result.and(local.save());
-            }
-            result = result
-                .and(
-                    level
-                        .world
-                        .border
-                        .save(level.world.time.as_ref().unwrap_or(time).game_time()),
-                )
-                .and(level.world.save_spawn())
-                .and(level.world.save_forced_chunks())
-                .and(level.world.save_ground_and_chunks(pearls));
+        for level in self.active_levels() {
+            result = result.and(level.save(time, pearls));
         }
         if pearls != PearlSave::KeepPrevious {
             result = result.and_then(|()| self.save_canvas_pearls());
@@ -338,7 +366,7 @@ impl Worlds {
     }
 
     pub fn flush_directories(&self) -> io::Result<()> {
-        for entry in &self.levels {
+        for entry in self.active_levels() {
             let directory = &entry.directory;
             if entry.world.dimension() == BuiltinDimension::Overworld {
                 for path in [directory.join("data"), directory.join("players")] {

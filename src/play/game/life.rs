@@ -1273,7 +1273,7 @@ impl Player {
             if rules.ender_pearls_vanish_on_death {
                 if let Some(worlds) = session.worlds {
                     let _pause = session.slot.roster.checkpoints.pause_transfers();
-                    for mounted in &worlds.levels {
+                    for mounted in worlds.active_levels() {
                         mounted.world.discard_pearls(session.slot.profile_id);
                     }
                 } else {

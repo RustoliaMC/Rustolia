@@ -124,13 +124,17 @@ public final class PluginLauncher extends LiveHost {
             .when(server).unloadWorld(nullable(String.class), anyBoolean());
         doThrow(new UnsupportedOperationException("Unsupported in region threading"))
             .when(server).unloadWorld(nullable(org.bukkit.World.class), anyBoolean());
-        when(server.getWorld(any(UUID.class))).thenAnswer(call -> {
-            UUID id = call.getArgument(0);
-            for (var world : server.getWorlds()) {
-                if (id.equals(worlds.metadata.uid(world, worlds.index(world)))) return world;
-            }
+        doAnswer(call -> {
+            String name = call.getArgument(0);
+            var world = com.google.common.base.Preconditions.checkNotNull(server.getWorld(name), "Unknown world with name " + name);
+            server.unloadWorldAsync(world, call.getArgument(1), call.getArgument(2));
             return null;
-        });
+        }).when(server).unloadWorldAsync(nullable(String.class), anyBoolean(), org.mockito.ArgumentMatchers.any());
+        doAnswer(call -> {
+            worlds.unload(call.getArgument(0), call.getArgument(1), call.getArgument(2));
+            return null;
+        }).when(server).unloadWorldAsync(nullable(org.bukkit.World.class), anyBoolean(), org.mockito.ArgumentMatchers.any());
+        when(server.getWorld(any(UUID.class))).thenAnswer(call -> worlds.byUid(call.getArgument(0), server.getWorlds()));
         // CraftServer handles exact, shortest-prefix and substring matches,
         // permission subscriptions, and BroadcastMessageEvent on this view.
         when(server.getPlayer(nullable(String.class))).thenCallRealMethod();
@@ -388,6 +392,11 @@ public final class PluginLauncher extends LiveHost {
         if (probeAdmission) {
             LiveApiProbe.verifyAdmission(this, port);
             Bootstrap.realStdoutPrintln("RUSTOLIA LIVE ADMISSION VERIFIED");
+            return;
+        }
+        if ("worlds".equals(System.getenv("RUSTOLIA_PLUGIN_API_PROBE"))) {
+            LiveApiProbe.verifyMountedWorlds(this, port);
+            Bootstrap.realStdoutPrintln("RUSTOLIA LIVE WORLD LIFECYCLE VERIFIED");
             return;
         }
         Bootstrap.realStdoutPrintln("RUSTOLIA READY 127.0.0.1:" + port);

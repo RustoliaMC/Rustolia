@@ -17,6 +17,59 @@ pub extern "C" fn rustolia_plugin_api_world_chunk_loaded(dimension: i32, cx: i32
     plugins::ffi(|| api_bridge::world::world_chunk_loaded(dimension, cx, cz))
 }
 
+/// Validate the preconditions before Java dispatches the cancellable event.
+// SAFETY: this library owns this symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_world_unload_check(dimension: i32) -> i32 {
+    plugins::ffi(|| api_bridge::world::world_unload_check(dimension))
+}
+
+/// On acceptance, the worker retires the dimension and posts its completion
+/// to the global tick. The host keeps the callback alive through shutdown.
+// SAFETY: this library owns this symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_world_unload(
+    dimension: i32,
+    save: i32,
+    token: i64,
+    complete: Option<extern "C" fn(i64, i32)>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::world::world_unload(dimension, save, token, complete?))
+}
+
+// SAFETY: this library owns these C ABI symbols. The visitor is synchronous.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_world_chunk_ticket(
+    dimension: i32,
+    x: i32,
+    z: i32,
+    operation: i32,
+    plugin: i32,
+) -> i32 {
+    plugins::ffi(|| api_bridge::world::world_chunk_ticket(dimension, x, z, operation, plugin))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_world_chunk_force(
+    dimension: i32,
+    x: i32,
+    z: i32,
+    operation: i32,
+) -> i32 {
+    plugins::ffi(|| api_bridge::world::world_chunk_force(dimension, x, z, operation))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_world_chunk_ticket_rows(
+    dimension: i32,
+    x: i32,
+    z: i32,
+    kind: i32,
+    visit: Option<extern "C" fn(i32, i32, i32)>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::world::world_chunk_ticket_rows(dimension, x, z, kind, visit?))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rustolia_plugin_api_entity_check_owner(dimension: i32, id: i32) -> i32 {
     plugins::ffi(|| api_bridge::entities::entity_check_owner(dimension, id))

@@ -62,6 +62,23 @@ impl Slot {
 }
 
 impl PlayerEntities {
+    pub(in crate::play) fn dimension_population(
+        &self,
+        dimension: BuiltinDimension,
+    ) -> (bool, bool) {
+        let Some(peers) = self.peers.upgrade() else {
+            return (false, false);
+        };
+        let peers = peers.lock().unwrap();
+        let mut joining = false;
+        let mut present = false;
+        for peer in peers.values().filter(|peer| peer.dimension == dimension) {
+            joining |= peer.joining;
+            present |= !peer.joining;
+        }
+        (joining, present)
+    }
+
     /// Also available during join, before the first pose is published.
     pub fn dimension(&self, id: i32) -> Option<BuiltinDimension> {
         let peers = self.peers.upgrade()?;
@@ -128,6 +145,10 @@ impl Slot {
         {
             return Err(invalid("invalid player handoff"));
         }
+        let _arrival = destination
+            .mount
+            .arrive()
+            .ok_or_else(|| invalid("destination world is unloading"))?;
         // Never wait for an owner while holding the staging or roster lock.
         let region =
             self.live

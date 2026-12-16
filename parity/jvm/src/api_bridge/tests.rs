@@ -490,6 +490,50 @@ fn world_abi_rejects_invalid_arguments_and_inactive_sessions() {
 }
 
 #[test]
+fn unload_and_chunk_ticket_abis_reject_inactive_sessions_and_invalid_arguments() {
+    use crate::{
+        rustolia_plugin_api_world_chunk_force as force,
+        rustolia_plugin_api_world_chunk_ticket as ticket,
+        rustolia_plugin_api_world_chunk_ticket_rows as rows,
+        rustolia_plugin_api_world_unload as unload,
+        rustolia_plugin_api_world_unload_check as check,
+    };
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    extern "C" fn complete(_: i64, _: i32) {}
+    extern "C" fn visit(_: i32, _: i32, _: i32) {}
+    for dimension in [-1, 0, 1, 2, 3] {
+        assert_eq!(check(dimension), -1);
+        assert_eq!(unload(dimension, 1, 1, Some(complete)), -1);
+        assert_eq!(ticket(dimension, 0, 0, 0, 1), -1);
+        assert_eq!(force(dimension, 0, 0, 0), -1);
+        assert_eq!(rows(dimension, 0, 0, 0, Some(visit)), -1);
+    }
+    assert_eq!(unload(1, 2, 1, Some(complete)), -1);
+    assert_eq!(unload(1, 1, 0, Some(complete)), -1);
+    assert_eq!(unload(1, 1, 1, None), -1);
+    assert_eq!(ticket(0, i32::MAX, 0, 0, 1), -1);
+    assert_eq!(ticket(0, 0, i32::MIN, 0, 1), -1);
+    assert_eq!(ticket(0, 0, 0, 0, 0), -1);
+    assert_eq!(ticket(0, 0, 0, 3, 1), -1);
+    assert_eq!(force(0, 0, 0, 3), -1);
+    assert_eq!(rows(0, 0, 0, 3, Some(visit)), -1);
+    assert_eq!(rows(0, 0, 0, 0, None), -1);
+}
+
+fn wait_for_world_state(mut condition: impl FnMut() -> bool) -> std::io::Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !condition() {
+        if std::time::Instant::now() >= deadline {
+            return Err(std::io::Error::other(
+                "timed out waiting for live world state",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+#[test]
 fn explosion_abi_rejects_invalid_arguments_and_inactive_sessions() {
     use crate::rustolia_plugin_api_create_explosion as explode;
 
@@ -880,6 +924,13 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         rustolia_plugin_api_player_set_velocity as set_velocity,
         rustolia_plugin_api_player_state as player_state,
         rustolia_plugin_api_player_swing as swing,
+    };
+    use crate::{
+        rustolia_plugin_api_world_chunk_force as force,
+        rustolia_plugin_api_world_chunk_loaded as loaded,
+        rustolia_plugin_api_world_chunk_ticket as ticket,
+        rustolia_plugin_api_world_chunk_ticket_rows as rows,
+        rustolia_plugin_api_world_unload_check as unload_check,
     };
     use rustolia::menu;
     use rustolia::{
@@ -1524,6 +1575,48 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 boss::remove_packet(bar.id),
             ];
             let live = crate::plugins::live_access().unwrap();
+            extern "C" fn visit_ticket(x: i32, z: i32, plugin: i32) {
+                TICKET_ROWS.with_borrow_mut(|rows| rows.push((x, z, plugin)));
+            }
+            thread_local! {
+                static TICKET_ROWS: RefCell<Vec<(i32, i32, i32)>> = const { RefCell::new(Vec::new()) };
+            }
+            const FAR: i32 = 80;
+            assert_eq!(loaded(0, FAR, FAR), 0);
+            assert_eq!(unload_check(0), -1);
+            assert_eq!(force(0, FAR, FAR, 0), -1);
+            assert_eq!(ticket(0, FAR, FAR, 0, 1), 1);
+            assert_eq!(ticket(0, FAR, FAR, 0, 1), 0);
+            assert_eq!(ticket(0, FAR, FAR, 0, 2), 1);
+            assert_eq!(ticket(0, FAR, FAR, 0, 0), -1);
+            assert_eq!(ticket(0, 1_875_000, FAR, 0, 2), -1);
+            assert_eq!(ticket(0, FAR, -1_875_001, 0, 2), -1);
+            assert_eq!(rows(0, FAR, FAR, 0, Some(visit_ticket)), 0);
+            assert_eq!(TICKET_ROWS.take(), [(FAR, FAR, 1), (FAR, FAR, 2)]);
+            wait_for_world_state(|| loaded(0, FAR, FAR) == 1)?;
+            let force_on_global = |operation| -> std::io::Result<i32> {
+                let (send, receive) = mpsc::channel();
+                live.world
+                    .scheduler()
+                    .schedule_global(1, None, move |_, _| {
+                        let _ = send.send(force(0, FAR, FAR, operation));
+                    })
+                    .map_err(std::io::Error::other)?;
+                receive
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(std::io::Error::other)
+            };
+            assert_eq!(force_on_global(2)?, 0);
+            assert_eq!(ticket(0, FAR, FAR, 1, 1), 1);
+            assert_eq!(ticket(0, FAR, FAR, 1, 1), 0);
+            assert_eq!(ticket(0, 0, 0, 2, 2), 0);
+            assert_eq!(rows(0, 0, 0, 1, Some(visit_ticket)), 0);
+            assert!(TICKET_ROWS.take().is_empty());
+            assert_eq!(force_on_global(0)?, 1);
+            assert_eq!(loaded(0, FAR, FAR), 1);
+            assert_eq!(force_on_global(1)?, 0);
+            wait_for_world_state(|| loaded(0, FAR, FAR) == 0)?;
+
             for bytes in &boss_packets {
                 let change = ViewerChange::boss_event(bytes).unwrap();
                 assert!(live.players.send_view_change(outcome.0, &registry, change));
@@ -2576,6 +2669,16 @@ fn mounted_world_api_uses_the_destination_owner() -> std::io::Result<()> {
         rustolia_plugin_api_set_difficulty as difficulty,
     };
     use crate::rustolia_plugin_api_strike_lightning as strike;
+    use crate::{
+        rustolia_plugin_api_world_chunk_force as force, rustolia_plugin_api_world_unload as unload,
+        rustolia_plugin_api_world_unload_check as unload_check,
+    };
+    use rustolia::play::WorldUnloadResult;
+    use rustolia::player_data::{PlayerData, PlayerPose, PlayerStore};
+    use rustolia::protocol::{Connection, Profile};
+    use std::net::TcpStream;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
     use rustolia::{
         level::BuiltinDimension::{End, Nether},
         play::{DedicatedWorld, LocalServer, PlaySettings},
@@ -2595,6 +2698,14 @@ fn mounted_world_api_uses_the_destination_owner() -> std::io::Result<()> {
     extern "C" fn item_byte(offset: i32) -> i32 {
         i32::from(b"diamond"[offset as usize])
     }
+    static NETHER: AtomicI32 = AtomicI32::new(-1);
+    static END: AtomicI32 = AtomicI32::new(-1);
+    extern "C" fn complete(token: i64, code: i32) {
+        let result = if token == 1 { &NETHER } else { &END };
+        if !scheduling::owns_global() || result.swap(code, Ordering::AcqRel) != -1 {
+            result.store(-2, Ordering::Release);
+        }
+    }
     let _serial = LIVE_API_TEST.lock().unwrap();
     let _directory = RestoreDirectory(env::current_dir()?);
     let snapshot = env::var_os("RUSTOLIA_PLUGIN_REGISTRY")
@@ -2606,17 +2717,27 @@ fn mounted_world_api_uses_the_destination_owner() -> std::io::Result<()> {
         snapshot.unwrap_or_else(|| rustolia::registry::VANILLA_SNAPSHOT.into()),
     )?);
     let stone = registry.default_block_state("minecraft:stone").unwrap() as i32;
-    let root = env::temp_dir().join(format!("rustolia-mounted-abi-{}", std::process::id()));
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = env::temp_dir().join(format!(
+        "rustolia-mounted-abi-{}-{nonce}",
+        std::process::id()
+    ));
     fs::create_dir(&root)?;
     let result = (|| -> std::io::Result<()> {
         let properties = ServerProperties::from_bytes(
-            b"server-port=0\nonline-mode=false\nlevel-seed=-123456789\n\
+            b"server-port=0\nonline-mode=false\nwhite-list=false\nlevel-seed=-123456789\n\
               generate-structures=false\nview-distance=2\nsimulation-distance=2\n",
         )?;
         let server = LocalServer::with_properties(
             DedicatedWorld::resolve(&root, &properties)?,
             registry.clone(),
-            PlaySettings::default(),
+            PlaySettings {
+                threshold: -1,
+                ..PlaySettings::default()
+            },
         )?;
         let registration = crate::live::register_server(
             &server,
@@ -2626,7 +2747,7 @@ fn mounted_world_api_uses_the_destination_owner() -> std::io::Result<()> {
             None,
         )
         .unwrap();
-        let checks = (|| -> std::io::Result<[PlayerLocation; 2]> {
+        let checks = (|| -> std::io::Result<([PlayerLocation; 2], [u8; 16])> {
             let x = POSITION;
             let z = POSITION;
             let y = 200;
@@ -2765,12 +2886,168 @@ fn mounted_world_api_uses_the_destination_owner() -> std::io::Result<()> {
                 ],
                 [original[0], Some(expected_nether), Some(expected_end)]
             );
-            Ok([expected_nether, expected_end])
+            let global = |op: fn() -> i32| -> std::io::Result<i32> {
+                let (send, receive) = mpsc::channel();
+                overworld
+                    .scheduler()
+                    .schedule_global(1, None, move |_, _| {
+                        let _ = send.send(op());
+                    })
+                    .map_err(std::io::Error::other)?;
+                receive
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(std::io::Error::other)
+            };
+            assert_eq!(unload(2, 1, 2, Some(complete)), -1);
+            assert_eq!(
+                global(|| unload(0, 1, 1, Some(complete)))?,
+                WorldUnloadResult::IsOverworld as i32
+            );
+            assert_eq!(global(|| unload(2, 2, 2, Some(complete)))?, -1);
+            assert_eq!(global(|| unload(3, 1, 2, Some(complete)))?, -1);
+            assert_eq!(global(|| force(2, 12, 12, 2))?, 0);
+            assert_eq!(global(|| force(2, 1_875_000, 12, 2))?, -1);
+            assert_eq!(global(|| force(2, 12, 12, -1))?, -1);
+
+            let profile = Profile::offline("MountedABI")?;
+            let mut data = PlayerData::new_creative(
+                &profile.name,
+                profile.id,
+                PlayerPose {
+                    pos: [104.5, 126., 104.5],
+                    ..Default::default()
+                },
+            )?;
+            data.set_dimension(Nether);
+            PlayerStore::open_disposable(root.join("world"))?.save(&data)?;
+            let socket = TcpStream::connect(("127.0.0.1", server.address().port()))?;
+            socket.set_read_timeout(Some(Duration::from_secs(30)))?;
+            let mut player = Connection::new(socket);
+            let mut handshake = b"\x89\x06\x09localhost".to_vec();
+            handshake.extend(server.address().port().to_be_bytes());
+            handshake.push(2);
+            player.send(0, &handshake)?;
+            let mut hello = vec![profile.name.len() as u8];
+            hello.extend(profile.name.as_bytes());
+            hello.extend(profile.id);
+            player.send(0, &hello)?;
+            let receive_packet = |player: &mut Connection<TcpStream>, phase| {
+                player
+                    .receive()
+                    .map_err(|error| std::io::Error::other(format!("{phase}: {error}")))
+            };
+            assert_eq!(receive_packet(&mut player, "Nether login")?.id, 2);
+            player.send(3, &[])?;
+            loop {
+                let packet = receive_packet(&mut player, "Nether configuration offer")?;
+                if packet.id == 15 {
+                    break;
+                }
+                assert_ne!(
+                    packet.id, 2,
+                    "Nether configuration disconnected: {:?}",
+                    packet.payload
+                );
+            }
+            assert_eq!(
+                global(|| unload(1, 1, 1, Some(complete)))?,
+                WorldUnloadResult::PlayersJoining as i32
+            );
+            player.send(7, &[0])?;
+            loop {
+                let packet = receive_packet(&mut player, "Nether configuration finish")?;
+                if packet.id == 3 {
+                    break;
+                }
+                assert_ne!(
+                    packet.id, 2,
+                    "Nether configuration disconnected: {:?}",
+                    packet.payload
+                );
+            }
+            player.send(3, &[])?;
+            let teleport = loop {
+                let packet = receive_packet(&mut player, "Nether initial position")?;
+                if packet.id == 73 {
+                    break packet.payload;
+                }
+            };
+            let (id_and_position, velocity_and_rotation) = teleport.split_at(1 + 3 * 8);
+            let rotation = &velocity_and_rotation[3 * 8..3 * 8 + 2 * 4];
+            player.send(0, &[id_and_position, rotation].concat())?;
+            player.send(44, &[])?;
+            let mut occupied = -1;
+            wait_for_world_state(|| {
+                occupied = global(|| unload_check(1)).unwrap_or(-1);
+                occupied == WorldUnloadResult::PlayersPresent as i32
+            })?;
+            assert_eq!(global(|| unload(1, 1, 1, Some(complete)))?, occupied);
+
+            // Hold the End's global owner across the first request so the
+            // second call deterministically observes the unload in flight.
+            let (entered, enter) = mpsc::channel();
+            let (release, released) = mpsc::channel();
+            end.scheduler()
+                .schedule_global(1, None, move |_, _| {
+                    let _ = entered.send(());
+                    let _ = released.recv_timeout(Duration::from_secs(20));
+                })
+                .map_err(std::io::Error::other)?;
+            enter
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(std::io::Error::other)?;
+            let started = global(|| unload(2, 1, 2, Some(complete)));
+            let second = global(|| unload(2, 1, 2, Some(complete)));
+            let _ = release.send(());
+            assert_eq!(started?, WorldUnloadResult::Success as i32);
+            assert_eq!(second?, WorldUnloadResult::AlreadyUnloading as i32);
+            wait_for_world_state(|| END.load(Ordering::Acquire) != -1)?;
+            assert_eq!(
+                END.load(Ordering::Acquire),
+                WorldUnloadResult::Success as i32
+            );
+            assert_eq!(crate::live::dimensions::rustolia_live_world_mask(), 0b011);
+            assert!(end.scheduler().is_stopped());
+            assert!(server.dimension_access(End).is_none());
+            let dimension = rustolia::level::dimension_path(root.join("world"), End.id())?;
+            let mut region = rustolia::storage::RegionFile::open(
+                dimension.join("region"),
+                rustolia::storage::RegionPos::from(pos),
+            )?;
+            let saved_chunk = region
+                .read_chunk(pos)?
+                .expect("edited End column was saved");
+            assert_eq!(
+                saved_chunk.block(x, y, z).unwrap().name().to_string_lossy(),
+                "minecraft:stone"
+            );
+
+            assert_eq!(
+                global(|| unload(2, 1, 2, Some(complete)))?,
+                WorldUnloadResult::Unknown as i32
+            );
+            drop(player);
+            wait_for_world_state(|| {
+                global(|| unload_check(1))
+                    .is_ok_and(|result| result == WorldUnloadResult::Success as i32)
+            })?;
+            assert_eq!(
+                global(|| unload(1, 0, 1, Some(complete)))?,
+                WorldUnloadResult::Success as i32
+            );
+            wait_for_world_state(|| NETHER.load(Ordering::Acquire) != -1)?;
+            assert_eq!(
+                NETHER.load(Ordering::Acquire),
+                WorldUnloadResult::Success as i32
+            );
+            assert_eq!(crate::live::dimensions::rustolia_live_world_mask(), 0b001);
+            server.check_health()?;
+            Ok(([original[1].unwrap(), expected_end], end.uid().unwrap()))
         })();
         let shutdown = server.shutdown();
         drop(registration);
         shutdown?;
-        let expected = checks?;
+        let (expected, end_uid) = checks?;
         let reopened = LocalServer::with_properties(
             DedicatedWorld::resolve(&root, &properties)?,
             registry,
@@ -2778,6 +3055,14 @@ fn mounted_world_api_uses_the_destination_owner() -> std::io::Result<()> {
         )?;
         let saved =
             [Nether, End].map(|level| reopened.dimension_access(level).unwrap().world_spawn());
+        assert_eq!(
+            reopened
+                .dimension_access(End)
+                .unwrap()
+                .is_chunk_force_loaded(ChunkPos::new(12, 12)),
+            Some(true)
+        );
+        assert_eq!(reopened.dimension_access(End).unwrap().uid(), Some(end_uid));
         reopened.shutdown()?;
         assert_eq!(saved, expected.map(Some));
         Ok(())

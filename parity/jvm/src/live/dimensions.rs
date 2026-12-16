@@ -31,15 +31,18 @@ impl LiveAccess {
         self.worlds
             .iter()
             .position(|level| {
-                level
-                    .as_ref()
-                    .is_some_and(|level| std::sync::Arc::ptr_eq(&level.scheduler(), owner))
+                level.as_ref().is_some_and(|level| {
+                    level.is_mounted() && std::sync::Arc::ptr_eq(&level.scheduler(), owner)
+                })
             })
             .map(|i| i as i32)
     }
 
     pub(crate) fn dimension(&self, dimension: i32) -> Option<&WorldAccess> {
-        self.worlds.get(usize::try_from(dimension).ok()?)?.as_ref()
+        self.worlds
+            .get(usize::try_from(dimension).ok()?)?
+            .as_ref()
+            .filter(|world| world.is_mounted())
     }
 }
 
@@ -59,7 +62,7 @@ pub extern "C" fn rustolia_live_world_mask() -> i32 {
                 .iter()
                 .enumerate()
                 .fold(0, |mask, (id, world)| {
-                    mask | (i32::from(world.is_some()) << id)
+                    mask | (i32::from(world.as_ref().is_some_and(WorldAccess::is_mounted)) << id)
                 }),
         )
     })
@@ -293,6 +296,7 @@ pub extern "C" fn rustolia_live_world_weather(dimension: i32, field: i32, value:
     use rustolia::weather::Weather;
     std::panic::catch_unwind(|| {
         let live = live_access()?;
+        live.dimension(dimension)?;
         let local = live.rules.get(usize::try_from(dimension).ok()?)?.as_ref()?;
         if field == 4 {
             return Some(i64::from(dimension == 0 && local.bright_outside()?));

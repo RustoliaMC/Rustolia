@@ -99,4 +99,19 @@ YAML
         exec 3>&-
         echo "Mixed Paper and Bukkit lifecycle and active-session API passed with Canvas flags $flags."
     done
+    run="$session/mounted-worlds"
+    mkdir -p "$run"/{config,world,target}
+    ln -s "$(realpath target/registry)" "$run/target/registry"
+    if ! (
+        cd "$run"
+        unset RUSTOLIA_PLUGIN_GAMEPLAY RUSTOLIA_PLUGIN_CONFIG
+        export RUSTOLIA_PLUGIN_API_PROBE=worlds RUSTOLIA_PLUGIN_SEED=-123456789 RUSTOLIA_PLUGIN_SAVE="$run/world"
+        java --enable-native-access=ALL-UNNAMED -Drustolia.probe.configFlags=mounted \
+            -cp "$cp" PluginLauncher "$native" "$session/paper.jar" "$session/base.jar"
+    ) >"$run/host.log" 2>&1 || ! grep -q '^RUSTOLIA LIVE WORLD LIFECYCLE VERIFIED$' "$run/host.log"; then
+        cat "$run/host.log" >&2
+        exit 1
+    fi
+    echo "Mounted world unload, plugin chunk tickets and force-loads passed."
+
 fi

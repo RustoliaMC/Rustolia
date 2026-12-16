@@ -16,7 +16,7 @@ pub(in crate::play) fn run(
     let global = worlds.map_or(current, |worlds| worlds.primary().as_ref());
     let each_level = |apply: &dyn Fn(&World) -> io::Result<()>| -> io::Result<()> {
         if let Some(worlds) = worlds {
-            for level in &worlds.levels {
+            for level in worlds.active_levels() {
                 apply(&level.world)?;
             }
             Ok(())

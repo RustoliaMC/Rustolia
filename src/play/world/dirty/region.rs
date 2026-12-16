@@ -128,7 +128,7 @@ impl LocalServer {
                     }
                     primary.save_maps()?;
                     storage.save(&directory)?;
-                    for level in &context.worlds.levels {
+                    for level in context.worlds.active_levels() {
                         let world = &level.world;
                         let clock = world.time.as_ref().unwrap_or(&time);
                         if world.dimension() != BuiltinDimension::Overworld {
@@ -171,7 +171,7 @@ impl SaveContext {
     fn save_regions(&self, flush: bool, sink: &mut impl SaveAllSink) -> io::Result<()> {
         let start = Instant::now();
         let mut jobs = Vec::new();
-        for level in &self.worlds.levels {
+        for level in self.worlds.active_levels() {
             let world = &level.world;
             if world.live.is_stopped() {
                 let error = io::Error::other("region save after server shutdown");

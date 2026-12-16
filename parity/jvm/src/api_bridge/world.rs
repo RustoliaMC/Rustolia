@@ -102,6 +102,7 @@ pub(crate) fn set_difficulty(dimension: i32, value: i32) -> Result<(), PluginBlo
     };
     let live = crate::plugins::live_access().ok_or(Unavailable)?;
     let dimension = usize::try_from(dimension).map_err(|_| Unavailable)?;
+    live.dimension(dimension as i32).ok_or(Unavailable)?;
     live.rules
         .get(dimension)
         .and_then(Option::as_ref)
@@ -118,4 +119,113 @@ pub(crate) fn world_chunk_loaded(dimension: i32, cx: i32, cz: i32) -> Option<i32
     Some(i32::from(
         live.dimension(dimension)?.is_chunk_loaded(cx, cz),
     ))
+}
+
+fn world_id(dimension: i32) -> Option<rustolia::level::BuiltinDimension> {
+    use rustolia::level::BuiltinDimension::*;
+    match dimension {
+        0 => Some(Overworld),
+        1 => Some(Nether),
+        2 => Some(End),
+        _ => None,
+    }
+}
+
+pub(crate) fn world_unload_check(dimension: i32) -> Option<i32> {
+    let id = world_id(dimension)?;
+    Some(crate::plugins::live_access()?.unload.preflight(id)? as i32)
+}
+
+pub(crate) fn world_unload(
+    dimension: i32,
+    save: i32,
+    token: i64,
+    complete: extern "C" fn(i64, i32),
+) -> Option<i32> {
+    let id = world_id(dimension)?;
+    if !matches!(save, 0 | 1) || token <= 0 {
+        return None;
+    }
+    Some(
+        crate::plugins::live_access()?
+            .unload
+            .start(id, save == 1, move |result| {
+                complete(token, result as i32);
+            })? as i32,
+    )
+}
+
+fn ticket_position(x: i32, z: i32) -> Option<rustolia::region::ChunkPos> {
+    [x, z]
+        .into_iter()
+        .all(|coordinate| (-1_875_000..1_875_000).contains(&coordinate))
+        .then(|| rustolia::region::ChunkPos::new(x, z))
+}
+
+pub(crate) fn world_chunk_ticket(
+    dimension: i32,
+    x: i32,
+    z: i32,
+    operation: i32,
+    plugin: i32,
+) -> Option<i32> {
+    let pos = ticket_position(x, z)?;
+    let plugin = u32::try_from(plugin).ok().filter(|&id| id != 0)?;
+    let live = crate::plugins::live_access()?;
+    let world = live.dimension(dimension)?;
+    match operation {
+        0 | 1 => Some(i32::from(world.plugin_chunk_ticket(
+            pos,
+            plugin,
+            operation == 0,
+        )?)),
+        2 if x == 0 && z == 0 => world.remove_plugin_chunk_tickets(plugin).map(|()| 0),
+        _ => None,
+    }
+}
+
+pub(crate) fn world_chunk_force(dimension: i32, x: i32, z: i32, operation: i32) -> Option<i32> {
+    let pos = ticket_position(x, z)?;
+    let live = crate::plugins::live_access()?;
+    let world = live.dimension(dimension)?;
+    if !live.world.scheduler().owns_global() {
+        return None;
+    }
+    match operation {
+        0 => Some(i32::from(world.is_chunk_force_loaded(pos)?)),
+        1 | 2 => world
+            .set_chunk_force_loaded(pos, operation == 2)
+            .map(|()| 0),
+        _ => None,
+    }
+}
+
+pub(crate) fn world_chunk_ticket_rows(
+    dimension: i32,
+    x: i32,
+    z: i32,
+    kind: i32,
+    visit: extern "C" fn(i32, i32, i32),
+) -> Option<i32> {
+    let live = crate::plugins::live_access()?;
+    let world = live.dimension(dimension)?;
+    match kind {
+        0 | 1 => {
+            let pos = if kind == 0 {
+                Some(ticket_position(x, z)?)
+            } else {
+                None
+            };
+            for (pos, plugin) in world.plugin_chunk_tickets(pos)? {
+                visit(pos.x, pos.z, plugin as i32);
+            }
+        }
+        2 if live.world.scheduler().owns_global() => {
+            for pos in world.force_loaded_chunks()? {
+                visit(pos.x, pos.z, 0);
+            }
+        }
+        _ => return None,
+    }
+    Some(0)
 }

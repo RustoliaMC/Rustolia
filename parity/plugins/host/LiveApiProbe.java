@@ -1,3 +1,5 @@
+import io.canvasmc.canvas.WorldUnloadResult;
+import io.canvasmc.canvas.event.world.WorldUnloadAsyncEvent;
 import io.netty.buffer.Unpooled;
 import io.papermc.paper.scoreboard.numbers.NumberFormat;
 import java.lang.foreign.Arena;
@@ -2434,6 +2436,193 @@ final class LiveApiProbe {
         }
     }
 
+    private static void awaitWorldState(java.util.function.BooleanSupplier condition, String failure) throws Exception {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() >= deadline) throw new AssertionError(failure);
+            Thread.sleep(25);
+        }
+    }
+
+    private static void onGlobal(LiveHost host, Plugin plugin, Runnable check) throws Exception {
+        var done = new CompletableFuture<Void>();
+        host.scheduler.execute(plugin, () -> {
+            try {
+                check.run();
+                done.complete(null);
+            } catch (Throwable error) {
+                done.completeExceptionally(error);
+            }
+        });
+        done.get(15, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    private static void expectUnload(WorldUnloadResult expected, java.util.function.Consumer<java.util.function.Consumer<WorldUnloadResult>> unload) {
+        var results = new ArrayList<WorldUnloadResult>();
+        unload.accept(results::add);
+        if (!results.equals(List.of(expected))) throw new AssertionError("World unload results " + results + ", expected " + expected);
+    }
+
+    static void verifyMountedWorlds(LiveHost host, int port) throws Exception {
+        var server = Bukkit.getServer();
+        var overworld = host.worlds.world(0);
+        var nether = host.worlds.world(1);
+        var end = host.worlds.world(2);
+        var plugin = host.manager.getPlugin("BridgePaper");
+        var base = host.manager.getPlugin("BridgeBase");
+        var endId = end.getUID();
+        var endName = end.getName();
+        expectFailureMessage(NullPointerException.class, "Unknown world with name missing",
+            () -> server.unloadWorldAsync("missing", true, ignored -> {}));
+        expectFailureMessage(IllegalStateException.class, "Can only unload worlds on global tick",
+            () -> server.unloadWorldAsync(end, true, ignored -> {}));
+        expectFailureMessage(IllegalStateException.class, "Cannot read force-loaded chunk off global region",
+            () -> end.isChunkForceLoaded(20, 20));
+        expectFailureMessage(IllegalStateException.class, "Cannot modify force-loaded chunks off global region",
+            () -> end.setChunkForceLoaded(20, 20, true));
+
+        // Start a real login in the Nether without routing a player through another world.
+        String name = "BridgeWorlds";
+        var uuid = java.util.UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        long hi = uuid.getMostSignificantBits(), lo = uuid.getLeastSignificantBits();
+        var profile = new net.minecraft.nbt.CompoundTag();
+        profile.putInt("DataVersion", net.minecraft.SharedConstants.getCurrentVersion().dataVersion().version());
+        profile.putIntArray("UUID", new int[]{(int) (hi >>> 32), (int) hi, (int) (lo >>> 32), (int) lo});
+        profile.putString("Dimension", "minecraft:the_nether");
+        profile.putInt("playerGameType", 1);
+        var position = new net.minecraft.nbt.ListTag();
+        for (double axis : new double[]{0.5, 126, 0.5}) position.add(net.minecraft.nbt.DoubleTag.valueOf(axis));
+        profile.put("Pos", position);
+        var rotation = new net.minecraft.nbt.ListTag();
+        rotation.add(net.minecraft.nbt.FloatTag.valueOf(0));
+        rotation.add(net.minecraft.nbt.FloatTag.valueOf(0));
+        profile.put("Rotation", rotation);
+        var profiles = Path.of(System.getenv("RUSTOLIA_PLUGIN_SAVE"), "players", "data");
+        java.nio.file.Files.createDirectories(profiles);
+        NbtIo.writeCompressed(profile, profiles.resolve(uuid + ".dat"));
+        onGlobal(host, plugin, () -> server.setWhitelist(false));
+
+        var executable = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        var client = new ProcessBuilder(executable, "--enable-native-access=ALL-UNNAMED", "-cp",
+            System.getProperty("java.class.path"), LiveApiProbe.class.getName(), Integer.toString(port), "worlds")
+            .inheritIO().start();
+        try {
+            awaitWorldState(() -> !client.isAlive() || nether.getPlayers().stream().anyMatch(player -> player.getName().equals(name)),
+                "Nether player never appeared");
+            if (!client.isAlive()) throw new AssertionError("Mounted-world client exited during login");
+            var listener = new Listener() {};
+            var events = new java.util.concurrent.atomic.AtomicInteger();
+            host.manager.registerEvent(WorldUnloadAsyncEvent.class, listener, EventPriority.NORMAL, (ignored, raw) -> {
+                var event = (WorldUnloadAsyncEvent) raw;
+                if (event.getWorld() != end || !Bukkit.isGlobalTickThread() || event.isAsynchronous()) {
+                    throw new AssertionError("Unexpected unload event owner or world");
+                }
+                event.setCancelled(events.incrementAndGet() == 1);
+            }, plugin);
+            try {
+                var chunk = end.getChunkAt(20, 20);
+                var cleanup = end.getChunkAt(26, 26);
+                var second = end.getChunkAt(32, 32);
+                var unloaded = new CompletableFuture<WorldUnloadResult>();
+                var callbacks = new java.util.concurrent.atomic.AtomicInteger();
+                onGlobal(host, plugin, () -> {
+                    expectFailure(NullPointerException.class, () -> server.unloadWorldAsync((World) null, true, ignored -> {}));
+                    expectFailure(NullPointerException.class, () -> server.unloadWorldAsync(end, true, null));
+                    expectUnload(WorldUnloadResult.FAIL_IS_OVERWORLD, cb -> server.unloadWorldAsync(overworld, true, cb));
+                    expectUnload(WorldUnloadResult.FAIL_PLAYERS_PRESENT, cb -> server.unloadWorldAsync(nether, false, cb));
+                    expectUnload(WorldUnloadResult.FAIL_UNLOAD_EVENT, cb -> server.unloadWorldAsync(endName, true, cb));
+                    if (events.get() != 1 || server.getWorld(endName) != end || server.getWorld(endId) != end
+                        || !server.getWorlds().contains(end)) throw new AssertionError("Vetoed world was removed");
+
+                    expectFailureMessage(IllegalArgumentException.class, "null plugin", () -> chunk.addPluginChunkTicket(null));
+                    expectFailureMessage(NullPointerException.class, "null plugin", () -> chunk.removePluginChunkTicket(null));
+                    expectFailureMessage(NullPointerException.class, "null plugin", () -> end.removePluginChunkTickets(null));
+                    if (chunk.isLoaded() || !end.addPluginChunkTicket(20, 20, plugin) || chunk.addPluginChunkTicket(plugin)
+                        || !chunk.addPluginChunkTicket(base) || !cleanup.addPluginChunkTicket(base)
+                        || !second.addPluginChunkTicket(plugin)
+                        || !Set.copyOf(end.getPluginChunkTickets(20, 20)).equals(Set.of(plugin, base))
+                        || !Set.copyOf(chunk.getPluginChunkTickets()).equals(Set.of(plugin, base))
+                        || !end.getPluginChunkTickets().get(plugin).containsAll(List.of(chunk, second))
+                        || !nether.getPluginChunkTickets(20, 20).isEmpty()) {
+                        throw new AssertionError("Plugin ticket state is inconsistent");
+                    }
+                    chunk.setForceLoaded(true);
+                    if (!chunk.isForceLoaded() || !end.isChunkForceLoaded(20, 20)
+                        || !end.getForceLoadedChunks().equals(Set.of(chunk))) {
+                        throw new AssertionError("Missing force-loaded chunk");
+                    }
+                });
+                awaitWorldState(() -> chunk.isLoaded() && end.isChunkLoaded(20, 20)
+                    && cleanup.isLoaded() && second.isLoaded(), "Tickets did not publish their chunks");
+                onGlobal(host, plugin, () -> {
+                    if (!chunk.removePluginChunkTicket(plugin) || end.removePluginChunkTicket(20, 20, plugin)) {
+                        throw new AssertionError("Plugin ticket removal did not report the change");
+                    }
+                    end.removePluginChunkTickets(plugin);
+                    host.manager.disablePlugin(base);
+                    expectFailureMessage(IllegalArgumentException.class, "plugin is not enabled", () -> chunk.addPluginChunkTicket(base));
+                    if (!end.getPluginChunkTickets().isEmpty() || !cleanup.getPluginChunkTickets().isEmpty()
+                        || !chunk.getPluginChunkTickets().isEmpty() || !chunk.isLoaded() || !chunk.isForceLoaded()) {
+                        throw new AssertionError("Disable or bulk ticket cleanup did not preserve the independent force-load");
+                    }
+                });
+                awaitWorldState(() -> !cleanup.isLoaded() && !second.isLoaded(), "Released plugin chunks stayed loaded");
+                onGlobal(host, plugin, () -> {
+                    end.setChunkForceLoaded(20, 20, false);
+                    if (chunk.isForceLoaded() || !end.getForceLoadedChunks().isEmpty()) {
+                        throw new AssertionError("Force-loaded chunk remained listed");
+                    }
+                });
+                awaitWorldState(() -> !chunk.isLoaded(), "Released forced chunk stayed loaded");
+                onGlobal(host, plugin, () -> server.unloadWorldAsync(end, true, result -> {
+                    callbacks.incrementAndGet();
+                    if (!Bukkit.isGlobalTickThread()) {
+                        unloaded.completeExceptionally(new AssertionError("Unload completion was off the global tick"));
+                    } else {
+                        unloaded.complete(result);
+                    }
+                }));
+                if (unloaded.get(30, java.util.concurrent.TimeUnit.SECONDS) != WorldUnloadResult.SUCCESS
+                    || callbacks.get() != 1 || events.get() != 2 || server.getWorld(endName) != null
+                    || server.getWorld(endId) != null || server.getWorlds().contains(end)) {
+                    throw new AssertionError("Successful unload did not retire the world");
+                }
+                expectFailureMessage(NullPointerException.class, "Unknown world with name " + endName,
+                    () -> server.unloadWorldAsync(endName, true, ignored -> {}));
+            } finally {
+                HandlerList.unregisterAll(listener);
+            }
+            var player = nether.getPlayers().stream().filter(candidate -> candidate.getName().equals(name)).findFirst().orElseThrow();
+            if (host.api.playerSendMessage(player.getEntityId(), "mounted world probe complete") != 1
+                || !client.waitFor(20, java.util.concurrent.TimeUnit.SECONDS) || client.exitValue() != 0) {
+                throw new AssertionError("Mounted-world client did not receive completion");
+            }
+        } finally {
+            if (client.isAlive()) client.destroyForcibly().waitFor();
+        }
+    }
+
+    private static void joinMountedWorld(int port) throws Exception {
+        try (var socket = new Socket()) {
+            var client = new LocalClient(socket, port, "BridgeWorlds", null);
+            var login = client.next(net.minecraft.network.protocol.game.ClientboundLoginPacket.class);
+            if (login.commonPlayerSpawnInfo().dimension() != Level.NETHER) throw new AssertionError("Nether login failed");
+            while (true) {
+                if (client.receivePlayPacket() instanceof net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket position) {
+                    if (!position.change().position().equals(new Vec3(0.5, 126, 0.5))) {
+                        throw new AssertionError("Unexpected Nether login position");
+                    }
+                    client.accept(position);
+                    break;
+                }
+            }
+            while (true) {
+                if (client.receivePlayPacket() instanceof ClientboundSystemChatPacket chat
+                    && chat.content().getString().equals("mounted world probe complete")) return;
+            }
+        }
+    }
+
     static void verify(LiveHost host, Player player) {
         if (!previewVerified) throw new AssertionError("Missing live block placement preview");
         verifyAdmissionPlayer(player, false);
@@ -2795,6 +2984,10 @@ final class LiveApiProbe {
         if (args.length == 2 && args[0].equals("--saved")) {
             verifySavedExplosion(Path.of(args[1]));
             net.minecraft.server.Bootstrap.realStdoutPrintln("Saved FFM explosion verified.");
+            return;
+        }
+        if (args.length == 2 && args[1].equals("worlds")) {
+            joinMountedWorld(Integer.parseInt(args[0]));
             return;
         }
         boolean setup = args.length == 2 && args[1].equals("setup");

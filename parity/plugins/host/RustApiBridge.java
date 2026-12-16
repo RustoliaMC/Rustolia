@@ -26,6 +26,11 @@ final class RustApiBridge {
     static final int HEIGHT_UNAVAILABLE = Integer.MIN_VALUE + 1;
     static final int CACHE_ENTITY_TYPES = 1;
     static final int TILE_ENTITY_SNAPSHOTS = 1 << 1;
+    record ChunkTicket(int x, int z, int plugin) {}
+    enum ChunkTicketOperation { ADD, REMOVE, REMOVE_ALL }
+    enum ChunkForceOperation { QUERY, CLEAR, SET }
+    enum ChunkTicketRows { AT_CHUNK, ALL_PLUGINS, FORCE_LOADED }
+
     record Descriptor(byte[] paper, byte[] bukkit) {}
     record PreflightResult(int status, List<Integer> order) {}
 
@@ -60,6 +65,9 @@ final class RustApiBridge {
     private final MethodHandle menuOpen, menuClose, menuWord;
     private final MethodHandle containerRead, containerWrite, receiveContainer;
     private final MethodHandle entityViews, receiveEntity, editEntity;
+    private static final FunctionDescriptor CHUNK_TICKET_ROW =
+        FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_INT);
+    private final MethodHandle unloadCheck, unloadWorld, chunkTicket, chunkForce, chunkTicketRows, receiveChunkTicket;
     private final MethodHandle worldChunkLoaded, entityCheckOwner, teleportEntity, mobEquipmentRead, mobEquipmentWrite;
     private static final FunctionDescriptor CONTAINER_WORD =
         FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_LONG);
@@ -73,6 +81,18 @@ final class RustApiBridge {
         FunctionDescriptor.ofVoid(JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE);
 
     RustApiBridge(SymbolLookup symbols) throws ReflectiveOperationException {
+        unloadCheck = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_world_unload_check"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT));
+        unloadWorld = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_world_unload"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, ADDRESS));
+        chunkTicket = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_world_chunk_ticket"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        chunkForce = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_world_chunk_force"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        chunkTicketRows = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_world_chunk_ticket_rows"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        receiveChunkTicket = MethodHandles.lookup().findStatic(RustApiBridge.class, "receiveChunkTicket",
+            CHUNK_TICKET_ROW.toMethodType().insertParameterTypes(0, List.class));
         worldChunkLoaded = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_world_chunk_loaded"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         entityCheckOwner = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_entity_check_owner"),
@@ -412,6 +432,53 @@ final class RustApiBridge {
         void receive(int length, int offset, long word) {
             if (offset == 0) bytes = ByteBuffer.allocate((length + 7) & ~7);
             bytes.putLong(offset, word);
+        }
+    }
+
+    int unloadCheck(int dimension) {
+        try {
+            return (int) unloadCheck.invokeExact(dimension);
+        } catch (Throwable error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    int unloadWorld(int dimension, boolean save, long token, MemorySegment complete) {
+        try {
+            return (int) unloadWorld.invokeExact(dimension, save ? 1 : 0, token, complete);
+        } catch (Throwable error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    boolean chunkTicket(int dimension, int x, int z, ChunkTicketOperation operation, int plugin) {
+        try {
+            return (int) chunkTicket.invokeExact(dimension, x, z, operation.ordinal(), plugin) == 1;
+        } catch (Throwable error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    boolean chunkForce(int dimension, int x, int z, ChunkForceOperation operation) {
+        try {
+            return (int) chunkForce.invokeExact(dimension, x, z, operation.ordinal()) == 1;
+        } catch (Throwable error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    private static void receiveChunkTicket(List<ChunkTicket> rows, int x, int z, int plugin) {
+        rows.add(new ChunkTicket(x, z, plugin));
+    }
+
+    List<ChunkTicket> chunkTicketRows(int dimension, int x, int z, ChunkTicketRows kind) {
+        try (var arena = Arena.ofConfined()) {
+            var rows = new ArrayList<ChunkTicket>();
+            var visit = linker.upcallStub(receiveChunkTicket.bindTo(rows), CHUNK_TICKET_ROW, arena);
+            int result = (int) chunkTicketRows.invokeExact(dimension, x, z, kind.ordinal(), visit);
+            return result == 0 ? rows : List.of();
+        } catch (Throwable error) {
+            throw new IllegalStateException(error);
         }
     }
 

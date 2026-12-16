@@ -210,6 +210,7 @@ impl From<DataPackLoad> for DataPacks {
 /// handle neither pins chunks nor keeps the save or the executor running.
 #[derive(Clone)]
 pub struct WorldAccess {
+    world: Weak<World>,
     border: Weak<border::Live>,
     spawn: Weak<save::WorldSpawn>,
     compass: Weak<save::Compass>,
@@ -365,6 +366,12 @@ impl WorldAccess {
             .as_ref()
             .and_then(|s| s.category(category, false, Some(count)))
             .is_some()
+    }
+
+    pub fn is_mounted(&self) -> bool {
+        self.world
+            .upgrade()
+            .is_some_and(|world| world.mount.is_mounted())
     }
 
     pub fn scheduler(&self) -> Arc<TickWorld> {
@@ -1281,9 +1288,12 @@ pub(super) struct World {
     pub spawn_protection: Option<SpawnProtection>,
     pub border: Arc<border::Live>,
     world_spawn: Arc<save::WorldSpawn>,
+    uid: Option<[u8; 16]>,
     pub default_mode: Arc<Mutex<GameMode>>,
     pub force_mode: bool,
-    forced: Option<forced::Forced>,
+    forced: forced::Forced,
+    pub(super) mount: super::dimensions::Mount,
+    pub(super) weak: std::sync::OnceLock<Weak<World>>,
     compass: Arc<save::Compass>,
     pub barrel_rows: u8,
     pub disable_chest_cat_detection: bool,
@@ -1813,10 +1823,13 @@ impl World {
                 spawn_protection: None,
                 compass,
                 world_spawn,
+                uid: None,
                 default_mode: Arc::new(Mutex::new(settings.default_mode)),
                 force_mode: settings.force_mode,
                 border,
                 forced,
+                mount: Default::default(),
+                weak: Default::default(),
                 ground,
                 mobs,
                 cooking,
@@ -1915,13 +1928,14 @@ impl World {
 
     pub fn access(&self) -> WorldAccess {
         WorldAccess {
+            world: self.weak.get().cloned().unwrap_or_default(),
             border: Arc::downgrade(&self.border),
             spawn: Arc::downgrade(&self.world_spawn),
             compass: Arc::downgrade(&self.compass),
             copied: self.save.is_copy(),
             barrel_rows: self.barrel_rows,
             seed: self.seed(),
-            uid: self.save.uid(),
+            uid: self.uid.or_else(|| self.save.uid()),
             dimension: self.dimension(),
             shared_time: self.shared_time,
             spawn_limits: self.spawn_limits.clone(),

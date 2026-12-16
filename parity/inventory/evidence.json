@@ -12514,5 +12514,47 @@
     "kind": "integration",
     "behavior": "The Java host probe in parity/jvm/test.sh checks the 9-slot placed and detached inventories, default snapshot configuration, forced update and owner rejection. The Rust fixture checks slot and bulk payload bounds and reads the component-bearing last slot from the Anvil chunk after shutdown.",
     "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftServer.java",
+    "kind": "unit",
+    "behavior": "Reject invalid unload arguments and calls with no active live session.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#unload_and_chunk_ticket_abis_reject_inactive_sessions_and_invalid_arguments"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftServer.java",
+    "kind": "integration",
+    "behavior": "A TCP login in the Nether blocks unload during configuration and after joining. An empty End unloads on the native worker, rejects a duplicate request and persists its changed spawn and forced ticket. Unloading the Nether without save discards its changed spawn.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#mounted_world_api_uses_the_destination_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftServer.java",
+    "kind": "integration",
+    "behavior": "On a seeded live host, exercise the name and World overloads, missing name, global ownership, Overworld and occupied Nether failures, the cancellable global event, and End removal by name, UUID and world list after one success callback on the global tick in parity/plugins/host/LiveApiProbe.java#verifyMountedWorlds.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#mounted_world_api_uses_the_destination_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "unit",
+    "behavior": "Reject inactive ticket ABI calls and malformed coordinates, plugin IDs, operations and visitors.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#unload_and_chunk_ticket_abis_reject_inactive_sessions_and_invalid_arguments"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "A TCP session exercises an independent far chunk pin, duplicate and multiple plugin tickets, native listing, bulk removal and the remaining force-load until its final release.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "The live host checks both plugin ticket listings, bulk removal, automatic cleanup on Paper plugin disable, dimension isolation, force-loaded snapshots and chunk release in parity/plugins/host/LiveApiProbe.java#verifyMountedWorlds.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftChunk.java",
+    "kind": "integration",
+    "behavior": "Exercise Chunk ticket add, remove and listing plus force-load delegation to the live World. Verify both the World and Chunk loaded queries on the pinned column in parity/plugins/host/LiveApiProbe.java#verifyMountedWorlds.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
   }
 ]

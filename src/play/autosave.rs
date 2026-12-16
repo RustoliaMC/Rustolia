@@ -41,7 +41,7 @@ impl LocalServer {
         let save_levels = self.roster.limits.autosave();
         // Inventory transfers must not be committed on just the world side.
         // With no active players we can still save the ground and chunks.
-        for level in &self.worlds.levels {
+        for level in self.worlds.active_levels() {
             if save_levels
                 && level.world.dimension() != crate::level::BuiltinDimension::Overworld
                 && let Some(local) = &level.world.time

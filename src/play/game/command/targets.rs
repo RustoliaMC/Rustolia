@@ -48,7 +48,7 @@ pub(in crate::play) fn select(
         }
     }
     if !selector.players_only() {
-        for mounted in &worlds.levels {
+        for mounted in worlds.active_levels() {
             let level = &mounted.world;
             if selector.world_limited() && level.dimension() != world.dimension() {
                 continue;

@@ -387,6 +387,7 @@ pub(super) struct Peer {
     kick: Arc<console::KickSlot>,
     events: mpsc::SyncSender<EntityEvent>,
     mob_active: bool,
+    joining: bool,
     quitting: bool,
     hit_epoch: Arc<std::sync::atomic::AtomicU64>,
     hits: mpsc::SyncSender<combat::Request>,
@@ -1792,6 +1793,9 @@ impl Roster {
         profile: &Profile,
         handshake: Option<crate::status::Handshake>,
     ) -> io::Result<Option<Slot>> {
+        let Some(_arrival) = world.mount.arrive() else {
+            return Ok(None);
+        };
         let mut peers = self.peers.lock().unwrap();
         if peers.len() >= self.limits.capacity() {
             return Ok(None);
@@ -1887,6 +1891,7 @@ impl Roster {
                 kick: kick.clone(),
                 events,
                 mob_active: false,
+                joining: true,
                 quitting: false,
                 hit_epoch: Arc::default(),
                 hits,
@@ -2140,6 +2145,12 @@ impl Slot {
 
     pub fn register_saves(&self) -> checkpoint::Session<'_> {
         self.roster.checkpoints.register()
+    }
+
+    pub(super) fn finish_joining(&self) {
+        if let Some(peer) = self.roster.peers.lock().unwrap().get_mut(&self.id) {
+            peer.joining = false;
+        }
     }
 
     pub fn join(&self, world: &World, events: &PlayerEvents) -> io::Result<()> {

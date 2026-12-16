@@ -17,10 +17,15 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Collection;
+import java.util.Map;
+import java.util.Set;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntUnaryOperator;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -61,6 +66,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
 import org.bukkit.craftbukkit.util.CraftMagicNumbers;
 import org.bukkit.util.BoundingBox;
+import org.bukkit.plugin.Plugin;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_DOUBLE;
@@ -88,7 +94,7 @@ final class RustWorld {
             this.uuid = uuid;
         }
     }
-    private volatile int ticketCleanups;
+    private final AtomicInteger ticketCleanups = new AtomicInteger();
     final World world;
     RuleBridge rules;
     ViewDistances distances;
@@ -454,11 +460,49 @@ final class RustWorld {
                 if (mounted == null) throw new UnsupportedOperationException(method.toString());
                 yield mounted.metadata.call((World) proxy, dimension, method.getName(), args);
             }
+            case "addPluginChunkTicket" -> addPluginChunkTicket((int) args[0], (int) args[1], (Plugin) args[2]);
+            case "removePluginChunkTicket" -> {
+                var plugin = Preconditions.checkNotNull((Plugin) args[2], "null plugin");
+                if (!live) throw new UnsupportedOperationException(method.toString());
+                int id = mounted.ticketId(plugin, false);
+                yield id != 0 && api.chunkTicket(dimension, (int) args[0], (int) args[1],
+                    RustApiBridge.ChunkTicketOperation.REMOVE, id);
+            }
             case "removePluginChunkTickets" -> {
-                // The fixture has no plugin tickets. Still verify that the
-                // manager asks the world to release them on disable.
-                ticketCleanups++;
+                var plugin = Preconditions.checkNotNull((Plugin) args[0], "null plugin");
+                if (live) {
+                    synchronized (mounted) {
+                        int id = mounted.ticketId(plugin, false);
+                        if (id != 0) api.chunkTicket(dimension, 0, 0, RustApiBridge.ChunkTicketOperation.REMOVE_ALL, id);
+                    }
+                }
+                ticketCleanups.incrementAndGet();
                 yield null;
+            }
+            case "getPluginChunkTickets" -> {
+                if (!live) throw new UnsupportedOperationException(method.toString());
+                if (args != null && args.length == 2) yield pluginChunkTickets((int) args[0], (int) args[1]);
+                Map<Plugin, Collection<Chunk>> tickets = new HashMap<>();
+                for (var row : api.chunkTicketRows(dimension, 0, 0, RustApiBridge.ChunkTicketRows.ALL_PLUGINS)) {
+                    tickets.computeIfAbsent(mounted.ticketOwner(row.plugin()), ignored -> new ArrayList<>())
+                        .add(chunkView(row.x(), row.z()));
+                }
+                tickets.replaceAll((plugin, chunks) -> List.copyOf(chunks));
+                yield Map.copyOf(tickets);
+            }
+            case "isChunkForceLoaded" -> isChunkForceLoaded((int) args[0], (int) args[1]);
+            case "setChunkForceLoaded" -> {
+                setChunkForceLoaded((int) args[0], (int) args[1], (boolean) args[2]);
+                yield null;
+            }
+            case "getForceLoadedChunks" -> {
+                requireLive();
+                MountedWorlds.requireGlobal("Cannot read force-loaded chunks off global region");
+                Set<Chunk> chunks = new HashSet<>();
+                for (var row : api.chunkTicketRows(dimension, 0, 0, RustApiBridge.ChunkTicketRows.FORCE_LOADED)) {
+                    chunks.add(chunkView(row.x(), row.z()));
+                }
+                yield Set.copyOf(chunks);
             }
             case "getRegionizer" -> {
                 if (regionizer == null) throw new UnsupportedOperationException(method.toString());
@@ -866,9 +910,49 @@ final class RustWorld {
             }));
     }
 
+    private void requireLive() {
+        if (!live) throw new UnsupportedOperationException("Chunk tickets require a live world");
+    }
+
+    private boolean addPluginChunkTicket(int x, int z, Plugin plugin) {
+        Preconditions.checkArgument(plugin != null, "null plugin");
+        requireLive();
+        synchronized (mounted) {
+            Preconditions.checkArgument(plugin.isEnabled(), "plugin is not enabled");
+            return api.chunkTicket(dimension, x, z, RustApiBridge.ChunkTicketOperation.ADD, mounted.ticketId(plugin, true));
+        }
+    }
+
+    private Collection<Plugin> pluginChunkTickets(int x, int z) {
+        return api.chunkTicketRows(dimension, x, z, RustApiBridge.ChunkTicketRows.AT_CHUNK)
+            .stream().map(row -> mounted.ticketOwner(row.plugin()))
+            .sorted(java.util.Comparator.comparing(Plugin::getName)).toList();
+    }
+
+    private boolean isChunkForceLoaded(int x, int z) {
+        requireLive();
+        MountedWorlds.requireGlobal("Cannot read force-loaded chunk off global region");
+        return api.chunkForce(dimension, x, z, RustApiBridge.ChunkForceOperation.QUERY);
+    }
+
+    private void setChunkForceLoaded(int x, int z, boolean forced) {
+        requireLive();
+        MountedWorlds.requireGlobal("Cannot modify force-loaded chunks off global region");
+        api.chunkForce(dimension, x, z, forced ? RustApiBridge.ChunkForceOperation.SET : RustApiBridge.ChunkForceOperation.CLEAR);
+    }
+
     private Chunk chunk(int x, int z) throws Throwable {
         if (!live) checked((int) chunkAt.invokeExact(x, z));
-        return adapter(Chunk.class, (proxy, method, args) -> switch (method.getName()) {
+        return chunkView(x, z);
+    }
+
+    private Chunk chunkView(int x, int z) {
+        return (Chunk) Proxy.newProxyInstance(Chunk.class.getClassLoader(), new Class<?>[] { Chunk.class },
+            (proxy, method, args) -> switch (method.getName()) {
+            case "hashCode" -> (31 * world.hashCode() + x) * 31 + z;
+            case "equals" -> proxy == args[0] || args[0] instanceof Chunk other
+                && other.getWorld() == world && other.getX() == x && other.getZ() == z;
+            case "toString" -> "Rust Chunk";
             case "getX" -> x;
             case "getZ" -> z;
             case "getWorld" -> world;
@@ -879,6 +963,14 @@ final class RustWorld {
             case "getEntities" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());
                 yield chunkEntities(x, z);
+            }
+            case "addPluginChunkTicket" -> world.addPluginChunkTicket(x, z, (Plugin) args[0]);
+            case "removePluginChunkTicket" -> world.removePluginChunkTicket(x, z, (Plugin) args[0]);
+            case "getPluginChunkTickets" -> world.getPluginChunkTickets(x, z);
+            case "isForceLoaded" -> world.isChunkForceLoaded(x, z);
+            case "setForceLoaded" -> {
+                world.setChunkForceLoaded(x, z, (boolean) args[0]);
+                yield null;
             }
             case "getBlock" -> {
                 int lx = (int) args[0], y = (int) args[1], lz = (int) args[2];
@@ -1208,7 +1300,7 @@ final class RustWorld {
     }
 
     void verifyRetired(int plugins) throws Throwable {
-        if (ticketCleanups != plugins) throw new AssertionError("Missing world cleanup on disable");
+        if (ticketCleanups.get() != plugins) throw new AssertionError("Missing world cleanup on disable");
         if ((int) chunkAt.invokeExact(0, 0) != -1 || (int) get.invokeExact(0, 64, 0) != -1
             || (set != null && (int) set.invokeExact(0, 64, 0, 0) != -1)) {
             throw new AssertionError("Retained retired block storage");

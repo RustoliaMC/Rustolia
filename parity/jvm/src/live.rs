@@ -278,6 +278,7 @@ impl Frame {
 pub(super) struct LiveAccess {
     pub(super) world: WorldAccess,
     worlds: [Option<WorldAccess>; 3],
+    pub(super) unload: rustolia::play::WorldUnloadAccess,
     tickets: regions::Tickets,
     pub(super) teleports: teleports::Completions,
     pub(super) players: PlayerEntities,
@@ -923,6 +924,7 @@ pub(super) fn register_server(
         LiveAccess {
             world: server.world_access(),
             worlds: dimensions::mounts(server),
+            unload: server.world_unload_access(),
             tickets: regions::Tickets::new(server),
             teleports: teleports::Completions::default(),
             players: server.player_entities(),

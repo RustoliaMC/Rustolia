@@ -111,7 +111,9 @@ pub extern "C" fn rustolia_live_rule_key(index: i32, offset: i32) -> i64 {
 pub extern "C" fn rustolia_live_rule_read(index: i32) -> i64 {
     std::panic::catch_unwind(|| {
         let rule = *Rule::ALL.get((index & 0xffff) as usize)?;
-        let value = live_access()?
+        let live = live_access()?;
+        live.dimension(index >> 16)?;
+        let value = live
             .rules
             .get((index >> 16) as usize)?
             .as_ref()?
@@ -130,9 +132,10 @@ pub extern "C" fn rustolia_live_rule_set(index: i32, value: i32) -> i32 {
     ffi(|| {
         let rule = *Rule::ALL.get((index & 0xffff) as usize)?;
         let value = convert(rule, value)?;
+        let live = live_access()?;
+        live.dimension(index >> 16)?;
         Some(i32::from(
-            live_access()?
-                .rules
+            live.rules
                 .get((index >> 16) as usize)?
                 .as_ref()?
                 .set(rule, value)

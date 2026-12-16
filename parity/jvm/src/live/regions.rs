@@ -69,7 +69,11 @@ impl Tickets {
 fn query(live: &LiveAccess, dimension: i32, id: i64, op: i32, arg: i64) -> Option<i64> {
     let scheduler = live.dimension(dimension)?.scheduler();
     let region = || u64::try_from(id).ok();
-    let mounted = || live.worlds.iter().flatten().map(|level| level.scheduler());
+    let mounted = || {
+        (0..3)
+            .filter_map(|dimension| live.dimension(dimension))
+            .map(|level| level.scheduler())
+    };
     match op {
         0 => Some(
             scheduler
