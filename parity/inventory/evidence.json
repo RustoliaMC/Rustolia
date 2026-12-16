@@ -13198,5 +13198,119 @@
     "kind": "unit",
     "behavior": "The async chunk ABI rejects inactive sessions and invalid flag and completion tokens.",
     "test": "parity/jvm/src/api_bridge/tests.rs#advancement_and_async_chunk_abis_reject_inactive_sessions"
+  },
+  {
+    "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/Delayed8WayDistancePropagator2D.java",
+    "kind": "unit",
+    "behavior": "Delayed8WayDistancePropagator2D validates levels, coalesces source edits, packs chunk coordinates, and suppresses equal-level callbacks.",
+    "test": "src/paper_components_moonrise/moonrise/distance.rs#delayed_8_way_coalesces_sources_and_wraps_chunks_at_level_63"
+  },
+  {
+    "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/Delayed26WayDistancePropagator3D.java",
+    "kind": "unit",
+    "behavior": "Delayed26WayDistancePropagator3D orders 26 neighbors identically to Java and repairs levels from surviving sources without no-op callbacks.",
+    "test": "src/paper_components_moonrise/moonrise/distance.rs#delayed_26_way_orders_neighbours_and_repairs_from_surviving_sources"
+  },
+  {
+    "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/SingleUserAreaMap.java",
+    "kind": "unit",
+    "behavior": "SingleUserAreaMap matches Java strip, resize, teleport callback ordering, NOT_SET sentinels, and signed-distance overflow behavior.",
+    "test": "src/paper_components_moonrise/moonrise/area.rs#single_user_area_map_matches_java_strip_resize_and_teleport_order"
+  },
+  {
+    "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/PositionCountingAreaMap.java",
+    "kind": "unit",
+    "behavior": "PositionCountingAreaMap tracks identity-keyed areas, emits coverage callbacks only on 0->1 and 1->0 transitions, and clears cleanly.",
+    "test": "src/paper_components_moonrise/moonrise/area.rs#position_counting_area_map_tracks_identity_and_emits_coverage_transitions"
+  },
+  {
+    "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/AllocatingRateLimiter.java",
+    "kind": "unit",
+    "behavior": "AllocatingRateLimiter matches Java clock wraparound, fractional carry, signed-zero/NaN handling, and saturated integer take.",
+    "test": "src/paper_components_moonrise/moonrise/utilities.rs#allocating_rate_limiter_matches_java_clock_carry_and_numeric_edges"
+  },
+  {
+    "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/misc/LazyRunnable.java",
+    "kind": "unit",
+    "behavior": "LazyRunnable panics if run before installation or set twice, and invokes the installed runnable repeatedly.",
+    "test": "src/paper_components_moonrise/moonrise/utilities.rs#lazy_runnable_panics_if_unset_or_set_twice_and_runs_repeatedly"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/util/AtomicFiles.java",
+    "kind": "unit",
+    "behavior": "AtomicFiles stages sibling temp files, fsyncs before atomic replace, supports cross-device copy fallback, and cleans up on error or panic.",
+    "test": "src/paper_server_runtime/util_support.rs#atomic_files_stage_replace_and_clean_up_after_failures"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/util/CountingOps.java",
+    "kind": "unit",
+    "behavior": "CountingOps enforces max nesting depth, treats primitives at depth zero, ignores map keys, and propagates builder partial errors.",
+    "test": "src/paper_server_runtime/util_support.rs#counting_ops_measures_depth_and_ignores_map_keys_and_primitive_payloads"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/util/Hashing.java",
+    "kind": "unit",
+    "behavior": "Hashing returns uppercase SHA-256 hex for streams and regular files while reporting contextual I/O errors.",
+    "test": "src/paper_server_runtime/util_support.rs#hashing_returns_paper_uppercase_and_reports_stream_and_file_errors"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/util/IntervalledCounter.java",
+    "kind": "unit",
+    "behavior": "IntervalledCounter preserves inclusive cutoffs, insertion-order expiry, wrapping nanosecond arithmetic, and ring capacity growth.",
+    "test": "src/paper_server_runtime/util.rs#intervalled_counter_preserves_cutoff_order_and_wrapping_ring_growth"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/util/JsonObjectWrapper.java",
+    "kind": "unit",
+    "behavior": "JsonObjectWrapper parses lenient Gson object syntax, omits null members, HTML-escapes strings, and rejects non-object values.",
+    "test": "src/paper_server_runtime/util_support.rs#json_object_wrapper_matches_gson_configuration_round_trip"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/util/PaperCacheDir.java",
+    "kind": "unit",
+    "behavior": "PaperCacheDir creates .paper, resolves child paths, and migrates legacy files without overwriting existing cache entries.",
+    "test": "src/paper_server_runtime/util_support.rs#paper_cache_dir_resolves_children_and_migrates_existing_files"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/util/StringPool.java",
+    "kind": "unit",
+    "behavior": "StringPool returns canonical Arc<str> instances, respects seeded mappings, and supports size and clear.",
+    "test": "src/paper_server_runtime/util.rs#string_pool_returns_the_first_instance_and_respects_seeded_values"
+  },
+  {
+    "source": "paper-server/src/main/java/io/papermc/paper/util/ServerStopRejectedExecutionException.java",
+    "kind": "unit",
+    "behavior": "ServerStopRejectedExecutionException preserves optional message and underlying error cause across all four constructor forms.",
+    "test": "src/paper_server_runtime/util_support.rs#server_stop_rejected_execution_exception_preserves_message_and_cause"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/MCDataType.java",
+    "kind": "unit",
+    "behavior": "MCDataType runs structure converters in stable encoded-version order with replacements and selects the target walker floor bucket.",
+    "test": "src/dataconverter_core/registry.rs#mc_data_type_uses_stable_converter_order_and_target_walker_floor"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/IDDataType.java",
+    "kind": "unit",
+    "behavior": "IDDataType matches exact IDs after pre-hooks and locks per-ID walker dispatch after structure walkers run.",
+    "test": "src/dataconverter_core/registry.rs#id_data_type_matches_exact_ids_and_locks_walker_dispatch_after_structure_walk"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/DynamicDataType.java",
+    "kind": "unit",
+    "behavior": "DynamicDataType converts scalar values into maps and walks dynamic keys inside target structure hooks.",
+    "test": "src/dataconverter_core/registry.rs#dynamic_data_type_replaces_scalars_and_walks_keys_inside_target_hooks"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/MCValueType.java",
+    "kind": "unit",
+    "behavior": "MCValueType preserves unchanged values on None returns, runs post-hooks in registration order, and rejects walkers.",
+    "test": "src/dataconverter_core/registry.rs#mc_value_type_preserves_none_and_runs_post_hooks_in_registration_order"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/MCTypeRegistry.java",
+    "kind": "unit",
+    "behavior": "MCTypeRegistry matches all 43 Canvas 26.3 fields, string IDs, datatype classes, declaration order, and exact lookups.",
+    "test": "src/dataconverter_core/registry.rs#mc_type_registry_matches_all_canvas_fields_names_and_classes"
   }
 ]
