@@ -31,6 +31,64 @@ gradle.beforeProject { project ->
                 destinationDirectory = project.layout.buildDirectory.dir('rustolia/host')
                 options.release.set(25)
             }
+            project.tasks.register('rustoliaPackagePluginHost') {
+                dependsOn host
+                def output = project.providers.gradleProperty('rustoliaPluginHostOut')
+                    .map { root.file(it) }
+                    .orElse(project.layout.buildDirectory.dir('rustolia/plugin-host').map { it.asFile })
+                def agent = project.configurations.named('mockitoAgent')
+                inputs.files(host)
+                inputs.files { host.get().classpath }
+                inputs.files(agent)
+                outputs.dir(output)
+
+                doLast {
+                    def staging = new File(temporaryDir, 'bundle')
+                    project.delete(staging)
+                    def lib = new File(staging, 'lib')
+                    lib.mkdirs()
+
+                    def dependencies = [:]
+                    def directories = []
+                    host.get().classpath.each { entry ->
+                        if (entry.isDirectory()) {
+                            directories.add(entry)
+                        } else if (entry.isFile() && entry.name.endsWith('.jar')) {
+                            dependencies.putIfAbsent(entry.name, entry)
+                        }
+                    }
+                    def agentJar = agent.get().singleFile
+                    dependencies[agentJar.name] = agentJar
+
+                    // Keep classpath directories separate so each JAR retains its own services.
+                    def index = 0
+                    directories.each { directory ->
+                        def name
+                        do {
+                            name = "classes-dir-${++index}.jar".toString()
+                        } while (dependencies.containsKey(name))
+                        project.ant.zip(destfile: new File(lib, name), basedir: directory,
+                            whenempty: 'create', defaultexcludes: false)
+                    }
+                    project.copy {
+                        from dependencies.values()
+                        into lib
+                    }
+                    project.ant.jar(destfile: new File(staging, 'rustolia-plugin-host.jar'),
+                        basedir: host.get().destinationDirectory.get().asFile)
+                    new File(staging, 'agent.txt').setText(agentJar.name + '\n', 'UTF-8')
+
+                    // Synchronize the runtime JARs so stale dependencies cannot stay on the classpath.
+                    project.sync {
+                        from lib
+                        into new File(output.get(), 'lib')
+                    }
+                    project.copy {
+                        from new File(staging, 'rustolia-plugin-host.jar'), new File(staging, 'agent.txt')
+                        into output.get()
+                    }
+                }
+            }
             def services = []
             ['paper-workflow', 'paper-workflow-unsupported'].each { variant ->
                 project.tasks.register(variant == 'paper-workflow' ? 'rustoliaPaperWorkflowJar' : 'rustoliaPaperWorkflowUnsupportedJar', Jar) {

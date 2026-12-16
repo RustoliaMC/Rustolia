@@ -82,12 +82,20 @@ if [[ "$fixture" == false && -f "$native" ]]; then
     mkdir "$RUSTOLIA_PLUGIN_SAVE" "$session/plugins"
     echo "RUSTOLIA SESSION $session"
     options=(--enable-native-access=ALL-UNNAMED -cp "$host_dir/*:$host_dir/lib/*")
-    if [[ -f "$host_dir/jvm.args" ]]; then
-        options+=("@$host_dir/jvm.args")
-    else
+    if [[ -f "$host_dir/agent.txt" ]]; then
+        agent_name=$(cat "$host_dir/agent.txt")
+        if [[ "$agent_name" != *.jar || "$agent_name" == */* || ! -f "$host_dir/lib/$agent_name" ]]; then
+            echo "Invalid or missing JVM agent named by $host_dir/agent.txt" >&2
+            exit 1
+        fi
+        options+=("-javaagent:$host_dir/lib/$agent_name")
+    elif [[ ! -f "$host_dir/jvm.args" ]]; then
         for agent in "$host_dir"/mockito-core-*.jar "$host_dir"/lib/mockito-core-*.jar; do
             if [[ -f "$agent" ]]; then options+=("-javaagent:$agent"); break; fi
         done
+    fi
+    if [[ -f "$host_dir/jvm.args" ]]; then
+        options+=("@$host_dir/jvm.args")
     fi
     unset RUSTOLIA_PLUGIN_SEED
     if [[ -n "$seed" ]]; then export RUSTOLIA_PLUGIN_SEED="$seed"; fi
