@@ -1,0 +1,346 @@
+"""Build test plugins, then drive the packaged console from isolated server directories."""
+
+import gzip
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import time
+import zipfile
+import zlib
+
+CURRENT = 5023
+LEGACY = 99
+REGION = Path("region/r.4.4.mca")
+START_TIMEOUT = 180
+COMMAND_TIMEOUT = 30
+PLUGIN_ERROR = re.compile(
+    r"RUSTOLIA FAILED|SEVERE:|generated an exception|\[.*?/ERROR\]|AssertionError|Command failed:"
+)
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def nbt_field(kind, name, value):
+    key = name.encode()
+    return bytes([kind]) + struct.pack(">H", len(key)) + key + value
+
+
+def nbt_int(name, value):
+    return nbt_field(3, name, struct.pack(">i", value))
+
+
+def nbt_string(name, value):
+    raw = value.encode()
+    return nbt_field(8, name, struct.pack(">H", len(raw)) + raw)
+
+
+def compound(name, *fields):
+    return nbt_field(10, name, b"".join(fields) + b"\0")
+
+
+def write_world(world, version):
+    """Write Java level metadata and an occupied Anvil region away from spawn."""
+    legacy = version == LEGACY
+    release = "1.8.9" if legacy else "26.3"
+    metadata = compound("", compound(
+        "Data",
+        nbt_int("version", 19133),
+        nbt_int("DataVersion", version),
+        compound("Version", nbt_int("Id", version), nbt_string("Name", release),
+                 nbt_string("Series", "main")),
+        nbt_string("LevelName", "Drag and drop acceptance"),
+        nbt_field(4, "RandomSeed", struct.pack(">q", 123)),
+        nbt_string("generatorName", "default"),
+        nbt_int("generatorVersion", 1),
+        nbt_int("SpawnY", 80),
+    ))
+    (world / "level.dat").write_bytes(gzip.compress(metadata, mtime=0))
+    write_region(world, version)
+
+
+def write_region(world, version, x=128, z=128, *, min_section=-4):
+    coordinates = (nbt_int("xPos", x), nbt_int("zPos", z))
+    if version == LEGACY:
+        fields = (compound("Level", *coordinates, nbt_field(9, "Sections", b"\x0a" + bytes(4))),)
+    else:
+        fields = (*coordinates, nbt_int("yPos", min_section), nbt_string("Status", "minecraft:full"),
+                  nbt_field(9, "sections", b"\x0a" + bytes(4)))
+    raw = compound("", nbt_int("DataVersion", version), *fields)
+    chunk = b"\x02" + zlib.compress(raw)
+    # A region header has 1024 locations and timestamps. The only occupied
+    # chunk is one sector at offset 2, immediately after those two tables.
+    index = 4 * ((x % 32) + 32 * (z % 32))
+    header = bytearray(8192)
+    header[index:index + 4] = b"\x00\x00\x02\x01"
+    struct.pack_into(">I", header, 4096 + index, 42)
+    path = world / "region" / f"r.{x // 32}.{z // 32}.mca"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(header + (struct.pack(">I", len(chunk)) + chunk).ljust(4096, b"\0"))
+
+
+def assert_version(raw, version, label):
+    # Match the typed NBT field name and value in this controlled fixture.
+    require(nbt_int("DataVersion", version) in raw, f"{label} is missing DataVersion {version}")
+
+
+def assert_upgraded(world, backup, original):
+    for path, contents in original.items():
+        require((backup / path).read_bytes() == contents, f"backup changed {path}")
+    assert_version(gzip.decompress((world / "level.dat").read_bytes()), CURRENT, "level.dat")
+    region = (world / "dimensions/minecraft/overworld" / REGION).read_bytes()
+    offset = int.from_bytes(region[:3], "big") * 4096
+    require(offset >= 8192, "upgraded region lost its occupied chunk")
+    length = struct.unpack_from(">I", region, offset)[0]
+    compression = region[offset + 4]
+    payload = region[offset + 5:offset + 4 + length]
+    codecs = {1: gzip.decompress, 2: zlib.decompress, 3: bytes}
+    require(compression in codecs, f"unexpected Anvil compression {compression}")
+    assert_version(codecs[compression](payload), CURRENT, "legacy region chunk")
+
+
+def build_plugins(work, root, java_home):
+    fixture = root / "parity/plugins/fixture"
+    sources = work / "sources"
+    sources.mkdir()
+    # Foundation's parity tests use a synthetic world called fixture.
+    foundation = sources / "Foundation.java"
+    original = (fixture / foundation.name).read_text()
+    updated = original.replace('Bukkit.getWorld("fixture")',
+                               'Bukkit.getWorld(org.bukkit.NamespacedKey.minecraft("overworld"))')
+    require(updated != original, "expected a parity world lookup in Foundation")
+    foundation.write_text(updated)
+    classes = work / "classes"
+    host = work / "bundle/plugin-host"
+    classpath = os.pathsep.join(
+        str(host / entry) for entry in (host / "classpath.txt").read_text().splitlines() if entry
+    )
+    subprocess.run([
+        java_home / "bin/javac", "--release", "25", "-proc:none", "-classpath", classpath,
+        "-d", classes, foundation,
+        *(fixture / f"{name}.java" for name in ("PaperWorkflowPlugin", "ServiceBase", "ServiceClient")),
+        root / "tests/drag_and_drop/SchedulingProbe.java",
+        root / "tests/drag_and_drop/WorkflowBootstrap.java",
+    ], check=True)
+    plugins = work / "plugin-fixtures"
+    plugins.mkdir()
+    for jar_name, descriptor, types in (
+        ("foundation", "plugin.yml", ("Foundation",)),
+        ("folia", "plugin.yml", ("SchedulingProbe",)),
+        ("paper-workflow", "paper-plugin.yml", ("PaperWorkflowPlugin", "WorkflowBootstrap")),
+        ("servicebase", "plugin.yml", ("ServiceBase",)),
+        ("serviceclient", "plugin.yml", ("ServiceClient",)),
+    ):
+        yaml = (fixture / f"{jar_name}.yml").read_text()
+        if jar_name == "paper-workflow":
+            yaml += "\nbootstrapper: fixture.WorkflowBootstrap\n"
+        with zipfile.ZipFile(plugins / f"{jar_name}.jar", "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(descriptor, yaml)
+            for path in sorted((classes / "fixture").glob("*.class")):
+                if path.stem.split("$")[0] in types:
+                    archive.write(path, path.relative_to(classes))
+    return plugins
+
+
+def runtime_environment(work, name, java_home=None):
+    runtime = work / name
+    tools = runtime / "bin"
+    tools.mkdir(parents=True)
+    for command in ("bash", "cat", "dirname", "mkdir", "mktemp", "uname"):
+        target = shutil.which(command)
+        require(target, f"missing required command {command}")
+        (tools / command).symlink_to(Path(target).resolve())
+    if java_home is not None:
+        (tools / "java").symlink_to(java_home / "bin/java")
+    for directory in ("home", "tmp"):
+        (runtime / directory).mkdir()
+    return {"PATH": str(tools), "HOME": str(runtime / "home"),
+            "TMPDIR": str(runtime / "tmp"), "LC_ALL": "C"}
+
+
+def boot(root, server, env, label, checks, *flags, jvm=False, refused=False):
+    work = server.parent
+    log = work / f"{label}.log"
+    argv = [
+        shutil.which("bwrap"), "--die-with-parent", "--unshare-net", "--ro-bind", "/", "/",
+        "--tmpfs", root, "--tmpfs", "/tmp", "--bind", work, work, "--dev-bind", "/dev", "/dev",
+        "--proc", "/proc", "--chdir", server, "--", "bash", "-c",
+        'printf "Acceptance server PID %s\\n" "$$"; exec ./start.sh "$@"',
+        "acceptance", *flags, "--accept-eula",
+    ]
+    with log.open("wb") as output, subprocess.Popen(
+        argv, cwd=server, env=env, stdin=subprocess.PIPE,
+        stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+    ) as process:
+        def read_log():
+            return log.read_text(errors="replace")
+
+        def expect(pattern, timeout=COMMAND_TIMEOUT, offset=0):
+            deadline = time.monotonic() + timeout
+            while True:
+                contents = read_log()
+                if jvm:
+                    require(not PLUGIN_ERROR.search(contents), f"{label}: plugin error (see {log})")
+                if re.search(pattern, contents[offset:], re.MULTILINE):
+                    return
+                require(process.poll() is None and time.monotonic() < deadline,
+                        f"{label}: expected {pattern!r} (see {log})")
+                time.sleep(0.05)
+
+        try:
+            if refused:
+                require(process.wait(timeout=START_TIMEOUT) != 0, "legacy world started without upgrade")
+                expect(r"DataVersion 99\).*Restart with --force-upgrade")
+                require("Ready on " not in read_log(), "legacy refusal exposed a listener")
+                print("PASS legacy refusal | DataVersion 99 and --force-upgrade hint", flush=True)
+                return
+            expect(r"^RUSTOLIA READY 127\.0\.0\.1:\d+" if jvm else r"^Ready on ", START_TIMEOUT)
+            # start.sh execs the server; in the sidecar case each launcher execs
+            # the next stage too, so the held-open console belongs to this PID.
+            pid = re.search(r"^Acceptance server PID (\d+)$", read_log(), re.MULTILINE)
+            require(pid, f"{label}: missing server PID")
+            proc = Path("/proc") / pid[1]
+            executable = (proc / "exe").resolve(strict=True)
+            if jvm:
+                args = (proc / "cmdline").read_bytes().split(b"\0")
+                bundled = os.fsencode(server / "plugin-host")
+                classpath = args[args.index(b"-cp") + 1].split(b":")
+                require(executable.name == "java" and bundled + b"/rustolia-plugin-host.jar" in classpath,
+                        f"{label}: expected Java using the packaged host")
+                require(all(path.startswith(bundled + b"/") for path in classpath),
+                        f"{label}: Java classpath escaped the packaged host")
+                require(any(arg.startswith(b"-javaagent:" + bundled + b"/lib/") for arg in args),
+                        f"{label}: expected agent from the packaged host")
+            else:
+                require(executable == server / "rustolia", f"{label}: expected a native process")
+                require(b"libjvm" not in (proc / "maps").read_bytes(), f"{label}: JVM mapped")
+            for command, expected in checks:
+                offset = len(read_log()) if command else 0
+                if command:
+                    process.stdin.write((command + "\n").encode())
+                    process.stdin.flush()
+                expect(expected, offset=offset)
+            process.stdin.write(b"stop\n")
+            process.stdin.flush()
+            require(process.wait(timeout=COMMAND_TIMEOUT) == 0, f"{label}: stop failed (see {log})")
+            expect("RUSTOLIA STOPPED" if jvm else "Stopping server and saving players and world")
+            if jvm:
+                expect("Foundation disabled")
+                expect("Workflow disabled with shutdown task cancelled")
+        finally:
+            # A failed assertion must not leave a listening server or a JVM.
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+
+
+def write_properties(server):
+    (server / "server.properties").write_text(
+        "# Existing operator settings\nserver-ip=127.0.0.1\nserver-port=0\nonline-mode=false\n"
+        "level-name=world\nlevel-seed=123\nmax-players=17\nview-distance=3\n"
+        "simulation-distance=3\nmotd=Standalone acceptance\n"
+    )
+
+
+def drop_bundle(work, server):
+    shutil.copytree(work / "bundle", server, dirs_exist_ok=True)
+
+
+def run(work, root, java_home):
+    plugins = build_plugins(work, root, java_home)
+    native_env = runtime_environment(work, "native-runtime")
+    java_env = runtime_environment(work, "java-runtime", java_home)
+    native_console = [
+        ("version", r"Rustolia \(Canvas 26\.3 implementation, Minecraft 26\.3, Protocol \d+\)"),
+        ("save-all", "Saved the game"),
+    ]
+    fresh = work / "fresh"
+    fresh.mkdir()
+    drop_bundle(work, fresh)
+    boot(root, fresh, native_env, "fresh", native_console)
+    require((fresh / "server.properties").is_file() and (fresh / "world/rustolia.terrain").is_file(),
+            "fresh boot did not save a new server.properties and terrain world")
+    print("PASS fresh install | native startup, version, save-all, stop", flush=True)
+
+    existing = work / "existing"
+    world = existing / "world"
+    world.mkdir(parents=True)
+    write_world(world, CURRENT)
+    dimensions = ("", "DIM-1", "DIM1")
+    for dimension in dimensions:
+        if dimension:
+            write_region(world / dimension, CURRENT, min_section=0)
+        write_region(world / dimension, CURRENT, 2, 2, min_section=0 if dimension else -4)
+    write_properties(existing)
+    configs = {
+        "canvas-server.yml": "# Existing Canvas server\nlogs: {strip-ansi: true}\n",
+        "canvas-worlds.yml": "# Existing Canvas worlds\nentities: {fast-orbs: true}\n",
+        "config/paper-world-defaults.yml": (
+            "# Existing Paper defaults\n_version: 31\nmisc:\n  redstone-implementation: alternate-current\n"
+        ),
+    }
+    (existing / "config").mkdir()
+    for relative, contents in configs.items():
+        (existing / relative).write_text(contents)
+    shutil.copytree(plugins, existing / "plugins")
+    preserved = [existing / path for path in (*configs, "server.properties")]
+    preserved.extend(world / dimension / REGION for dimension in dimensions)
+    before = {path: path.read_bytes() for path in preserved}
+    drop_bundle(work, existing)
+
+    plugin_console = [
+        ("", "Workflow bootstrapped on Java 25"),
+        ("", "Foundation loaded"),
+        ("", "Foundation enabled"),
+        ("", "Startup trace SchedulingProbe "),
+        ("", "Startup trace PaperWorkflow "),
+        ("", "Startup trace ServiceBase "),
+        ("", "Startup trace ServiceClient "),
+        ("", "Disabling ServiceClient v1.0"),
+        ("plugins", r"Plugins \(\d+\): [^\n]*Foundation[^\n]*PaperWorkflow[^\n]*SchedulingProbe[^\n]*ServiceBase"),
+        ("version", r"Rustolia \(MC: 26\.3\) \(Bukkit API 26\.3\)"),
+        ("list", "There are 0 of a max of 17 players online:"),
+        ("help", r"Available console commands: [^\n]*paperworkflow:workflow[^\n]*stop"),
+    ]
+    names = ("world", "world_nether", "world_the_end")
+    for name in names:
+        for phase in ("execute", "delay", "cancel"):
+            plugin_console.append(("", rf"Foundation region {name} {phase}\b"))
+    for label, reopened in (("existing", "false"), ("restart", "true")):
+        markers = [("", f"Folia region marker {name} reopened={reopened}") for name in names]
+        boot(root, existing, java_env, label, plugin_console + markers, jvm=True)
+        for path, contents in before.items():
+            require(path.read_bytes() == contents, f"{label}: changed {path.relative_to(existing)}")
+        assert_version(gzip.decompress((world / "level.dat").read_bytes()), CURRENT, "existing level.dat")
+        require(not (existing / "world.upgrade-backup").exists(), "current save was upgraded")
+    print("PASS existing install and restart | Java 25, Bukkit/Folia, Paper bootstrap, services,"
+          " three dimensions, console, Alternate Current config and world files preserved", flush=True)
+
+    legacy = work / "legacy"
+    world = legacy / "world"
+    world.mkdir(parents=True)
+    write_world(world, LEGACY)
+    write_properties(legacy)
+    before = {path: (world / path).read_bytes() for path in (Path("level.dat"), REGION)}
+    backup = legacy / "world.upgrade-backup"
+    drop_bundle(work, legacy)
+    boot(root, legacy, native_env, "legacy-refusal", [], refused=True)
+    require(not backup.exists(), "refusal created an upgrade backup")
+    for path, contents in before.items():
+        require((world / path).read_bytes() == contents, f"refusal changed {path}")
+    boot(root, legacy, native_env, "legacy-upgrade", native_console, "--force-upgrade")
+    assert_upgraded(world, backup, before)
+    print("PASS legacy upgrade | DataVersion 99 -> 5023 in level and chunk, intact backup, clean boot and stop",
+          flush=True)
+    print("PASS drag-and-drop acceptance (3 scenarios)", flush=True)
+
+
+if __name__ == "__main__":
+    run(*(Path(arg).resolve() for arg in sys.argv[1:]))
