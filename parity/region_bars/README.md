@@ -30,8 +30,10 @@ The `region-bars` section in `config/canvas-worlds.yml` gates updates with
 
 TPS uses a blue progress bar and RAM uses green. A new boss display starts
 with `Waiting for region update...` at zero. Later shows get a fresh UUID
-and retain the previous title and progress. Changes send the name before
-progress. Switching to action text removes the visible boss display first.
+from a namespace reserved from plugin packets and retain the previous title
+and progress. Changes send the name before progress. Disabling, switching to
+action text, reloading a world with the bar disabled, or leaving a dimension
+removes a visible boss display without waiting for the next report.
 Action text is refreshed even when unchanged. TPS is processed before RAM,
 so two action bars share the same client line.
 
@@ -43,8 +45,8 @@ so two action bars share the same client line.
 Blank formats use the Canvas defaults. Lowercase legacy tokens such as
 `%players%` and `%percent%` work too. Static text is parsed independently
 on each side of a placeholder. The formatter uses US decimal symbols,
-common MiniMessage styles and two-color gradients on plain or bold labels.
-It does not implement arbitrary Adventure tags, events or gradient phases.
+common MiniMessage styles and gradients. Adventure tags such as rainbow
+and transition are still unsupported.
 The TPS colors follow the configured tick rate. Sprinting changes all four
 dynamic TPS fields to light purple.
 
@@ -85,11 +87,12 @@ With JDK 25 and the patched Canvas sources assembled, run from the repository ro
 ```sh
 cargo test --locked --lib -- --include-ignored region_bar regionbar region_metrics overload
 cargo test --locked --test commands_parity -- --ignored
+cargo test --locked --test live_operations_integration regionbar_commands_deliver_protocol_777_updates_and_reload_cleanup
 cargo test --locked --test play_parity canvas_regionbar_toggles_placement_and_custom_formats_survive_restart -- --ignored
 ```
 
 `RegionBarTrace.java` calls both Canvas `buildComponent` implementations.
-Rust compares decoded title components and exact progress bits for 16
+Rust compares styled title text and exact progress bits for 16
 controlled TPS samples and three real JVM heap readings. The socket test
 checks all three command spellings, custom labels, switching placement,
 restart and disabling. Separate native checks cover lower-level grants,

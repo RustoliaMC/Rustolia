@@ -144,6 +144,8 @@ fn links() -> Tag {
 fn description(name: &str) -> &'static str {
     match name {
         "regionbar" => "Toggles or modifies the region bar display for one or more players.",
+        // RegionDataCommand defines metadata, but Canvas does not register the stub.
+        "regiondata" => "Allows accessing and profiling region data",
         "tick" => "Allows modifying the server-wide, or schedule handle specific tick states",
         "mobcaps" => "Allows modifying the mob caps of the server transiently",
         "worlddistance" => "Gets or sets the view/simulation distance for a specific world.",
@@ -212,13 +214,7 @@ pub(in crate::play) fn console(commands: CommandSet) -> String {
     lines
 }
 
-pub(in crate::play::game) fn show(
-    session: &mut Session<'_>,
-    commands: CommandSet,
-) -> io::Result<()> {
-    if !commands.contains(CommandKind::CanvasHelp) {
-        return Ok(());
-    }
+fn menu(commands: CommandSet) -> Tag {
     let mut buttons = vec![button(
         "Useful links",
         "A list of useful links for CanvasMC",
@@ -235,12 +231,64 @@ pub(in crate::play::game) fn show(
             ));
         }
     }
+    dialog(title("Help"), Vec::new(), buttons, 1)
+}
+
+pub(in crate::play::game) fn show(
+    session: &mut Session<'_>,
+    commands: CommandSet,
+) -> io::Result<()> {
+    if !commands.contains(CommandKind::CanvasHelp) {
+        return Ok(());
+    }
     let mut body = vec![0];
-    body.extend(
-        crate::nbt::write_network(&dialog(title("Help"), Vec::new(), buttons, 1))
-            .map_err(io::Error::other)?,
-    );
+    body.extend(crate::nbt::write_network(&menu(commands)).map_err(io::Error::other)?);
     session.conn.send(SHOW_DIALOG, &body)
+}
+
+#[test]
+fn diagnostics_regiondata_matches_the_unregistered_canvas_stub() {
+    let source = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/canvas-server/src/main/java/io/canvasmc/canvas/subcommands/RegionDataCommand.java"
+    ));
+    let registrations = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/canvas-server/src/main/java/io/canvasmc/canvas/GlobalConfiguration.java"
+    ));
+    let name = "regiondata";
+    assert_eq!(
+        description(name),
+        "Allows accessing and profiling region data"
+    );
+    assert!(source.contains(&format!("return \"{name}\";")));
+    assert!(source.contains(&format!("return \"{}\";", description(name))));
+    assert!(source.contains("return base;"));
+    assert!(registrations.contains("// RegionDataCommand.class"));
+
+    let commands = CommandSet::all();
+    assert!(
+        crate::commands::canvas::ROOTS
+            .iter()
+            .all(|root| root.0 != name)
+    );
+    let tree = commands.tree();
+    assert!(!tree.windows(name.len()).any(|node| node == name.as_bytes()));
+    let Tag::Compound(menu) = menu(commands) else {
+        panic!("expected Canvas help dialog");
+    };
+    let Some(Tag::List(buttons)) = menu.get("actions") else {
+        panic!("expected help buttons");
+    };
+    let labels = buttons
+        .iter()
+        .filter_map(|button| match button {
+            Tag::Compound(fields) => fields.get("label"),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(labels.contains(&&text("tick")));
+    assert!(!labels.contains(&&text(name)));
 }
 
 pub(in crate::play::game) fn click(session: &mut Session<'_>, mut data: &[u8]) -> io::Result<()> {

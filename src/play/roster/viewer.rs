@@ -1,7 +1,7 @@
 //! Client-only changes never enter a chunk, player inventory or tracker baseline.
 use super::PlayerEntities;
 use crate::nbt::{Tag, read_network, read_network_prefix};
-use crate::protocol::boss::{BOSS_EVENT, Color, Overlay};
+use crate::protocol::boss::{BOSS_EVENT, Color, Overlay, is_region_bar_id};
 use crate::protocol::{Packet, pack_position, put_varint, read_string, varint};
 use crate::protocol_game::{CLIENTBOUND_TEMPLATE, game_packet_types};
 use crate::registry::RegistrySnapshot;
@@ -164,7 +164,7 @@ fn team(input: &mut &[u8]) -> Option<()> {
 
 impl ViewerChange {
     pub fn boss_event(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() > 1024 * 1024 {
+        if bytes.len() > 1024 * 1024 || is_region_bar_id(bytes) {
             return None;
         }
         // The operation and enum ordinals all fit in one canonical VarInt byte.

@@ -20,6 +20,7 @@ pub(super) struct Mounted {
 }
 
 pub(super) struct Worlds {
+    config_root: PathBuf,
     transfers: Option<transfer::Worker>,
     pearls: Mutex<Option<pearls::Pearls>>,
     pub levels: Vec<Mounted>,
@@ -61,14 +62,7 @@ impl Worlds {
         // all patches first so a bad patch leaves all running levels intact.
         static RELOAD: Mutex<()> = Mutex::new(());
         let _reload = RELOAD.lock().unwrap();
-        let primary = &self.levels[0];
-        let root = primary
-            .settings
-            .config_root
-            .as_deref()
-            .or_else(|| primary.directory.parent())
-            .ok_or_else(|| invalid("missing server directory"))?;
-        let config = crate::config::CanvasConfig::load(root)?;
+        let config = crate::config::CanvasConfig::load(&self.config_root)?;
         let server = &config.server;
         let active: Vec<_> = self.active_levels().collect();
         let mut updates = Vec::with_capacity(active.len());
@@ -158,6 +152,7 @@ impl Worlds {
     pub fn open(
         (primary, executor): (World, Executor),
         root: &Path,
+        config_root: &Path,
         registry: &Arc<RegistrySnapshot>,
         settings: &PlaySettings,
         roster: &Roster,
@@ -170,12 +165,7 @@ impl Worlds {
         if let Some(props) = properties
             && (settings.terrain_seed.is_some() || primary.copied())
         {
-            let server = settings
-                .config_root
-                .as_deref()
-                .or_else(|| root.parent())
-                .ok_or_else(|| invalid("missing server directory"))?;
-            let base = crate::config::CanvasConfig::load(server)?;
+            let base = crate::config::CanvasConfig::load(config_root)?;
             for (id, preset, suffix) in [
                 (BuiltinDimension::Nether, BiomePreset::Nether, "_nether"),
                 (BuiltinDimension::End, BiomePreset::End, "_the_end"),
@@ -216,7 +206,7 @@ impl Worlds {
                     ..Default::default()
                 }
                 .for_level(
-                    server,
+                    config_root,
                     &directory,
                     id.id(),
                     &format!("{}{suffix}", props.level_name),
@@ -317,6 +307,7 @@ impl Worlds {
         }
         let transfers = transfer::Worker::start(&levels, &roster.checkpoints)?;
         Ok(Arc::new(Self {
+            config_root: config_root.to_owned(),
             transfers,
             pearls: Mutex::new(pearls),
             levels,

@@ -452,20 +452,186 @@ fn play_client(server: &LocalServer) -> Connection<TcpStream> {
 }
 
 fn receive(peer: &mut Connection<TcpStream>, wanted: u32) -> Packet {
+    receive_matching(peer, |packet| packet.id == wanted)
+}
+
+fn receive_matching(
+    peer: &mut Connection<TcpStream>,
+    mut wanted: impl FnMut(&Packet) -> bool,
+) -> Packet {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for packet {wanted}"
+            "timed out waiting for play packet"
         );
         let packet = peer.receive().unwrap();
+        if wanted(&packet) {
+            return packet;
+        }
         match packet.id {
-            id if id == wanted => return packet,
             11 => peer.send(11, &32_f32.to_be_bytes()).unwrap(),
             45 => peer.send(28, &packet.payload).unwrap(),
             _ => {}
         }
     }
+}
+
+#[test]
+fn regionbar_commands_deliver_protocol_777_updates_and_reload_cleanup() {
+    use rustolia::chat::ComponentSerialization;
+    use rustolia::nbt::{Limits, read_network_prefix};
+    use rustolia::protocol::boss::{BOSS_EVENT, Color};
+
+    const ACTION_BAR: u32 = 89;
+    let title = |payload: &[u8]| {
+        let (component, len) = read_network_prefix(payload, Limits::default()).unwrap();
+        let component = ComponentSerialization::from_nbt(&component).unwrap();
+        (component.get_string(), len)
+    };
+    let command = |peer: &mut Connection<TcpStream>, input: &str| {
+        let len = u8::try_from(input.len()).unwrap();
+        assert!(len < 128);
+        let mut payload = vec![len];
+        payload.extend(input.as_bytes());
+        peer.send(7, &payload).unwrap();
+    };
+    let boss = |peer: &mut Connection<TcpStream>, id: &[u8], operation| {
+        receive_matching(peer, |packet| {
+            packet.id == BOSS_EVENT
+                && (id.is_empty() || &packet.payload[..16] == id)
+                && packet.payload[16] == operation
+        })
+    };
+    let add = |peer: &mut Connection<TcpStream>, color: Color| {
+        let packet = boss(peer, &[], 0);
+        let (name, len) = title(&packet.payload[17..]);
+        assert_eq!(&packet.payload[17 + len + 4..], &[color as u8, 0, 0]);
+        (<[u8; 16]>::try_from(&packet.payload[..16]).unwrap(), name)
+    };
+    let verify_tps = |name: &str, label: &str| {
+        let fields = name.split('|').collect::<Vec<_>>();
+        assert_eq!(fields.len(), 5, "{name}");
+        assert_eq!(fields[0], label);
+        assert!(fields[1].parse::<f64>().unwrap() > 0.0, "{name}");
+        assert!(fields[2].parse::<f64>().unwrap() >= 0.0, "{name}");
+        assert!(
+            fields[3].strip_suffix('%').unwrap().parse::<f64>().unwrap() >= 0.0,
+            "{name}"
+        );
+        assert_eq!(fields[4], "1", "{name}");
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let write_config = |label, ram| {
+        put(
+            dir.path(),
+            "config/canvas-worlds.yml",
+            &format!(
+                "region-bars:\n  tps-bar-format: '{label}|<tps>|<mspt>|<util>|<players>'\n  ram-bar-format: 'RAM|<used>|<xmx>|<percent>%'\n  enable-ram-bar: {ram}\n"
+            ),
+        );
+    };
+    let registry = registry();
+    let mut settings = anchor_settings(&registry);
+    settings.region_bars.tps_bar_format = "TPS|<tps>|<mspt>|<util>|<players>".into();
+    settings.region_bars.ram_bar_format = "RAM|<used>|<xmx>|<percent>%".into();
+    let server = LocalServer::with_settings(dir.path(), 0, registry, settings).unwrap();
+    let mut peer = play_client(&server);
+
+    command(&mut peer, "canvas regionbar tps_bar Tester boss_bar");
+    command(&mut peer, "regionbar tps_bar");
+    let (tps, initial_name) = add(&mut peer, Color::Blue);
+    let added = Instant::now();
+    assert_eq!(initial_name, "Waiting for region update...");
+    let packet = boss(&mut peer, &tps, 3);
+    verify_tps(&title(&packet.payload[17..]).0, "TPS");
+    let packet = boss(&mut peer, &tps, 2);
+    let initial_progress = f32::from_be_bytes(packet.payload[17..].try_into().unwrap());
+    assert!(initial_progress > 0.0);
+
+    // Force a distinct report while the first five-second window is still live.
+    write_config("Reloaded TPS", true);
+    command(&mut peer, "canvas reload");
+    server
+        .world_access()
+        .scheduler()
+        .queue_task(
+            ChunkPos::new(2, 2),
+            QueueKind::Tick,
+            Priority::Normal,
+            || {
+                thread::sleep(Duration::from_millis(150));
+            },
+        )
+        .unwrap();
+    let packet = boss(&mut peer, &tps, 3);
+    assert!(added.elapsed() >= Duration::from_millis(800));
+    verify_tps(&title(&packet.payload[17..]).0, "Reloaded TPS");
+    let packet = boss(&mut peer, &tps, 2);
+    assert_ne!(
+        f32::from_be_bytes(packet.payload[17..].try_into().unwrap()),
+        initial_progress
+    );
+
+    command(&mut peer, "canvas regionbar tps_bar Tester action_bar");
+    let packet = receive_matching(&mut peer, |packet| {
+        matches!(packet.id, ACTION_BAR | BOSS_EVENT)
+    });
+    assert_eq!(packet.id, BOSS_EVENT);
+    assert_eq!(packet.payload, [&tps[..], &[1]].concat());
+    let packet = receive(&mut peer, ACTION_BAR);
+    verify_tps(&title(&packet.payload).0, "Reloaded TPS");
+
+    command(&mut peer, "canvas regionbar tps_bar Tester boss_bar");
+    let (shown_again, retained_name) = add(&mut peer, Color::Blue);
+    assert_ne!(tps, shown_again);
+    verify_tps(&retained_name, "Reloaded TPS");
+    command(&mut peer, "regionbar tps_bar");
+    assert_eq!(boss(&mut peer, &shown_again, 1).payload.len(), 17);
+
+    command(&mut peer, "regionbar ram_bar");
+    let (ram, _) = add(&mut peer, Color::Green);
+    assert_ne!(ram, shown_again);
+    let packet = boss(&mut peer, &ram, 3);
+    let name = title(&packet.payload[17..]).0;
+    if cfg!(target_os = "linux") {
+        let fields = name.split('|').collect::<Vec<_>>();
+        assert_eq!(fields.len(), 4, "{name}");
+        assert_eq!(fields[0], "RAM");
+        for field in &fields[1..3] {
+            let mib = field.strip_suffix(" MiB").unwrap().replace(',', "");
+            assert!(mib.parse::<f64>().unwrap() > 0.0);
+        }
+        assert!(
+            fields[3]
+                .strip_suffix('%')
+                .unwrap()
+                .replace(',', "")
+                .parse::<f64>()
+                .unwrap()
+                >= 0.0
+        );
+    } else {
+        assert_eq!(name, "RAM: N/A");
+    }
+
+    write_config("Reloaded TPS", false);
+    command(&mut peer, "canvas reload");
+    assert_eq!(boss(&mut peer, &ram, 1).payload.len(), 17);
+    command(&mut peer, "regionbar tps_bar");
+    // Observe the next owner sample while RAM is still enabled in the
+    // player's preferences. Only TPS should be shown.
+    let (tps, _) = add(&mut peer, Color::Blue);
+    let packet = boss(&mut peer, &tps, 3);
+    verify_tps(&title(&packet.payload[17..]).0, "Reloaded TPS");
+    write_config("Reloaded TPS", true);
+    command(&mut peer, "canvas reload");
+    let (restored, _) = add(&mut peer, Color::Green);
+    assert_ne!(ram, restored);
+
+    drop(peer);
+    server.shutdown().unwrap();
 }
 
 fn accept_teleport(peer: &mut Connection<TcpStream>) {

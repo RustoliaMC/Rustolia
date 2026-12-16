@@ -10,6 +10,30 @@ mod comparison;
 
 pub const BOSS_EVENT: u32 = 9;
 
+// Reserve a version-8 UUID prefix for native region resource bars. The
+// plugin packet ingress rejects this prefix, including for updates/removes.
+const REGION_BAR_PREFIX: [u8; 8] = *b"RustBa\x80r";
+
+pub(crate) fn is_region_bar_id(bytes: &[u8]) -> bool {
+    bytes.starts_with(&REGION_BAR_PREFIX)
+}
+
+pub(crate) fn next_region_bar_id() -> [u8; 16] {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    const VARIANT: u64 = 1 << 63;
+    let serial = NEXT
+        .try_update(Relaxed, Relaxed, |value| {
+            (value < VARIANT / 2).then_some(value + 1)
+        })
+        .expect("region boss bar UUID space exhausted");
+    let mut id = [0; 16];
+    id[..8].copy_from_slice(&REGION_BAR_PREFIX);
+    id[8..].copy_from_slice(&(VARIANT | serial).to_be_bytes());
+    id
+}
+
 // The protocol writes these Java enum ordinals as single-byte VarInts.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

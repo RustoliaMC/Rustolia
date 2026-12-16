@@ -1318,19 +1318,20 @@ impl LocalServer {
             ));
         let capacity = roster.configure_limit(max_players, root, caps);
         roster.limits.init_idle(settings.player_idle_timeout);
-        let worlds = dimensions::Worlds::open(
-            (world, executor),
-            &directory,
-            &registry,
-            &settings,
-            &roster,
-            dedicated.then_some(properties),
-        )?;
         let config_root = settings
             .config_root
             .as_deref()
             .or(root)
             .unwrap_or(&directory);
+        let worlds = dimensions::Worlds::open(
+            (world, executor),
+            &directory,
+            config_root,
+            &registry,
+            &settings,
+            &roster,
+            dedicated.then_some(properties),
+        )?;
         let live_config = crate::config::ConfigReloader::new(
             config_root,
             worlds.levels.iter().map(|mounted| {

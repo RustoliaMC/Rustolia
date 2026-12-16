@@ -9,7 +9,7 @@ use crate::tick::TickRate;
 pub const SPRINTING_COLOR: u32 = 0xff55ff;
 pub const TPS_KEYS: &[&str] = &["tps", "mspt", "util", "players"];
 pub const RAM_KEYS: &[&str] = &["used", "xmx", "percent"];
-const UPDATE_INTERVAL_NS: i64 = 1_000_000_000;
+pub(crate) const UPDATE_INTERVAL_NS: i64 = 1_000_000_000;
 const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
 
 pub type BarFrame = (Component, f32);

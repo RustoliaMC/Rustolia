@@ -1,5 +1,6 @@
 //! RegionizedTpsBar and RegionTickData consume the full segment of
 //! Leafpile's TickData reports. All five windows share prefix totals.
+use crate::canvas_runtime::world::region_bar::UPDATE_INTERVAL_NS;
 use crate::tick::TickRate;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +18,8 @@ pub struct RegionMetrics {
     pub players: usize,
     pub sprinting: bool,
     pub rate: f32,
+    pub(crate) average_tick_ns: f64,
+    pub(crate) tick_rate: TickRate,
     completed_tps: Option<f64>,
 }
 
@@ -73,7 +76,7 @@ impl super::Handle {
         if now < self.next_bar {
             return;
         }
-        self.next_bar = now.saturating_add(1_000_000_000);
+        self.next_bar = now.saturating_add(UPDATE_INTERVAL_NS);
         if requested {
             let sample = self
                 .timings
@@ -232,14 +235,17 @@ impl TickTimes {
         let busy = self.samples.get(index).or(current.as_ref()).map_or(0, |s| {
             last.busy_before + (last.end - last.start) - s.busy_before - (cutoff - s.start).max(0)
         });
+        let average_tick_ns = cost as f64 / count;
         Some(RegionMetrics {
             tick: self.tick,
             tps,
-            mspt: cost as f64 / count / 1e6,
+            mspt: average_tick_ns / 1e6,
             utilisation: busy as f64 / window as f64,
             players,
             sprinting,
             rate: rate.tps(),
+            average_tick_ns,
+            tick_rate: rate,
             completed_tps,
         })
     }

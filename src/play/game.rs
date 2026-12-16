@@ -1238,6 +1238,8 @@ pub(super) fn run(
                 bullets = Default::default();
                 dragon.reset(session.conn)?;
                 raid.reset(&mut session)?;
+                player.displays.reset(&mut session)?;
+                player.displays = Default::default();
                 tracker.changed_world(world);
                 session.slot.visibility.reset_tracking();
                 (ground, boats, clouds, thrown, falling, mobs) = fresh_trackers(settings);
@@ -1297,6 +1299,8 @@ pub(super) fn run(
                 player.release_ride(world);
                 dragon.reset(session.conn)?;
                 raid.reset(&mut session)?;
+                player.displays.reset(&mut session)?;
+                session.slot.region_samples.poll(false);
             } else {
                 session.refresh_permissions(player.confirmed.is_some())?;
                 player.fit_spectator_view(&mut session)?;

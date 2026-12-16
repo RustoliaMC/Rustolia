@@ -6878,14 +6878,14 @@
   {
     "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/RegionizedTpsBar.java",
     "kind": "differential",
-    "behavior": "Compare title components and progress bits on 16 synthetic five-second reports and custom templates.",
-    "test": "src/play/game/region_bars/format/comparison.rs#region_bar_components_and_progress_match_canvas"
+    "behavior": "Compare the live formatter's styled title and progress bits on 16 synthetic five-second reports and custom templates.",
+    "test": "src/play/game/region_bars/comparison.rs#region_bar_components_and_progress_match_canvas"
   },
   {
     "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/RegionizedRamBar.java",
     "kind": "differential",
-    "behavior": "Compare title and progress with three supplied memory samples. Live Rust uses process memory.",
-    "test": "src/play/game/region_bars/format/comparison.rs#region_bar_components_and_progress_match_canvas"
+    "behavior": "Compare the live formatter's styled title and progress bits on three JVM memory samples. Live Rust uses process memory.",
+    "test": "src/play/game/region_bars/comparison.rs#region_bar_components_and_progress_match_canvas"
   },
   {
     "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/RegionizedTpsBar.java",
@@ -12634,5 +12634,35 @@
     "kind": "unit",
     "behavior": "RegionizedRamBar formats MiB used/Xmx/percent with zero-max guard and clamped bossbar progress.",
     "test": "src/canvas_runtime/world/region_bar.rs#ram_formats_mib_and_percent_and_clamps_only_progress"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/RegionResourceBar.java",
+    "kind": "integration",
+    "behavior": "Verify TCP boss Add, UpdateName, UpdateProgress and Remove, placement changes to action text, a shared one-second cadence, fresh IDs on re-show and config reload teardown.",
+    "test": "tests/live_operations_integration.rs#regionbar_commands_deliver_protocol_777_updates_and_reload_cleanup"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/RegionizedTpsBar.java",
+    "kind": "integration",
+    "behavior": "Verify TCP titles use the owning region's measured TPS, MSPT, utilization and player count, and use a changed format after /canvas reload.",
+    "test": "tests/live_operations_integration.rs#regionbar_commands_deliver_protocol_777_updates_and_reload_cleanup"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/RegionizedRamBar.java",
+    "kind": "integration",
+    "behavior": "Verify TCP titles contain live used/max MiB and percent or the unavailable fallback, and honor disable and re-enable through /canvas reload.",
+    "test": "tests/live_operations_integration.rs#regionbar_commands_deliver_protocol_777_updates_and_reload_cleanup"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/RegionResourceBar.java",
+    "kind": "unit",
+    "behavior": "Verify placement cleanup runs without a report, unchanged action text refreshes, boss packet ordering is stable and plugin packets cannot claim or remove a reserved ID.",
+    "test": "src/play/game/region_bars.rs#region_bar_cadence_changes_placement_and_refreshes_action_text"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/subcommands/RegionDataCommand.java",
+    "kind": "unit",
+    "behavior": "Verify the Java stub name, description and unchanged builder, and confirm its commented-out registration matches exclusion from the Rust command tree and help dialog.",
+    "test": "src/play/game/command/canvas/help.rs#diagnostics_regiondata_matches_the_unregistered_canvas_stub"
   }
 ]
