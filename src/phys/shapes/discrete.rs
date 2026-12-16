@@ -1,5 +1,119 @@
+use std::sync::{Arc, OnceLock};
+
 use super::{BooleanOp, IndexMerger, OctahedralRotation};
 use crate::phys::{Axis, Direction};
+
+/// Moonrise's flat occupancy snapshot. Bounds are cell indices with exclusive maxima.
+#[derive(Debug)]
+pub struct CachedShapeData {
+    pub size: [usize; 3],
+    pub voxel_set: Arc<[u64]>,
+    pub min_full: [isize; 3],
+    pub max_full: [isize; 3],
+    pub is_empty: bool,
+    pub has_single_aabb: bool,
+}
+
+impl CachedShapeData {
+    fn new(shape: &(impl DiscreteVoxelShape + ?Sized), voxel_set: Arc<[u64]>) -> Self {
+        let size = shape.size();
+        let is_empty = shape.is_empty();
+        Self {
+            size,
+            has_single_aabb: size == [1; 3] && !is_empty && voxel_set[0] & 1 != 0,
+            voxel_set,
+            min_full: Axis::ALL.map(|axis| shape.first_full(axis)),
+            max_full: Axis::ALL.map(|axis| shape.last_full(axis)),
+            is_empty,
+        }
+    }
+
+    pub(super) fn is_full(&self, point: [usize; 3]) -> bool {
+        bit_is_set(&self.voxel_set, flat_index(self.size, point))
+    }
+
+    pub(super) fn is_z_strip_full(&self, x: usize, y: usize, start: usize, end: usize) -> bool {
+        let first = flat_index(self.size, [x, y, start]);
+        let last = flat_index(self.size, [x, y, end - 1]);
+        let words = &self.voxel_set[first / 64..=last / 64];
+        let first_mask = u64::MAX << (first % 64);
+        let last_mask = u64::MAX >> (63 - last % 64);
+        if words.len() == 1 {
+            let mask = first_mask & last_mask;
+            words[0] & mask == mask
+        } else {
+            words[0] & first_mask == first_mask
+                && words[words.len() - 1] & last_mask == last_mask
+                && words[1..words.len() - 1]
+                    .iter()
+                    .all(|&word| word == u64::MAX)
+        }
+    }
+
+    pub(super) fn for_all_boxes(
+        &self,
+        merge: bool,
+        mut consume: impl FnMut([usize; 3], [usize; 3]),
+    ) {
+        let [nx, ny, nz] = self.size;
+        let mut remaining = merge.then(|| self.voxel_set.to_vec());
+        for y in 0..ny {
+            for x in 0..nx {
+                let mut z = 0;
+                while z < nz {
+                    let point = [x, y, z];
+                    let Some(bits) = remaining.as_mut() else {
+                        if self.is_full(point) {
+                            consume(point, [x + 1, y + 1, z + 1]);
+                        }
+                        z += 1;
+                        continue;
+                    };
+                    let full = |point| bit_is_set(bits, flat_index(self.size, point));
+                    if !full(point) {
+                        z += 1;
+                        continue;
+                    }
+                    let end_z = (z + 1..nz).find(|&k| !full([x, y, k])).unwrap_or(nz);
+                    let strip = |i, j| (z..end_z).all(|k| full([i, j, k]));
+                    let end_x = (x + 1..nx).find(|&i| !strip(i, y)).unwrap_or(nx);
+                    let end_y = (y + 1..ny)
+                        .find(|&j| !(x..end_x).all(|i| strip(i, j)))
+                        .unwrap_or(ny);
+                    let end = [end_x, end_y, end_z];
+                    for cell in points(point, end) {
+                        let index = flat_index(self.size, cell);
+                        bits[index / 64] &= !(1 << (index % 64));
+                    }
+                    consume(point, end);
+                    z = end_z;
+                }
+            }
+        }
+    }
+}
+
+fn bit_is_set(words: &[u64], index: usize) -> bool {
+    words[index / 64] & (1 << (index % 64)) != 0
+}
+
+fn flat_index([_, size_y, size_z]: [usize; 3], [x, y, z]: [usize; 3]) -> usize {
+    x * (size_y * size_z) + y * size_z + z
+}
+
+fn snapshot(shape: &(impl DiscreteVoxelShape + ?Sized)) -> Arc<CachedShapeData> {
+    let [nx, ny, nz] = shape.size();
+    let mut words = vec![0; (nx * ny * nz).div_ceil(64)];
+    if !shape.is_empty() {
+        for point in points([0; 3], [nx, ny, nz]) {
+            if shape.is_full(point) {
+                let cell = flat_index([nx, ny, nz], point);
+                words[cell / 64] |= 1 << (cell % 64);
+            }
+        }
+    }
+    Arc::new(CachedShapeData::new(shape, words.into()))
+}
 
 pub trait DiscreteVoxelShape {
     fn size(&self) -> [usize; 3];
@@ -7,6 +121,10 @@ pub trait DiscreteVoxelShape {
     fn fill(&mut self, point: [usize; 3]);
     fn first_full(&self, axis: Axis) -> isize;
     fn last_full(&self, axis: Axis) -> isize;
+
+    fn get_or_create_cached_shape_data(&self) -> Arc<CachedShapeData> {
+        snapshot(self)
+    }
 
     fn axis_size(&self, axis: Axis) -> usize {
         self.size()[axis.index()]
@@ -63,12 +181,12 @@ pub trait DiscreteVoxelShape {
         result
     }
 
-    fn for_all_boxes(&self, merge: bool, mut consume: impl FnMut([usize; 3], [usize; 3]))
+    fn for_all_boxes(&self, merge: bool, consume: impl FnMut([usize; 3], [usize; 3]))
     where
         Self: Sized,
     {
-        let remaining = merge.then(|| BitSetDiscreteVoxelShape::copy_of(self));
-        BitSetDiscreteVoxelShape::sweep_boxes(self, remaining, &mut consume);
+        self.get_or_create_cached_shape_data()
+            .for_all_boxes(merge, consume);
     }
 
     fn for_all_faces(&self, mut consume: impl FnMut(Direction, [usize; 3]))
@@ -167,10 +285,11 @@ pub(super) fn points(
 #[derive(Clone, Debug)]
 pub struct BitSetDiscreteVoxelShape {
     size: [usize; 3],
-    storage: Vec<u64>,
+    storage: Arc<[u64]>,
     min: [isize; 3],
     max: [isize; 3],
     empty: bool,
+    cached_shape_data: OnceLock<Arc<CachedShapeData>>,
 }
 
 impl BitSetDiscreteVoxelShape {
@@ -178,10 +297,11 @@ impl BitSetDiscreteVoxelShape {
         let count = size[0] * size[1] * size[2];
         Self {
             size,
-            storage: vec![0; count.div_ceil(64)],
+            storage: vec![0; count.div_ceil(64)].into(),
             min: size.map(|length| length as isize),
             max: [0; 3],
             empty: true,
+            cached_shape_data: OnceLock::new(),
         }
     }
 
@@ -244,53 +364,7 @@ impl BitSetDiscreteVoxelShape {
     }
 
     fn index(&self, [x, y, z]: [usize; 3]) -> usize {
-        (x * self.size[1] + y) * self.size[2] + z
-    }
-
-    fn clear(&mut self, point: [usize; 3]) {
-        let index = self.index(point);
-        self.storage[index / 64] &= !(1 << (index % 64));
-    }
-
-    fn sweep_boxes(
-        shape: &impl DiscreteVoxelShape,
-        mut remaining: Option<Self>,
-        consume: &mut impl FnMut([usize; 3], [usize; 3]),
-    ) {
-        let [nx, ny, nz] = shape.size();
-        for y in 0..ny {
-            for x in 0..nx {
-                let mut z = 0;
-                while z < nz {
-                    let point = [x, y, z];
-                    let Some(bits) = remaining.as_mut() else {
-                        if shape.is_full(point) {
-                            consume(point, [x + 1, y + 1, z + 1]);
-                        }
-                        z += 1;
-                        continue;
-                    };
-                    if !bits.is_full(point) {
-                        z += 1;
-                        continue;
-                    }
-                    let end_z = (z + 1..nz)
-                        .find(|&k| !bits.is_full([x, y, k]))
-                        .unwrap_or(nz);
-                    let strip = |i, j| (z..end_z).all(|k| bits.is_full([i, j, k]));
-                    let end_x = (x + 1..nx).find(|&i| !strip(i, y)).unwrap_or(nx);
-                    let end_y = (y + 1..ny)
-                        .find(|&j| !(x..end_x).all(|i| strip(i, j)))
-                        .unwrap_or(ny);
-                    let end = [end_x, end_y, end_z];
-                    for cell in points(point, end) {
-                        bits.clear(cell);
-                    }
-                    consume(point, end);
-                    z = end_z;
-                }
-            }
-        }
+        flat_index(self.size, [x, y, z])
     }
 }
 
@@ -303,8 +377,7 @@ impl DiscreteVoxelShape for BitSetDiscreteVoxelShape {
         if point.into_iter().zip(self.size).any(|(i, size)| i >= size) {
             return false;
         }
-        let index = self.index(point);
-        self.storage[index / 64] & (1 << (index % 64)) != 0
+        bit_is_set(&self.storage, self.index(point))
     }
 
     fn fill(&mut self, point: [usize; 3]) {
@@ -312,7 +385,11 @@ impl DiscreteVoxelShape for BitSetDiscreteVoxelShape {
             return;
         }
         let index = self.index(point);
-        self.storage[index / 64] |= 1 << (index % 64);
+        if bit_is_set(&self.storage, index) {
+            return;
+        }
+        let _ = self.cached_shape_data.take();
+        Arc::make_mut(&mut self.storage)[index / 64] |= 1 << (index % 64);
         self.empty = false;
         for (i, value) in point.into_iter().enumerate() {
             let value = value as isize;
@@ -325,9 +402,12 @@ impl DiscreteVoxelShape for BitSetDiscreteVoxelShape {
         self.empty
     }
 
-    fn for_all_boxes(&self, merge: bool, mut consume: impl FnMut([usize; 3], [usize; 3])) {
-        Self::sweep_boxes(self, merge.then(|| self.clone()), &mut consume);
+    fn get_or_create_cached_shape_data(&self) -> Arc<CachedShapeData> {
+        self.cached_shape_data
+            .get_or_init(|| Arc::new(CachedShapeData::new(self, self.storage.clone())))
+            .clone()
     }
+
     fn first_full(&self, axis: Axis) -> isize {
         self.min[axis.index()]
     }
@@ -351,6 +431,7 @@ pub struct SubShape<'a, S: ?Sized = dyn DiscreteVoxelShape + 'a> {
     parent: &'a mut S,
     start: [usize; 3],
     end: [usize; 3],
+    cached_shape_data: OnceLock<Arc<CachedShapeData>>,
 }
 
 impl<'a, S: DiscreteVoxelShape + ?Sized> SubShape<'a, S> {
@@ -358,7 +439,12 @@ impl<'a, S: DiscreteVoxelShape + ?Sized> SubShape<'a, S> {
         let size = parent.size();
         (0..3)
             .all(|i| start[i] <= end[i] && end[i] <= size[i])
-            .then_some(Self { parent, start, end })
+            .then_some(Self {
+                parent,
+                start,
+                end,
+                cached_shape_data: OnceLock::new(),
+            })
     }
 
     fn clamp_to_shape(&self, axis: Axis, index: isize) -> isize {
@@ -389,6 +475,7 @@ impl<S: DiscreteVoxelShape + ?Sized> DiscreteVoxelShape for SubShape<'_, S> {
             .zip(self.size())
             .all(|(index, size)| index < size)
         {
+            let _ = self.cached_shape_data.take();
             self.parent
                 .fill(std::array::from_fn(|i| self.start[i] + point[i]));
         }
@@ -399,5 +486,99 @@ impl<S: DiscreteVoxelShape + ?Sized> DiscreteVoxelShape for SubShape<'_, S> {
     }
     fn last_full(&self, axis: Axis) -> isize {
         self.clamp_to_shape(axis, self.parent.last_full(axis))
+    }
+
+    fn get_or_create_cached_shape_data(&self) -> Arc<CachedShapeData> {
+        self.cached_shape_data
+            .get_or_init(|| snapshot(self))
+            .clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_shape_data_uses_z_major_words_and_exclusive_bounds() {
+        let mut shape = BitSetDiscreteVoxelShape::new([2, 3, 25]);
+        for point in [[0, 2, 13], [0, 2, 14], [1, 1, 3]] {
+            shape.fill(point);
+        }
+        let data = shape.get_or_create_cached_shape_data();
+        assert_eq!(data.size, [2, 3, 25]);
+        assert_eq!(&*data.voxel_set, &[1_u64 << 63, 1 | (1 << 39), 0]);
+        assert_eq!(data.min_full, [0, 1, 3]);
+        assert_eq!(data.max_full, [2, 3, 15]);
+        assert!(!data.is_empty);
+        assert!(!data.has_single_aabb);
+
+        let strip =
+            BitSetDiscreteVoxelShape::with_filled_bounds([1, 1, 130], [0, 0, 62], [1, 1, 129]);
+        let strip = strip.get_or_create_cached_shape_data();
+        assert!(strip.is_z_strip_full(0, 0, 62, 129));
+        assert!(!strip.is_z_strip_full(0, 0, 61, 129));
+        assert!(!strip.is_z_strip_full(0, 0, 62, 130));
+    }
+
+    #[test]
+    fn collision_discrete_voxel_shape_memoizes_empty_full_and_subshape_snapshots() {
+        let mut cube = BitSetDiscreteVoxelShape::new([1; 3]);
+        let empty = cube.get_or_create_cached_shape_data();
+        assert!(empty.is_empty);
+        assert!(!empty.has_single_aabb);
+        assert_eq!(&*empty.voxel_set, &[0]);
+        assert_eq!(empty.min_full, [1; 3]);
+        assert_eq!(empty.max_full, [0; 3]);
+        assert!(Arc::ptr_eq(&empty, &cube.get_or_create_cached_shape_data()));
+        cube.fill([0; 3]);
+        let full = cube.get_or_create_cached_shape_data();
+        assert!(!full.is_empty);
+        assert!(full.has_single_aabb);
+        assert_eq!(&*full.voxel_set, &[1]);
+        assert_eq!(&*empty.voxel_set, &[0]);
+        cube.fill([0; 3]);
+        assert!(Arc::ptr_eq(&full, &cube.get_or_create_cached_shape_data()));
+
+        let mut parent = BitSetDiscreteVoxelShape::new([3, 1, 1]);
+        parent.fill([0, 0, 0]);
+        parent.fill([2, 0, 0]);
+        let mut gap = SubShape::new(&mut parent, [1, 0, 0], [2, 1, 1]).unwrap();
+        let data = gap.get_or_create_cached_shape_data();
+        // SubShape derives emptiness from clamped parent bounds.
+        assert!(!data.is_empty);
+        assert!(!data.has_single_aabb);
+        assert_eq!(&*data.voxel_set, &[0]);
+        assert_eq!(data.min_full, [0; 3]);
+        assert_eq!(data.max_full, [1; 3]);
+        assert!(Arc::ptr_eq(&data, &gap.get_or_create_cached_shape_data()));
+        gap.fill([0; 3]);
+        assert!(gap.get_or_create_cached_shape_data().has_single_aabb);
+    }
+
+    #[test]
+    fn cached_shape_data_box_sweep_keeps_y_endpoints_in_range() {
+        let shape = BitSetDiscreteVoxelShape::with_filled_bounds([2; 3], [0; 3], [2; 3]);
+        let data = shape.get_or_create_cached_shape_data();
+        let mut merged = Vec::new();
+        data.for_all_boxes(true, |min, max| merged.push((min, max)));
+        assert_eq!(merged, vec![([0; 3], [2; 3])]);
+
+        let mut unmerged = Vec::new();
+        data.for_all_boxes(false, |min, _| unmerged.push(min));
+        assert_eq!(
+            unmerged,
+            vec![
+                [0, 0, 0],
+                [0, 0, 1],
+                [1, 0, 0],
+                [1, 0, 1],
+                [0, 1, 0],
+                [0, 1, 1],
+                [1, 1, 0],
+                [1, 1, 1],
+            ],
+        );
+        assert_eq!(&*data.voxel_set, &[0xff]);
     }
 }

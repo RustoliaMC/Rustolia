@@ -2,7 +2,7 @@ use std::fmt;
 use std::ops::{Deref, Range};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use super::discrete::{permute, points};
+use super::discrete::{CachedShapeData, permute, points};
 use super::{
     BitSetDiscreteVoxelShape, BooleanOp, CubePointRange, DiscreteVoxelShape, OffsetDoubleList,
     Shapes, SubShape,
@@ -16,15 +16,16 @@ pub struct VoxelShape(Arc<VoxelData>);
 #[derive(Debug)]
 struct VoxelData {
     grid: Arc<BitSetDiscreteVoxelShape>,
+    shape_data: Arc<CachedShapeData>,
     coordinates: [OffsetDoubleList; 3],
-    empty: bool,
+    single_aabb: Option<Aabb>,
     cube: bool,
     faces: [OnceLock<CachedFace>; 6],
     clamped_faces: [OnceLock<CachedFace>; 6],
+    full_block: OnceLock<bool>,
     occludes: OnceLock<bool>,
-    boxes: OnceLock<Arc<[Aabb]>>,
-    box_seed: OnceLock<BoxSeed>,
-    unions: Mutex<[Option<CachedUnion>; 16]>,
+    boxes: Mutex<Option<CachedToAABBs>>,
+    unions: OnceLock<Mutex<[Option<MergedORCache>; 16]>>,
 }
 
 #[derive(Debug)]
@@ -34,15 +35,52 @@ enum CachedFace {
 }
 
 #[derive(Debug)]
-struct CachedUnion {
-    other: Weak<VoxelData>,
-    union: VoxelShape,
+struct MergedORCache {
+    key: Weak<VoxelData>,
+    result: VoxelShape,
+}
+
+impl MergedORCache {
+    fn index(shape: &VoxelShape) -> usize {
+        let address = Arc::as_ptr(&shape.0) as usize;
+        ((address >> 4) ^ (address >> 9)) & 15
+    }
 }
 
 #[derive(Clone, Debug)]
-struct BoxSeed {
-    boxes: Arc<[Aabb]>,
+struct CachedToAABBs {
+    aabbs: Arc<[Aabb]>,
+    // Some also represents a pending offset whose components cancelled to zero.
     offset: Option<Vec3>,
+}
+
+impl CachedToAABBs {
+    fn new(aabbs: Arc<[Aabb]>) -> Self {
+        Self {
+            aabbs,
+            offset: None,
+        }
+    }
+
+    fn offset(&self, by: Vec3) -> Self {
+        if by.to_array().into_iter().all(|value| value == 0.0) {
+            return self.clone();
+        }
+        Self {
+            aabbs: self.aabbs.clone(),
+            offset: Some(self.offset.unwrap_or(Vec3::ZERO) + by),
+        }
+    }
+
+    fn remove_offset_copy(&self) -> Self {
+        let offset = self.offset.unwrap_or(Vec3::ZERO);
+        Self::new(
+            self.aabbs
+                .iter()
+                .map(|bounds| bounds.translated(offset))
+                .collect(),
+        )
+    }
 }
 
 impl VoxelShape {
@@ -50,27 +88,42 @@ impl VoxelShape {
         grid: Arc<BitSetDiscreteVoxelShape>,
         coordinates: [OffsetDoubleList; 3],
     ) -> Self {
-        let empty = grid.is_empty();
-        Self::from_parts(grid, coordinates, empty, false)
+        Self::from_grid(grid, coordinates, false)
+    }
+
+    fn from_grid(
+        grid: Arc<BitSetDiscreteVoxelShape>,
+        coordinates: [OffsetDoubleList; 3],
+        cube: bool,
+    ) -> Self {
+        let shape_data = grid.get_or_create_cached_shape_data();
+        Self::from_parts(grid, coordinates, shape_data, cube)
     }
 
     fn from_parts(
         grid: Arc<BitSetDiscreteVoxelShape>,
         coordinates: [OffsetDoubleList; 3],
-        empty: bool,
+        shape_data: Arc<CachedShapeData>,
         cube: bool,
     ) -> Self {
+        let single_aabb = shape_data.has_single_aabb.then(|| {
+            Aabb::new(
+                coordinates.each_ref().map(|coords| coords.at(0)),
+                coordinates.each_ref().map(|coords| coords.at(1)),
+            )
+        });
         Self(Arc::new(VoxelData {
             grid,
+            shape_data,
             coordinates,
-            empty,
+            single_aabb,
             cube,
             faces: Default::default(),
             clamped_faces: Default::default(),
+            full_block: OnceLock::new(),
             occludes: OnceLock::new(),
-            boxes: OnceLock::new(),
-            box_seed: OnceLock::new(),
-            unions: Mutex::new(Default::default()),
+            boxes: Mutex::new(None),
+            unions: OnceLock::new(),
         }))
     }
 
@@ -84,7 +137,10 @@ impl VoxelShape {
         &self.0.coordinates[axis.index()]
     }
     pub fn is_empty(&self) -> bool {
-        self.0.empty
+        self.cached_voxel_data().is_empty
+    }
+    pub fn cached_voxel_data(&self) -> &CachedShapeData {
+        &self.0.shape_data
     }
     pub(super) fn is_cube(&self) -> bool {
         self.0.cube
@@ -94,8 +150,9 @@ impl VoxelShape {
     }
 
     pub fn min(&self, axis: Axis) -> f64 {
-        let index = self.discrete().first_full(axis);
-        if index < 0 || index as usize >= self.discrete().axis_size(axis) {
+        let data = self.cached_voxel_data();
+        let index = data.min_full[axis.index()];
+        if index < 0 || index as usize >= data.size[axis.index()] {
             f64::INFINITY
         } else {
             self.coordinates(axis).at(index as usize)
@@ -103,7 +160,7 @@ impl VoxelShape {
     }
 
     pub fn max(&self, axis: Axis) -> f64 {
-        let index = self.discrete().last_full(axis);
+        let index = self.cached_voxel_data().max_full[axis.index()];
         if index <= 0 {
             f64::NEG_INFINITY
         } else {
@@ -113,10 +170,12 @@ impl VoxelShape {
 
     pub fn bounds(&self) -> Option<Aabb> {
         (!self.is_empty()).then(|| {
-            Aabb::new(
-                Axis::ALL.map(|a| self.min(a)),
-                Axis::ALL.map(|a| self.max(a)),
-            )
+            self.single_box().unwrap_or_else(|| {
+                Aabb::new(
+                    Axis::ALL.map(|a| self.min(a)),
+                    Axis::ALL.map(|a| self.max(a)),
+                )
+            })
         })
     }
 
@@ -132,14 +191,17 @@ impl VoxelShape {
         let result = Self::from_parts(
             self.0.grid.clone(),
             Axis::ALL.map(|axis| self.coordinates(axis).translated(delta.get(axis))),
-            self.is_empty(),
+            self.0.shape_data.clone(),
             false,
         );
-        if let Some(mut seed) = self.box_cache() {
-            if delta.to_array().into_iter().any(|value| value != 0.0) {
-                seed.offset = Some(seed.offset.unwrap_or(Vec3::ZERO) + delta);
-            }
-            let _ = result.0.box_seed.set(seed);
+        if let Some(cache) = self
+            .0
+            .boxes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            *result.0.boxes.lock().unwrap_or_else(|e| e.into_inner()) = Some(cache.offset(delta));
         }
         result
     }
@@ -161,12 +223,12 @@ impl VoxelShape {
             return Shapes::empty();
         }
         let result = Shapes::union_pairs(boxes.iter().copied().map(Shapes::from_aabb).collect());
-        if result.0.boxes.get().is_none() {
-            let _ = result.0.box_seed.set(BoxSeed {
-                boxes,
-                offset: None,
-            });
-        }
+        result
+            .0
+            .boxes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(|| CachedToAABBs::new(boxes));
         result
     }
 
@@ -178,7 +240,7 @@ impl VoxelShape {
         let list_point = |point: [usize; 3]| {
             Axis::ALL.map(|axis| self.coordinates(axis).listed_at(point[axis.index()]))
         };
-        self.discrete().for_all_boxes(true, |start, end| {
+        self.cached_voxel_data().for_all_boxes(true, |start, end| {
             consume(list_point(start), list_point(end))
         });
     }
@@ -190,45 +252,31 @@ impl VoxelShape {
     }
 
     pub fn to_aabbs(&self) -> Arc<[Aabb]> {
-        self.0
-            .boxes
-            .get_or_init(|| {
-                if let Some(seed) = self.0.box_seed.get() {
-                    return if let Some(offset) = seed.offset {
-                        seed.boxes
-                            .iter()
-                            .map(|bounds| bounds.translated(offset))
-                            .collect()
-                    } else {
-                        seed.boxes.clone()
-                    };
-                }
-                if let Some(bounds) = self.single_box() {
-                    return Arc::from([bounds]);
-                }
-                let mut result = Vec::new();
-                self.discrete().for_all_boxes(true, |start, end| {
-                    result.push(Aabb::new(self.coords_point(start), self.coords_point(end)));
-                });
-                result.into()
-            })
-            .clone()
+        let mut cached = self.0.boxes.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = cached.get_or_insert_with(|| CachedToAABBs::new(self.to_aabbs_uncached()));
+        if cached.offset.is_some() {
+            *cached = cached.remove_offset_copy();
+        }
+        cached.aabbs.clone()
     }
 
-    fn box_cache(&self) -> Option<BoxSeed> {
-        self.0
-            .boxes
-            .get()
-            .map(|boxes| BoxSeed {
-                boxes: boxes.clone(),
-                offset: None,
-            })
-            .or_else(|| self.0.box_seed.get().cloned())
+    fn to_aabbs_uncached(&self) -> Arc<[Aabb]> {
+        if let Some(bounds) = self.single_box() {
+            return Arc::from([bounds]);
+        }
+        let mut result = Vec::new();
+        self.cached_voxel_data().for_all_boxes(true, |start, end| {
+            result.push(Aabb::new(self.coords_point(start), self.coords_point(end)));
+        });
+        result.into()
     }
 
     pub(super) fn single_box(&self) -> Option<Aabb> {
-        (self.discrete().size() == [1; 3] && !self.is_empty() && self.discrete().is_full([0; 3]))
-            .then(|| Aabb::new(self.coords_point([0; 3]), self.coords_point([1; 3])))
+        self.single_aabb_representation()
+    }
+
+    pub fn single_aabb_representation(&self) -> Option<Aabb> {
+        self.0.single_aabb
     }
 
     pub fn find_index(&self, axis: Axis, coordinate: f64) -> isize {
@@ -406,7 +454,7 @@ impl VoxelShape {
         for p in points([0; 3], size) {
             let mut source = p;
             source[a] = index as usize;
-            if self.discrete().is_full(source) {
+            if self.cached_voxel_data().is_full(source) {
                 grid.fill(p);
             }
         }
@@ -427,19 +475,36 @@ impl VoxelShape {
     }
 
     pub fn is_full_block(&self) -> bool {
-        let Some(bounds) = self.bounds() else {
+        *self.0.full_block.get_or_init(|| self.compute_full_block())
+    }
+
+    fn compute_full_block(&self) -> bool {
+        if self.is_empty() {
             return false;
-        };
-        bounds.min.into_iter().all(|v| v.abs() <= EPSILON)
-            && bounds.max.into_iter().all(|v| (1.0 - v).abs() <= EPSILON)
-            && points(
-                Axis::ALL.map(|a| self.discrete().first_full(a) as usize),
-                Axis::ALL.map(|a| self.discrete().last_full(a) as usize),
-            )
-            .all(|p| self.discrete().is_full(p))
+        }
+        if self.same_instance(&Shapes::block()) {
+            return true;
+        }
+        if let Some(bounds) = self.single_box() {
+            return bounds.min.into_iter().all(|v| v.abs() <= EPSILON)
+                && bounds.max.into_iter().all(|v| (1.0 - v).abs() <= EPSILON);
+        }
+
+        let data = self.cached_voxel_data();
+        let [min_x, min_y, min_z] = data.min_full.map(|index| index as usize);
+        let [max_x, max_y, max_z] = data.max_full.map(|index| index as usize);
+        Axis::ALL
+            .into_iter()
+            .all(|axis| self.min(axis).abs() <= EPSILON && (1.0 - self.max(axis)).abs() <= EPSILON)
+            && (min_x..max_x)
+                .all(|x| (min_y..max_y).all(|y| data.is_z_strip_full(x, y, min_z, max_z)))
     }
 
     pub(super) fn occludes_if_cached(&self) -> bool {
+        self.occludes_full_block_if_cached()
+    }
+
+    pub fn occludes_full_block_if_cached(&self) -> bool {
         self.0.occludes.get().copied().unwrap_or(false)
     }
 
@@ -458,7 +523,7 @@ impl VoxelShape {
         })
     }
 
-    pub(super) fn or_unoptimized(&self, other: &Self) -> Self {
+    pub fn or_unoptimized(&self, other: &Self) -> Self {
         if self.same_instance(other) || self.is_empty() {
             return other.clone();
         }
@@ -466,48 +531,66 @@ impl VoxelShape {
             return self.clone();
         }
 
-        let line = |shape: &Self| {
-            let addr = Arc::as_ptr(&shape.0) as usize;
-            ((addr >> 4) ^ (addr >> 9)) & 15
-        };
-        let lookup = |owner: &Self, key: &Self| {
-            let cache = owner.0.unions.lock().unwrap_or_else(|e| e.into_inner());
-            let entry = cache[line(key)].as_ref();
+        let lookup = |owner: &Self, key: &Self, index: usize| {
+            let Some(cache) = owner.0.unions.get() else {
+                return (None, false);
+            };
+            let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = cache[index].as_ref();
             let hit = entry
-                .filter(|entry| entry.other.as_ptr() == Arc::as_ptr(&key.0))
-                .map(|entry| entry.union.clone());
+                .filter(|entry| std::ptr::eq(entry.key.as_ptr(), Arc::as_ptr(&key.0)))
+                .map(|entry| entry.result.clone());
             (hit, entry.is_some())
         };
-        let (own_hit, own_occupied) = lookup(self, other);
+        let own_index = MergedORCache::index(other);
+        let other_index = MergedORCache::index(self);
+        let (own_hit, own_occupied) = lookup(self, other, own_index);
         if let Some(hit) = own_hit {
             return hit;
         }
-        let (other_hit, other_occupied) = lookup(other, self);
+        let (other_hit, other_occupied) = lookup(other, self, other_index);
         if let Some(hit) = other_hit {
             return hit;
         }
 
         let union = Shapes::or_pair_unoptimized(self, other);
-        let (owner, key) = if own_occupied && !other_occupied {
-            (other, self)
+        let (owner, key, index) = if own_occupied && !other_occupied {
+            (other, self, other_index)
         } else {
-            (self, other)
+            (self, other, own_index)
         };
-        owner.0.unions.lock().unwrap_or_else(|e| e.into_inner())[line(key)] = Some(CachedUnion {
-            other: Arc::downgrade(&key.0),
-            union: union.clone(),
+        let mut cache = owner
+            .0
+            .unions
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache[index] = Some(MergedORCache {
+            key: Arc::downgrade(&key.0),
+            result: union.clone(),
         });
         union
     }
 
     fn overlap_range(&self, moving: Aabb, axis: Axis) -> Range<usize> {
         let coords = self.coordinates(axis);
+        let size = self.cached_voxel_data().size[axis.index()];
         let low = coords.floor(moving.min(axis) + EPSILON, 0).max(0) as usize;
+        if low >= size {
+            return size..size;
+        }
         let high = (coords.floor(moving.max(axis) - EPSILON, low) + 1) as usize;
-        low..high.min(self.discrete().axis_size(axis))
+        low..high.min(size)
     }
 
     pub(super) fn intersects_box(&self, bounds: Aabb) -> bool {
+        self.intersects(bounds)
+    }
+
+    pub fn intersects(&self, bounds: Aabb) -> bool {
+        if self.is_empty() {
+            return false;
+        }
         if let Some(single) = self.single_box() {
             return Axis::ALL
                 .into_iter()
@@ -515,14 +598,16 @@ impl VoxelShape {
         }
         let ranges = Axis::ALL.map(|axis| self.overlap_range(bounds, axis));
         points(ranges.each_ref().map(|r| r.start), ranges.map(|r| r.end))
-            .any(|p| self.discrete().is_full(p))
+            .any(|p| self.cached_voxel_data().is_full(p))
     }
 
     fn occupied_slice(&self, axis: Axis, index: usize, b: &Range<usize>, c: &Range<usize>) -> bool {
         let axes = [axis, axis.next(), axis.previous()];
         b.clone().any(|b| {
-            c.clone()
-                .any(|c| self.discrete().is_full(permute(axes, [index, b, c])))
+            c.clone().any(|c| {
+                self.cached_voxel_data()
+                    .is_full(permute(axes, [index, b, c]))
+            })
         })
     }
 
@@ -551,7 +636,11 @@ impl VoxelShape {
                     break;
                 }
                 if self.occupied_slice(axis, index, &b, &c) {
-                    return gap;
+                    return if gap >= -EPSILON {
+                        super::super::min(gap, distance)
+                    } else {
+                        gap
+                    };
                 }
             }
         } else {
@@ -563,7 +652,11 @@ impl VoxelShape {
                     break;
                 }
                 if self.occupied_slice(axis, index, &b, &c) {
-                    return gap;
+                    return if gap <= EPSILON {
+                        super::super::max(gap, distance)
+                    } else {
+                        gap
+                    };
                 }
             }
         }
@@ -659,11 +752,9 @@ impl CubeVoxelShape {
             CubePointRange::new(z)?,
         ]
         .map(|range| OffsetDoubleList::unshifted(range.coordinates()));
-        let empty = grid.is_empty();
-        Some(Self(VoxelShape::from_parts(
+        Some(Self(VoxelShape::from_grid(
             Arc::new(grid),
             coordinates,
-            empty,
             true,
         )))
     }
@@ -682,14 +773,14 @@ impl SliceShape {
         start[axis.index()] = index;
         end[axis.index()] = index.checked_add(1)?;
         let slice = SubShape::new(&mut parent, start, end)?;
-        let empty = slice.is_empty();
+        let shape_data = slice.get_or_create_cached_shape_data();
         let grid = BitSetDiscreteVoxelShape::copy_of(&slice);
         let mut coordinates = delegate.0.coordinates.clone();
         coordinates[axis.index()] = OffsetDoubleList::unshifted([0.0, 1.0]);
         Some(Self(VoxelShape::from_parts(
             Arc::new(grid),
             coordinates,
-            empty,
+            shape_data,
             false,
         )))
     }
@@ -709,3 +800,175 @@ macro_rules! impl_shape_wrapper {
     };
 }
 impl_shape_wrapper!(ArrayVoxelShape, CubeVoxelShape, SliceShape);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_to_aabbs_reuses_root_and_materializes_cancelled_offsets_once() {
+        let root = Shapes::block().translated([0.0; 3]);
+        let root_boxes = root.to_aabbs();
+        let shifted = root.translated([2.0, -4.0, 8.0]);
+        let cancelled = shifted.translated([-2.0, 4.0, -8.0]);
+        {
+            let cache = cancelled.0.boxes.lock().unwrap();
+            let cache = cache.as_ref().unwrap();
+            assert!(Arc::ptr_eq(&cache.aabbs, &root_boxes));
+            assert_eq!(cache.offset, Some(Vec3::ZERO));
+        }
+        let boxes = cancelled.to_aabbs();
+        assert_eq!(boxes, root_boxes);
+        assert!(!Arc::ptr_eq(&boxes, &root_boxes));
+        assert!(Arc::ptr_eq(&boxes, &cancelled.to_aabbs()));
+        assert_eq!(
+            shifted.to_aabbs()[0],
+            root_boxes[0].translated([2.0, -4.0, 8.0]),
+        );
+        let stationary = cancelled.translated([-0.0; 3]);
+        assert!(Arc::ptr_eq(&boxes, &stationary.to_aabbs()));
+        assert!(std::ptr::eq(
+            root.cached_voxel_data(),
+            shifted.cached_voxel_data()
+        ));
+    }
+
+    #[test]
+    fn collision_voxel_shape_distinguishes_containment_fullness_and_clamped_faces() {
+        let oversized = Shapes::create([-0.25; 3], [1.25; 3]);
+        assert_eq!(oversized.single_aabb_representation(), oversized.bounds());
+        assert!(!oversized.is_full_block());
+        assert!(!oversized.occludes_full_block_if_cached());
+        assert!(oversized.occludes_full_block());
+        assert!(oversized.occludes_full_block_if_cached());
+
+        let grid = BitSetDiscreteVoxelShape::with_filled_bounds([3, 1, 1], [1, 0, 0], [2, 1, 1]);
+        let shape = ArrayVoxelShape::from_arrays(
+            grid,
+            [vec![-1.0, 0.0, 1.0, 2.0], vec![0.0, 1.0], vec![0.0, 1.0]],
+        );
+        assert!(shape.single_aabb_representation().is_none());
+        assert!(shape.is_full_block());
+        assert!(!shape.occludes_full_block_if_cached());
+        assert!(shape.occludes_full_block());
+        assert!(shape.get_face_shape_clamped(Direction::West).is_empty());
+        assert!(shape.get_face_shape_clamped(Direction::East).is_empty());
+        assert!(
+            shape
+                .get_face_shape_clamped(Direction::Up)
+                .same_instance(&shape)
+        );
+        assert!(
+            shape
+                .get_face_shape(Direction::East)
+                .same_instance(&Shapes::block())
+        );
+
+        let mut grid = BitSetDiscreteVoxelShape::new([3, 1, 1]);
+        grid.fill([0, 0, 0]);
+        grid.fill([2, 0, 0]);
+        let separated = ArrayVoxelShape::from_arrays(
+            grid,
+            [vec![-1.0, 0.0, 1.0, 2.0], vec![0.0, 1.0], vec![0.0, 1.0]],
+        );
+        let gap = SliceShape::new(&separated, Axis::X, 1).unwrap();
+        assert!(!gap.is_empty());
+        assert!(gap.single_aabb_representation().is_none());
+        assert!(gap.to_aabbs().is_empty());
+        assert!(!gap.is_full_block());
+        assert!(!gap.occludes_full_block());
+        assert!(gap.optimize().is_empty());
+    }
+
+    #[test]
+    fn collision_voxel_shape_scans_translated_cells_in_both_directions() {
+        for axis in Axis::ALL {
+            let i = axis.index();
+            let mut size = [1; 3];
+            let mut cell = [0; 3];
+            size[i] = 2;
+            cell[i] = 1;
+            let mut grid = BitSetDiscreteVoxelShape::new(size);
+            grid.fill(cell);
+            let mut coords = std::array::from_fn(|_| vec![0.0, 1.0]);
+            coords[i] = vec![0.0, 0.5, 1.0];
+            let shape = ArrayVoxelShape::from_arrays(grid, coords).translated([2.0; 3]);
+
+            let source = |low, high| {
+                let mut min = [2.25; 3];
+                let mut max = [2.75; 3];
+                min[i] = low;
+                max[i] = high;
+                Aabb::new(min, max)
+            };
+            let before = source(2.0, 2.25);
+            let after = source(3.25, 3.5);
+            assert!(!shape.intersects(before));
+            assert!(!shape.intersects(source(2.0, 2.5)));
+            assert!(shape.intersects(source(2.25, 2.75)));
+            assert_eq!(shape.collide(axis, before, 1.0), 0.25);
+            assert_eq!(shape.collide(axis, after, -1.0), -0.25);
+            assert_eq!(shape.collide(axis, before, EPSILON / 2.0), 0.0);
+            assert_eq!(
+                shape.collide(axis, source(2.0, 2.5 + EPSILON / 2.0), 1.0),
+                2.5 - (2.5 + EPSILON / 2.0),
+            );
+            assert!(shape.collide(axis, after, f64::NAN).is_nan());
+            assert_eq!(
+                Shapes::empty().collide(axis, before, EPSILON / 2.0),
+                EPSILON / 2.0
+            );
+        }
+    }
+
+    #[test]
+    fn merged_or_cache_uses_operand_identity_and_hits_from_either_side() {
+        let first = Shapes::create([0.0; 3], [0.25, 1.0, 1.0]);
+        let second = Shapes::create([0.75, 0.0, 0.0], [1.0; 3]);
+        assert!(first.or_unoptimized(&first.clone()).same_instance(&first));
+        assert!(first.or_unoptimized(&Shapes::empty()).same_instance(&first));
+        assert!(first.0.unions.get().is_none());
+        let merged = first.or_unoptimized(&second);
+        assert!(first.or_unoptimized(&second.clone()).same_instance(&merged));
+        assert!(second.or_unoptimized(&first).same_instance(&merged));
+        assert_eq!(merged.to_aabbs().len(), 2);
+        assert!(!merged.is_full_block());
+        assert!(!merged.occludes_full_block());
+
+        let equal_but_distinct = second.translated([0.0; 3]);
+        let separate = first.or_unoptimized(&equal_but_distinct);
+        assert!(!separate.same_instance(&merged));
+        assert!(Shapes::equal(&merged, &separate));
+        assert!(
+            equal_but_distinct
+                .or_unoptimized(&first)
+                .same_instance(&separate)
+        );
+        assert!(first.or_unoptimized(&second).same_instance(&merged));
+    }
+
+    #[test]
+    fn merged_or_cache_reuses_the_other_table_when_its_slot_is_free() {
+        let first = Shapes::create([0.0; 3], [0.25, 1.0, 1.0]);
+        let rhs = Shapes::create([0.75, 0.0, 0.0], [1.0; 3]);
+        let mut seen: [Option<VoxelShape>; 16] = Default::default();
+        let (second, third) = (0..17)
+            .find_map(|_| {
+                let shape = rhs.translated([0.0; 3]);
+                seen[MergedORCache::index(&shape)]
+                    .replace(shape.clone())
+                    .map(|previous| (previous, shape))
+            })
+            .unwrap();
+
+        let original = first.or_unoptimized(&second);
+        let alternate = first.or_unoptimized(&third);
+        assert!(!original.same_instance(&alternate));
+        assert!(first.or_unoptimized(&second).same_instance(&original));
+        assert!(third.or_unoptimized(&first).same_instance(&alternate));
+        let cache = third.0.unions.get().unwrap().lock().unwrap();
+        let slot = cache[MergedORCache::index(&first)].as_ref().unwrap();
+        assert!(std::ptr::eq(slot.key.as_ptr(), Arc::as_ptr(&first.0)));
+        assert!(slot.result.same_instance(&alternate));
+    }
+}
