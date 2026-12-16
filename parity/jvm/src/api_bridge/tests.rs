@@ -400,6 +400,57 @@ fn player_motion_abi_rejects_invalid_and_inactive_edits() {
     }
 }
 
+const EMPTY_CHEST: [u8; 22] = [
+    8, 0, 1, b'X', // Network NBT title.
+    1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0,
+];
+
+extern "C" fn menu_word(offset: i32) -> i64 {
+    let mut bytes = [0; 8];
+    let remaining = &EMPTY_CHEST[offset as usize..];
+    let count = remaining.len().min(bytes.len());
+    bytes[..count].copy_from_slice(&remaining[..count]);
+    i64::from_be_bytes(bytes)
+}
+
+extern "C" fn menu_dispatch(_: i32, _: i32, _: i32) -> i32 {
+    1
+}
+
+#[test]
+fn menu_abi_rejects_invalid_arguments_and_inactive_sessions() {
+    use crate::{rustolia_plugin_api_menu_close as close, rustolia_plugin_api_menu_open as open};
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    let length = EMPTY_CHEST.len() as i32;
+    for (id, token, size, length) in [
+        (0, 1, 9, length),
+        (1, 0, 9, length),
+        (1, 1, 5, length),
+        (1, 1, 55, length),
+        (1, 1, 9, -1),
+        (1, 1, 9, 18),
+        (1, 1, 9, super::menus::LIMIT as i32 + 1),
+        (1, 1, 9, length),
+    ] {
+        assert_eq!(
+            open(
+                id,
+                token,
+                size,
+                length,
+                Some(menu_word),
+                Some(menu_dispatch)
+            ),
+            -1
+        );
+    }
+    assert_eq!(open(1, 1, 9, length, None, Some(menu_dispatch)), -1);
+    assert_eq!(open(1, 1, 9, length, Some(menu_word), None), -1);
+    assert_eq!(close(0, 1), -1);
+    assert_eq!(close(1, 0), -1);
+    assert_eq!(close(1, 1), -1);
+}
+
 #[test]
 #[ignore = "requires the Canvas registry snapshot"]
 fn active_plugin_abi_queries_read_the_joining_players_owner() {
@@ -419,11 +470,15 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     use crate::rustolia_plugin_api_create_explosion as explode;
     use crate::rustolia_plugin_api_strike_lightning as strike;
     use crate::{
+        rustolia_plugin_api_menu_close as menu_close, rustolia_plugin_api_menu_open as menu_open,
+    };
+    use crate::{
         rustolia_plugin_api_player_edit_effect as edit_effect,
         rustolia_plugin_api_player_edit_state as edit_state,
         rustolia_plugin_api_player_effects as read_effects,
         rustolia_plugin_api_player_state as player_state,
     };
+    use rustolia::menu;
     use rustolia::{
         chunk_wire::ChunkIds,
         play::{
@@ -718,6 +773,16 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     strike(0, x, y, z, 1),
                     strike(0, x, y + 14., z, 0),
                 ];
+                assert_eq!(
+                    menu_open(id, 1, 5, 22, Some(menu_word), Some(menu_dispatch)),
+                    -1
+                );
+                assert_eq!(menu_open(id, 1, 9, 22, Some(menu_word), None), -1);
+                assert_eq!(
+                    menu_open(id, 1, 9, 22, Some(menu_word), Some(menu_dispatch)),
+                    1
+                );
+                assert_eq!(menu_close(id, 1), 1);
                 let _ = send.send((
                     id,
                     queries,
@@ -793,6 +858,11 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 assert_eq!(edit_state(outcome.0, field, 0), -2);
                 assert_eq!(edit_state(i32::MAX, field, 0), -1);
             }
+            assert_eq!(
+                menu_open(outcome.0, 1, 9, 22, Some(menu_word), Some(menu_dispatch)),
+                -2
+            );
+            assert_eq!(menu_close(outcome.0, 1), -2);
             let mut message =
                 rustolia::nbt::write_network(&rustolia::nbt::Tag::String(MESSAGE.into()))
                     .map_err(std::io::Error::other)?;
@@ -855,7 +925,10 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             let (mut capped_saturation, mut capped_by_food) = (false, false);
             let mut flight_flags = Vec::new();
             let (mut saw_negative_air, mut saw_over_max_air) = (false, false);
-            while !delivered
+            let mut menu_id = None;
+            let (mut menu_content, mut menu_closed) = (false, false);
+            while !menu_closed
+                || !delivered
                 || !changed_mode
                 || !changed_block
                 || !cleared
@@ -871,6 +944,35 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 || !saw_over_max_air
             {
                 let packet = client.receive()?;
+                if packet.id == menu::OPEN_SCREEN {
+                    let mut open = PacketReader::new(&packet.payload, None)?;
+                    let id = open.var_int()?;
+                    assert_eq!(
+                        open.var_int()? as u32,
+                        registry
+                            .id("minecraft:menu", "minecraft:generic_9x1")
+                            .unwrap()
+                    );
+                    assert_eq!(open.take(4)?, [8, 0, 1, b'X']);
+                    open.finish()?;
+                    menu_id = Some(id);
+                }
+                if let Some(id) = menu_id {
+                    if packet.id == menu::SET_CONTENT {
+                        let mut contents = PacketReader::new(&packet.payload, None)?;
+                        if contents.var_int()? == id {
+                            contents.var_int()?; // State ID.
+                            assert_eq!(contents.var_int()?, 45);
+                            assert_eq!(contents.take(9)?, [0; 9]);
+                            menu_content = true;
+                        }
+                    }
+                    if packet.id == menu::CLOSE_SCREEN {
+                        assert!(menu_content);
+                        assert_eq!(packet.payload, [id as u8]);
+                        menu_closed = true;
+                    }
+                }
                 delivered |= packet.id == 124 && packet.payload == message;
                 changed_mode |= packet.id == 39 && packet.payload == [3, 64, 0, 0, 0];
                 changed_difficulty |= packet.id == 10 && packet.payload == [3, 0];

@@ -45,6 +45,7 @@ final class CommandBridge {
     private final SimpleCommandMap map;
     private final PlayerLocations locations;
     private final PlayerInventoryView inventory;
+    final PluginMenus menus;
     private final EnderInventory ender;
     private final PlayerTags tags;
     final PlayerPresentation presentation;
@@ -82,6 +83,7 @@ final class CommandBridge {
         var signature = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
         var method = MethodHandles.lookup().findVirtual(CommandBridge.class, "dispatch", signature.toMethodType());
         callback = linker.upcallStub(method.bindTo(this), signature, arena);
+        menus = new PluginMenus(host, callback);
     }
 
     private byte[] rawInput(int length) throws Throwable {
@@ -206,7 +208,7 @@ final class CommandBridge {
         presentation.attach(player, id);
         disconnects.attach(player, id);
         inventory.attach(player, host);
-        when(player.getOpenInventory()).thenAnswer(call -> RecipeEvents.view(player));
+        menus.attach(player);
         var personal = ender.view(player, id);
         when(player.getEnderChest()).thenReturn(personal);
         when(player.getCanPickupItems()).thenReturn(true);
@@ -396,6 +398,22 @@ final class CommandBridge {
     private int dispatch(int id, int action, int length) {
         if (!host.scheduler.enter()) return 0;
         try {
+            if (PluginMenus.isCallback(action)) {
+                if (length < Integer.BYTES || length > PluginMenus.LIMIT) return 0;
+                var player = host.onlinePlayers().stream().filter(p -> p.getEntityId() == id).findFirst().orElse(null);
+                if (player == null || !host.ownsEntity(player)) return 0;
+                sender.set(player);
+                byte[] reply = menus.dispatch(player, action, rawInput(length), length);
+                if (reply == null) return 0;
+                var bytes = ByteBuffer.wrap(reply);
+                while (bytes.remaining() >= Long.BYTES) {
+                    if ((int) write.invokeExact(bytes.getLong(), Long.BYTES) != 0) return 0;
+                }
+                int count = bytes.remaining();
+                long tail = 0;
+                for (int n = 0; n < count; n++) tail |= Byte.toUnsignedLong(bytes.get()) << (56 - 8 * n);
+                return count == 0 || (int) write.invokeExact(tail, count) == 0 ? 1 : 0;
+            }
             if (action >= 234 && action <= 238) {
                 if (length < 0 || length > 256 * 1024) return 0;
                 line(channels.configure(id, action, rawInput(length), length) ? "allow" : "cancel");

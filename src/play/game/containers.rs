@@ -10,6 +10,7 @@ mod ender;
 mod horse;
 mod lectern;
 mod merchant;
+mod plugin;
 pub(super) use roster::EnderChest;
 
 struct SharedMenu {
@@ -34,6 +35,7 @@ pub(super) struct Containers {
     lectern: Option<lectern::Screen>,
     /// Private station inputs and previews belong to the active menu.
     station: Option<[i32; 3]>,
+    plugin: Option<plugin::Screen>,
     last_station_sound: i64,
     next_id: u8,
 }
@@ -108,6 +110,7 @@ impl Default for Containers {
             ender: None,
             lectern: None,
             station: None,
+            plugin: None,
             last_station_sound: 0,
             next_id: 1,
         }
@@ -251,6 +254,9 @@ impl Player {
     }
 
     pub(super) fn release_openers(&mut self, session: &Session<'_>) -> io::Result<()> {
+        // Explicit closes and disconnects have already removed the plugin
+        // screen. The remaining teardown is the death path.
+        self.notify_plugin_menu_closed(session, plugin::DEATH)?;
         self.menus.lid = None;
         if let Some(boat) = self.menus.boat.take() {
             session.world.chest_vehicle_event(
@@ -288,6 +294,14 @@ impl Player {
             |index, item| updates.push((index, item.clone())),
         )?
         .ok_or_else(|| invalid("no room for transient inventory"))?;
+        self.notify_plugin_menu_closed(
+            session,
+            if server {
+                plugin::REPLACED
+            } else {
+                plugin::PLAYER
+            },
+        )?;
         self.broadcast_hidden_equipment(session)?;
         if server && self.menus.active.id() != 0 {
             session
@@ -1110,6 +1124,9 @@ impl Player {
     pub(super) fn poll_menu(&mut self, session: &mut Session<'_>) -> io::Result<()> {
         self.refresh_crafting_limit(session)?;
         self.broadcast_hidden_equipment(session)?;
+        if self.menus.plugin.is_some() {
+            return self.poll_plugin_menu(session);
+        }
         if self
             .menus
             .lid
@@ -1443,7 +1460,12 @@ impl Player {
         if self.menus.active.id() != click.container_id {
             return Ok(());
         }
-        if self.abilities.mode == GameMode::Spectator || self.menus.active.is_lectern() {
+        if self.menus.plugin.is_some() && !self.allow_plugin_click(session, &click)? {
+            return self.resync_click(session, &click);
+        }
+        if self.menus.active.is_lectern()
+            || self.abilities.mode == GameMode::Spectator && self.menus.plugin.is_none()
+        {
             return self.resync_click(session, &click);
         }
         let mut inventory = self.inventory.clone();
@@ -1597,6 +1619,10 @@ impl Player {
                 return self.resync_click(session, &click);
             };
             screen.revision = revision;
+        }
+        if self.menus.plugin.is_some() && !self.commit_plugin_click(session, &active)? {
+            self.poll_plugin_menu(session)?;
+            return self.resync_click(session, &click);
         }
         // A forced offhand send doesn't update InventoryMenu.remoteSlots.
         // The next container poll publishes actual changes independently.

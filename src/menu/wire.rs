@@ -216,6 +216,40 @@ impl Click {
     }
 }
 
+/// Read length-prefixed stacks using the delimited component codec.
+pub fn read_plugin_stacks(
+    mut data: &[u8],
+    size: usize,
+    registry: &RegistrySnapshot,
+) -> io::Result<Vec<Option<Item>>> {
+    let mut items = Vec::with_capacity(size);
+    for _ in 0..size {
+        let length = bounded(&mut data, 256 * 1024)? as usize;
+        let (mut stack, rest) = data
+            .split_at_checked(length)
+            .ok_or_else(|| invalid("truncated plugin stack"))?;
+        data = rest;
+        let count = bounded(&mut stack, 99)? as u8;
+        if count == 0 {
+            finish(stack)?;
+            items.push(None);
+            continue;
+        }
+        let id = varint(&mut stack, 5)?;
+        let name = registry
+            .name("minecraft:item", id)
+            .filter(|name| *name != "minecraft:air")
+            .ok_or_else(|| invalid("unknown plugin item"))?;
+        let mut item = Item::new(name, count)?;
+        if !read_patch(stack, registry, &mut item)? {
+            return Err(invalid("unsupported plugin item stack"));
+        }
+        items.push(Some(item));
+    }
+    finish(data)?;
+    Ok(items)
+}
+
 // Stack presentation is a property of a particular packet, never part
 // of the inventory, cursor, dropped item or persisted component patch.
 #[derive(Clone, Copy, PartialEq, Eq)]

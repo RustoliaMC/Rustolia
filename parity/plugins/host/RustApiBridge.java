@@ -1,6 +1,7 @@
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -34,6 +35,8 @@ final class RustApiBridge {
     private final MethodHandle preflight, blockState, blockAt, blockSet, spawnEntity, registry, health;
     private final MethodHandle playerState, editPlayerState, playerEffects, editPlayerEffect;
     private final MethodHandle receiveEffect, decideEffect;
+    private final MethodHandle menuOpen, menuClose, menuWord;
+    private static final FunctionDescriptor MENU_WORD = FunctionDescriptor.of(JAVA_LONG, JAVA_INT);
     private static final FunctionDescriptor RECEIVE_EFFECT = FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_INT);
     private static final FunctionDescriptor DECIDE_EFFECT = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT);
     private final MethodHandle sendMessage, hasPermission, setGameMode, setItem, setVitals, removeEntity, configFlags;
@@ -93,13 +96,44 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_DOUBLE));
         configFlags = configFlagsHandle(symbols);
 
+        menuOpen = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_menu_open"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
+        menuClose = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_menu_close"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
         var lookup = MethodHandles.lookup();
+        menuWord = lookup.findStatic(RustApiBridge.class, "menuWord", MENU_WORD.toMethodType()
+            .insertParameterTypes(0, byte[].class));
         readDescriptor = lookup.findVirtual(PreflightCallbacks.class, "read", READ_DESCRIPTOR.toMethodType());
         visit = lookup.findVirtual(PreflightCallbacks.class, "visit", VISIT.toMethodType());
         readKey = lookup.findVirtual(TextReader.class, "read", READ_KEY.toMethodType());
         receiveEffect = lookup.findVirtual(EffectSnapshot.class, "receive", RECEIVE_EFFECT.toMethodType());
         decideEffect = lookup.findVirtual(EffectDecision.class, "decide", DECIDE_EFFECT.toMethodType());
         receivePosition = lookup.findVirtual(ItemPosition.class, "receive", RECEIVE_POSITION.toMethodType());
+    }
+
+    private static long menuWord(byte[] payload, int offset) {
+        long word = 0;
+        for (int n = 0; n < Math.min(Long.BYTES, payload.length - offset); n++) {
+            word |= Byte.toUnsignedLong(payload[offset + n]) << (56 - n * 8);
+        }
+        return word;
+    }
+
+    int openMenu(int id, int token, int size, byte[] payload, MemorySegment dispatch) {
+        try (var arena = Arena.ofConfined()) {
+            var read = linker.upcallStub(menuWord.bindTo(payload), MENU_WORD, arena);
+            return (int) menuOpen.invokeExact(id, token, size, payload.length, read, dispatch);
+        } catch (Throwable failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
+    int closeMenu(int id, int token) {
+        try {
+            return (int) menuClose.invokeExact(id, token);
+        } catch (Throwable failure) {
+            throw new IllegalStateException(failure);
+        }
     }
 
     private static final class PreflightCallbacks {

@@ -1604,13 +1604,16 @@ pub(super) fn run(
     let world = session.world;
     player.quit_ride(world);
     session.level_time.sleep_leave(session.slot.id);
+    let menu_closed = player.disconnect_plugin_menu(&mut session);
     let closed = player
         .leave_bed(&mut session, beds::Wake::Disconnect)
         .and(player.release_openers(&session));
     player.ender.close();
     player.stats.drain(&session);
     // A late event must not prevent the player checkpoint on disconnect.
-    let closed = closed.and(player.advance_owner_events(&mut session));
+    let closed = menu_closed
+        .and(closed)
+        .and(player.advance_owner_events(&mut session));
     player.stats.custom(&session, "minecraft:leave_game", 1);
     slot.notify_quit();
     slot.receive_experience(&mut player.experience, &mut player.xp_delay);

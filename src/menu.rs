@@ -26,8 +26,8 @@ mod wire;
 
 pub use wire::{
     CLOSE_SCREEN, CONTAINER_BUTTON_CLICK, CONTAINER_CLICK, CONTAINER_CLOSE, Click, OPEN_SCREEN,
-    SET_CONTENT, SET_CURSOR_ITEM, SET_SLOT, decode_button, decode_close, read_patch, supported,
-    supported_with_registry, write_stack,
+    SET_CONTENT, SET_CURSOR_ITEM, SET_SLOT, decode_button, decode_close, read_patch,
+    read_plugin_stacks, supported, supported_with_registry, write_stack,
 };
 pub(crate) use wire::{write_hand_stack, write_patch, write_stack_filtered};
 
@@ -378,6 +378,10 @@ impl Menu {
     pub fn cursor(&self) -> Option<&Item> {
         self.cursor.as_ref()
     }
+    pub(crate) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     pub fn container(&self) -> &[Option<Item>] {
         if self.is_crafting() { &[] } else { &self.top }
     }

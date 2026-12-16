@@ -95,6 +95,16 @@ public final class PluginLauncher extends LiveHost {
             return null;
         }).when(console).sendMessage(anyString());
         when(server.createWorldBorder()).thenCallRealMethod();
+        var holder = org.bukkit.inventory.InventoryHolder.class;
+        var type = org.bukkit.event.inventory.InventoryType.class;
+        var component = net.kyori.adventure.text.Component.class;
+        // CraftServer's implementations validate inputs and use CraftInventoryCreator.
+        when(server.createInventory(nullable(holder), anyInt())).thenCallRealMethod();
+        when(server.createInventory(nullable(holder), anyInt(), nullable(component))).thenCallRealMethod();
+        when(server.createInventory(nullable(holder), anyInt(), nullable(String.class))).thenCallRealMethod();
+        when(server.createInventory(nullable(holder), nullable(type))).thenCallRealMethod();
+        when(server.createInventory(nullable(holder), nullable(type), nullable(component))).thenCallRealMethod();
+        when(server.createInventory(nullable(holder), nullable(type), nullable(String.class))).thenCallRealMethod();
         when(server.getOperators()).thenAnswer(call -> commands.operators.list());
         var nameWithVersion = server.getName() + " (MC: " + version + ")";
         when(server.getVersion()).thenReturn(nameWithVersion);
@@ -266,6 +276,7 @@ public final class PluginLauncher extends LiveHost {
                 if (probeApi && name.equals("BridgeProbe")) LiveApiProbe.verify(this, actor.player);
                 commands.channels.advertise(id);
             }
+            if (event == Lifecycle.QUIT) commands.menus.disconnect(actor.player);
             notifyPlayer(actor.player, event);
         } finally {
             if (event == Lifecycle.QUIT) {

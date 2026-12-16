@@ -29,6 +29,7 @@ struct Exchange {
     partial: Vec<u8>,
     bytes: usize,
     packed_limit: usize,
+    menu_reply: Option<Vec<u8>>,
 }
 
 thread_local! {
@@ -593,6 +594,27 @@ pub(super) fn exchange_bytes(
     (status == 1 && reply.partial.is_empty()).then_some(reply.output)
 }
 
+/// Menu callbacks exchange binary stack payloads on the command channel.
+pub(crate) fn menu_exchange(
+    dispatch: Dispatch,
+    id: i32,
+    action: i32,
+    input: Vec<u8>,
+) -> Option<Vec<u8>> {
+    if FRAME.with_borrow(Option::is_some) || input.len() > crate::api_bridge::menus::LIMIT {
+        return None;
+    }
+    let length = input.len() as i32;
+    FRAME.set(Some(Exchange {
+        input,
+        menu_reply: Some(Vec::new()),
+        ..Default::default()
+    }));
+    let status = dispatch(id, action, length);
+    let frame = FRAME.take()?;
+    (status == 1).then_some(frame.menu_reply).flatten()
+}
+
 /// A single snapshot, low byte first: mode, flags, raw input with flight in
 /// bit 7, stance, then signed air and unsigned frozen ticks (16 bits each).
 /// Mode 255 is invalid.
@@ -642,6 +664,15 @@ pub extern "C" fn rustolia_command_write(word: i64, length: i32) -> i32 {
         FRAME.with_borrow_mut(|frame| {
             let frame = frame.as_mut()?;
             let count = usize::try_from(length).ok()?;
+            if let Some(reply) = &mut frame.menu_reply {
+                if !(1..=8).contains(&count)
+                    || reply.len() + count > crate::api_bridge::menus::LIMIT
+                {
+                    return None;
+                }
+                reply.extend_from_slice(&word.to_be_bytes()[..count]);
+                return Some(0);
+            }
             // Only a final packed growth decision can exceed a message line.
             let size = frame.partial.len() + count;
             if count > 8

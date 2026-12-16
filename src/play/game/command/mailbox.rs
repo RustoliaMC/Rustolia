@@ -63,6 +63,13 @@ pub(in crate::play) enum Request {
         slot: usize,
         item: Option<crate::player_data::Item>,
     },
+    PluginOpenMenu {
+        token: i32,
+        title: crate::nbt::Tag,
+        contents: Vec<Option<crate::player_data::Item>>,
+        callback: crate::play::roster::PluginMenuCallback,
+    },
+    PluginCloseMenu(i32),
     TransferServer(Arc<[u8]>),
     Target(Action, Receipt),
     Teleport(Teleport),
@@ -731,6 +738,15 @@ impl Player {
                     session.publish(self);
                     self.send_slot(session.conn, session.registry, slot)?;
                 }
+                Request::PluginOpenMenu {
+                    token,
+                    title,
+                    contents,
+                    callback,
+                } => {
+                    self.open_plugin_menu(session, token, title, contents, callback)?;
+                }
+                Request::PluginCloseMenu(token) => self.close_plugin_menu(session, token)?,
                 Request::Whisper(packet) => super::message::receive(session, &packet)?,
                 Request::Teleport(request) => request.apply(self, session)?,
                 Request::Camera(target) => self.camera_request(session, target)?,

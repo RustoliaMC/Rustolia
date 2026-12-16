@@ -11656,5 +11656,41 @@
     "kind": "integration",
     "behavior": "The Java live TCP probe checks DustOptions color and scale, offsets, count and force. At 60 blocks only the forced packet arrives. The empty receiver list delivers nothing, and a singleton receiver list excludes the observer.",
     "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftServer.java",
+    "kind": "integration",
+    "behavior": "The live Java host in parity/jvm/test.sh exercises all six inventory factories at pinned Canvas 0cb80d2c, rejects size five and invalid type or title arguments, and builds a titled 27-slot chest.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHumanEntity.java",
+    "kind": "unit",
+    "behavior": "The native custom menu ABI rejects invalid IDs, tokens, sizes, lengths, missing callbacks and inactive sessions.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#menu_abi_rejects_invalid_arguments_and_inactive_sessions"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHumanEntity.java",
+    "kind": "integration",
+    "behavior": "The Java TCP probe in parity/jvm/test.sh checks an off-owner open rejection, an owner-thread veto with no open packet, and an approved chest view with a bold Adventure title, three diamonds and a named paper stack. The Rust fixture also decodes a native one-row menu open and content.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/network/ServerGamePacketListenerImpl.java",
+    "kind": "integration",
+    "behavior": "The Java TCP probe checks raw slot, slot type, click type, action, current item and cursor on the player owner. A veto retains all three diamonds and sends a full resync. Allowed clicks move the diamonds through the cursor to the hotbar and synchronize both inventories.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHumanEntity.java",
+    "kind": "integration",
+    "behavior": "The Java TCP probe observes PLUGIN and PLAYER reasons, checks the server close packet and restored crafting view, and verifies a DISCONNECT close on the player owner before quit.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/network/ServerGamePacketListenerImpl.java",
+    "kind": "integration",
+    "behavior": "The Rust TCP fixture decodes the queued generic_9x1 screen, 45-slot initial contents and server close packet. The companion Java TCP probe covers generic_9x3 opens, click resyncs and both server and client close routes.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
   }
 ]

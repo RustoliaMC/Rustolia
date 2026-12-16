@@ -17,6 +17,9 @@ import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundChangeDifficultyPacket;
+import net.minecraft.network.protocol.game.ClientboundContainerClosePacket;
+import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket;
+import net.minecraft.network.protocol.game.ClientboundOpenScreenPacket;
 import net.minecraft.network.protocol.game.ClientboundExplodePacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
@@ -32,6 +35,7 @@ import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateMobEffectPacket;
+import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
@@ -39,6 +43,7 @@ import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
@@ -77,6 +82,16 @@ import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
+import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.inventory.InventoryAction;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryCloseEvent;
+import org.bukkit.event.inventory.InventoryCloseEvent.Reason;
+import org.bukkit.event.inventory.InventoryOpenEvent;
+import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryView;
 import org.bukkit.event.entity.EntityPotionEffectEvent.Action;
 import org.bukkit.event.weather.LightningStrikeEvent;
 import org.bukkit.event.world.SpawnChangeEvent;
@@ -709,6 +724,256 @@ final class LiveApiProbe {
         }
     }
 
+    private static final class MenuProbe extends Command implements PluginIdentifiableCommand, Listener {
+        private static final String COMMAND = "bridgemenu";
+        private static final String MARKER = "Custom menu probe ";
+        private static final Component TITLE = Component.text("Plugin Shop")
+            .decorate(net.kyori.adventure.text.format.TextDecoration.BOLD);
+        private final LiveHost host;
+        private final Plugin plugin;
+        private final Player player;
+        private final Inventory inventory;
+        private final InventoryView crafting;
+        private final List<Reason> closes = new ArrayList<>();
+        private boolean cancelOpen = true, cancelClick = true, disconnect;
+        private int opens, clicks;
+
+        MenuProbe(LiveHost host, Plugin plugin, Player player) {
+            super(COMMAND);
+            this.host = host;
+            this.plugin = plugin;
+            this.player = player;
+            expectFailureMessage(IllegalArgumentException.class,
+                "Size for custom inventory must be a multiple of 9 between 9 and 54 slots (got 5)",
+                () -> Bukkit.createInventory(null, 5));
+            expectFailureMessage(IllegalArgumentException.class, "InventoryType cannot be null",
+                () -> Bukkit.createInventory(null, (InventoryType) null));
+            expectFailure(IllegalArgumentException.class,
+                () -> Bukkit.createInventory(null, InventoryType.CHEST, (String) null));
+            for (var chest : List.of(Bukkit.createInventory(null, 27), Bukkit.createInventory(null, 27, "Legacy"),
+                Bukkit.createInventory(null, InventoryType.CHEST),
+                Bukkit.createInventory(null, InventoryType.CHEST, "Legacy"),
+                Bukkit.createInventory(null, InventoryType.CHEST, TITLE))) {
+                if (chest.getSize() != 27 || chest.getType() != InventoryType.CHEST) {
+                    throw new AssertionError("Unexpected custom chest overload result");
+                }
+            }
+            inventory = Bukkit.createInventory(null, 27, TITLE);
+            inventory.setItem(0, new ItemStack(Material.DIAMOND, 3));
+            var named = new ItemStack(Material.PAPER);
+            named.editMeta(meta -> meta.customName(Component.text("Shop receipt")));
+            inventory.setItem(1, named);
+            crafting = player.getOpenInventory();
+            if (crafting.getType() != InventoryType.CRAFTING) throw new AssertionError("Missing crafting view");
+            expectFailure(IllegalArgumentException.class, () -> player.openInventory((Inventory) null));
+            CompletableFuture.runAsync(() -> {
+                expectFailureMessage(IllegalStateException.class, "Not on player owner", () -> player.openInventory(inventory));
+                expectFailureMessage(IllegalStateException.class, "Not on player owner", player::closeInventory);
+            }).join();
+            host.manager.registerEvent(InventoryOpenEvent.class, this, EventPriority.NORMAL, (ignored, raw) -> {
+                var event = (InventoryOpenEvent) raw;
+                if (event.getPlayer() != player) return;
+                var view = event.getView();
+                if (!host.ownsEntity(player) || view.getTopInventory() != inventory
+                    || view.getBottomInventory() != player.getInventory() || !view.title().equals(TITLE)) {
+                    throw new AssertionError("Unexpected open event view or owner");
+                }
+                opens++;
+                event.setCancelled(cancelOpen);
+            }, plugin);
+            host.manager.registerEvent(InventoryClickEvent.class, this, EventPriority.NORMAL, (ignored, raw) -> {
+                var event = (InventoryClickEvent) raw;
+                if (event.getWhoClicked() != player) return;
+                boolean bottom = clicks == 2;
+                if (!host.ownsEntity(player) || event.getView() != player.getOpenInventory()
+                    || event.getInventory() != inventory || event.getRawSlot() != (bottom ? 56 : 0)
+                    || event.getSlotType() != (bottom ? InventoryType.SlotType.QUICKBAR : InventoryType.SlotType.CONTAINER)
+                    || event.getClick() != ClickType.LEFT
+                    || event.getAction() != (bottom ? InventoryAction.PLACE_ALL : InventoryAction.PICKUP_ALL)
+                    || !(bottom ? diamonds(event.getCursor()) && event.getCurrentItem() == null
+                        : diamonds(event.getCurrentItem()) && event.getCursor().isEmpty())) {
+                    throw new AssertionError("Unexpected custom menu click event");
+                }
+                clicks++;
+                event.setCancelled(cancelClick);
+            }, plugin);
+            host.manager.registerEvent(InventoryCloseEvent.class, this, EventPriority.NORMAL, (ignored, raw) -> {
+                var event = (InventoryCloseEvent) raw;
+                if (event.getPlayer() != player) return;
+                if (!host.ownsEntity(player) || event.getView() != player.getOpenInventory()
+                    || event.getView().getTopInventory() != inventory) {
+                    throw new AssertionError("Unexpected close event view or owner");
+                }
+                closes.add(event.getReason());
+            }, plugin);
+            host.manager.registerEvent(PlayerQuitEvent.class, this, EventPriority.NORMAL, (ignored, raw) -> {
+                if (((PlayerQuitEvent) raw).getPlayer() != player) return;
+                if (disconnect && (!closes.equals(List.of(Reason.PLUGIN, Reason.PLAYER, Reason.DISCONNECT))
+                    || player.getOpenInventory() != crafting)) {
+                    host.failure.compareAndSet(null, new AssertionError("Missing disconnect close event " + closes));
+                } else if (disconnect) {
+                    var observer = Bukkit.getPlayerExact("BridgeObserver");
+                    if (observer == null || host.api.playerSendMessage(observer.getEntityId(), MARKER + "disconnected") != 1) {
+                        host.failure.compareAndSet(null, new AssertionError("Could not report the disconnect close"));
+                    }
+                }
+                HandlerList.unregisterAll(this);
+                unregister(Bukkit.getCommandMap());
+                Bukkit.getCommandMap().getKnownCommands().values().removeIf(command -> command == this);
+            }, plugin);
+        }
+
+        @Override public Plugin getPlugin() { return plugin; }
+
+        private static boolean diamonds(ItemStack item) {
+            return item != null && item.getType() == Material.DIAMOND && item.getAmount() == 3;
+        }
+
+        private void open(int count) {
+            var view = player.openInventory(inventory);
+            if (view == null || player.getOpenInventory() != view || view.getTopInventory() != inventory || opens != count) {
+                throw new AssertionError("Custom chest did not become the open view");
+            }
+        }
+
+        @Override public boolean execute(CommandSender sender, String label, String[] args) {
+            if (sender != player || !host.ownsEntity(player) || args.length != 1) {
+                throw new AssertionError("Unexpected custom menu probe command");
+            }
+            switch (args[0]) {
+                case "cancel" -> {
+                    if (player.openInventory(inventory) != null || opens != 1 || player.getOpenInventory() != crafting) {
+                        throw new AssertionError("Cancelled open did not preserve the crafting view");
+                    }
+                    cancelOpen = false;
+                }
+                case "barrier" -> { }
+                case "open" -> open(2);
+                case "allow" -> {
+                    if (clicks != 1 || !diamonds(inventory.getItem(0))) {
+                        throw new AssertionError("Cancelled click changed the plugin chest");
+                    }
+                    cancelClick = false;
+                }
+                case "close" -> {
+                    if (clicks != 3 || inventory.getItem(0) != null
+                        || !diamonds(player.getInventory().getItem(2)) || !player.getItemOnCursor().isEmpty()) {
+                        throw new AssertionError("Allowed clicks did not synchronize the chest, cursor and player inventory");
+                    }
+                    player.closeInventory();
+                    if (!closes.equals(List.of(Reason.PLUGIN)) || player.getOpenInventory() != crafting) {
+                        throw new AssertionError("Plugin close did not restore the crafting view");
+                    }
+                }
+                case "reopen" -> open(3);
+                case "player-close" -> {
+                    if (!closes.equals(List.of(Reason.PLUGIN, Reason.PLAYER)) || player.getOpenInventory() != crafting) {
+                        throw new AssertionError("Client close did not restore the crafting view");
+                    }
+                }
+                case "disconnect" -> {
+                    open(4);
+                    disconnect = true;
+                }
+                default -> throw new AssertionError("Unknown custom menu phase");
+            }
+            if (host.api.playerSendMessage(player.getEntityId(), MARKER + args[0]) != 1) {
+                throw new AssertionError("Could not report the custom menu phase");
+            }
+            return true;
+        }
+
+        private static void phase(LocalClient client, String phase, boolean rejectOpen) throws Exception {
+            client.command(COMMAND + " " + phase);
+            while (true) {
+                var packet = client.receivePlayPacket();
+                if (rejectOpen && packet instanceof ClientboundOpenScreenPacket) {
+                    throw new AssertionError("Cancelled open emitted an open screen");
+                }
+                if (packet instanceof ClientboundSystemChatPacket chat && chat.content().getString().equals(MARKER + phase)) return;
+            }
+        }
+
+        private static ClientboundContainerSetContentPacket openPacket(LocalClient client, String phase) throws Exception {
+            client.command(COMMAND + " " + phase);
+            var screen = next(client, ClientboundOpenScreenPacket.class);
+            if (screen.getType() != net.minecraft.world.inventory.MenuType.GENERIC_9x3
+                || !screen.getTitle().getString().equals("Plugin Shop") || !screen.getTitle().getStyle().isBold()) {
+                throw new AssertionError("Unexpected custom open screen packet");
+            }
+            return content(client, screen.getContainerId());
+        }
+
+        private static ClientboundContainerSetContentPacket content(LocalClient client, int id) throws Exception {
+            while (true) {
+                var contents = next(client, ClientboundContainerSetContentPacket.class);
+                if (contents.containerId() == id && contents.items().size() == 63) return contents;
+            }
+        }
+
+        static void verifyPackets(LocalClient client) throws Exception {
+            phase(client, "cancel", true);
+            phase(client, "barrier", true);
+            var opened = openPacket(client, "open");
+            int id = opened.containerId();
+            if (!opened.items().getFirst().is(Items.DIAMOND) || opened.items().getFirst().getCount() != 3
+                || !opened.items().get(1).getHoverName().getString().equals("Shop receipt")
+                || !opened.carriedItem().isEmpty()) {
+                throw new AssertionError("Unexpected initial custom container content");
+            }
+            client.click(id, opened.stateId(), 0, 0, ContainerInput.PICKUP);
+            var reverted = content(client, id);
+            if (!reverted.items().getFirst().is(Items.DIAMOND) || reverted.items().getFirst().getCount() != 3
+                || !reverted.carriedItem().isEmpty()) {
+                throw new AssertionError("Cancelled click did not restore the authoritative menu");
+            }
+            phase(client, "allow", false);
+            // Use a stale state ID to exercise full synchronization after the allowed clicks.
+            client.click(id, opened.stateId(), 0, 0, ContainerInput.PICKUP);
+            var picked = content(client, id);
+            if (!picked.items().getFirst().isEmpty() || !picked.carriedItem().is(Items.DIAMOND)
+                || picked.carriedItem().getCount() != 3) {
+                throw new AssertionError("Allowed click did not pick up the plugin stack");
+            }
+            client.click(id, reverted.stateId(), 56, 0, ContainerInput.PICKUP);
+            var placed = content(client, id);
+            if (!placed.items().get(56).is(Items.DIAMOND) || placed.items().get(56).getCount() != 3
+                || !placed.carriedItem().isEmpty()) {
+                throw new AssertionError("Allowed click did not put the stack in the player hotbar");
+            }
+            client.command(COMMAND + " close");
+            if (next(client, ClientboundContainerClosePacket.class).getContainerId() != id) {
+                throw new AssertionError("Plugin closed the wrong menu");
+            }
+            var reopened = openPacket(client, "reopen");
+            if (!reopened.items().get(56).is(Items.DIAMOND) || reopened.items().get(56).getCount() != 3) {
+                throw new AssertionError("Reopen did not include the player's updated hotbar");
+            }
+            client.send(client.server, new ServerboundContainerClosePacket(reopened.containerId()));
+            phase(client, "player-close", true);
+            openPacket(client, "disconnect");
+        }
+
+        private static <T extends net.minecraft.network.protocol.Packet<?>> T next(LocalClient client, Class<T> type)
+                throws Exception {
+            while (true) {
+                var packet = client.receivePlayPacket();
+                if (type.isInstance(packet)) return type.cast(packet);
+                if (packet instanceof ClientboundSystemChatPacket chat
+                    && chat.content().getString().contains("An internal error occurred")) {
+                    throw new AssertionError("Custom menu command failed: " + chat.content().getString());
+                }
+            }
+        }
+
+        static void awaitDisconnect(LocalClient observer) throws Exception {
+            while (true) {
+                var packet = next(observer, ClientboundSystemChatPacket.class);
+                if (packet.content().getString().equals(MARKER + "disconnected")) return;
+            }
+        }
+    }
+
     static void verify(LiveHost host, Player player) {
         if (!previewVerified) throw new AssertionError("Missing live block placement preview");
         var api = host.api;
@@ -891,6 +1156,7 @@ final class LiveApiProbe {
             }
         }
         Bukkit.getCommandMap().register("rustoliaprobe", new PlayerStateCommand());
+        Bukkit.getCommandMap().register("rustoliaprobe", new MenuProbe(host, plugin, player));
         var inventory = player.getInventory();
         var diamonds = new ItemStack(Material.DIAMOND, 3);
         CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class,
@@ -1211,6 +1477,9 @@ final class LiveApiProbe {
                 throw new AssertionError("Unexpected ability flags " + flight);
             }
             if (explosionPackets != 2) throw new AssertionError("Expected two approved explosion packets, got " + explosionPackets);
+            MenuProbe.verifyPackets(client);
+            socket.shutdownOutput();
+            MenuProbe.awaitDisconnect(observer);
         }
     }
 }

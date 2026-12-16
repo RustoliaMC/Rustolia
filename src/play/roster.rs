@@ -563,6 +563,9 @@ pub enum PluginVital {
     Exhaustion(f32),
 }
 
+/// Calls the host on the current player owner with a bounded menu payload.
+pub type PluginMenuCallback = Arc<dyn Fn(i32, Vec<u8>) -> Option<Vec<u8>> + Send + Sync>;
+
 /// Optional, detached per-login view. Inventory slots follow PlayerData
 /// order. An unchanged inventory is shared across consecutive snapshots.
 #[derive(Clone, Debug, PartialEq)]
@@ -746,6 +749,35 @@ impl PlayerEntities {
             return None;
         }
         self.plugin_command(id, mailbox::Request::PluginSetItem { slot, item })
+    }
+
+    /// Queue a validated plugin chest on its player's connection.
+    pub fn plugin_open_menu(
+        &self,
+        id: i32,
+        token: i32,
+        title: crate::nbt::Tag,
+        contents: Vec<Option<crate::player_data::Item>>,
+        callback: PluginMenuCallback,
+    ) -> Option<bool> {
+        if token <= 0 || !(9..=54).contains(&contents.len()) || !contents.len().is_multiple_of(9) {
+            return None;
+        }
+        self.plugin_command(
+            id,
+            mailbox::Request::PluginOpenMenu {
+                token,
+                title,
+                contents,
+                callback,
+            },
+        )
+    }
+
+    /// Close only the menu accepted for this token.
+    pub fn plugin_close_menu(&self, id: i32, token: i32) -> Option<bool> {
+        (token > 0).then_some(())?;
+        self.plugin_command(id, mailbox::Request::PluginCloseMenu(token))
     }
 
     /// Queue a vitals edit for the current player owner.
