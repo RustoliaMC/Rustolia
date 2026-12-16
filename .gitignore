@@ -24,3 +24,5 @@ build
 # Rustolia
 /target/
 /Rustolia-server/
+__pycache__/
+*.pyc
