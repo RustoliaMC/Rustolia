@@ -1,7 +1,9 @@
 //! Dedicated console and autosaves run on the host thread, outside tick workers.
 
 use rustolia::play::LocalServer;
+use rustolia::scheduler::TickWorld;
 use std::io::{self, BufRead};
+use std::num::NonZeroUsize;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -11,6 +13,47 @@ const HEALTH_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 enum Event {
     Command(io::Result<String>),
     Stop,
+}
+
+pub(super) fn scheduler_command(
+    live: &TickWorld,
+    command: &[&str],
+    output: super::ConsoleOutput,
+) -> bool {
+    match command {
+        ["workers", count] => match count.parse::<NonZeroUsize>() {
+            Ok(count) => match live.resize_workers(count) {
+                Ok(()) => output.line("Worker count: ", format_args!("{}", live.worker_count())),
+                Err(error) => output.error("Worker resize failed: ", format_args!("{error}")),
+            },
+            Err(_) => output.error("", format_args!("Worker count must be a positive integer.")),
+        },
+        ["workers", ..] => output.error("", format_args!("Usage: workers <count>")),
+        ["profiler" | "spark"] => {
+            if let Some(snapshot) = live.spark_snapshot() {
+                let global_tps = snapshot
+                    .global_tps
+                    .map_or_else(|| "unavailable".to_owned(), |tps| format!("{tps:.2}"));
+                output.line(
+                    "Region Profiler V2 / Spark ",
+                    format_args!(
+                        "policy={:?} workers={} regions={} global_tps={global_tps} target_tps={} pending={} global_frozen={} sprinting={}",
+                        snapshot.policy,
+                        snapshot.worker_count,
+                        snapshot.world.regions.len(),
+                        snapshot.target_tps,
+                        snapshot.pending_tasks,
+                        snapshot.global_frozen,
+                        snapshot.global_sprinting,
+                    ),
+                );
+            } else {
+                output.error("", format_args!("Region profiler snapshot unavailable."));
+            }
+        }
+        _ => return false,
+    }
+    true
 }
 
 pub(super) fn live_command(
@@ -30,6 +73,9 @@ pub(super) fn live_command(
             Ok(summary) => output.line("Reloaded data packs. ", format_args!("{summary}")),
             Err(error) => output.error("Data pack reload failed: ", format_args!("{error}")),
         },
+        ["workers" | "profiler" | "spark", ..] => {
+            return scheduler_command(&server.world_access().scheduler(), command, *output);
+        }
         _ => return false,
     }
     true

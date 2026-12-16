@@ -12,7 +12,7 @@ pub use executor::Executor;
 use executor::WorkerPool;
 pub use policy::SchedulerPolicy;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
@@ -133,6 +133,7 @@ pub struct TickWorld {
     changed: Condvar,
     pub(super) epoch: Instant,
     pub(super) overloaded_log_millis: i64,
+    live_overloaded_log_millis: AtomicI64,
     queue_limit: usize,
     global: Option<(GlobalQueue, TickSender)>,
 }
@@ -180,6 +181,7 @@ impl TickWorld {
             policy: SchedulerPolicy::Edf,
             pool: None,
             overloaded_log_millis: world.overloaded_log_millis,
+            live_overloaded_log_millis: AtomicI64::new(world.overloaded_log_millis),
             changed: Condvar::new(),
             queue_limit,
             global: clock
@@ -302,17 +304,18 @@ impl TickWorld {
             {
                 handle.timings.lock().unwrap().extend_window();
             }
-            handle.tick(
-                self,
-                rate,
-                |tick, data| {
-                    if tick.start.broadcast {
-                        self.request_tick_update();
-                    }
-                    visit(tick, self, data)
-                },
-                &mut results,
-            )
+            let visit = |tick: Tick, data: RegionDataMut<'_>| {
+                if tick.start.broadcast {
+                    self.request_tick_update();
+                }
+                visit(tick, self, data)
+            };
+            let threshold = self.live_overloaded_log_millis.load(Ordering::Relaxed);
+            if threshold == self.overloaded_log_millis {
+                handle.tick(self, rate, visit, &mut results);
+            } else {
+                handle.tick_with_live_threshold(self, rate, threshold, visit, &mut results);
+            }
         }));
         let mut batch = self.lock();
         // Even a failed tick must return its claim and completed task holds.
@@ -331,10 +334,12 @@ impl TickWorld {
         visit: &(impl Fn(GlobalTick, &Self) + ?Sized),
     ) {
         let start = nanos(self.epoch);
-        let control =
-            clock
-                .schedule
-                .begin(&mut clock.state, start, rate, self.overloaded_log_millis);
+        let control = clock.schedule.begin(
+            &mut clock.state,
+            start,
+            rate,
+            self.live_overloaded_log_millis.load(Ordering::Relaxed),
+        );
         if let Some(missed) = control.overload_ns {
             self.warn_overload(None, missed);
         }

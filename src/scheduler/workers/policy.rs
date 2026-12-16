@@ -23,6 +23,46 @@ impl From<SchedulerKind> for SchedulerPolicy {
     }
 }
 
+impl SchedulerPolicy {
+    pub fn from_config(config: &crate::config::CanvasConfig) -> std::io::Result<Self> {
+        let server = &config.server;
+        let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
+        // The Canvas schema retains runtime extensions in the source YAML.
+        if server.ignored_paths().iter().any(|path| {
+            matches!(
+                path.as_str(),
+                "region-scheduler.policy" | "region-scheduler.scheduler"
+            )
+        }) {
+            let yaml: serde_json::Value =
+                serde_saphyr::from_str(server.original_yaml().trim_start_matches('\u{feff}'))
+                    .map_err(|error| invalid(format!("canvas-server.yml: {error}")))?;
+            let scheduler = &yaml["region-scheduler"];
+            let value = scheduler
+                .get("policy")
+                .or_else(|| scheduler.get("scheduler"));
+            let kind = match value.and_then(serde_json::Value::as_str).map(str::to_ascii_lowercase).as_deref() {
+                Some("edf") => SchedulerKind::Edf,
+                Some("affinity") => SchedulerKind::Affinity,
+                Some("work_stealing" | "work-stealing" | "workstealing") => SchedulerKind::WorkStealing,
+                _ => return Err(invalid(
+                    "canvas-server.yml: region-scheduler.policy must be EDF, AFFINITY, or WORK_STEALING".into(),
+                )),
+            };
+            return Ok(kind.into());
+        }
+        let paper = config.paper.global.original_yaml();
+        if !paper.is_empty() {
+            let yaml: crate::paper_config_runtime::Node = serde_saphyr::from_str(paper)
+                .map_err(|error| invalid(format!("paper-global.yml: {error}")))?;
+            if yaml.get(&["threaded-regions", "scheduler"]).is_some() {
+                return Ok(config.moonrise().scheduler.into());
+            }
+        }
+        Ok(Self::default())
+    }
+}
+
 type Deadline = (i64, RegionId);
 
 enum Lanes {

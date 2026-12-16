@@ -1,8 +1,28 @@
 //! ScheduledHandleTickState.tickStart and Util.formatNanosToLargestDecimalUnit.
-use super::{RegionId, TickWorld};
+use super::*;
 use std::io::Write;
 
 impl TickWorld {
+    /// Change the warning threshold used by subsequent global and region ticks.
+    pub fn set_overloaded_log_millis(&self, millis: u64) -> Result<(), ScheduleError> {
+        let millis = i64::try_from(millis).map_err(|_| ScheduleError::InvalidDelay)?;
+        let mut batch = self.batch.lock().map_err(|_| ScheduleError::Stopped)?;
+        if batch.stopped {
+            return Err(ScheduleError::Stopped);
+        }
+        batch
+            .world
+            .set_overloaded_log_millis(millis)
+            .map_err(|_| ScheduleError::InvalidDelay)?;
+        self.live_overloaded_log_millis
+            .store(millis, Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub fn overloaded_log_millis(&self) -> u64 {
+        self.live_overloaded_log_millis.load(Ordering::Relaxed) as u64
+    }
+
     #[cold]
     pub(in crate::scheduler) fn warn_overload(&self, region: Option<RegionId>, missed: i64) {
         // Only overdue regions need a center. Drop the topology lock before
@@ -23,6 +43,52 @@ impl TickWorld {
         };
         let delay = duration(missed);
         format!("{target} missed deadline by {delay}! Is the scheduler overloaded?")
+    }
+}
+
+impl Handle {
+    pub(super) fn tick_with_live_threshold(
+        &mut self,
+        live: &TickWorld,
+        rate: TickRate,
+        threshold: i64,
+        visit: impl Fn(Tick, RegionDataMut<'_>),
+        results: &mut TickResults,
+    ) {
+        let start = nanos(live.epoch);
+        let control = self.schedule.begin(&mut self.state, start, rate, threshold);
+        if let Some(missed) = control.overload_ns {
+            live.warn_overload(Some(self.data.owner()), missed);
+        }
+        self.timings
+            .lock()
+            .unwrap()
+            .begin(start, self.schedule.current);
+        let tick = Tick {
+            lateness_ns: start.saturating_sub(self.schedule.next).max(0),
+            region: self.data.owner(),
+            number: self.schedule.current,
+            runs_game_elements: self.state.runs_game_elements(),
+            sprinting: self.state.is_sprinting(),
+            start: control,
+        };
+        self.queue.drain_scoped(
+            Some(&mut QueueScope {
+                live,
+                data: &mut self.data,
+            }),
+            || live.run_world_task(),
+        );
+        results.released = self.tasks.run_due(tick);
+        self.entities.tick(tick, results);
+        let now = nanos(live.epoch);
+        let requested = now >= self.next_bar && self.entities.subscribed();
+        self.sample_bars(now, rate, requested);
+        visit(tick, self.data.view());
+        let end = nanos(live.epoch);
+        self.schedule.advance(start, end, control.interval_ns);
+        self.state.tick_end(end);
+        self.timings.lock().unwrap().finish(end);
     }
 }
 

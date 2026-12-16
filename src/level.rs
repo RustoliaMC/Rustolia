@@ -44,7 +44,7 @@ pub(crate) fn check_directory(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// An empty save directory may already contain per-world configuration.
+/// An uninitialized save directory may already contain configuration and data packs.
 /// Check both paths even for existing saves before loading their settings.
 pub fn fresh_world(directory: &Path) -> io::Result<bool> {
     check_directory(directory)?;
@@ -58,12 +58,11 @@ pub fn fresh_world(directory: &Path) -> io::Result<bool> {
         }
     }
     for entry in fs::read_dir(directory)? {
-        if !entry?
-            .file_name()
-            .to_str()
-            .is_some_and(|name| CONFIG.contains(&name))
-        {
-            return Ok(false);
+        let entry = entry?;
+        match entry.file_name().to_str() {
+            Some(name) if CONFIG.contains(&name) => {}
+            Some("datapacks") if entry.file_type()?.is_dir() => {}
+            _ => return Ok(false),
         }
     }
     Ok(true)

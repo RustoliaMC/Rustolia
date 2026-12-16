@@ -10,7 +10,7 @@ use rustolia::properties::ServerProperties;
 use rustolia::queue::Priority;
 use rustolia::region::ChunkPos;
 use rustolia::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
-use rustolia::scheduler::{ChunkTarget, Scheduler};
+use rustolia::scheduler::{ChunkTarget, Scheduler, SchedulerPolicy};
 use rustolia::server::Server;
 use rustolia::tick::{Action, TickRate};
 use std::error::Error;
@@ -66,7 +66,7 @@ impl ConsoleOutput {
         }
         if let Some(change) = report.overloaded_log_millis {
             changes.push(format!(
-                "overloaded-log-millis {} → {} (restart required)",
+                "overloaded-log-millis {} → {}",
                 change.previous, change.current
             ));
         }
@@ -120,11 +120,12 @@ pub fn serve(path: &Path) -> Result<(), Box<dyn Error>> {
         config.server.region_scheduler.default_tick_rate,
     )?);
     scheduler.set_overloaded_log_millis(config.server.region_scheduler.overloaded_log_millis)?;
-    let server = Server::start(
+    let server = Server::start_with_policy(
         listener,
         &properties,
         scheduler,
         NonZeroUsize::new(2).unwrap(),
+        SchedulerPolicy::from_config(config)?,
     )?;
     println!(
         "Rustolia 26.3 | status only | {} | type help for commands",
@@ -160,6 +161,9 @@ fn run(
     output: &mut ConsoleOutput,
 ) -> Result<(), Box<dyn Error>> {
     let live = server.handle();
+    if host::scheduler_command(&live, command, *output) {
+        return Ok(());
+    }
     match command {
         [] => {}
         ["stats"] => output.line("", format_args!("{:?}", live.stats())),
@@ -171,6 +175,9 @@ fn run(
             let report = config.reload()?;
             if let Some(change) = report.default_tick_rate {
                 live.set_rate(TickRate::new(change.current)?)?;
+            }
+            if let Some(change) = report.overloaded_log_millis {
+                live.set_overloaded_log_millis(change.current as u64)?;
             }
             output.config_reloaded(report);
         }
@@ -215,7 +222,7 @@ fn run(
             }
         }
         _ => println!(
-            "stats | rate <tps> | pause | play | reload-status | reload-config | chunk <load|request|state|pause|play|unload> <x> <z> | stop"
+            "stats | rate <tps> | pause | play | workers <count> | profiler (spark) | reload-status | reload-config | chunk <load|request|state|pause|play|unload> <x> <z> | stop"
         ),
     }
     Ok(())
@@ -329,6 +336,7 @@ fn configured(
     canvas: &rustolia::config::CanvasConfig,
 ) -> io::Result<PlaySettings> {
     let mut settings = PlaySettings::from_config_at(properties, canvas, root)?;
+    settings.config_root = Some(root.to_path_buf());
     settings.apply_overworld_settings(root, directory, &properties.level_name)?;
     Ok(settings)
 }
@@ -607,6 +615,7 @@ fn dispatch(
             println!("{}", rustolia::commands::loot::USAGE);
             println!("{}", rustolia::commands::attribute::USAGE);
             println!("reload-config | datapack list [enabled] | datapack reload");
+            println!("workers <count> | profiler (spark)");
             println!("recipe <give|take> <player|@a> <recipe|*>");
             println!("playsound <sound> <source> <targets> [x y z] [volume] [pitch] [minVolume]");
             println!("stopsound <targets> [source|*] [sound]");

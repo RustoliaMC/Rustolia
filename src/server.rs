@@ -1,7 +1,7 @@
 //! Startup for the single-world runtime and its server-list listener. The
 //! status listener remains independent of simulation, including on reload.
 use crate::properties::ServerProperties;
-use crate::scheduler::{Executor, RuntimeStats, Scheduler, TickWorld};
+use crate::scheduler::{Executor, RuntimeStats, Scheduler, SchedulerPolicy, TickWorld};
 use crate::status::{StatusResponse, StatusService};
 use std::io;
 use std::net::{SocketAddr, TcpListener};
@@ -23,14 +23,26 @@ impl Server {
         world: Scheduler,
         workers: NonZeroUsize,
     ) -> io::Result<Self> {
+        Self::start_with_policy(listener, properties, world, workers, SchedulerPolicy::Edf)
+    }
+
+    pub fn start_with_policy(
+        listener: TcpListener,
+        properties: &ServerProperties,
+        world: Scheduler,
+        workers: NonZeroUsize,
+        policy: SchedulerPolicy,
+    ) -> io::Result<Self> {
         let status = StatusService::start(
             listener,
             StatusResponse::from_properties(properties)?,
             NonZeroUsize::new(4).unwrap(),
         )?;
-        let executor = world.start(
+        let executor = Executor::start_with_policy(
+            world,
             workers,
             NonZeroUsize::new(65536).unwrap(),
+            policy,
             |_, _, _| {},
             |_, _| {},
         )?;

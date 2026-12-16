@@ -855,9 +855,11 @@ impl World {
         let deferred_signs = sign_seams.clone();
         let index = Index::default();
         let published = index.clone();
-        let executor = scheduler.start(
+        let executor = Executor::start_with_policy(
+            scheduler,
             NonZeroUsize::new(3).unwrap(),
             NonZeroUsize::new(1024).unwrap(),
+            settings.scheduler_policy,
             move |tick, live, mut data| {
                 let clock = data.get_or_create(&redstone_key);
                 if tick.runs_game_elements {

@@ -8,10 +8,11 @@ use rustolia::{
 };
 use std::{
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Write},
     path::Path,
     process::{Command, Output, Stdio},
-    sync::Arc,
+    sync::{Arc, mpsc},
+    thread,
 };
 
 fn put(root: &Path, name: &str, data: &str) {
@@ -33,6 +34,9 @@ fn local_reload_publishes_mode_one_and_rejects_an_invalid_generation() {
     assert!(access.anti_xray().is_none());
 
     let scheduler = access.scheduler();
+    assert!(scheduler.set_overloaded_log_millis(0).is_err());
+    assert!(scheduler.set_overloaded_log_millis(u64::MAX).is_err());
+    assert_eq!(scheduler.overloaded_log_millis(), 5000);
     let chunk = ChunkPos::new(2, 2);
     scheduler.load(chunk).unwrap();
     put(
@@ -43,7 +47,7 @@ fn local_reload_publishes_mode_one_and_rejects_an_invalid_generation() {
     put(
         world.path(),
         "config/canvas-server.yml",
-        "region-scheduler: {default-tick-rate: 32}\nlogs: {strip-ansi: true}\n",
+        "region-scheduler: {default-tick-rate: 32, overloaded-log-millis: 7500}\nlogs: {strip-ansi: true}\n",
     );
     let report = server.reload_config().unwrap();
     let controller = access.anti_xray().unwrap();
@@ -55,12 +59,13 @@ fn local_reload_publishes_mode_one_and_rejects_an_invalid_generation() {
     assert_eq!(report.anti_xray_changed, ["minecraft:overworld"]);
     assert!(report.console_strip_ansi.unwrap().current);
     assert_eq!(scheduler.ticking_state(chunk).unwrap().0.tps(), 32.);
+    assert_eq!(scheduler.overloaded_log_millis(), 7500);
 
     put(world.path(), "paper-world.yml", "_version: 99\n");
     put(
         world.path(),
         "config/canvas-server.yml",
-        "region-scheduler: {default-tick-rate: 12}\n",
+        "region-scheduler: {default-tick-rate: 12, overloaded-log-millis: 9000}\n",
     );
     let error = server
         .reload_config()
@@ -69,6 +74,7 @@ fn local_reload_publishes_mode_one_and_rejects_an_invalid_generation() {
     assert!(error.to_string().contains("paper-world.yml"), "{error}");
     assert!(Arc::ptr_eq(&controller, &access.anti_xray().unwrap()));
     assert_eq!(scheduler.ticking_state(chunk).unwrap().0.tps(), 32.);
+    assert_eq!(scheduler.overloaded_log_millis(), 7500);
     server.shutdown().unwrap();
 }
 
@@ -100,13 +106,9 @@ fn write_pack(world: &Path, item: &str) {
 #[test]
 fn local_startup_and_reload_publish_complete_data_pack_overlays() {
     let world = tempfile::tempdir().unwrap();
-    LocalServer::start(world.path(), 0, registry())
-        .unwrap()
-        .shutdown()
-        .unwrap();
     write_pack(world.path(), "stone");
-    put(world.path(), "datapacks/rejected/pack.mcmeta", "{}");
     let server = LocalServer::start(world.path(), 0, registry()).unwrap();
+    assert!(world.path().join("rustolia.flat").is_file());
     let access = server.world_access();
     let old = access.datapacks();
     let assert_resources = |overlay: &rustolia::datapack::DataPackOverlay, item: &str| {
@@ -134,14 +136,14 @@ fn local_startup_and_reload_publish_complete_data_pack_overlays() {
         list.contains("1 recipes, 0 loot tables, 1 tags, 1 functions, 0 predicates"),
         "{list}"
     );
+    write_pack(world.path(), "gravel");
+    put(world.path(), "datapacks/rejected/pack.mcmeta", "{}");
+    assert!(Arc::ptr_eq(&old, &access.datapacks()));
+    let list = server.reload_datapacks().unwrap();
     assert!(
         list.contains("Rejected \"file/rejected\" (InvalidMetadata, pack.mcmeta)"),
         "{list}"
     );
-
-    write_pack(world.path(), "gravel");
-    assert!(Arc::ptr_eq(&old, &access.datapacks()));
-    server.reload_datapacks().unwrap();
     let new = access.datapacks();
     assert!(!Arc::ptr_eq(&old, &new));
     assert_resources(&new, "gravel");
@@ -156,6 +158,21 @@ fn local_startup_and_reload_publish_complete_data_pack_overlays() {
     assert!(server.reload_datapacks().is_err());
     assert!(Arc::ptr_eq(&new, &access.datapacks()));
     server.shutdown().unwrap();
+}
+
+#[test]
+fn datapacks_do_not_make_a_directory_with_unexpected_entries_fresh() {
+    for unexpected in ["notes.txt", "level.dat", "rustolia.terrain"] {
+        let world = tempfile::tempdir().unwrap();
+        write_pack(world.path(), "stone");
+        put(world.path(), unexpected, "");
+        assert!(LocalServer::start(world.path(), 0, registry()).is_err());
+        assert!(!world.path().join("rustolia.flat").exists());
+    }
+    let world = tempfile::tempdir().unwrap();
+    put(world.path(), "datapacks", "not a directory");
+    assert!(LocalServer::start(world.path(), 0, registry()).is_err());
+    assert!(!world.path().join("rustolia.flat").exists());
 }
 
 fn console(mode: &str, path: &Path, commands: &[u8]) -> Output {
@@ -210,10 +227,142 @@ fn live_console_dispatches_operations_in_play_and_serve() {
     let output = console(
         "serve",
         &dir.path().join("server.properties"),
-        b"/reload-config\nstop\n",
+        b"/reload-config\n/profiler\nstop\n",
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Reloaded configuration."), "{stdout}");
+    assert!(stdout.contains("policy=Edf workers=2"), "{stdout}");
+}
+
+#[test]
+fn live_console_reloads_overload_threshold_and_resizes_configured_schedulers() {
+    for (mode, config_policy, policy, ready) in [
+        (
+            "serve",
+            "AFFINITY",
+            "Affinity",
+            "Rustolia 26.3 | status only",
+        ),
+        ("play", "WORK_STEALING", "WorkStealing", "Rustolia 26.3 |"),
+        ("server", "AFFINITY", "Affinity", "Ready on "),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let properties = path.join("server.properties");
+        let world = path.join("world");
+        let config = "config/canvas-server.yml";
+        put(
+            path,
+            "server.properties",
+            "server-port=0\nonline-mode=false\nlevel-type=minecraft:flat\nlevel-seed=7\ngenerate-structures=false\n",
+        );
+        put(
+            path,
+            config,
+            &format!(
+                "region-scheduler: {{policy: {config_policy}, overloaded-log-millis: 6000}}\n"
+            ),
+        );
+        if mode == "server" {
+            write_pack(&world, "stone");
+        }
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rustolia"));
+        command.arg(mode);
+        match mode {
+            "serve" => command.arg(&properties),
+            "play" => command.arg(&world).arg("0").arg(path),
+            _ => command.arg(path),
+        };
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (started, startup) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let mut lines = Vec::new();
+            for line in BufReader::new(stdout).lines() {
+                let line = line.unwrap();
+                if line.starts_with(ready) {
+                    let _ = started.send(());
+                }
+                lines.push(line);
+            }
+            lines.join("\n")
+        });
+        if let Err(error) = startup.recv_timeout(Duration::from_secs(60)) {
+            let _ = child.kill();
+            let output = child.wait_with_output().unwrap();
+            panic!(
+                "{mode} failed to start ({error})\n{}\n{}",
+                reader.join().unwrap(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        put(
+            path,
+            config,
+            &format!(
+                "region-scheduler: {{policy: {config_policy}, overloaded-log-millis: 8000}}\n"
+            ),
+        );
+        let mut input = child.stdin.take().unwrap();
+        if mode == "server" {
+            writeln!(input, "datapack list").unwrap();
+        }
+        input
+            .write_all(b"reload-config\nworkers 4\nprofiler\nworkers 0\nworkers invalid\nworkers 1\nspark\nstop\n")
+            .unwrap();
+        drop(input);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("{mode} console timed out\n{}", reader.join().unwrap());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let output = child.wait_with_output().unwrap();
+        let stdout = reader.join().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{mode}\n{stdout}\n{stderr}");
+        assert!(
+            stdout.contains("overloaded-log-millis 6000 → 8000"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("restart required"), "{stdout}");
+        assert!(stdout.contains("Worker count: 4"), "{stdout}");
+        assert!(stdout.contains("Worker count: 1"), "{stdout}");
+        assert_eq!(
+            stderr
+                .matches("Worker count must be a positive integer.")
+                .count(),
+            2,
+            "{stderr}"
+        );
+        assert!(!stderr.contains("failed"), "{stderr}");
+        for workers in [4, 1] {
+            assert!(
+                stdout.contains(&format!("policy={policy} workers={workers} regions=")),
+                "{stdout}"
+            );
+        }
+        for field in [
+            "global_tps=",
+            "target_tps=20",
+            "pending=",
+            "global_frozen=false",
+            "sprinting=false",
+        ] {
+            assert_eq!(stdout.matches(field).count(), 2, "{stdout}");
+        }
+        if mode == "server" {
+            assert!(stdout.contains("vanilla, file/custom_pack"), "{stdout}");
+        }
+    }
 }
 
 use rustolia::{
