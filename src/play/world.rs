@@ -2,9 +2,10 @@
 //! state and subscriptions move together when regions merge or split.
 use super::*;
 use crate::chunk::{BlockState, ChunkData, StorageGrid};
+use crate::config::GuardSeverity;
 use crate::data::DataKey;
 use crate::datapack::{DataPackLoad, DataPackOverlay};
-use crate::scheduler::{Scheduler, TickWorld};
+use crate::scheduler::{GuardError, GuardOutcome, Scheduler, TickGuard, TickWorld};
 use crate::ticket::{ENTITY_TICKING_LEVEL, FullChunkStatus};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -217,6 +218,7 @@ pub struct WorldAccess {
     anti_xray: Arc<LiveAntiXray>,
     datapacks: Arc<RwLock<DataPacks>>,
     live: Arc<TickWorld>,
+    guard_severity: Arc<RwLock<GuardSeverity>>,
     index: Index,
 }
 
@@ -308,6 +310,12 @@ impl WorldAccess {
 
     pub fn scheduler(&self) -> Arc<TickWorld> {
         self.live.clone()
+    }
+
+    /// Check the caller against this world's current Canvas guard setting.
+    pub fn guard_chunk(&self, pos: ChunkPos, reason: &str) -> Result<GuardOutcome, GuardError> {
+        let severity = *self.guard_severity.read().unwrap();
+        TickGuard::guard_chunk(&self.live, pos, severity, reason)
     }
 
     /// Return an immutable snapshot on the owning tick thread. Never enqueue
@@ -716,6 +724,7 @@ pub(super) struct World {
     pub players: Arc<crate::player_data::PlayerStore>,
     pub(super) levels: Arc<[crate::level::BuiltinDimension]>,
     pub(super) disable_end_credits: bool,
+    guard_severity: Arc<RwLock<GuardSeverity>>,
     pub(super) reload: Arc<reload::LiveConfig>,
     pub(super) spawn_limits: Option<Arc<super::limits::WorldLimits>>,
     distances: Option<Arc<distances::Distances>>,
@@ -855,11 +864,12 @@ impl World {
         let deferred_signs = sign_seams.clone();
         let index = Index::default();
         let published = index.clone();
-        let executor = Executor::start_with_policy(
+        let executor = Executor::start_with_tuning(
             scheduler,
             NonZeroUsize::new(3).unwrap(),
             NonZeroUsize::new(1024).unwrap(),
             settings.scheduler_policy,
+            settings.affinity_tuning.clone(),
             move |tick, live, mut data| {
                 let clock = data.get_or_create(&redstone_key);
                 if tick.runs_game_elements {
@@ -1237,6 +1247,7 @@ impl World {
                 treasure,
                 levels: Arc::from([save.dimension()]),
                 disable_end_credits: false,
+                guard_severity: Arc::new(RwLock::new(settings.guard_severity)),
                 reload: Arc::default(),
                 distances: None,
                 spawn_limits: None,
@@ -1272,8 +1283,13 @@ impl World {
             anti_xray: self.live_anti_xray.clone(),
             datapacks: self.datapacks.clone(),
             live: self.live.clone(),
+            guard_severity: self.guard_severity.clone(),
             index: self.index.clone(),
         }
+    }
+
+    pub(super) fn set_guard_severity(&self, severity: GuardSeverity) {
+        *self.guard_severity.write().unwrap() = severity;
     }
 
     pub(super) fn current_anti_xray(&self) -> Option<Arc<ChunkPacketBlockControllerAntiXray>> {
@@ -2093,6 +2109,7 @@ impl World {
             edit.as_ref().map(|e| &e.action),
             Some(events::Action::Place(_))
         );
+        let guard_severity = self.guard_severity.clone();
         let harvesting = matches!(
             edit.as_ref().map(|e| &e.action),
             Some(events::Action::Harvest(_))
@@ -2206,6 +2223,11 @@ impl World {
             }) else {
                 return Ok((Some(old.clone()), None));
             };
+            if placing {
+                let severity = *guard_severity.read().unwrap();
+                TickGuard::guard_chunk(&owner, pos, severity, "Cannot place block async")
+                    .map_err(io::Error::other)?;
+            }
             let new = if placing && *new.name() == crate::chunk::heart::ID {
                 let Some(state) = mobs.get().and_then(|sim| sim.place_heart(chunks, [x,y,z], new)) else {
                     return Ok((Some(old.clone()), None));

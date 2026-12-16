@@ -255,6 +255,8 @@ pub fn server(root: &Path, plugins: &[PathBuf]) -> Result<(), Box<dyn Error>> {
     if !plugins.is_empty() {
         let plan = preflight_server_plugins(plugins).map_err(|error| error.to_string())?;
         if let Some(spec) = SidecarLaunchSpec::build(root, &plan)? {
+            let canvas = rustolia::config::CanvasConfig::load(root)?;
+            clean_dedicated_logs(root, &canvas)?;
             let mut command = spec.command();
             // The adapter owns the loopback server and the console. On Unix,
             // keep the same PID so signals reach the launcher and then Java.
@@ -291,7 +293,7 @@ pub fn server(root: &Path, plugins: &[PathBuf]) -> Result<(), Box<dyn Error>> {
         }
     }
     let mut canvas = rustolia::config::CanvasConfig::load(root)?;
-    let output = ConsoleOutput::new(canvas.console_strip_ansi, io::stdout().is_terminal());
+    let output = clean_dedicated_logs(root, &canvas)?;
     let properties = server_properties(root, output)?;
     let world = DedicatedWorld::resolve(root, &properties)?;
     let directory = world.directory();
@@ -318,6 +320,24 @@ pub fn server(root: &Path, plugins: &[PathBuf]) -> Result<(), Box<dyn Error>> {
     server.shutdown()?;
     result?;
     Ok(())
+}
+
+fn clean_dedicated_logs(
+    root: &Path,
+    canvas: &rustolia::config::CanvasConfig,
+) -> io::Result<ConsoleOutput> {
+    let output = ConsoleOutput::new(canvas.console_strip_ansi, io::stdout().is_terminal());
+    let cleaned = rustolia::config::clean_startup_logs(root, canvas)?;
+    for warning in cleaned.warnings {
+        output.error("", format_args!("{warning}"));
+    }
+    if cleaned.removed > 0 {
+        output.line(
+            "",
+            format_args!("Log cleaner removed {} old log files", cleaned.removed),
+        );
+    }
+    Ok(output)
 }
 
 fn registry() -> io::Result<Arc<RegistrySnapshot>> {

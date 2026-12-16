@@ -14,6 +14,7 @@ mod drops;
 mod tracking;
 pub use tracking::{TrackingRange, TrackingRanges};
 mod fields;
+mod log_cleaner;
 mod paper_canvas;
 mod reload;
 mod validate;
@@ -26,6 +27,7 @@ pub(crate) use drops::{
     DEFAULT_SPAWN_CAPS, DEFAULT_SPAWN_TICKS, spawn_caps, time_affects_all_worlds,
 };
 pub use fields::*;
+pub use log_cleaner::{CleanReport, clean_startup_logs};
 pub use paper_canvas::{
     AntiXraySettings, DimensionConfig, MoonriseSettings, PaperConfig, PaperDocument,
     WatchdogSettings, WorldUnloadState,

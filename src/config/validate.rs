@@ -132,7 +132,7 @@ impl WorldConfig {
 // io.canvasmc.canvas.util.TimeSpan.parse accepts a positive or zero Java
 // long, optional ASCII whitespace and a case-insensitive unit alias. Use
 // i128 so every valid count fits even for ChronoUnit.YEARS.
-fn valid_time_span(text: &str, accept_large: bool) -> Option<i128> {
+pub(super) fn valid_time_span(text: &str, accept_large: bool) -> Option<i128> {
     const SECOND: i128 = 1_000_000_000;
     const DAY: i128 = 86_400 * SECOND;
     const YEAR: i128 = 31_556_952 * SECOND; // ChronoUnit.getDuration()

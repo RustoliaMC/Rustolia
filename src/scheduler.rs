@@ -24,7 +24,10 @@ pub(crate) use metrics::RegionSamples;
 use metrics::Timings;
 use work::Work;
 use workers::policy::ReadyQueue;
-pub use workers::{Executor, RuntimeStats, SchedulerPolicy, TickWorld};
+pub use workers::{
+    AffinityTuning, CpuAffinityPlan, Executor, GuardError, GuardOutcome, RuntimeStats,
+    SchedulerPolicy, TickGuard, TickWorld, resolve_cpu_affinity,
+};
 
 use crate::data::{RegionData, RegionDataMut};
 use crate::region::{ChunkPos, RegionChange, RegionError, RegionId, RegionState, Regionizer};

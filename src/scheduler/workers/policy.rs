@@ -1,7 +1,92 @@
 use crate::canvas_runtime::threadedregions::SchedulerKind;
+use crate::config::CanvasConfig;
 use crate::region::RegionId;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AffinityTuning {
+    pub steal_threshold_nanos: u64,
+    pub run_tasks_buffer_nanos: u64,
+    pub cpu_affinity: Vec<i32>,
+    pub enable_cpu_affinity: bool,
+}
+
+impl AffinityTuning {
+    pub fn from_config(config: &CanvasConfig) -> Self {
+        let affinity = &config.server.region_scheduler.affinity_scheduler;
+        Self {
+            steal_threshold_nanos: (affinity.steal_threshold_millis as u64)
+                .saturating_mul(1_000_000),
+            run_tasks_buffer_nanos: (affinity.run_tasks_buffer_millis * 1_000_000.0) as u64,
+            cpu_affinity: affinity.tick_region_affinity.clone(),
+            enable_cpu_affinity: affinity.enable_affinity_scheduler_cpu_affinity,
+        }
+    }
+}
+
+impl Default for AffinityTuning {
+    fn default() -> Self {
+        Self::from_config(&CanvasConfig::default())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CpuAffinityPlan {
+    pub assignments: Vec<Option<i32>>,
+    pub warnings: Vec<String>,
+}
+
+pub fn resolve_cpu_affinity(
+    enable: bool,
+    is_linux: bool,
+    configured: &[i32],
+    available_cpus: usize,
+    worker_count: usize,
+) -> io::Result<CpuAffinityPlan> {
+    let mut plan = CpuAffinityPlan {
+        assignments: vec![None; worker_count],
+        warnings: Vec::new(),
+    };
+    if !enable {
+        return Ok(plan);
+    }
+    if !is_linux {
+        plan.warnings
+            .push("Affinity setting is only supported on Linux".into());
+        return Ok(plan);
+    }
+
+    let mut cpus: BTreeSet<_> = configured.iter().copied().collect();
+    cpus.remove(&-1);
+    cpus.retain(|&cpu| {
+        let valid = usize::try_from(cpu).is_ok_and(|index| index < available_cpus);
+        if !valid {
+            plan.warnings
+                .push(format!("Invalid cpu id {cpu}, ignoring."));
+        }
+        valid
+    });
+    if cpus.is_empty() {
+        plan.warnings
+            .push("No affinity set configured, backing off".into());
+        return Ok(plan);
+    }
+    if cpus.len() < worker_count {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            std::iter::once("Affinity setting needs 1 allocated core per tick thread")
+                .chain(plan.warnings.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ));
+    }
+    for (assignment, cpu) in plan.assignments.iter_mut().zip(cpus) {
+        *assignment = Some(cpu);
+    }
+    Ok(plan)
+}
 
 /// Selects the next ready region. Only the dispatcher can claim its handle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -81,6 +166,7 @@ enum Lanes {
 pub(in crate::scheduler) struct ReadyQueue {
     ordered: BTreeSet<Deadline>,
     lanes: Lanes,
+    steal_threshold_nanos: u64,
 }
 
 fn preferred(id: RegionId, workers: usize) -> usize {
@@ -94,13 +180,20 @@ impl Default for ReadyQueue {
         Self {
             ordered: BTreeSet::new(),
             lanes: Lanes::Edf,
+            steal_threshold_nanos: 0,
         }
     }
 }
 
 impl ReadyQueue {
-    pub(in crate::scheduler) fn configure(&mut self, policy: SchedulerPolicy, workers: usize) {
+    pub(super) fn configure(
+        &mut self,
+        policy: SchedulerPolicy,
+        workers: usize,
+        steal_threshold_nanos: u64,
+    ) {
         let workers = workers.max(1);
+        self.steal_threshold_nanos = steal_threshold_nanos;
         self.lanes = match policy {
             SchedulerPolicy::Edf => Lanes::Edf,
             SchedulerPolicy::Affinity => {
@@ -169,31 +262,52 @@ impl ReadyQueue {
         self.ordered.first()
     }
 
-    pub(super) fn select(&mut self, worker: usize, now: i64, interval: i64) -> Option<Deadline> {
-        let oldest = self
-            .ordered
-            .first()
-            .copied()
-            .filter(|entry| entry.0 <= now)?;
-        // A full period of lateness overrides locality, including a queue
-        // continuously replenished by another region on this worker.
-        if now.saturating_sub(oldest.0) >= interval {
-            return Some(oldest);
-        }
+    pub(super) fn next_deadline(&self, worker: usize) -> Option<Deadline> {
+        let &(oldest, id) = self.ordered.first()?;
+        let Lanes::Affinity(local) = &self.lanes else {
+            return Some((oldest, id));
+        };
+        let steal_at = (
+            oldest.saturating_add_unsigned(self.steal_threshold_nanos),
+            id,
+        );
+        Some(
+            local
+                .get(worker)
+                .and_then(|lane| lane.first())
+                .map_or(steal_at, |own| (*own).min(steal_at)),
+        )
+    }
 
+    pub(super) fn select(&mut self, worker: usize, now: i64, interval: i64) -> Option<Deadline> {
+        let oldest = self.first().copied().filter(|entry| entry.0 <= now)?;
+        let overdue = now.saturating_sub(oldest.0);
         Some(match &mut self.lanes {
             Lanes::Edf => oldest,
-            Lanes::Affinity(local) => local[worker]
-                .first()
-                .copied()
-                .filter(|entry| entry.0 <= now)
-                .unwrap_or(oldest),
+            Lanes::Affinity(local) => {
+                let own = local
+                    .get(worker)
+                    .and_then(|lane| lane.first())
+                    .copied()
+                    .filter(|entry| entry.0 <= now);
+                let stealable = overdue as u64 >= self.steal_threshold_nanos;
+                // Rescue a stranded lane after a full period, even if this
+                // worker's own lane is continuously replenished.
+                if stealable && overdue >= interval {
+                    oldest
+                } else {
+                    return own.or(stealable.then_some(oldest));
+                }
+            }
             Lanes::Stealing {
                 pending,
                 local,
                 admitted,
                 sequence,
             } => {
+                if overdue >= interval {
+                    return Some(oldest);
+                }
                 while pending.first().is_some_and(|entry| entry.0 <= now) {
                     let entry = pending.pop_first().unwrap();
                     let slot = preferred(entry.1, local.len());
@@ -225,7 +339,7 @@ mod tests {
         let mut queue = ReadyQueue::default();
         let own = (1..).find(|&id| preferred(id, 2) == 0).unwrap();
         let remote = (1..).find(|&id| preferred(id, 2) == 1).unwrap();
-        queue.configure(SchedulerPolicy::Affinity, 2);
+        queue.configure(SchedulerPolicy::Affinity, 2, 0);
         queue.insert((30, own));
         queue.insert((20, remote));
 
@@ -237,6 +351,83 @@ mod tests {
     }
 
     #[test]
+    fn affinity_waits_for_the_foreign_lane_threshold() {
+        let mut queue = ReadyQueue::default();
+        let own = (1..).find(|&id| preferred(id, 2) == 0).unwrap();
+        let remote = (1..).find(|&id| preferred(id, 2) == 1).unwrap();
+        queue.configure(SchedulerPolicy::Affinity, 2, 15);
+        queue.insert((20, remote));
+        queue.insert((30, own));
+
+        assert_eq!(queue.next_deadline(0), Some((30, own)));
+        assert_eq!(queue.select(0, 29, 50), None);
+        assert_eq!(queue.select(0, 30, 50), Some((30, own)));
+        assert_eq!(queue.select(1, 20, 50), Some((20, remote)));
+        queue.remove(&(30, own));
+        assert_eq!(queue.next_deadline(0), Some((35, remote)));
+        assert_eq!(queue.select(0, 34, 50), None);
+        assert_eq!(queue.select(0, 35, 50), Some((20, remote)));
+    }
+
+    #[test]
+    fn affinity_tuning_uses_fractional_milliseconds_and_retains_cpu_ids() {
+        let config = CanvasConfig::from_yaml(
+            "region-scheduler:
+  affinity-scheduler:
+    steal-threshold-millis: 2
+    run-tasks-buffer-millis: 0.0625
+    tick-region-affinity: [4, 1, 6]
+    enable-affinity-scheduler-cpu-affinity: true",
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            AffinityTuning::from_config(&config),
+            AffinityTuning {
+                steal_threshold_nanos: 2_000_000,
+                run_tasks_buffer_nanos: 62_500,
+                cpu_affinity: vec![4, 1, 6],
+                enable_cpu_affinity: true,
+            }
+        );
+    }
+
+    #[test]
+    fn affinity_cpu_plan_sorts_deduplicates_and_reports_invalid_ids_once() {
+        let plan = resolve_cpu_affinity(true, true, &[4, -1, -2, 1, 4, 6, -2, 3], 6, 2).unwrap();
+        assert_eq!(plan.assignments, [Some(1), Some(3)]);
+        assert_eq!(
+            plan.warnings,
+            [
+                "Invalid cpu id -2, ignoring.",
+                "Invalid cpu id 6, ignoring."
+            ]
+        );
+        let error = resolve_cpu_affinity(true, true, &[2, 2, -1], 3, 2).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            error.to_string(),
+            "Affinity setting needs 1 allocated core per tick thread"
+        );
+    }
+
+    #[test]
+    fn affinity_cpu_plan_backs_off_when_disabled_unsupported_or_empty() {
+        let disabled = resolve_cpu_affinity(false, true, &[-2, 0], 4, 2).unwrap();
+        assert_eq!(disabled.assignments, [None, None]);
+        assert!(disabled.warnings.is_empty());
+        let unsupported = resolve_cpu_affinity(true, false, &[0], 4, 2).unwrap();
+        assert_eq!(unsupported.assignments, [None, None]);
+        assert_eq!(
+            unsupported.warnings,
+            ["Affinity setting is only supported on Linux"]
+        );
+        let empty = resolve_cpu_affinity(true, true, &[-1], 4, 2).unwrap();
+        assert_eq!(empty.assignments, [None, None]);
+        assert_eq!(empty.warnings, ["No affinity set configured, backing off"]);
+    }
+
+    #[test]
     fn stealing_uses_local_lifo_and_remote_fifo_with_deadline_order() {
         let mut queue = ReadyQueue::default();
         let mut ids = (1..).filter(|&id| preferred(id, 3) == 0);
@@ -244,7 +435,7 @@ mod tests {
         let second = (25, ids.next().unwrap());
         let third = (30, ids.next().unwrap());
         let other = (22, (1..).find(|&id| preferred(id, 3) == 1).unwrap());
-        queue.configure(SchedulerPolicy::WorkStealing, 3);
+        queue.configure(SchedulerPolicy::WorkStealing, 3, 15);
         for entry in [third, other, second, first] {
             queue.insert(entry);
         }

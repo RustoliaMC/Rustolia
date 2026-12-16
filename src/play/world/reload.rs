@@ -47,6 +47,7 @@ impl World {
         if let Some(sim) = self.mobs.get() {
             sim.configure_projectiles(&settings.projectiles);
         }
+        self.set_guard_severity(settings.guard_severity);
         self.reload.publish(settings);
     }
 

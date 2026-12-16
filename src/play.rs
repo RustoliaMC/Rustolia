@@ -159,7 +159,7 @@ use crate::protocol::{
 };
 use crate::region::ChunkPos;
 use crate::registry::RegistrySnapshot;
-use crate::scheduler::{Executor, SchedulerPolicy};
+use crate::scheduler::{AffinityTuning, Executor, SchedulerPolicy};
 use crate::status::{StatusResponse, StatusService};
 use crate::tick::TickRate;
 use std::io;
@@ -238,6 +238,8 @@ pub struct PlaySettings {
     pub mc245394: bool,
     pub rate: TickRate,
     pub scheduler_policy: SchedulerPolicy,
+    pub affinity_tuning: AffinityTuning,
+    pub guard_severity: crate::config::GuardSeverity,
     pub overloaded_log_millis: i64,
     pub blacklist_non_player_entities_from_entering_nether_portals: bool,
     pub blacklist_non_player_entities_from_entering_end_portals: bool,
@@ -497,6 +499,8 @@ impl Default for PlaySettings {
             mc245394: false,
             rate: TickRate::default(),
             scheduler_policy: SchedulerPolicy::default(),
+            affinity_tuning: AffinityTuning::default(),
+            guard_severity: crate::config::GuardSeverity::Throw,
             overloaded_log_millis: crate::tick::DEFAULT_OVERLOADED_LOG_MILLIS,
             blacklist_non_player_entities_from_entering_nether_portals: false,
             blacklist_non_player_entities_from_entering_end_portals: false,
@@ -914,6 +918,8 @@ impl PlaySettings {
             rate: TickRate::from_config(config.server.region_scheduler.default_tick_rate)
                 .map_err(io::Error::other)?,
             scheduler_policy: SchedulerPolicy::from_config(config)?,
+            affinity_tuning: AffinityTuning::from_config(config),
+            guard_severity: config.server.region_scheduler.guard_severity,
             overloaded_log_millis: config.server.region_scheduler.overloaded_log_millis,
             blacklist_non_player_entities_from_entering_nether_portals: config
                 .server
@@ -1466,6 +1472,14 @@ impl LocalServer {
             }
             let next = &report.snapshot.dimensions[world.dimension().id()];
             world.live_anti_xray.replace(next.anti_xray.clone());
+            world.set_guard_severity(
+                report
+                    .snapshot
+                    .config
+                    .server
+                    .region_scheduler
+                    .guard_severity,
+            );
         }
         Ok(report)
     }

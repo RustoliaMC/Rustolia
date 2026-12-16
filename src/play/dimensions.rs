@@ -52,6 +52,7 @@ impl Worlds {
             let patch = config.for_dimension(&level.directory)?;
             let mut next = level.settings.clone();
             next.apply_world(&patch);
+            next.guard_severity = server.region_scheduler.guard_severity;
             next.vanilla_fixes = server.vanilla_fixes.clone();
             next.mc30391 = next.vanilla_fixes.mc30391;
             next.mc136249 = next.vanilla_fixes.mc136249;

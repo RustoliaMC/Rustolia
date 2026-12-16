@@ -23,11 +23,14 @@ struct Visitors {
 pub(super) struct Worker {
     retiring: Arc<AtomicBool>,
     pub(super) thread: JoinHandle<()>,
+    cpu: Option<i32>,
 }
 
 pub(super) struct WorkerPool {
     host: Weak<TickWorld>,
     visitors: Weak<Visitors>,
+    affinity: AffinityTuning,
+    available_cpus: usize,
     pub(super) active: Vec<Worker>,
     retiring: Vec<JoinHandle<()>>,
 }
@@ -35,7 +38,7 @@ pub(super) struct WorkerPool {
 impl WorkerPool {
     fn retire_from(&mut self, target: usize) {
         for worker in self.active.drain(target..) {
-            worker.retiring.store(true, Ordering::Relaxed);
+            worker.retiring.store(true, Ordering::Release);
             self.retiring.push(worker.thread);
         }
     }
@@ -49,6 +52,27 @@ impl WorkerPool {
                 index += 1;
             }
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pin_current_worker(cpu: i32) -> io::Result<()> {
+    // Read the worker TID before spawning taskset, where /proc/thread-self
+    // would otherwise resolve to the helper itself.
+    let thread = std::fs::read_link("/proc/thread-self")?;
+    let tid = thread
+        .file_name()
+        .ok_or_else(|| io::Error::other("missing worker thread ID"))?;
+    let result = std::process::Command::new("taskset")
+        .args(["-pc", &cpu.to_string()])
+        .arg(tid)
+        .output()?;
+    if result.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            String::from_utf8_lossy(&result.stderr).trim().to_owned(),
+        ))
     }
 }
 
@@ -96,6 +120,18 @@ impl TickWorld {
         self.lock().worker_target
     }
 
+    /// Planned CPU for each active worker slot in slot order.
+    pub fn worker_cpu_assignments(&self) -> Vec<Option<i32>> {
+        self.pool.as_ref().map_or_else(Vec::new, |pool| {
+            pool.lock()
+                .unwrap()
+                .active
+                .iter()
+                .map(|worker| worker.cpu)
+                .collect()
+        })
+    }
+
     /// Change the number of slots without waiting for any in-flight tick.
     /// A failed grow leaves the previous worker count in effect.
     pub fn resize_workers(&self, workers: NonZeroUsize) -> io::Result<()> {
@@ -115,32 +151,59 @@ impl TickWorld {
 
         let target = workers.get();
         let previous = pool.active.len();
-        if target < previous {
-            pool.retire_from(target);
-        }
-        for index in previous..target {
-            let live = pool.host.upgrade().expect("live executor");
-            let Some(callbacks) = pool.visitors.upgrade() else {
-                pool.retire_from(previous);
-                self.changed.notify_all();
-                return Err(io::Error::other("region executor stopped"));
-            };
-            let retiring = Arc::new(AtomicBool::new(false));
-            let flag = Arc::clone(&retiring);
-            match thread::Builder::new()
-                .name(format!("Folia Region Scheduler Thread #{}", index + 1))
-                .spawn(move || live.worker(index, &flag, &*callbacks.region, &*callbacks.global))
-            {
-                Ok(thread) => pool.active.push(Worker { retiring, thread }),
-                Err(error) => {
+        let enable = self.policy == SchedulerPolicy::Affinity && pool.affinity.enable_cpu_affinity;
+        if target > previous {
+            let plan = resolve_cpu_affinity(
+                enable,
+                cfg!(target_os = "linux"),
+                &pool.affinity.cpu_affinity,
+                pool.available_cpus,
+                target,
+            )?;
+            for warning in plan.warnings {
+                eprintln!("{warning}");
+            }
+            for (index, cpu) in plan.assignments.into_iter().enumerate().skip(previous) {
+                let live = pool.host.upgrade().expect("live executor");
+                let Some(callbacks) = pool.visitors.upgrade() else {
                     pool.retire_from(previous);
                     self.changed.notify_all();
-                    return Err(error);
+                    return Err(io::Error::other("region executor stopped"));
+                };
+                let retiring = Arc::new(AtomicBool::new(false));
+                let flag = Arc::clone(&retiring);
+                match thread::Builder::new()
+                    .name(format!("Folia Region Scheduler Thread #{}", index + 1))
+                    .spawn(move || {
+                        #[cfg(target_os = "linux")]
+                        if let Some(cpu) = cpu
+                            && let Err(error) = pin_current_worker(cpu)
+                        {
+                            eprintln!("Unable to bind tick worker {index} to CPU {cpu}: {error}");
+                        }
+                        live.worker(index, &flag, &*callbacks.region, &*callbacks.global);
+                    }) {
+                    Ok(thread) => pool.active.push(Worker {
+                        retiring,
+                        thread,
+                        cpu,
+                    }),
+                    Err(error) => {
+                        pool.retire_from(previous);
+                        self.changed.notify_all();
+                        return Err(error);
+                    }
                 }
             }
         }
+        if target < previous {
+            pool.retire_from(target);
+        }
         if previous != target {
-            batch.world.ready.configure(self.policy, target);
+            batch
+                .world
+                .ready
+                .configure(self.policy, target, pool.affinity.steal_threshold_nanos);
             batch.worker_target = target;
             self.changed.notify_all();
         }
@@ -180,10 +243,30 @@ impl TickWorld {
 
 impl Executor {
     pub fn start_with_policy(
+        world: Scheduler,
+        workers: NonZeroUsize,
+        queue_limit: NonZeroUsize,
+        policy: impl Into<SchedulerPolicy>,
+        region: impl Fn(Tick, &TickWorld, RegionDataMut<'_>) + Send + Sync + 'static,
+        global: impl Fn(GlobalTick, &TickWorld) + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Self::start_with_tuning(
+            world,
+            workers,
+            queue_limit,
+            policy,
+            AffinityTuning::default(),
+            region,
+            global,
+        )
+    }
+
+    pub fn start_with_tuning(
         mut world: Scheduler,
         workers: NonZeroUsize,
         queue_limit: NonZeroUsize,
         policy: impl Into<SchedulerPolicy>,
+        affinity: AffinityTuning,
         region: impl Fn(Tick, &TickWorld, RegionDataMut<'_>) + Send + Sync + 'static,
         global: impl Fn(GlobalTick, &TickWorld) + Send + Sync + 'static,
     ) -> io::Result<Self> {
@@ -202,9 +285,12 @@ impl Executor {
         let live = Arc::new_cyclic(|host| {
             let mut live = TickWorld::new(world, Some(queue_limit));
             live.policy = policy.into();
+            live.run_tasks_buffer_nanos = affinity.run_tasks_buffer_nanos;
             live.pool = Some(Mutex::new(WorkerPool {
                 host: host.clone(),
                 visitors: Arc::downgrade(&visitors),
+                affinity,
+                available_cpus: thread::available_parallelism().map_or(1, NonZeroUsize::get),
                 active: Vec::new(),
                 retiring: Vec::new(),
             }));
@@ -326,6 +412,51 @@ impl Executor {
 }
 
 impl TickWorld {
+    pub(super) fn can_run_intermediate(&self, deadline: Option<i64>, now: i64) -> bool {
+        self.policy != SchedulerPolicy::Affinity
+            || deadline.is_none_or(|deadline| {
+                deadline > now && deadline.abs_diff(now) > self.run_tasks_buffer_nanos
+            })
+    }
+
+    pub(super) fn intermediate(&self, mut handle: Box<Handle>, deadline: Option<i64>) {
+        let start = nanos(self.epoch);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            if !self.can_run_intermediate(deadline, start) {
+                return;
+            }
+            let mut scope = QueueScope {
+                live: self,
+                data: &mut handle.data,
+            };
+            handle
+                .queue
+                .execute_scoped(QueueKind::Tick, Some(&mut scope));
+            // Recheck after the tick-queue callback, which may also have
+            // brought an earlier deadline into the dispatcher.
+            let next = if self.policy == SchedulerPolicy::Affinity {
+                deadline
+                    .into_iter()
+                    .chain(self.lock().next_tick_deadline())
+                    .min()
+            } else {
+                deadline
+            };
+            if self.can_run_intermediate(next, nanos(self.epoch)) && !self.run_world_task() {
+                handle
+                    .queue
+                    .execute_scoped(QueueKind::Chunk, Some(&mut scope));
+            }
+        }));
+        let elapsed = nanos(self.epoch) - start;
+        handle.timings.lock().unwrap().intermediate_ns += elapsed;
+        let mut batch = self.lock();
+        batch.world.release(handle, None);
+        if result.is_err() {
+            batch.stop(result);
+        }
+    }
+
     pub(in crate::scheduler) fn runtime_snapshot(&self) -> Option<RuntimeSnapshot> {
         // Don't wait for topology edits or traverse individual region queues.
         let (queue, global) = self.global.as_ref()?;
@@ -364,5 +495,94 @@ impl Drop for Executor {
             self.request_stop();
             let _ = self.finish();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::queue::Priority;
+
+    #[test]
+    fn affinity_buffer_is_rechecked_between_intermediate_callbacks() {
+        let mut world = Scheduler::default();
+        let chunk = ChunkPos::new(0, 0);
+        let id = world.load(chunk).unwrap();
+        world.handles.get_mut(&id).unwrap().schedule.next = i64::MAX;
+        world.prepare(None);
+        let live = Arc::new({
+            let mut live = TickWorld::new(world, Some(NonZeroUsize::new(4).unwrap()));
+            live.policy = SchedulerPolicy::Affinity;
+            live.run_tasks_buffer_nanos = 80_000;
+            live
+        });
+        live.lock().global.as_mut().unwrap().schedule.next = i64::MAX;
+        assert!(live.can_run_intermediate(Some(120_001), 40_000));
+        assert!(!live.can_run_intermediate(Some(120_000), 40_000));
+        assert!(!live.can_run_intermediate(Some(119_999), 40_000));
+
+        let (send, receive) = std::sync::mpsc::channel();
+        let weak = Arc::downgrade(&live);
+        let tick_send = send.clone();
+        live.queue_task(chunk, QueueKind::Tick, Priority::Normal, move || {
+            let live = weak.upgrade().unwrap();
+            live.lock().global.as_mut().unwrap().schedule.next = nanos(live.epoch);
+            tick_send.send(QueueKind::Tick).unwrap();
+        })
+        .unwrap();
+        live.queue_task(chunk, QueueKind::Chunk, Priority::Normal, move || {
+            send.send(QueueKind::Chunk).unwrap();
+        })
+        .unwrap();
+
+        let handle = live.lock().claim_region(id);
+        live.intermediate(handle, Some(i64::MAX));
+        assert_eq!(receive.try_recv(), Ok(QueueKind::Tick));
+        assert_eq!(
+            receive.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        );
+
+        live.lock().global.as_mut().unwrap().schedule.next = i64::MAX;
+        let handle = live.lock().claim_region(id);
+        live.intermediate(handle, Some(i64::MAX));
+        assert_eq!(receive.try_recv(), Ok(QueueKind::Chunk));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn affinity_executor_records_worker_cpu_and_rejects_insufficient_cores() {
+        let affinity = AffinityTuning {
+            cpu_affinity: vec![0, -1, 0],
+            enable_cpu_affinity: true,
+            ..AffinityTuning::default()
+        };
+        let start = |workers| {
+            Executor::start_with_tuning(
+                Scheduler::default(),
+                NonZeroUsize::new(workers).unwrap(),
+                NonZeroUsize::MIN,
+                SchedulerPolicy::Affinity,
+                affinity.clone(),
+                |_, _, _| {},
+                |_, _| {},
+            )
+        };
+        let Err(error) = start(2) else {
+            panic!("startup accepted more workers than valid CPUs");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+
+        let executor = start(1).unwrap();
+        assert_eq!(executor.handle().worker_cpu_assignments(), [Some(0)]);
+        assert_eq!(
+            executor
+                .resize(NonZeroUsize::new(2).unwrap())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(executor.handle().worker_cpu_assignments(), [Some(0)]);
+        executor.shutdown().unwrap();
     }
 }

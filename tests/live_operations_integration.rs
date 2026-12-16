@@ -3,8 +3,10 @@
 use rustolia::{
     paper_server_runtime::antixray::Environment,
     play::LocalServer,
+    queue::{Priority, QueueKind},
     region::ChunkPos,
     registry::{RegistrySnapshot, VANILLA_SNAPSHOT},
+    scheduler::{GuardError, GuardOutcome},
 };
 use std::{
     fs,
@@ -39,6 +41,21 @@ fn local_reload_publishes_mode_one_and_rejects_an_invalid_generation() {
     assert_eq!(scheduler.overloaded_log_millis(), 5000);
     let chunk = ChunkPos::new(2, 2);
     scheduler.load(chunk).unwrap();
+    let guard_distant_chunk = || {
+        let (send, receive) = mpsc::channel();
+        let access = access.clone();
+        scheduler
+            .queue_task(chunk, QueueKind::Tick, Priority::Normal, move || {
+                send.send(access.guard_chunk(ChunkPos::new(1024, 1024), "test edit"))
+                    .unwrap();
+            })
+            .unwrap();
+        receive.recv_timeout(Duration::from_secs(5)).unwrap()
+    };
+    assert_eq!(
+        guard_distant_chunk(),
+        Err(GuardError::WrongOwner("test edit".into()))
+    );
     put(
         world.path(),
         "paper-world.yml",
@@ -47,7 +64,7 @@ fn local_reload_publishes_mode_one_and_rejects_an_invalid_generation() {
     put(
         world.path(),
         "config/canvas-server.yml",
-        "region-scheduler: {default-tick-rate: 32, overloaded-log-millis: 7500}\nlogs: {strip-ansi: true}\n",
+        "region-scheduler: {default-tick-rate: 32, overloaded-log-millis: 7500, guard-severity: LOG}\nlogs: {strip-ansi: true}\n",
     );
     let report = server.reload_config().unwrap();
     let controller = access.anti_xray().unwrap();
@@ -60,6 +77,7 @@ fn local_reload_publishes_mode_one_and_rejects_an_invalid_generation() {
     assert!(report.console_strip_ansi.unwrap().current);
     assert_eq!(scheduler.ticking_state(chunk).unwrap().0.tps(), 32.);
     assert_eq!(scheduler.overloaded_log_millis(), 7500);
+    assert!(matches!(guard_distant_chunk(), Ok(GuardOutcome::Warned(_))));
 
     put(world.path(), "paper-world.yml", "_version: 99\n");
     put(
@@ -75,6 +93,7 @@ fn local_reload_publishes_mode_one_and_rejects_an_invalid_generation() {
     assert!(Arc::ptr_eq(&controller, &access.anti_xray().unwrap()));
     assert_eq!(scheduler.ticking_state(chunk).unwrap().0.tps(), 32.);
     assert_eq!(scheduler.overloaded_log_millis(), 7500);
+    assert!(matches!(guard_distant_chunk(), Ok(GuardOutcome::Warned(_))));
     server.shutdown().unwrap();
 }
 
@@ -251,6 +270,15 @@ fn live_console_reloads_overload_threshold_and_resizes_configured_schedulers() {
         let properties = path.join("server.properties");
         let world = path.join("world");
         let config = "config/canvas-server.yml";
+        let old_log = path.join("logs/old.log");
+        let write_old_log = || {
+            fs::create_dir_all(old_log.parent().unwrap()).unwrap();
+            fs::File::create(&old_log)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
+                .unwrap();
+        };
+        write_old_log();
         put(
             path,
             "server.properties",
@@ -260,7 +288,7 @@ fn live_console_reloads_overload_threshold_and_resizes_configured_schedulers() {
             path,
             config,
             &format!(
-                "region-scheduler: {{policy: {config_policy}, overloaded-log-millis: 6000}}\n"
+                "region-scheduler: {{policy: {config_policy}, overloaded-log-millis: 6000}}\nlogs: {{enable-log-cleaner: true, cleaner-time-span: 1w}}\n"
             ),
         );
         if mode == "server" {
@@ -301,11 +329,13 @@ fn live_console_reloads_overload_threshold_and_resizes_configured_schedulers() {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+        let cleaned_at_startup = !old_log.exists();
+        write_old_log();
         put(
             path,
             config,
             &format!(
-                "region-scheduler: {{policy: {config_policy}, overloaded-log-millis: 8000}}\n"
+                "region-scheduler: {{policy: {config_policy}, overloaded-log-millis: 8000}}\nlogs: {{enable-log-cleaner: true, cleaner-time-span: 2d}}\n"
             ),
         );
         let mut input = child.stdin.take().unwrap();
@@ -329,6 +359,15 @@ fn live_console_reloads_overload_threshold_and_resizes_configured_schedulers() {
         let stdout = reader.join().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{mode}\n{stdout}\n{stderr}");
+        assert_eq!(cleaned_at_startup, mode == "server", "{stdout}");
+        assert!(old_log.is_file(), "{mode} reload removed the old log");
+        assert_eq!(
+            stdout
+                .matches("Log cleaner removed 1 old log files")
+                .count(),
+            usize::from(mode == "server"),
+            "{stdout}"
+        );
         assert!(
             stdout.contains("overloaded-log-millis 6000 → 8000"),
             "{stdout}"

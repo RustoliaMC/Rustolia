@@ -1,4 +1,5 @@
 mod executor;
+mod guard;
 mod live;
 mod overload;
 pub(super) mod policy;
@@ -10,7 +11,8 @@ use crate::global::{GlobalQueue, GlobalTick};
 use crate::queue::QueueKind;
 pub use executor::Executor;
 use executor::WorkerPool;
-pub use policy::SchedulerPolicy;
+pub use guard::{GuardError, GuardOutcome, TickGuard};
+pub use policy::{AffinityTuning, CpuAffinityPlan, SchedulerPolicy, resolve_cpu_affinity};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -40,7 +42,7 @@ struct TickSample {
 enum Job {
     Global(GlobalClock),
     Region(Box<Handle>),
-    Intermediate(Box<Handle>),
+    Intermediate(Box<Handle>, Option<i64>),
     World(GlobalClock, WorldTask),
 }
 
@@ -68,12 +70,22 @@ impl Batch {
     }
 
     // A global handle being ticked is absent from this choice until release.
-    fn earliest(&self) -> Option<(i64, Option<RegionId>)> {
-        let region = self.world.ready.first().map(|&(time, id)| (time, Some(id)));
+    fn earliest(&self, worker: usize) -> Option<(i64, Option<RegionId>)> {
+        let region = self
+            .world
+            .ready
+            .next_deadline(worker)
+            .map(|(time, id)| (time, Some(id)));
         let global = self
             .global
             .as_ref()
             .map(|clock| (clock.schedule.next, None));
+        region.into_iter().chain(global).min()
+    }
+
+    fn next_tick_deadline(&self) -> Option<i64> {
+        let region = self.world.ready.first().map(|&(time, _)| time);
+        let global = self.global.as_ref().map(|clock| clock.schedule.next);
         region.into_iter().chain(global).min()
     }
 
@@ -111,14 +123,14 @@ impl Batch {
         handle
     }
 
-    fn intermediate(&mut self) -> Option<Job> {
+    fn intermediate(&mut self, next_deadline: Option<i64>) -> Option<Job> {
         if self.global.is_some()
             && let Some(task) = self.world.work.world.pop_front()
         {
             return Some(Job::World(self.global.take().unwrap(), task));
         }
         let id = self.world.work.first()?;
-        Some(Job::Intermediate(self.claim_region(id)))
+        Some(Job::Intermediate(self.claim_region(id), next_deadline))
     }
 }
 
@@ -127,6 +139,7 @@ impl Batch {
 pub struct TickWorld {
     batch: Mutex<Batch>,
     policy: SchedulerPolicy,
+    run_tasks_buffer_nanos: u64,
     pool: Option<Mutex<WorkerPool>>,
     tick_updates: std::sync::atomic::AtomicU64,
     extended_reports: std::sync::atomic::AtomicBool,
@@ -179,6 +192,7 @@ impl TickWorld {
         Self {
             epoch: world.epoch,
             policy: SchedulerPolicy::Edf,
+            run_tasks_buffer_nanos: 0,
             pool: None,
             overloaded_log_millis: world.overloaded_log_millis,
             live_overloaded_log_millis: AtomicI64::new(world.overloaded_log_millis),
@@ -212,8 +226,8 @@ impl TickWorld {
     /// topology change, a stop request or the return of an in-flight handle.
     fn take(&self, worker: usize, retiring: &AtomicBool) -> Option<(Job, TickRate)> {
         let mut batch = self.lock();
-        while !batch.stopped && !retiring.load(Ordering::Relaxed) {
-            let next = batch.earliest();
+        while !batch.stopped && !retiring.load(Ordering::Acquire) {
+            let next = batch.earliest(worker);
             let now = nanos(self.epoch);
             if let Some((deadline, mut target)) = next
                 && deadline <= now
@@ -234,7 +248,12 @@ impl TickWorld {
                 }
                 return Some((batch.claim(target), batch.world.rate));
             }
-            if let Some(work) = batch.intermediate() {
+            // A foreign lane's steal time is a wake-up deadline only. Its
+            // owner may still start the tick at the original deadline.
+            let next_deadline = batch.next_tick_deadline();
+            if self.can_run_intermediate(next_deadline, now)
+                && let Some(work) = batch.intermediate(next_deadline)
+            {
                 return Some((work, batch.world.rate));
             }
             let Some((deadline, _)) = next else {
@@ -261,33 +280,6 @@ impl TickWorld {
             return true;
         }
         false
-    }
-
-    fn intermediate(&self, mut handle: Box<Handle>) {
-        let start = nanos(self.epoch);
-        // TickRegions.runRegionTasks alternates the two queues. Release the
-        // claim after one pair so the next due deadline always wins.
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let mut scope = QueueScope {
-                live: self,
-                data: &mut handle.data,
-            };
-            handle
-                .queue
-                .execute_scoped(QueueKind::Tick, Some(&mut scope));
-            if !self.run_world_task() {
-                handle
-                    .queue
-                    .execute_scoped(QueueKind::Chunk, Some(&mut scope));
-            }
-        }));
-        let elapsed = nanos(self.epoch) - start;
-        handle.timings.lock().unwrap().intermediate_ns += elapsed;
-        let mut batch = self.lock();
-        batch.world.release(handle, None);
-        if result.is_err() {
-            batch.stop(result);
-        }
     }
 
     fn region_tick(
@@ -386,7 +378,7 @@ impl TickWorld {
         let result = catch_unwind(AssertUnwindSafe(|| {
             while let Some((job, rate)) = self.take(worker, retiring) {
                 match job {
-                    Job::Intermediate(handle) => self.intermediate(handle),
+                    Job::Intermediate(handle, deadline) => self.intermediate(handle, deadline),
                     Job::World(clock, task) => {
                         task();
                         self.lock().global = Some(clock);
@@ -456,15 +448,15 @@ mod tests {
         };
         // Equal timestamps use a stable global-first tie break. Even a late
         // global owner cannot claim a second tick while the first is in flight.
-        assert_eq!(batch.earliest(), Some((50, None)));
+        assert_eq!(batch.earliest(0), Some((50, None)));
         let Job::Global(mut clock) = batch.claim(None) else {
             unreachable!()
         };
-        assert_eq!(batch.earliest(), Some((50, Some(west))));
+        assert_eq!(batch.earliest(0), Some((50, Some(west))));
         let _west = batch.claim(Some(west));
-        assert_eq!(batch.earliest(), Some((80, Some(east))));
+        assert_eq!(batch.earliest(0), Some((80, Some(east))));
         let _east = batch.claim(Some(east));
-        assert_eq!(batch.earliest(), None);
+        assert_eq!(batch.earliest(0), None);
         let rate = TickRate::from_config(20_000_000.0).unwrap();
         let control = clock
             .schedule
@@ -472,6 +464,6 @@ mod tests {
         assert_eq!(clock.schedule.advance(174, 176, control.interval_ns), 3);
         assert_eq!(clock.schedule.current, 1);
         batch.global = Some(clock);
-        assert_eq!(batch.earliest(), Some((200, None)));
+        assert_eq!(batch.earliest(0), Some((200, None)));
     }
 }
