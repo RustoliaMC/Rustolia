@@ -15,6 +15,7 @@ import net.md_5.bungee.api.ChatMessageType;
 import net.md_5.bungee.api.chat.BaseComponent;
 import org.bukkit.command.CommandException;
 import org.bukkit.command.PluginCommand;
+import org.bukkit.command.PluginIdentifiableCommand;
 import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.entity.Player;
 import static java.lang.foreign.ValueLayout.*;
@@ -1118,8 +1119,10 @@ final class CommandBridge {
             }
             if (action == 0 || action == 1) {
                 for (var entry : map.getKnownCommands().entrySet()) {
-                    if (!(entry.getValue() instanceof PluginCommand command)
-                        || !command.getPlugin().isEnabled() || !command.testPermissionSilent(player)) continue;
+                    var command = entry.getValue();
+                    if (!(command instanceof PluginIdentifiableCommand owned)
+                        || owned.getPlugin() == null || !owned.getPlugin().isEnabled()
+                        || !command.testPermissionSilent(player)) continue;
                     if (action == 0) line(entry.getKey());
                     else if (entry.getKey().equals(command.getLabel())) {
                         line(command.getUsage().replace("<command>", command.getLabel()));
@@ -1129,14 +1132,16 @@ final class CommandBridge {
             }
             String body = input(length);
             String label = body.split(" ", 2)[0].toLowerCase(Locale.ROOT);
-            if (!(map.getCommand(label) instanceof PluginCommand command) || !command.getPlugin().isEnabled()) {
+            var command = map.getCommand(label);
+            if (!(command instanceof PluginIdentifiableCommand owned)
+                || owned.getPlugin() == null || !owned.getPlugin().isEnabled()) {
                 return 0;
             }
             sender.set(player);
             try {
                 if (action == 2) {
-                    // PluginCommand.execute performs the real Bukkit permission
-                    // check and renders usage for an executor returning false.
+                    // Legacy PluginCommand checks permissions during execute.
+                    if (!(command instanceof PluginCommand) && !command.testPermission(player)) return 1;
                     return map.dispatch(player, body) ? 1 : 0;
                 }
                 if (action == 3) {
@@ -1146,7 +1151,7 @@ final class CommandBridge {
                 }
                 return 0;
             } catch (CommandException error) {
-                command.getPlugin().getLogger().log(Level.WARNING, "Plugin command failed", error);
+                owned.getPlugin().getLogger().log(Level.WARNING, "Plugin command failed", error);
                 if (action == 2) player.sendMessage("An internal error occurred while attempting to perform this command");
                 return 1;
             }

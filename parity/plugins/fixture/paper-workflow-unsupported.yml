@@ -1,0 +1,7 @@
+name: PaperWorkflow
+main: fixture.PaperWorkflowPlugin
+version: '1'
+api-version: '26.3'
+permissions:
+  workflow.run:
+    default: true

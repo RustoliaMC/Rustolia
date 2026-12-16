@@ -31,6 +31,14 @@ gradle.beforeProject { project ->
                 options.release.set(25)
             }
             def services = []
+            ['paper-workflow', 'paper-workflow-unsupported'].each { variant ->
+                project.tasks.register(variant == 'paper-workflow' ? 'rustoliaPaperWorkflowJar' : 'rustoliaPaperWorkflowUnsupportedJar', Jar) {
+                    from(compilePlugin) { include 'fixture/PaperWorkflowPlugin.class', 'fixture/PaperWorkflowPlugin$*.class' }
+                    from(new File(fixture, "${variant}.yml")) { rename { 'paper-plugin.yml' } }
+                    archiveFileName = "${variant}.jar"
+                    destinationDirectory = project.layout.buildDirectory.dir('rustolia/jars')
+                }
+            }
             [foundation: 'Foundation', demo: 'GardenGuard', serviceclient: 'ServiceClient', servicebase: 'ServiceBase'].each { variant, main ->
                 def jar = project.tasks.register("rustolia${variant.capitalize()}Jar", Jar) {
                     from(compilePlugin) { include "fixture/${main}.class", "fixture/${main}\$*.class" }

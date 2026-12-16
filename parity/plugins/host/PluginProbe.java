@@ -126,6 +126,7 @@ public final class PluginProbe {
         Bukkit.setServer(server);
         when(server.createBlockData(any(Material.class))).thenAnswer(call ->
             CraftMagicNumbers.getBlock((Material) call.getArgument(0)).defaultBlockState().asBlockData());
+        doCallRealMethod().when(server).createBlockData(nullable(Material.class), nullable(String.class));
     }
 
     private boolean owns(World target, int x, int z) {

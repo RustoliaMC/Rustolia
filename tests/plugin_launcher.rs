@@ -226,6 +226,158 @@ fn start_fixture(temp: &tempfile::TempDir, main: &str) -> (Process, Process, Pat
 
 #[test]
 #[ignore = "requires JDK 25 and ./gradlew applyAllPatches"]
+fn paper_workflow_uses_public_apis_over_live_tcp() {
+    let _guard = LAUNCHER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let options = root.join("jvm.args");
+    let registry = PathBuf::from("target/registry/vanilla.bin");
+    let targeting = registry.with_file_name("targets.bin");
+    let mut gradle = Command::new("./gradlew");
+    gradle.args([
+        "--quiet",
+        "--console=plain",
+        "--no-configuration-cache",
+        "--no-parallel",
+        "-I",
+        "parity/plugins/trace.gradle",
+    ]);
+    if !registry.exists() {
+        gradle.args([
+            "-I",
+            "parity/registry/dump.gradle",
+            ":canvas-server:rustoliaRegistryDump",
+        ]);
+    }
+    if !targeting.exists() {
+        gradle.args([
+            "-I",
+            "parity/targeting/trace.gradle",
+            ":canvas-server:rustoliaTargetDump",
+        ]);
+    }
+    assert!(
+        gradle
+            .arg(format!("-PrustoliaHostOptions={}", options.display()))
+            .args([
+                ":canvas-server:rustoliaLauncher",
+                ":canvas-server:rustoliaPaperWorkflowJar",
+                ":canvas-server:rustoliaPaperWorkflowUnsupportedJar",
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap();
+    assert!(
+        Command::new(env!("CARGO"))
+            .args(["build", "--locked", "-p", "rustolia-jvm"])
+            .env("CARGO_TARGET_DIR", target)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let native = fs::canonicalize(target.join("debug").join(format!(
+        "{}rustolia_jvm{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    )))
+    .unwrap();
+    let jars = fs::canonicalize("canvas-server/build/rustolia/jars").unwrap();
+    let registry = fs::canonicalize(registry).unwrap();
+    let targeting = fs::canonicalize(targeting).unwrap();
+    let world = root.join("world");
+    fs::create_dir(&world).unwrap();
+    let java = |main: &str| {
+        let mut command = Command::new(java_binary());
+        command
+            .arg(format!("@{}", options.display()))
+            .arg(main)
+            .current_dir(root);
+        command
+    };
+    let launcher = |jar: &str| {
+        let mut command = java("PluginLauncher");
+        command
+            .arg(&native)
+            .arg(jars.join(jar))
+            .env_remove("RUSTOLIA_PLUGIN_API_PROBE")
+            .env_remove("RUSTOLIA_PLUGIN_GAMEPLAY")
+            .env_remove("RUSTOLIA_PLUGIN_SEED")
+            .env_remove("RUSTOLIA_PLUGIN_CONFIG")
+            .env("RUSTOLIA_PLUGIN_SAVE", &world)
+            .env("RUSTOLIA_PLUGIN_REGISTRY", &registry)
+            .env("RUSTOLIA_PLUGIN_TARGETING", &targeting);
+        command
+    };
+
+    let unsupported = "paper-workflow-unsupported.jar";
+    let refusal =
+        "Could not load plugin 'PaperWorkflow v1' as it is not marked as supporting Folia!";
+    let mut canvas = Process::spawn(
+        java("PaperWorkflowClient")
+            .arg("canvas-rejection")
+            .arg(jars.join(unsupported)),
+        root.join("canvas-rejection.log"),
+    );
+    canvas.wait(&[&format!("CANVAS REJECTED {refusal}")], Some(true));
+    let mut rejected = Process::spawn(&mut launcher(unsupported), root.join("rejection.log"));
+    let rejection = rejected.wait(
+        &[&format!(
+            "RUSTOLIA FAILED java.lang.IllegalArgumentException: {refusal}"
+        )],
+        Some(false),
+    );
+    assert!(!rejection.contains("RUSTOLIA READY"), "{rejection}");
+
+    let mut host = Process::spawn(
+        &mut launcher("paper-workflow.jar"),
+        root.join("workflow-host.log"),
+    );
+    let ready = "RUSTOLIA READY 127.0.0.1:";
+    let startup = host.wait(&[ready], None);
+    let port: u16 = startup
+        .lines()
+        .find_map(|line| line.strip_prefix(ready))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut client = Process::spawn(
+        java("PaperWorkflowClient").arg(port.to_string()),
+        root.join("workflow-client.log"),
+    );
+    client.wait(&["CLIENT VERIFIED PAPER WORKFLOW"], Some(true));
+    host.close();
+    let log = host.wait(
+        &[
+            "Workflow disabled with shutdown task cancelled",
+            "RUSTOLIA STOPPED",
+        ],
+        Some(true),
+    );
+    for failure in [
+        "Could not pass event",
+        "Plugin command failed",
+        "generated an exception",
+        "Error occurred",
+        "RUSTOLIA FAILED",
+    ] {
+        assert!(!log.contains(failure), "{log}");
+    }
+    let mut region = RegionFile::open(&world, RegionPos { x: 0, z: 0 }).unwrap();
+    let chunk = region.read_chunk(ChunkPos::new(2, 2)).unwrap().unwrap();
+    let edit = chunk.block(42, 63, 40).unwrap();
+    assert_eq!(edit.name().to_string_lossy(), "minecraft:birch_log");
+    assert_eq!(
+        edit.properties().unwrap().get("axis"),
+        Some(&rustolia::nbt::Tag::String("x".into()))
+    );
+}
+
+#[test]
+#[ignore = "requires JDK 25 and ./gradlew applyAllPatches"]
 fn mounted_region_tasks_use_the_selected_world_at_matching_coordinates() {
     let _guard = LAUNCHER
         .lock()
