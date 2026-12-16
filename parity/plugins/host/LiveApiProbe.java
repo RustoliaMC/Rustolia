@@ -2,7 +2,9 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.SymbolLookup;
 import java.net.Socket;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import net.kyori.adventure.text.Component;
@@ -18,14 +20,17 @@ import net.minecraft.network.protocol.game.ClientboundExplodePacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerAbilitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
+import net.minecraft.network.protocol.game.ClientboundRemoveMobEffectPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetHealthPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
+import net.minecraft.network.protocol.game.ClientboundUpdateMobEffectPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
 import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.Items;
@@ -57,8 +62,12 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockExplodeEvent;
+import org.bukkit.event.entity.EntityPotionEffectEvent;
+import org.bukkit.event.entity.EntityPotionEffectEvent.Action;
 import org.bukkit.event.weather.LightningStrikeEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
 
 final class LiveApiProbe {
     private static final BlockPos FURNACE = new BlockPos(41, 64, 40);
@@ -73,6 +82,7 @@ final class LiveApiProbe {
     private static final String CONSOLE_BROADCAST = "Rust bridge console broadcast";
     private static final String DENIED_BROADCAST = "Rust bridge denied broadcast";
     private static final String PLAYER_STATE_COMMAND = "bridgeplayerstate";
+    private static final String POTION_VERIFIED = "Rust bridge potion effects verified";
     private static volatile boolean previewVerified;
 
     private static RuntimeException expectFailure(Class<? extends RuntimeException> expected, Runnable write) {
@@ -166,6 +176,124 @@ final class LiveApiProbe {
         if (player.isGlowing() || !player.isInvisible()) throw new AssertionError("Glowing did not clear");
         player.setInvisible(false);
         if (player.isGlowing() || player.isInvisible()) throw new AssertionError("Invisible did not clear");
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void verifyPotionEffects(LiveHost host, Plugin plugin, Player player) {
+        var speedType = PotionEffectType.SPEED;
+        var speed = new PotionEffect(speedType, 200, 1, false, true, true);
+        var strongerSpeed = new PotionEffect(speedType, 240, 2, true, false, false);
+        var nightVision = new PotionEffect(PotionEffectType.NIGHT_VISION, -1, 0, true, false, true);
+        var glowing = new PotionEffect(PotionEffectType.GLOWING, 200, 0, false, false, false);
+        var invisible = new PotionEffect(PotionEffectType.INVISIBILITY, 200, 0, false, false, true);
+        var rejected = new PotionEffect(PotionEffectType.LUCK, 200, 0);
+        if (player.hasPotionEffect(speedType) || player.getPotionEffect(speedType) != null
+            || !player.getActivePotionEffects().isEmpty() || player.clearActivePotionEffects()) {
+            throw new AssertionError("Expected an empty initial potion snapshot");
+        }
+        for (Runnable write : List.<Runnable>of(
+            () -> player.addPotionEffect(null), () -> player.addPotionEffect(null, true),
+            () -> player.addPotionEffects(null), () -> player.hasPotionEffect(null),
+            () -> player.getPotionEffect(null), () -> player.removePotionEffect(null))) {
+            expectFailure(IllegalArgumentException.class, write);
+        }
+        CompletableFuture.runAsync(() -> {
+            for (Runnable write : List.<Runnable>of(() -> player.addPotionEffect(speed),
+                () -> player.removePotionEffect(speedType), player::clearActivePotionEffects)) {
+                expectFailureMessage(IllegalStateException.class, "Not on player owner", write);
+            }
+        }).join();
+
+        var listener = new Listener() {};
+        var actions = new ArrayList<Action>();
+        var causes = new HashSet<EntityPotionEffectEvent.Cause>();
+        var removals = new ArrayList<PotionEffectType>();
+        host.manager.registerEvent(EntityPotionEffectEvent.class, listener, EventPriority.NORMAL, (ignored, raw) -> {
+            var event = (EntityPotionEffectEvent) raw;
+            if (event.getEntity() != player) return;
+            var action = event.getAction();
+            var type = event.getModifiedType();
+            actions.add(action);
+            causes.add(event.getCause());
+            if (type == PotionEffectType.LUCK) event.setCancelled(true);
+            if (action == Action.CHANGED && event.getNewEffect().getDuration() == 300) event.setOverride(false);
+            if (action == Action.REMOVED) {
+                removals.add(type);
+                if (removals.size() == 1) event.setCancelled(true);
+            }
+        }, plugin, false);
+        try {
+            if (!player.addPotionEffect(speed) || !player.hasPotionEffect(speedType)
+                || !speed.equals(player.getPotionEffect(speedType))) {
+                throw new AssertionError("Speed didn't round-trip");
+            }
+            var original = player.getActivePotionEffects();
+            if (!original.equals(List.of(speed))
+                || player.addPotionEffect(new PotionEffect(speedType, 300, 2), true)
+                || !speed.equals(player.getPotionEffect(speedType))
+                || !player.addPotionEffect(strongerSpeed)
+                || !strongerSpeed.equals(player.getPotionEffect(speedType))
+                || !original.equals(List.of(speed))) {
+                throw new AssertionError("Speed snapshot or event override is incorrect");
+            }
+            if (!player.addPotionEffects(List.of(nightVision, glowing))
+                || player.addPotionEffects(List.of(rejected, invisible))
+                || player.hasPotionEffect(PotionEffectType.LUCK)
+                || !player.isGlowing() || !player.isInvisible()
+                || !Set.copyOf(player.getActivePotionEffects()).equals(Set.of(strongerSpeed, nightVision, glowing, invisible))) {
+                throw new AssertionError("Potion batch or shared flags are incorrect");
+            }
+            original.clear();
+            if (!strongerSpeed.equals(player.getPotionEffect(speedType))) {
+                throw new AssertionError("Changing a snapshot modified the player");
+            }
+            player.removePotionEffect(speedType);
+            if (!player.hasPotionEffect(speedType)) throw new AssertionError("Removal cancellation failed");
+            player.removePotionEffect(speedType);
+            if (player.getPotionEffect(speedType) != null
+                || !Set.copyOf(player.getActivePotionEffects()).equals(Set.of(nightVision, glowing, invisible))) {
+                throw new AssertionError("Removal changed the wrong effects");
+            }
+            if (!player.clearActivePotionEffects() || !player.getActivePotionEffects().isEmpty()
+                || player.clearActivePotionEffects() || player.isGlowing() || player.isInvisible()) {
+                throw new AssertionError("Potion clear didn't restore the initial state");
+            }
+            if (!causes.equals(Set.of(EntityPotionEffectEvent.Cause.PLUGIN))
+                || !actions.equals(List.of(Action.ADDED, Action.CHANGED, Action.CHANGED, Action.ADDED, Action.ADDED,
+                    Action.ADDED, Action.ADDED, Action.REMOVED, Action.REMOVED, Action.CLEARED, Action.CLEARED, Action.CLEARED))) {
+                throw new AssertionError("Unexpected potion effect events " + actions + " " + causes);
+            }
+        } finally {
+            HandlerList.unregisterAll(listener);
+        }
+    }
+
+    private static final class PotionMetadata {
+        private static final int[] FLAGS = {0x40, 0x60, 0x20, 0};
+        private int flags;
+        private boolean colored, cleared;
+
+        void read(ClientboundSetEntityDataPacket data) {
+            for (var field : data.packedItems()) {
+                if (field.id() == 0 && field.value() instanceof Byte value
+                    && flags < FLAGS.length && (value & 0x60) == FLAGS[flags]) {
+                    flags++;
+                }
+                if (field.id() == 10 && field.value() instanceof List<?> particles) {
+                    if (particles.size() == 1
+                        && particles.getFirst() instanceof net.minecraft.core.particles.ColorParticleOption color
+                        && color.getAlpha() == 1 && color.getRed() == 0x33 / 255F
+                        && color.getGreen() == 0xeb / 255F && color.getBlue() == 1) {
+                        colored = true;
+                    } else if (colored && particles.isEmpty()) {
+                        cleared = true;
+                    }
+                }
+            }
+        }
+
+        boolean flagsComplete() { return flags == FLAGS.length; }
+        boolean particlesComplete() { return colored && cleared; }
     }
 
     private static final class MotionMetadata {
@@ -531,6 +659,10 @@ final class LiveApiProbe {
             public boolean execute(CommandSender sender, String label, String[] args) {
                 if (sender != player) throw new AssertionError("Unexpected player state probe sender");
                 verifyMotionAndVisualMutators(player);
+                verifyPotionEffects(host, plugin, player);
+                if (api.playerSendMessage(id, POTION_VERIFIED) != 1) {
+                    throw new AssertionError("Could not report the potion probe result");
+                }
                 return true;
             }
         }
@@ -664,9 +796,15 @@ final class LiveApiProbe {
                     break;
                 }
             }
-            boolean motionCommandSent = false;
+            boolean motionCommandSent = false, potionVerified = false;
             boolean sawFlySpeed = false, sawWalkSpeed = false, sawMovementSpeed = false;
             var motionMetadata = new MotionMetadata();
+            var potionMetadata = new PotionMetadata();
+            var addedEffects = new ArrayList<>();
+            var removedEffects = new ArrayList<>();
+            var expectedRemovals = List.of(MobEffects.SPEED, MobEffects.NIGHT_VISION, MobEffects.GLOWING, MobEffects.INVISIBILITY);
+            var expectedUpdates = List.of(MobEffects.SPEED, MobEffects.SPEED, MobEffects.NIGHT_VISION,
+                MobEffects.GLOWING, MobEffects.INVISIBILITY);
             boolean changedMode = false, oak = false, birch = false, set = false, cleared = false;
             boolean vitals = false, hard = false;
             boolean sawFire = false, sawFireClear = false, sawSignedAir = false, sawOverMaxAir = false;
@@ -688,7 +826,8 @@ final class LiveApiProbe {
                 || !lightningSpawns.contains(effectId) || !lightningSpawns.contains(strikeId)
                 || !broadcasts.containsAll(expectedBroadcasts) || destroyedBlocks.size() != 2 || fullDrops.size() != 2
                 || explosionPackets < 2 || flight.size() < 3 || !sawFireClear || !sawSignedAir || !sawOverMaxAir
-                || !sawFlySpeed || !sawWalkSpeed || !sawMovementSpeed || !motionMetadata.complete()) {
+                || !sawFlySpeed || !sawWalkSpeed || !sawMovementSpeed || !motionMetadata.complete()
+                || !potionVerified || !potionMetadata.flagsComplete() || addedEffects.size() < expectedUpdates.size() || removedEffects.size() < expectedRemovals.size()) {
                 var packet = client.receivePlayPacket();
                 if (packet instanceof ClientboundPlayerAbilitiesPacket abilities) {
                     if (changedMode && (abilities.canFly() || !flight.isEmpty()) && flight.size() < 3) {
@@ -702,7 +841,8 @@ final class LiveApiProbe {
                         entry -> entry.attribute().equals(Attributes.MOVEMENT_SPEED) && entry.base() == (double) 0.15f);
                 }
                 if (packet instanceof ClientboundSetEntityDataPacket data && data.id() == playerId) {
-                    motionMetadata.read(data);
+                    if (motionMetadata.complete()) potionMetadata.read(data);
+                    else motionMetadata.read(data);
                     for (var field : data.packedItems()) {
                         if (field.id() == 0 && field.value() instanceof Byte flags) {
                             if ((flags & 1) != 0) sawFire = true;
@@ -713,6 +853,21 @@ final class LiveApiProbe {
                             sawOverMaxAir |= air == 410;
                         }
                     }
+                }
+                if (packet instanceof ClientboundUpdateMobEffectPacket effect && effect.getEntityId() == observedPlayer) {
+                    if (effect.getEffect().equals(MobEffects.SPEED)) {
+                        boolean first = addedEffects.isEmpty();
+                        if (effect.getEffectDurationTicks() != (first ? 200 : 240)
+                            || effect.getEffectAmplifier() != (first ? 1 : 2)
+                            || effect.shouldBlend() != first || effect.isEffectAmbient() == first
+                            || effect.isEffectVisible() != first || effect.effectShowsIcon() != first) {
+                            throw new AssertionError("Unexpected Speed update");
+                        }
+                    }
+                    addedEffects.add(effect.getEffect());
+                }
+                if (packet instanceof ClientboundRemoveMobEffectPacket effect && effect.entityId() == observedPlayer) {
+                    removedEffects.add(effect.effect());
                 }
                 if (packet instanceof ClientboundExplodePacket blast && blast.center().equals(Vec3.atCenterOf(BLAST))) {
                     if (blast.radius() != 4.0f) throw new AssertionError("Unexpected explosion radius");
@@ -766,6 +921,7 @@ final class LiveApiProbe {
                         throw new AssertionError("Received a broadcast without its permission");
                     }
                     if (expectedBroadcasts.contains(message)) broadcasts.add(message);
+                    potionVerified |= message.equals(POTION_VERIFIED);
                     if (message.startsWith(MESSAGE + " ")) {
                         var ids = message.substring(MESSAGE.length() + 1).split(" ");
                         sheepId = Integer.parseInt(ids[0]);
@@ -800,10 +956,15 @@ final class LiveApiProbe {
             }
             if (observedPlayer != playerId) throw new AssertionError("Observer tracked the wrong player");
             var observerMetadata = new MotionMetadata();
-            while (!observerMetadata.complete()) {
+            var observerPotions = new PotionMetadata();
+            while (!observerMetadata.complete() || !observerPotions.flagsComplete() || !observerPotions.particlesComplete()) {
                 if (observer.receivePlayPacket() instanceof ClientboundSetEntityDataPacket data && data.id() == playerId) {
-                    observerMetadata.read(data);
+                    if (observerMetadata.complete()) observerPotions.read(data);
+                    else observerMetadata.read(data);
                 }
+            }
+            if (!addedEffects.equals(expectedUpdates) || !removedEffects.equals(expectedRemovals)) {
+                throw new AssertionError("Unexpected live effect packets " + addedEffects + " and " + removedEffects);
             }
             if (!flight.equals(java.util.List.of(4, 6, 0))) {
                 throw new AssertionError("Unexpected ability flags " + flight);

@@ -147,6 +147,10 @@ impl Player {
     ) -> io::Result<ControlReply> {
         if session.player_details {
             session.slot.refresh_details(self.details());
+            let flags = self.metadata(&session.world.visual_settings()).flags;
+            session
+                .slot
+                .refresh_plugin_state(self.plugin_snapshot(flags));
         }
         session.control(action)
     }

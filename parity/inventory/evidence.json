@@ -11584,5 +11584,29 @@
     "kind": "integration",
     "behavior": "Reject malformed and off-owner native speed, freeze and visual flag edits against a connected player's login, and read its default speeds and freeze ticks.",
     "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/entity/Player.java",
+    "kind": "integration",
+    "behavior": "The Java host probe parity/plugins/host/LiveApiProbe.java#verifyPotionEffects checks null validation, the deprecated overload, batch return values, live effect fields and independent snapshots in both Canvas flag configurations.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/paper-patches/base/0002-Region-Threading.patch::src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java",
+    "kind": "integration",
+    "behavior": "Reject off-owner writes and malformed effect references, clear more effects than the mailbox has slots, and decode update and removal packets over TCP. The Java host probe checks Glowing and Invisibility flags and Speed particle transitions on a tracking client.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/event/entity/EntityPotionEffectEvent.java",
+    "kind": "integration",
+    "behavior": "The Java host probe observes PLUGIN events for addition, replacement, removal and clear. Cancellation vetoes addition and removal, and an override veto preserves the previous effect.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/paper-patches/base/0002-Region-Threading.patch::src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java",
+    "kind": "unit",
+    "behavior": "The native effect ABI rejects inactive sessions, missing visitors, unknown IDs and malformed edit arguments without panicking.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#effect_abi_rejects_inactive_sessions_and_malformed_calls"
   }
 ]

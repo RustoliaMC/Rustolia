@@ -37,6 +37,14 @@ impl Player {
         Ok(())
     }
 
+    pub(super) fn refresh_effect_invisibility(&mut self) {
+        if let Some((false, had_effect)) = self.invisibility_override
+            && had_effect != self.life.effects.get(Kind::Invisibility).is_some()
+        {
+            self.invisibility_override = None;
+        }
+    }
+
     pub(super) fn max_health(&self) -> f32 {
         self.attributes.max_health(20., &self.life.effects)
     }
@@ -261,7 +269,8 @@ impl Player {
     ) -> io::Result<()> {
         // ActiveEffects has already installed the new layer. Clamp before
         // packet I/O so even a disconnect can be saved with the new limit.
-        if !events.is_empty() {
+        let changed = !events.is_empty();
+        if changed {
             self.life.state.health = self.life.state.health.min(self.max_health());
             self.attributes.cap_absorption(&mut self.life.effects);
         }
@@ -378,6 +387,12 @@ impl Player {
         // ServerPlayer.onEffectsRemoved fires once after a bulk removal.
         if removed {
             self.advance_effects(session)?;
+        }
+        if changed && session.player_details {
+            let flags = self.metadata(&session.world.visual_settings()).flags;
+            session
+                .slot
+                .refresh_plugin_state(self.plugin_snapshot(flags));
         }
         Ok(())
     }

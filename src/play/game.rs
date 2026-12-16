@@ -475,7 +475,7 @@ impl<'a> Session<'a> {
             metadata,
             self.player_details.then(|| player.details()),
             self.player_details
-                .then(|| player.plugin_state(metadata.flags)),
+                .then(|| player.plugin_snapshot(metadata.flags)),
         );
     }
 
@@ -1346,16 +1346,7 @@ pub(super) fn run(
                 }
                 player.push_lids(&mut session)?;
                 player.tick_life(&mut session, settings)?;
-                if let Some((false, had_effect)) = player.invisibility_override
-                    && had_effect
-                        != player
-                            .life
-                            .effects
-                            .get(crate::effects::Kind::Invisibility)
-                            .is_some()
-                {
-                    player.invisibility_override = None;
-                }
+                player.refresh_effect_invisibility();
                 player.poll_shoulders(&mut session)?;
                 if player.ride.as_ref().is_some_and(|ride| ride.submerged) {
                     dismounted |= player.poll_ride(&mut session)?;
@@ -1406,7 +1397,7 @@ pub(super) fn run(
                 if session.player_details && !player.waiting {
                     slot.refresh_details(player.details());
                     let flags = player.metadata(&world.visual_settings()).flags;
-                    slot.refresh_plugin_state(player.plugin_state(flags));
+                    slot.refresh_plugin_state(player.plugin_snapshot(flags));
                 }
                 session.flush()?;
                 if !player.waiting && player.client_load.ready() {

@@ -137,6 +137,33 @@ dependencies:
 }
 
 #[test]
+fn effect_abi_rejects_inactive_sessions_and_malformed_calls() {
+    use crate::{
+        rustolia_plugin_api_player_edit_effect as edit, rustolia_plugin_api_player_effects as read,
+    };
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    extern "C" fn visit(_: i32, _: i32, _: i32) {}
+    extern "C" fn allow(_: i32, _: i32) -> i32 {
+        1
+    }
+    assert_eq!(read(1, -1, Some(visit)), -1);
+    assert_eq!(read(1, 0, None), -1);
+    assert_eq!(read(1, i32::MAX, Some(visit)), -1);
+    assert_eq!(edit(1, 2, -1, 0, 0, None), -1);
+    for (op, kind, duration, packed) in [
+        (0, 0, 200, 0x601),
+        (0, 0, -2, 0x601),
+        (0, 0, 200, 0x800),
+        (0, -1, 200, 0),
+        (1, i32::MAX, 0, 0),
+        (2, -1, 0, 0),
+        (3, -1, 0, 0),
+    ] {
+        assert_eq!(edit(1, op, kind, duration, packed, Some(allow)), -1);
+    }
+}
+
+#[test]
 fn player_abi_rejects_calls_without_a_live_session() {
     let _serial = LIVE_API_TEST.lock().unwrap();
     use crate::plugins::{
@@ -382,7 +409,9 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     use crate::rustolia_plugin_api_create_explosion as explode;
     use crate::rustolia_plugin_api_strike_lightning as strike;
     use crate::{
+        rustolia_plugin_api_player_edit_effect as edit_effect,
         rustolia_plugin_api_player_edit_state as edit_state,
+        rustolia_plugin_api_player_effects as read_effects,
         rustolia_plugin_api_player_state as player_state,
     };
     use rustolia::{
@@ -1129,6 +1158,191 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     }
                 }
             }
+            let [speed, night_vision, glowing] = ["speed", "night_vision", "glowing"].map(|name| {
+                registry
+                    .id("minecraft:mob_effect", &format!("minecraft:{name}"))
+                    .unwrap() as i32
+            });
+            thread_local! {
+                static EFFECTS: std::cell::RefCell<Vec<(i32, i32, i32)>> = const {
+                    std::cell::RefCell::new(Vec::new())
+                };
+            }
+            extern "C" fn visit_effect(kind: i32, duration: i32, packed: i32) {
+                EFFECTS.with_borrow_mut(|entries| entries.push((kind, duration, packed)));
+            }
+            extern "C" fn default_override(_: i32, flags: i32) -> i32 {
+                i32::from(flags & 4 != 0)
+            }
+
+            for (op, kind, duration, packed) in
+                [(0, speed, 200, 0x601), (1, speed, 0, 0), (2, -1, 0, 0)]
+            {
+                assert_eq!(
+                    edit_effect(id, op, kind, duration, packed, Some(default_override)),
+                    -2
+                );
+            }
+            let (send, receive) = mpsc::channel();
+            live.world
+                .scheduler()
+                .schedule(
+                    ChunkPos::new(SPAWN[0] as i32 >> 4, SPAWN[2] as i32 >> 4),
+                    1,
+                    None,
+                    move |_, _| {
+                        let edit = |op, kind, duration, packed| {
+                            edit_effect(id, op, kind, duration, packed, Some(default_override))
+                        };
+                        let read = |kind| {
+                            let status = read_effects(id, kind, Some(visit_effect));
+                            (status, EFFECTS.with_borrow_mut(std::mem::take))
+                        };
+                        let initial = read(-1);
+                        let malformed = [
+                            read(i32::MAX).0,
+                            edit(0, i32::MAX, 200, 0),
+                            edit(0, speed, -2, 0),
+                            edit(0, speed, 1, 0x800),
+                            edit(1, speed, 1, 0),
+                            edit(2, speed, 0, 0),
+                        ];
+                        let empty_clear = edit(2, -1, 0, 0);
+                        let added = [
+                            edit(0, speed, 200, 0x601),
+                            edit(0, night_vision, -1, 0x500),
+                            edit(0, glowing, 200, 0),
+                        ];
+                        let active = read(-1);
+                        let flag = player_state(id, 11) & 0x40;
+                        let removed = edit(1, speed, 0, 0);
+                        let absent = read(speed);
+                        let cleared = [edit(2, -1, 0, 0), edit(2, -1, 0, 0)];
+                        let empty = read(-1);
+                        let _ = send.send((
+                            initial,
+                            malformed,
+                            empty_clear,
+                            added,
+                            active,
+                            flag,
+                            removed,
+                            absent,
+                            cleared,
+                            empty,
+                        ));
+                    },
+                )
+                .map_err(std::io::Error::other)?;
+            let (
+                initial,
+                malformed,
+                empty_clear,
+                added,
+                active,
+                flag,
+                removed,
+                absent,
+                cleared,
+                empty,
+            ) = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(malformed, [-1; 6]);
+            assert_eq!(
+                (initial, absent, empty),
+                ((0, vec![]), (0, vec![]), (0, vec![]))
+            );
+            assert_eq!(
+                (empty_clear, added, flag, removed, cleared),
+                (0, [1; 3], 0x40, 1, [1, 0])
+            );
+            assert_eq!(
+                active,
+                (
+                    0,
+                    vec![
+                        (speed, 200, 0x601),
+                        (night_vision, -1, 0x500),
+                        (glowing, 200, 0)
+                    ]
+                )
+            );
+
+            for (packet_id, kind, fields) in [
+                (
+                    rustolia::effects::UPDATE_MOB_EFFECT,
+                    speed,
+                    Some((1, 200, 14)),
+                ),
+                (
+                    rustolia::effects::UPDATE_MOB_EFFECT,
+                    night_vision,
+                    Some((0, -1, 13)),
+                ),
+                (
+                    rustolia::effects::UPDATE_MOB_EFFECT,
+                    glowing,
+                    Some((0, 200, 8)),
+                ),
+                (rustolia::effects::REMOVE_MOB_EFFECT, speed, None),
+                (rustolia::effects::REMOVE_MOB_EFFECT, night_vision, None),
+                (rustolia::effects::REMOVE_MOB_EFFECT, glowing, None),
+            ] {
+                loop {
+                    let packet = client.receive()?;
+                    if !matches!(
+                        packet.id,
+                        rustolia::effects::UPDATE_MOB_EFFECT | rustolia::effects::REMOVE_MOB_EFFECT
+                    ) {
+                        continue;
+                    }
+                    assert_eq!(packet.id, packet_id);
+                    let mut body = PacketReader::new(&packet.payload, None)?;
+                    assert_eq!(body.var_int()?, id);
+                    assert_eq!(body.var_int()?, kind);
+                    if let Some((amplifier, duration, flags)) = fields {
+                        assert_eq!(
+                            (body.var_int()?, body.var_int()?, body.take(1)?[0]),
+                            (amplifier, duration, flags)
+                        );
+                    }
+                    body.finish()?;
+                    break;
+                }
+            }
+            // A single owner callback can clear more effects than the
+            // number of slots in the connection's command mailbox.
+            let bulk: Vec<_> = registry
+                .entries("minecraft:mob_effect")
+                .unwrap()
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| rustolia::effects::Kind::lookup(name).is_some())
+                .take(20)
+                .map(|(id, _)| id as i32)
+                .collect();
+            let (send, receive) = mpsc::channel();
+            live.world
+                .scheduler()
+                .schedule(
+                    ChunkPos::new(SPAWN[0] as i32 >> 4, SPAWN[2] as i32 >> 4),
+                    1,
+                    None,
+                    move |_, _| {
+                        let additions: Vec<_> = bulk
+                            .iter()
+                            .map(|&kind| edit_effect(id, 0, kind, 200, 0, Some(default_override)))
+                            .collect();
+                        let cleared = edit_effect(id, 2, -1, 0, 0, Some(default_override));
+                        let status = read_effects(id, -1, Some(visit_effect));
+                        let empty = EFFECTS.with_borrow_mut(std::mem::take).is_empty();
+                        let _ = send.send((additions, cleared, status, empty));
+                    },
+                )
+                .map_err(std::io::Error::other)?;
+            assert_eq!(
+                receive.recv_timeout(Duration::from_secs(5)).unwrap(),
+                (vec![1; 20], 1, 0, true)
+            );
             Ok(outcome)
         })();
         let shutdown = server.shutdown();

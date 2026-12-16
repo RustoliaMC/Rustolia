@@ -2,7 +2,7 @@ use super::{Player, Session, io};
 use crate::attributes::Key;
 use crate::effects::Kind;
 use crate::play::roster::PluginMetadata;
-use crate::play::roster::player_state::{Edit, State};
+use crate::play::roster::player_state::{Edit, EffectEdit, Pending, Snapshot, State};
 use crate::player_data::{PlayerData, PlayerStore};
 use crate::registry::RegistrySnapshot;
 
@@ -29,8 +29,49 @@ impl Player {
             walk_speed: self.abilities.walk_speed,
             frozen: self.life.exposure.frozen,
             flags,
-            glowing_effect: self.life.effects.get(Kind::Glowing).is_some(),
+            glowing_tag: self.life.glowing_tag,
+            invisibility_override: self.invisibility_override,
         }
+    }
+
+    pub(in crate::play::game) fn plugin_snapshot(&self, flags: u8) -> Snapshot {
+        Snapshot {
+            state: self.plugin_state(flags),
+            effects: self.life.effects.clone(),
+        }
+    }
+
+    pub(super) fn apply_plugin_effect(
+        &mut self,
+        session: &mut Session<'_>,
+        edit: EffectEdit,
+    ) -> io::Result<()> {
+        let visuals = session.world.visual_settings();
+        let before = self.metadata(&visuals);
+        let event = edit.apply(&mut self.life.effects)?;
+        self.refresh_effect_invisibility();
+        let flags = self.metadata(&visuals).flags;
+        session
+            .slot
+            .complete_plugin_state(Pending::Effect(edit), self.plugin_snapshot(flags));
+        if let Some(event) = event {
+            self.effect_events(session, vec![event])?;
+            let next = self.metadata(&visuals);
+            session.publish(self);
+            if before.flags != next.flags || before.particles != next.particles {
+                session.slot.plugin_metadata(
+                    session.view.center,
+                    PluginMetadata::Effects {
+                        flags: next.flags,
+                        particles: next.particles,
+                    },
+                );
+            }
+            self.life
+                .metadata
+                .sync(session.conn, session.slot.id, next)?;
+        }
+        Ok(())
     }
 
     pub(in crate::play::game) fn send_plugin_abilities(
@@ -67,7 +108,7 @@ impl Player {
         let before = self.metadata(&visuals);
         let mut state = self.plugin_state(before.flags);
         let was_flying = state.flying;
-        let applied = edit.apply(&mut state);
+        let applied = edit.apply(&mut state, &self.life.effects);
         if applied {
             match edit {
                 Edit::AllowFlight(value) => {
@@ -93,11 +134,13 @@ impl Player {
                 }
             }
         }
-        session.slot.complete_plugin_state(edit, state);
+        let next = self.metadata(&visuals);
+        session
+            .slot
+            .complete_plugin_state(Pending::State(edit), self.plugin_snapshot(next.flags));
         if !applied {
             return Ok(());
         }
-        let next = self.metadata(&visuals);
         let metadata = match edit {
             Edit::Freeze(_) if before.frozen != next.frozen => {
                 Some(PluginMetadata::Frozen(next.frozen))

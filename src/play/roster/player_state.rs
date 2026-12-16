@@ -1,4 +1,7 @@
+use std::sync::Mutex;
+
 use super::{PlayerEntities, Slot, mailbox};
+use crate::effects::{ActiveEffects, Details, Event, Instance, Kind};
 use crate::play::PluginBlockError::{self, Unavailable, WrongOwner};
 
 pub(in crate::play) const INVISIBLE: u8 = 0x20;
@@ -16,7 +19,77 @@ pub(in crate::play) struct State {
     pub walk_speed: f32,
     pub frozen: i32,
     pub flags: u8,
-    pub glowing_effect: bool,
+    pub glowing_tag: bool,
+    pub invisibility_override: Option<(bool, bool)>,
+}
+
+pub(in crate::play) struct Snapshot {
+    pub state: State,
+    pub effects: ActiveEffects,
+}
+
+impl Snapshot {
+    fn sync_effect_flags(&mut self) {
+        let has_invisibility = self.effects.get(Kind::Invisibility).is_some();
+        if let Some((false, had_effect)) = self.state.invisibility_override
+            && had_effect != has_invisibility
+        {
+            self.state.invisibility_override = None;
+        }
+        let invisible = self
+            .state
+            .invisibility_override
+            .map_or(has_invisibility, |(value, _)| value);
+        let glowing = self.state.glowing_tag || self.effects.get(Kind::Glowing).is_some();
+        self.state.flags = (self.state.flags & !(GLOWING | INVISIBLE))
+            | (u8::from(glowing) * GLOWING)
+            | (u8::from(invisible) * INVISIBLE);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::play) struct EffectEdit {
+    pub kind: Kind,
+    pub next: Option<Details>,
+    pub override_effect: bool,
+}
+
+impl EffectEdit {
+    pub fn apply(self, effects: &mut ActiveEffects) -> std::io::Result<Option<Event>> {
+        match self.next {
+            Some(next) => effects.give_with_override(self.kind, next, Some(self.override_effect)),
+            None => Ok(effects.remove(self.kind)),
+        }
+    }
+}
+
+/// Adjacent effects share one mailbox slot, so a bulk clear can fit even
+/// when every supported kind is active. Taking the batch seals it.
+pub(in crate::play) struct EffectBatch(Mutex<Option<Vec<EffectEdit>>>);
+
+impl EffectBatch {
+    pub(super) fn new(edit: EffectEdit) -> Self {
+        Self(Mutex::new(Some(vec![edit])))
+    }
+
+    pub(super) fn push(&self, edit: EffectEdit) -> bool {
+        let mut batch = self.0.lock().unwrap();
+        let Some(edits) = batch.as_mut().filter(|edits| edits.len() < Kind::ALL.len()) else {
+            return false;
+        };
+        edits.push(edit);
+        true
+    }
+
+    pub(in crate::play) fn take(&self) -> Vec<EffectEdit> {
+        self.0.lock().unwrap().take().unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::play) enum Pending {
+    State(Edit),
+    Effect(EffectEdit),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,7 +123,7 @@ impl Edit {
         })
     }
 
-    pub(in crate::play) fn apply(self, state: &mut State) -> bool {
+    pub(in crate::play) fn apply(self, state: &mut State, effects: &ActiveEffects) -> bool {
         match self {
             Self::AllowFlight(value) => {
                 state.allow_flight = value;
@@ -64,10 +137,13 @@ impl Edit {
             Self::WalkSpeed(bits) => state.walk_speed = f32::from_bits(bits) / 2.0,
             Self::Freeze(value) => state.frozen = value,
             Self::Glowing(value) => {
-                let glowing = value || state.glowing_effect;
+                state.glowing_tag = value;
+                let glowing = value || effects.get(Kind::Glowing).is_some();
                 state.flags = (state.flags & !GLOWING) | (u8::from(glowing) * GLOWING);
             }
             Self::Invisible(value) => {
+                state.invisibility_override =
+                    Some((value, effects.get(Kind::Invisibility).is_some()));
                 state.flags = (state.flags & !INVISIBLE) | (u8::from(value) * INVISIBLE);
             }
         }
@@ -76,12 +152,24 @@ impl Edit {
 }
 
 impl super::Staged {
-    fn projected_plugin_state(&self) -> Option<State> {
-        let mut state = self.plugin_state?;
+    fn projected_plugin_state(&self) -> Option<Snapshot> {
+        let base = self.plugin_state.as_ref()?;
+        let mut snapshot = Snapshot {
+            state: base.state,
+            effects: base.effects.clone(),
+        };
         for &edit in &self.plugin_state_edits {
-            edit.apply(&mut state);
+            match edit {
+                Pending::State(edit) => {
+                    edit.apply(&mut snapshot.state, &snapshot.effects);
+                }
+                Pending::Effect(edit) => {
+                    edit.apply(&mut snapshot.effects).ok()?;
+                    snapshot.sync_effect_flags();
+                }
+            }
         }
-        Some(state)
+        Some(snapshot)
     }
 }
 
@@ -90,7 +178,11 @@ impl PlayerEntities {
         self.plugin_player_uuid(id)?;
         let staged = self.staged(id)?;
         let staged = staged.lock().ok()?;
-        let state = staged.as_ref()?.in_view(self)?.projected_plugin_state()?;
+        let state = staged
+            .as_ref()?
+            .in_view(self)?
+            .projected_plugin_state()?
+            .state;
         Some(match field {
             0 => i32::from(state.allow_flight),
             1 => i32::from(state.flying),
@@ -114,16 +206,13 @@ impl PlayerEntities {
         value: i32,
     ) -> Result<bool, PluginBlockError> {
         let edit = Edit::decode(field, value).ok_or(Unavailable)?;
-        self.plugin_player_uuid(id).ok_or(Unavailable)?;
-        if !self.owns_entity(id) {
-            return Err(WrongOwner);
-        }
+        self.check_plugin_owner(id)?;
         let staged = self.staged(id).ok_or(Unavailable)?;
         let mut staged = staged.lock().map_err(|_| Unavailable)?;
         let current = staged.as_mut().ok_or(Unavailable)?;
         current.in_view(self).ok_or(Unavailable)?;
-        let mut state = current.projected_plugin_state().ok_or(Unavailable)?;
-        if !edit.apply(&mut state) {
+        let mut snapshot = current.projected_plugin_state().ok_or(Unavailable)?;
+        if !edit.apply(&mut snapshot.state, &snapshot.effects) {
             return Ok(false);
         }
         // Update the projected view only when the same login's mailbox
@@ -131,19 +220,85 @@ impl PlayerEntities {
         if self.plugin_command(id, mailbox::Request::PluginState(edit)) != Some(true) {
             return Err(Unavailable);
         }
-        current.plugin_state_edits.push_back(edit);
+        current.plugin_state_edits.push_back(Pending::State(edit));
         Ok(true)
+    }
+
+    pub fn check_plugin_owner(&self, id: i32) -> Result<(), PluginBlockError> {
+        self.plugin_player_uuid(id).ok_or(Unavailable)?;
+        if !self.owns_entity(id) {
+            return Err(WrongOwner);
+        }
+        Ok(())
+    }
+
+    pub fn plugin_effects(&self, id: i32) -> Option<ActiveEffects> {
+        self.plugin_player_uuid(id)?;
+        let staged = self.staged(id)?;
+        let staged = staged.lock().ok()?;
+        Some(
+            staged
+                .as_ref()?
+                .in_view(self)?
+                .projected_plugin_state()?
+                .effects,
+        )
+    }
+
+    /// The listener runs on the current owner, outside the roster lock.
+    /// Its accepted edit is then queued against the same login.
+    pub fn plugin_change_effect(
+        &self,
+        id: i32,
+        kind: Kind,
+        next: Option<Details>,
+        decide: impl FnOnce(Option<&Instance>, bool) -> Option<bool>,
+    ) -> Result<bool, PluginBlockError> {
+        self.check_plugin_owner(id)?;
+        let effects = self.plugin_effects(id).ok_or(Unavailable)?;
+        let old = effects.get(kind);
+        if old.is_none() && next.is_none() {
+            return Ok(false);
+        }
+        let will_override = match (old, next) {
+            (Some(old), Some(next)) => old.would_update(next),
+            (_, None) => true,
+            (None, Some(_)) => false,
+        };
+        let Some(override_effect) = decide(old, will_override) else {
+            return Ok(false);
+        };
+        self.check_plugin_owner(id)?;
+        let edit = EffectEdit {
+            kind,
+            next,
+            override_effect,
+        };
+        let staged = self.staged(id).ok_or(Unavailable)?;
+        let mut staged = staged.lock().map_err(|_| Unavailable)?;
+        let current = staged.as_mut().ok_or(Unavailable)?;
+        current.in_view(self).ok_or(Unavailable)?;
+        let mut snapshot = current.projected_plugin_state().ok_or(Unavailable)?;
+        let changed = edit
+            .apply(&mut snapshot.effects)
+            .map_err(|_| Unavailable)?
+            .is_some();
+        if self.plugin_effect_command(id, edit) != Some(true) {
+            return Err(Unavailable);
+        }
+        current.plugin_state_edits.push_back(Pending::Effect(edit));
+        Ok(changed)
     }
 }
 
 impl Slot {
-    pub(in crate::play) fn refresh_plugin_state(&self, state: State) {
+    pub(in crate::play) fn refresh_plugin_state(&self, state: Snapshot) {
         if let Some(current) = self.staged.lock().unwrap().as_mut() {
             current.plugin_state = Some(state);
         }
     }
 
-    pub(in crate::play) fn complete_plugin_state(&self, edit: Edit, state: State) {
+    pub(in crate::play) fn complete_plugin_state(&self, edit: Pending, state: Snapshot) {
         if let Some(current) = self.staged.lock().unwrap().as_mut() {
             let completed = current.plugin_state_edits.pop_front();
             debug_assert!(completed == Some(edit));

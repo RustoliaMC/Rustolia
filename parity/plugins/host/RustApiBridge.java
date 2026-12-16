@@ -7,6 +7,7 @@ import java.lang.invoke.MethodHandles;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.IntBinaryOperator;
 import org.bukkit.plugin.PluginLoadOrder;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
@@ -31,7 +32,10 @@ final class RustApiBridge {
 
     private final Linker linker = Linker.nativeLinker();
     private final MethodHandle preflight, blockState, blockAt, blockSet, spawnEntity, registry, health;
-    private final MethodHandle playerState, editPlayerState;
+    private final MethodHandle playerState, editPlayerState, playerEffects, editPlayerEffect;
+    private final MethodHandle receiveEffect, decideEffect;
+    private static final FunctionDescriptor RECEIVE_EFFECT = FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_INT);
+    private static final FunctionDescriptor DECIDE_EFFECT = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT);
     private final MethodHandle sendMessage, hasPermission, setGameMode, setItem, setVitals, removeEntity, configFlags;
     private final MethodHandle dropItem, itemPosition, strikeLightning, createExplosion, highestBlockY, setDifficulty;
     private final MethodHandle readDescriptor, visit, readKey, receivePosition;
@@ -72,6 +76,10 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_LONG, JAVA_INT, JAVA_INT));
         editPlayerState = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_edit_state"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        playerEffects = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_effects"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        editPlayerEffect = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_edit_effect"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         health = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_health"),
             FunctionDescriptor.of(JAVA_DOUBLE, JAVA_INT));
         var playerText = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS);
@@ -89,6 +97,8 @@ final class RustApiBridge {
         readDescriptor = lookup.findVirtual(PreflightCallbacks.class, "read", READ_DESCRIPTOR.toMethodType());
         visit = lookup.findVirtual(PreflightCallbacks.class, "visit", VISIT.toMethodType());
         readKey = lookup.findVirtual(TextReader.class, "read", READ_KEY.toMethodType());
+        receiveEffect = lookup.findVirtual(EffectSnapshot.class, "receive", RECEIVE_EFFECT.toMethodType());
+        decideEffect = lookup.findVirtual(EffectDecision.class, "decide", DECIDE_EFFECT.toMethodType());
         receivePosition = lookup.findVirtual(ItemPosition.class, "receive", RECEIVE_POSITION.toMethodType());
     }
 
@@ -343,6 +353,73 @@ final class RustApiBridge {
             case -3: throw new IllegalArgumentException("Player is not allowed to fly (check #getAllowFlight())");
             default: throw new IllegalStateException("Player state edit is unavailable");
         }
+    }
+
+    record EffectLayer(int type, int duration, int packed) {}
+
+    private static final class EffectSnapshot {
+        final List<EffectLayer> layers = new ArrayList<>();
+
+        void receive(int type, int duration, int packed) {
+            layers.add(new EffectLayer(type, duration, packed));
+        }
+    }
+
+    private static final class EffectDecision {
+        final IntBinaryOperator listener;
+        Throwable failure;
+
+        EffectDecision(IntBinaryOperator listener) {
+            this.listener = listener;
+        }
+
+        int decide(int type, int action) {
+            if (failure != null) return -1;
+            try {
+                return listener.applyAsInt(type, action);
+            } catch (Throwable error) {
+                failure = error;
+                return -1;
+            }
+        }
+    }
+
+    enum EffectEdit {
+        ADD(0), REMOVE(1), CLEAR(2);
+
+        private final int op;
+        EffectEdit(int op) { this.op = op; }
+    }
+
+    List<EffectLayer> playerEffects(int id, int type) {
+        var snapshot = new EffectSnapshot();
+        int status;
+        try (var arena = Arena.ofConfined()) {
+            var callback = linker.upcallStub(receiveEffect.bindTo(snapshot), RECEIVE_EFFECT, arena);
+            status = (int) playerEffects.invokeExact(id, type, callback);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player effect lookup failed", error);
+        }
+        if (status != 0) throw new IllegalStateException("Player effects are unavailable");
+        return snapshot.layers;
+    }
+
+    boolean editPlayerEffect(int id, EffectEdit edit, int type, int duration, int packed, IntBinaryOperator listener) {
+        var decision = new EffectDecision(listener);
+        int status;
+        try (var arena = Arena.ofConfined()) {
+            var callback = linker.upcallStub(decideEffect.bindTo(decision), DECIDE_EFFECT, arena);
+            status = (int) editPlayerEffect.invokeExact(id, edit.op, type, duration, packed, callback);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player effect edit failed", error);
+        }
+        if (decision.failure != null) throw new IllegalStateException("Plugin potion effect event failed", decision.failure);
+        return switch (status) {
+            case 0 -> false;
+            case 1 -> true;
+            case -2 -> throw new IllegalStateException("Not on player owner");
+            default -> throw new IllegalStateException("Player effect edit is unavailable");
+        };
     }
 
     double playerHealth(int id) {

@@ -1,4 +1,5 @@
 import com.destroystokyo.paper.ClientOption;
+import com.google.common.base.Preconditions;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -8,16 +9,25 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.logging.Level;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.md_5.bungee.api.ChatMessageType;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.md_5.bungee.api.chat.BaseComponent;
 import org.bukkit.command.CommandException;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.command.PluginIdentifiableCommand;
 import org.bukkit.command.SimpleCommandMap;
+import org.bukkit.craftbukkit.potion.CraftPotionEffectType;
+import org.bukkit.craftbukkit.potion.CraftPotionUtil;
 import org.bukkit.entity.Player;
+import org.bukkit.event.entity.EntityPotionEffectEvent;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
 import static java.lang.foreign.ValueLayout.*;
 import static org.mockito.Mockito.*;
 
@@ -106,8 +116,81 @@ final class CommandBridge {
         return (int) value;
     }
 
+    private static int effectId(PotionEffectType type) {
+        Preconditions.checkArgument(type != null, "Potion effect type is required");
+        return BuiltInRegistries.MOB_EFFECT.getId(CraftPotionEffectType.bukkitToMinecraftHolder(type).value());
+    }
+
+    private static PotionEffectType effectType(int id) {
+        return CraftPotionEffectType.minecraftHolderToBukkit(BuiltInRegistries.MOB_EFFECT.get(id).orElseThrow());
+    }
+
+    private LinkedHashMap<Integer, PotionEffect> potionEffects(int playerId, int type) {
+        var effects = new LinkedHashMap<Integer, PotionEffect>();
+        for (var layer : host.api.playerEffects(playerId, type)) {
+            int packed = layer.packed();
+            effects.put(layer.type(), new PotionEffect(effectType(layer.type()), layer.duration(), packed & 255,
+                (packed & 256) != 0, (packed & 512) != 0, (packed & 1024) != 0, effects.get(layer.type())));
+        }
+        return effects;
+    }
+
+    private boolean editEffect(Player player, RustApiBridge.EffectEdit edit, int type, PotionEffect proposed) {
+        int id = player.getEntityId();
+        int duration = proposed == null ? 0 : proposed.getDuration();
+        int packed = proposed == null ? 0 : proposed.getAmplifier()
+            | (proposed.isAmbient() ? 256 : 0) | (proposed.hasParticles() ? 512 : 0) | (proposed.hasIcon() ? 1024 : 0);
+        return host.api.editPlayerEffect(id, edit, type, duration, packed, (effectId, flags) -> {
+            var action = switch (flags & 3) {
+                case 0 -> EntityPotionEffectEvent.Action.ADDED;
+                case 1 -> EntityPotionEffectEvent.Action.CHANGED;
+                case 2 -> EntityPotionEffectEvent.Action.REMOVED;
+                case 3 -> EntityPotionEffectEvent.Action.CLEARED;
+                default -> throw new AssertionError(flags);
+            };
+            var old = potionEffects(id, effectId).get(effectId);
+            var event = new EntityPotionEffectEvent(player, old, proposed, null,
+                EntityPotionEffectEvent.Cause.PLUGIN, action, (flags & 4) != 0);
+            host.manager.callEvent(event);
+            return event.isCancelled() ? -1 : event.isOverride() ? 1 : 0;
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private void attachPotionEffects(Player player, int id) {
+        when(player.addPotionEffect(nullable(PotionEffect.class))).thenAnswer(call -> {
+            PotionEffect effect = call.getArgument(0);
+            Preconditions.checkArgument(effect != null, "Potion effect is required");
+            // Canvas clamps the amplifier and discards supplied hidden layers.
+            var proposed = CraftPotionUtil.toBukkit(CraftPotionUtil.fromBukkit(effect));
+            return editEffect(player, RustApiBridge.EffectEdit.ADD, effectId(proposed.getType()), proposed);
+        });
+        when(player.addPotionEffect(nullable(PotionEffect.class), anyBoolean())).thenCallRealMethod();
+        when(player.addPotionEffects(nullable(Collection.class))).thenAnswer(call -> {
+            Collection<PotionEffect> effects = call.getArgument(0);
+            Preconditions.checkArgument(effects != null, "Potion effects are required");
+            boolean success = true;
+            for (var effect : effects) success &= player.addPotionEffect(effect);
+            return success;
+        });
+        when(player.getPotionEffect(nullable(PotionEffectType.class))).thenAnswer(call -> {
+            int type = effectId(call.getArgument(0));
+            return potionEffects(id, type).get(type);
+        });
+        when(player.hasPotionEffect(nullable(PotionEffectType.class)))
+            .thenAnswer(call -> player.getPotionEffect(call.getArgument(0)) != null);
+        doAnswer(call -> {
+            editEffect(player, RustApiBridge.EffectEdit.REMOVE, effectId(call.getArgument(0)), null);
+            return null;
+        }).when(player).removePotionEffect(nullable(PotionEffectType.class));
+        when(player.getActivePotionEffects()).thenAnswer(call -> new ArrayList<>(potionEffects(id, -1).values()));
+        when(player.clearActivePotionEffects())
+            .thenAnswer(call -> editEffect(player, RustApiBridge.EffectEdit.CLEAR, -1, null));
+    }
+
     void attach(Player player) {
         int id = player.getEntityId();
+        attachPotionEffects(player, id);
         locations.attach(player);
         tags.attach(player, id);
         presentation.attach(player, id);

@@ -58,6 +58,7 @@ pub(in crate::play) enum Request {
     PluginMode(crate::commands::GameMode),
     PluginSetVital(PluginVital),
     PluginState(crate::play::roster::player_state::Edit),
+    PluginEffects(Arc<crate::play::roster::player_state::EffectBatch>),
     PluginSetItem {
         slot: usize,
         item: Option<crate::player_data::Item>,
@@ -712,6 +713,11 @@ impl Player {
                     self.apply_game_mode(mode, session, GameModeCause::Plugin)?;
                 }
                 Request::PluginSetVital(vital) => self.apply_plugin_vital(session, vital)?,
+                Request::PluginEffects(batch) => {
+                    for edit in batch.take() {
+                        self.apply_plugin_effect(session, edit)?;
+                    }
+                }
                 Request::PluginState(edit) => self.apply_plugin_state(session, edit)?,
                 Request::PluginSetItem { slot, item } => {
                     if slot >= 36 {

@@ -295,6 +295,10 @@ pub(super) enum EntityUpdate {
 #[derive(Clone, Copy)]
 pub(super) enum PluginMetadata {
     Flags(u8),
+    Effects {
+        flags: u8,
+        particles: EffectParticles,
+    },
     Frozen(i32),
 }
 
@@ -302,6 +306,10 @@ impl PluginMetadata {
     pub(super) fn apply(self, metadata: &mut Metadata) {
         match self {
             Self::Flags(flags) => metadata.flags = flags,
+            Self::Effects { flags, particles } => {
+                metadata.flags = flags;
+                metadata.particles = particles;
+            }
             Self::Frozen(ticks) => metadata.frozen = ticks,
         }
     }
@@ -375,6 +383,7 @@ pub(super) struct Peer {
     player_chat: mpsc::SyncSender<crate::protocol::chat::Delivery>,
     announcements: mpsc::SyncSender<Arc<[u8]>>,
     command_send: mpsc::SyncSender<mailbox::Request>,
+    plugin_effect_batch: Option<Arc<player_state::EffectBatch>>,
     kick: Arc<console::KickSlot>,
     events: mpsc::SyncSender<EntityEvent>,
     mob_active: bool,
@@ -765,18 +774,47 @@ impl PlayerEntities {
 
     fn plugin_command(&self, id: i32, request: mailbox::Request) -> Option<bool> {
         let players = self.peers.upgrade()?;
-        let sender = {
-            let peers = players.lock().ok()?;
-            let Some(peer) = self
-                .peer(&peers, id)
-                .filter(|peer| !peer.quitting && peer.kick.get().is_none())
-            else {
-                return Some(false);
-            };
-            peer.command_send.clone()
+        let mut peers = players.lock().ok()?;
+        let Some(peer) = self.plugin_command_peer(&mut peers, id) else {
+            return Some(false);
         };
-        sender.try_send(request).ok()?;
+        peer.command_send.try_send(request).ok()?;
+        // Further effects must follow this non-effect plugin edit.
+        peer.plugin_effect_batch = None;
         Some(true)
+    }
+
+    fn plugin_effect_command(&self, id: i32, edit: player_state::EffectEdit) -> Option<bool> {
+        let players = self.peers.upgrade()?;
+        let mut peers = players.lock().ok()?;
+        let Some(peer) = self.plugin_command_peer(&mut peers, id) else {
+            return Some(false);
+        };
+        if peer
+            .plugin_effect_batch
+            .as_ref()
+            .is_some_and(|batch| batch.push(edit))
+        {
+            return Some(true);
+        }
+        let batch = Arc::new(player_state::EffectBatch::new(edit));
+        peer.command_send
+            .try_send(mailbox::Request::PluginEffects(batch.clone()))
+            .ok()?;
+        peer.plugin_effect_batch = Some(batch);
+        Some(true)
+    }
+
+    fn plugin_command_peer<'a>(
+        &self,
+        peers: &'a mut BTreeMap<i32, Peer>,
+        id: i32,
+    ) -> Option<&'a mut Peer> {
+        peers.get_mut(&id).filter(|peer| {
+            self.dimension.is_none_or(|dim| peer.dimension == dim)
+                && !peer.quitting
+                && peer.kick.get().is_none()
+        })
     }
 
     // Projectile.getOwner only exposes a player still on this tick
@@ -1808,6 +1846,7 @@ impl Roster {
                 player_chat,
                 announcements,
                 command_send,
+                plugin_effect_batch: None,
                 kick: kick.clone(),
                 events,
                 mob_active: false,
@@ -1924,8 +1963,8 @@ struct Staged {
     mode: GameMode,
     metadata: Metadata,
     details: Option<Box<PlayerDetails>>,
-    plugin_state: Option<player_state::State>,
-    plugin_state_edits: VecDeque<player_state::Edit>,
+    plugin_state: Option<player_state::Snapshot>,
+    plugin_state_edits: VecDeque<player_state::Pending>,
     xp_edits: Vec<ExperienceEdit>,
     mends: Vec<xp::Mend>,
 }
@@ -2184,7 +2223,7 @@ impl Slot {
         mode: GameMode,
         metadata: Metadata,
         source: Option<DetailSource<'_>>,
-        plugin_state: Option<player_state::State>,
+        plugin_state: Option<player_state::Snapshot>,
     ) {
         self.set_loading_mode(mode);
         let mut staged = self.staged.lock().unwrap();

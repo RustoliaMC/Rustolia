@@ -57,6 +57,31 @@ pub extern "C" fn rustolia_plugin_api_player_edit_state(id: i32, field: i32, val
     plugins::ffi(|| api_bridge::players::edit_state(id, field, value))
 }
 
+/// Visit a live effect snapshot. A type of -1 visits every effect. Layers arrive deepest first.
+// SAFETY: this library owns this symbol with this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_effects(
+    id: i32,
+    effect: i32,
+    visit: Option<api_bridge::effects::Visit>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::effects::read(id, effect, visit?))
+}
+
+/// Propose a plugin add, remove, or clear. The upcall returns an override or veto.
+// SAFETY: this library owns this symbol with this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_edit_effect(
+    id: i32,
+    op: i32,
+    effect: i32,
+    duration: i32,
+    packed: i32,
+    decide: Option<api_bridge::effects::Decide>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::effects::edit(id, op, effect, duration, packed, decide?))
+}
+
 use rustolia::region::{ChunkPos, RegionId};
 use rustolia::scheduler::Scheduler;
 use rustolia::tick::{Action, TickRate, TickSender};
