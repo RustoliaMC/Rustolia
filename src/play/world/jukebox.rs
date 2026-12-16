@@ -63,7 +63,7 @@ impl World {
     ) -> io::Result<bool> {
         let center = view.center;
         let key = ChunkPos::new(x >> 4, z >> 4);
-        if self.save.is_copy() || !visible(center, key) || self.ground.get().is_none() {
+        if !visible(center, key) || self.ground.get().is_none() {
             return Ok(false);
         }
         let (id, uuid) = (slot.id, slot.profile_id);
@@ -78,7 +78,6 @@ impl World {
                 return claim.respond(false);
             };
             if !loaded.editable
-                || loaded.copied
                 || loaded.writing.strong_count() != 0
                 || protection.is_some_and(|p| p.applies(pos, uuid))
                 || sim.players.shot_player(id, &live) != Some(uuid)
@@ -184,7 +183,6 @@ pub(super) fn tick(
     let mut events = Vec::new();
     for (&key, loaded) in chunks.iter_mut() {
         if !loaded.editable
-            || loaded.copied
             || loaded.writing.strong_count() != 0
             || loaded.jukeboxes.as_ref().is_some_and(Vec::is_empty)
             || !live.tick_readiness(key).is_some_and(|c| {

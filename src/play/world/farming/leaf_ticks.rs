@@ -59,7 +59,7 @@ fn schedule(
     let Some(loaded) = chunks.get_mut(&cell(pos)) else {
         return Ok(());
     };
-    if loaded.copied || !loaded.editable || !(-64..320).contains(&y) {
+    if !loaded.editable || !(-64..320).contains(&y) {
         return Ok(());
     }
     let leaves = &mut loaded.farm.leaves;
@@ -77,6 +77,19 @@ fn schedule(
                     .is_some_and(|palette| palette.iter().any(target))
             })
     }) {
+        return Ok(());
+    }
+    // This queue also drives support checks for blocks that need the
+    // native simulation. Only leaf-distance ticks can be queued here
+    // for existing Java terrain.
+    if loaded.copied
+        && !loaded
+            .chunk
+            .read()
+            .unwrap()
+            .block(x, y, z)
+            .is_some_and(leaves::is_leaf)
+    {
         return Ok(());
     }
     // A writer can release its token during this flush. Later requests

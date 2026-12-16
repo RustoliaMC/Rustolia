@@ -9,10 +9,6 @@ pub(super) fn placement(
     yaw: f32,
     waterlogged: bool,
 ) -> Option<BlockState> {
-    // Copied worlds do not run the neighbor shape updater.
-    if session.world.copied() {
-        return None;
-    }
     let registry = session.registry;
     let heading = (f64::from(yaw) / 90.0 + 0.5).floor() as i32 & 3;
     let top = face == 0 || (face != 1 && hit_y > 0.5);

@@ -59,7 +59,6 @@ impl World {
         let key = ChunkPos::new(x >> 4, z >> 4);
         let (player, uuid) = (slot.id, slot.profile_id);
         if !visible(center, key)
-            || self.save.is_copy()
             || self.ground.get().is_none()
             || self
                 .spawn_protection
@@ -78,7 +77,6 @@ impl World {
                 return claim.respond(Result::Stale);
             };
             if !loaded.editable
-                || loaded.copied
                 || loaded.writing.strong_count() != 0
                 || sim.players.shot_player(player, &live) != Some(uuid)
                 || !live.owns(key)

@@ -27,7 +27,6 @@ impl Player {
             Some(stack)
         };
         if self.dead()
-            || session.world.copied()
             || self.has_transient_items()
             || !session
                 .world

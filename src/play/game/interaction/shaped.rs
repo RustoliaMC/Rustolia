@@ -76,7 +76,7 @@ pub(super) fn placement(
                 .to_string_lossy()
                 .parse::<u8>()
                 .ok()?;
-            if count < 4 && !session.world.copied() {
+            if count < 4 {
                 let next = target
                     .clone()
                     .with_property("candles", (count + 1).to_string());
@@ -112,9 +112,6 @@ pub(super) fn placement(
         let state = if item == "minecraft:powder_snow_bucket" {
             BlockState::new("minecraft:powder_snow")
         } else if item == cake::CAKE || cake::candle(item) {
-            if session.world.copied() {
-                return None;
-            }
             let below = session.view.block(redstone::offset(pos, 0))?;
             if item == cake::CAKE {
                 if !session.world.sign_support(&below) {
@@ -239,9 +236,6 @@ pub(super) fn placement(
             }
             redstone::rail::placement(item, rotation[0], wet)
         } else if redstone::kind(item) == Kind::LightningRod {
-            if session.world.copied() {
-                return None;
-            }
             redstone::placement::lightning_rod(item, face, wet)
         } else if Item::shulker_box_id(item) {
             // ShulkerBoxBlock faces the clicked face, even when the
@@ -287,16 +281,10 @@ pub(super) fn placement(
         } else if chains::supports(item) {
             chains::placement(item, face, wet)
         } else if redstone::fence::supports(item) {
-            if session.world.copied() {
-                return None;
-            }
             redstone::fence::placement(registry, item, wet, |side| {
                 registry.block_id(&session.view.block(redstone::offset(pos, side))?)
             })?
         } else if redstone::kind(item) == Kind::Gate {
-            if session.world.copied() {
-                return None;
-            }
             session
                 .world
                 .gate_placement(&session.view, pos, item, rotation[0])?
@@ -309,9 +297,6 @@ pub(super) fn placement(
                 door_hit(hit, against, pos),
             )?
         } else if item.ends_with("_trapdoor") {
-            if session.world.copied() {
-                return None;
-            }
             let state =
                 redstone::placement::trapdoor(item, face, y, rotation[0], pos == against, wet);
             session

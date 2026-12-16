@@ -123,7 +123,7 @@ impl Batch {
             {
                 return Err(FillError::Unloaded);
             }
-            if loaded.copied || !loaded.editable {
+            if !loaded.editable {
                 return Err(FillError::Protected);
             }
             if loaded.writing.strong_count() != 0
@@ -237,7 +237,14 @@ impl Batch {
 
 impl World {
     fn edit_bounds(&self, from: Pos, to: Pos) -> Result<(), FillError> {
-        if self.copied() || TickWorld::is_worker() || self.live.is_stopped() {
+        if self.copied() {
+            return Err(FillError::Protected);
+        }
+        self.fill_bounds(from, to)
+    }
+
+    fn fill_bounds(&self, from: Pos, to: Pos) -> Result<(), FillError> {
+        if TickWorld::is_worker() || self.live.is_stopped() {
             return Err(FillError::Protected);
         }
         let range = self.dimension().build_range();
@@ -253,7 +260,7 @@ impl World {
     }
 
     pub(in crate::play) fn fill(&self, request: Fill) -> Result<usize, FillError> {
-        self.edit_bounds(request.from, request.to)?;
+        self.fill_bounds(request.from, request.to)?;
         let min: Pos = std::array::from_fn(|i| request.from[i].min(request.to[i]));
         let max: Pos = std::array::from_fn(|i| request.from[i].max(request.to[i]));
         self.edit_volume(min, max)?;

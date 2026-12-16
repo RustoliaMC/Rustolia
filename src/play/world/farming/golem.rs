@@ -235,7 +235,8 @@ impl World {
         use crate::random::RandomSource;
         use actions::Decision;
         let key = cell(pos);
-        if self.copied()
+        if self.mobs.get().is_none()
+            || self.ground.get().is_none()
             || !visible(view.center, key)
             || !(2..=5).contains(&face)
             || hand > 1

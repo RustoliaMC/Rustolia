@@ -20,11 +20,7 @@ impl Player {
         if insert.is_some() != (*state.name() == EMPTY) {
             return Ok(true);
         }
-        if self.dead()
-            || self.has_transient_items()
-            || self.menus.active.id() != 0
-            || session.world.copied()
-        {
+        if self.dead() || self.has_transient_items() || self.menus.active.id() != 0 {
             self.force_held_slot(session, held)?;
             return Ok(true);
         }

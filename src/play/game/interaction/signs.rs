@@ -136,18 +136,8 @@ impl Player {
         });
         let [x, _, z] = self.pose.pos;
         let front = front(state, pos, [x, z]);
-        if session.world.copied() {
-            // Copies permit only text edits on existing, editable signs.
-            // A rejected item interaction must never fall through to placement.
-            if hand != 0
-                || self.menus.active.id() != 0
-                || sign.waxed
-                || place
-                || held.and_then(applicator).is_some()
-            {
-                return self.force_held_slot(session, index);
-            }
-            return self.open_sign_editor(session, pos, front);
+        if session.world.copied() && self.menus.active.id() != 0 {
+            return self.force_held_slot(session, index);
         }
         if place {
             self.place(session, redstone::offset(pos, face), hand, face, hit)?;
@@ -168,7 +158,9 @@ impl Player {
         if let Some(item) = held
             && let Some((action, sound)) = applicator(item)
         {
-            if crate::menu::metadata(session.registry, item).is_err() {
+            // The copy-safe sign writer patches text lines on the original tag.
+            // Styling still uses the full-record writer.
+            if session.world.copied() || crate::menu::metadata(session.registry, item).is_err() {
                 return self.force_held_slot(session, index);
             }
             if session

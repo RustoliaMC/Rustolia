@@ -392,6 +392,7 @@ impl Lid {
 
 pub(super) struct Counter {
     target: Lid,
+    circuit_events: bool,
     animation: Option<shulker::Animation>,
     handles: Weak<AtomicBool>,
     // ShulkerBoxBlockEntity.stopOpen is attributed to the last viewer.
@@ -438,6 +439,7 @@ pub(super) fn open_for_golem(
             .lids
             .entry(target.pos)
             .or_insert_with(|| Counter::new(target));
+        counter.circuit_events = true;
         let old = current(counter.count);
         tokens.push(counter.enter(&loaded.effects));
         if target.trapped {
@@ -464,6 +466,7 @@ impl Counter {
     fn new(target: Lid) -> Self {
         Self {
             target,
+            circuit_events: false,
             handles: Weak::new(),
             closer: None,
             animation: None,
@@ -567,7 +570,7 @@ impl Loaded {
     pub(super) fn reshape_lid(&mut self, pos: Pos) {
         if let Some(counter) = self.lids.get(&pos) {
             self.effects.lid(counter.target, 0);
-            if counter.target.trapped && counter.count > 0 && !self.copied {
+            if counter.target.trapped && counter.count > 0 && counter.circuit_events {
                 self.circuit
                     .lids
                     .push(LidChange::Trapped(pos, current(counter.count), 0));
@@ -584,14 +587,14 @@ impl Loaded {
         self.lids.retain(|&pos, counter| {
             let previous = counter.count;
             let keep = counter.tick(&self.effects);
-            if counter.target.trapped && previous != counter.count && !self.copied {
+            if counter.target.trapped && previous != counter.count && counter.circuit_events {
                 self.circuit.lids.push(LidChange::Trapped(
                     pos,
                     current(previous),
                     current(counter.count),
                 ));
             }
-            if previous > 0 && counter.count == 0 && !self.copied {
+            if previous > 0 && counter.count == 0 && counter.circuit_events {
                 let player = counter
                     .closer
                     .as_ref()
@@ -801,6 +804,7 @@ impl World {
             };
             let mut closer = None;
             let mut flush = false;
+            let circuit = circuits.get().zip(ground.get());
             let mut open = |target: Lid| {
                 let loaded = chunks.get_mut(&key(target.pos)).unwrap();
                 let counter = loaded.lids.entry(target.pos).or_insert_with(|| {
@@ -815,12 +819,13 @@ impl World {
                     }
                     counter
                 });
+                counter.circuit_events = circuit.is_some();
                 let old = current(counter.count);
                 let token = counter.enter(&loaded.effects);
                 if let Some(id) = &counter.closer {
                     closer = Some((id.clone(), player.unwrap_or(-1)));
                 }
-                if target.trapped && !loaded.copied {
+                if target.trapped && counter.circuit_events {
                     loaded.circuit.lids.push(LidChange::Trapped(
                         target.pos,
                         old,
@@ -828,7 +833,7 @@ impl World {
                     ));
                     flush = true;
                 }
-                if old == 0 && !loaded.copied {
+                if old == 0 && counter.circuit_events {
                     loaded
                         .circuit
                         .lids
@@ -843,7 +848,7 @@ impl World {
                 second: second.map(open),
                 closer,
             };
-            if flush && let (Some(power), Some(ground)) = (circuits.get(), ground.get()) {
+            if flush && let Some((power, ground)) = circuit {
                 power.flush_container_changes(chunks, ground)?;
             }
             // ChestBlock, ShulkerBoxBlock and EnderChestBlock notify

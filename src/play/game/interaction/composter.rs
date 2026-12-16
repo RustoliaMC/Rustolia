@@ -34,7 +34,6 @@ impl Player {
         if self.dead()
             || self.has_transient_items()
             || self.menus.active.id() != 0
-            || session.world.copied()
             || !session
                 .world
                 .use_composter(&session.view, session.slot, pos, level, item)?

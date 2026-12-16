@@ -150,9 +150,6 @@ impl World {
                 "forced chunk commands need an active command worker",
             ));
         }
-        if self.copied() {
-            return Err(invalid("cannot force chunks on a copied world"));
-        }
         let clock = self
             .time
             .as_ref()

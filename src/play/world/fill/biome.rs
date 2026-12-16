@@ -66,9 +66,7 @@ impl WorldAccess {
         let columns = store.try_lock().map_err(|_| Unavailable)?;
         let loaded = columns
             .get(&key)
-            .filter(|column| {
-                column.editable && !column.copied && column.writing.strong_count() == 0
-            })
+            .filter(|column| column.editable && column.writing.strong_count() == 0)
             .ok_or(Unavailable)?;
         let mut column = loaded.chunk.write().unwrap();
         if *column.biome(x, y, z).ok_or(Unavailable)? != name {
@@ -85,7 +83,7 @@ impl WorldAccess {
 
 impl World {
     pub(in crate::play) fn fill_biomes(&self, request: FillBiome) -> Result<usize, FillError> {
-        self.edit_bounds(request.from, request.to)?;
+        self.fill_bounds(request.from, request.to)?;
         let (min, max) = request.bounds();
         let center = chunk(min);
         let loaded = |key| {

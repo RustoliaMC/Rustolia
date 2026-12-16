@@ -60,7 +60,8 @@ impl World {
         level: u8,
     ) -> io::Result<()> {
         if level == 0
-            || self.copied()
+            || self.mobs.get().is_none()
+            || self.ground.get().is_none()
             || !game::allowed(position)
             || !self
                 .dimension()

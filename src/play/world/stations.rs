@@ -21,7 +21,7 @@ impl World {
         self.ground_call(view, Some(slot), move |ground, chunks, claim| {
             let Some(loaded) = chunks
                 .get(&key)
-                .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+                .filter(|c| c.editable && c.writing.strong_count() == 0)
             else {
                 return claim.respond(false);
             };
@@ -85,7 +85,7 @@ impl World {
         self.ground_call(view, Some(slot), move |ground, chunks, claim| {
             let Some(loaded) = chunks
                 .get(&key)
-                .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+                .filter(|c| c.editable && c.writing.strong_count() == 0)
             else {
                 return claim.respond(false);
             };

@@ -181,7 +181,6 @@ pub(in crate::play::world) fn ravager_leaves(
                 if !owner.owns(key)
                     || !chunks.get(&key).is_some_and(|c| {
                         c.editable
-                            && !c.copied
                             && c.writing.strong_count() == 0
                             && c.chunk.read().unwrap().block(x, y, z).is_some_and(is_leaf)
                     })

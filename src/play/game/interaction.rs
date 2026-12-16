@@ -72,9 +72,6 @@ impl Player {
         };
         let kind = redstone::kind(&item.id);
         if crate::chunk::Campfire::named(&item.id) {
-            if session.world.copied() {
-                return None;
-            }
             let old = session.view.block(pos)?;
             let fluid = registry.fluid_state(registry.chunk_metadata(&old)?.fluid_state)?;
             let wet = fluid.name == "minecraft:water";
@@ -105,7 +102,7 @@ impl Player {
         }
         if item.id == world::flower_pot::EMPTY {
             // FlowerPotBlock inherits BlockBehaviour.canSurvive.
-            return (!session.world.copied()).then(|| BlockState::new(world::flower_pot::EMPTY));
+            return Some(BlockState::new(world::flower_pot::EMPTY));
         }
         if session.world.copied()
             && (item.id == "minecraft:redstone"
@@ -153,7 +150,7 @@ impl Player {
             return None;
         }
         if item.id == crate::hopper::compost::ID {
-            if session.world.copied() || block_data {
+            if block_data {
                 return None;
             }
             let state = crate::hopper::compost::state(0);
@@ -161,7 +158,7 @@ impl Player {
             return Some(state);
         }
         if item.id == crate::chunk::JUKEBOX {
-            if session.world.copied() || block_data {
+            if block_data {
                 return None;
             }
             let state = BlockState::new(crate::chunk::JUKEBOX).with_property("has_record", "false");
@@ -354,7 +351,6 @@ impl Player {
         }
         if let Some(bed) = crate::chunk::Bed::placement(&item.id, pos, self.pose.rotation[0]) {
             if block_data
-                || session.world.copied()
                 || session.spawn_protected(bed.head)
                 || !session
                     .view
@@ -660,28 +656,30 @@ impl Player {
                 || crate::chunk::ChunkData::nameable_machine(&item.id))
                 && item.custom_name().is_some())
             || crate::chunk::StorageGrid::dispenser_item(&item.id);
-        let special = sculk
+        // The owner validates block-entity creation and multi-block placement.
+        let check_placement_on_copy = sign
+            || door
+            || snow_bucket
+            || item.id == crate::chunk::JUKEBOX
+            || crate::chunk::Campfire::named(&item.id)
+            || item.id == crate::hopper::compost::ID;
+        let special = check_placement_on_copy
+            || sculk
             || item.id == world::farming::DRIED_GHAST
             || item.id == crate::chunk::heart::ID
             || item.has_container()
-            || snow_bucket
             || matches!(
                 redstone::kind(&item.id),
                 Kind::Note | Kind::Daylight | Kind::Skull | Kind::WoodenShelf
             )
-            || item.id == crate::chunk::JUKEBOX
-            || crate::chunk::Campfire::named(&item.id)
-            || item.id == crate::hopper::compost::ID
             || item.id == crate::chunk::BEACON
             || item.id == crate::chunk::CRAFTER
             || item.id == redstone::sulfur::ID
             || conduit
             || spawner
             || sensor
-            || sign
             || banner
             || pot
-            || door
             || spike
             || turtle_egg
             || shulker
@@ -689,7 +687,7 @@ impl Player {
             || statue
             || named_storage;
         if special
-            && (session.world.copied()
+            && ((session.world.copied() && !check_placement_on_copy)
                 || self.dead()
                 || self.has_transient_items()
                 || (!shulker

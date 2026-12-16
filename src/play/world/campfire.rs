@@ -18,11 +18,7 @@ impl World {
     ) -> io::Result<bool> {
         let key = ChunkPos::new(x >> 4, z >> 4);
         let center = view.center;
-        if !Campfire::block(&expected)
-            || self.save.is_copy()
-            || !visible(center, key)
-            || self.ground.get().is_none()
-        {
+        if !Campfire::block(&expected) || !visible(center, key) || self.ground.get().is_none() {
             return Ok(false);
         }
         let id = slot.id;
@@ -36,7 +32,6 @@ impl World {
                 return claim.respond(false);
             };
             if !loaded.editable
-                || loaded.copied
                 || !live.owns(key)
                 || loaded.writing.strong_count() != 0
                 || protection.is_some_and(|p| p.applies(pos, uuid))
@@ -270,8 +265,7 @@ pub(super) fn tick(
     }
     let mut active = Vec::new();
     for (&key, loaded) in chunks.iter_mut() {
-        if loaded.copied
-            || !loaded.editable
+        if !loaded.editable
             || loaded.writing.strong_count() != 0
             || loaded.campfires.as_ref().is_some_and(Vec::is_empty)
             || !live.tick_readiness(key).is_some_and(|s| {

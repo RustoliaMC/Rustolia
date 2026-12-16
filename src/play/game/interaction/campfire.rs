@@ -22,7 +22,6 @@ impl Player {
         };
         if self.dead()
             || self.has_transient_items()
-            || session.world.copied()
             || !session.world.use_campfire(
                 &session.view,
                 pos,

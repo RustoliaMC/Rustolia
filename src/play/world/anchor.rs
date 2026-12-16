@@ -97,7 +97,6 @@ impl World {
             return Ok(false);
         };
         if self.dimension() != BuiltinDimension::Nether
-            || self.copied()
             || !Arc::ptr_eq(&source.live, &self.live)
             || key != source.center
         {
@@ -111,7 +110,7 @@ impl World {
             let Some(loaded) = chunks.get_mut(&key) else {
                 return Ok(false);
             };
-            if !loaded.editable || loaded.copied || loaded.writing.strong_count() != 0 {
+            if !loaded.editable || loaded.writing.strong_count() != 0 {
                 return Ok(false);
             }
             let Some(ground) = ground.get() else {
@@ -233,7 +232,6 @@ impl World {
         if !Arc::ptr_eq(&self.live, &view.window.live)
             || !visible(center, key)
             || self.registry.is_none()
-            || self.copied()
             || self.ground.get().is_none()
         {
             return Ok(false);
@@ -251,7 +249,6 @@ impl World {
                 return claim.respond(false);
             };
             if !loaded.editable
-                || loaded.copied
                 || loaded.writing.strong_count() != 0
                 || protection.is_some_and(|p| p.applies(pos, uuid))
                 || loaded

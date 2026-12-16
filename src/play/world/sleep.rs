@@ -48,7 +48,7 @@ fn update_pair(
         let Some(loaded) = chunks.get(&key(pos)) else {
             return Ok(false);
         };
-        if !loaded.editable || loaded.copied {
+        if !loaded.editable {
             return Ok(false);
         }
         let snapshot = staged
@@ -143,7 +143,6 @@ impl World {
             && self.dimension() != crate::level::BuiltinDimension::Overworld)
             || (!matches!(change, Edit::Occupy(_)) && !bed.straw())
             || !Arc::ptr_eq(&self.live, &view.window.live)
-            || self.save.is_copy()
             || !keys.iter().all(|&k| visible(view.center, k))
         {
             return Ok(false);
@@ -372,6 +371,92 @@ fn bed_occupancy_respects_writers_across_a_chunk_seam() -> io::Result<()> {
         assert!(bed.matches(pos, &view.block(pos).unwrap()));
     }
     checkpoint(false)?;
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn in_place_java_bed_preserves_nbt_and_respects_editability_and_writers() -> io::Result<()> {
+    use crate::level::MountedJava;
+    use crate::nbt::{self, Tag};
+    use crate::storage::{Compression, RegionChunk, RegionFile, replace_inline};
+
+    let root = tempfile::tempdir()?;
+    let region = super::tests::java_world(root.path());
+    let bed = Bed::placement("minecraft:red_bed", [-7, 64, 8], -90.).unwrap();
+    let center = key(bed.foot);
+    let mut data = RegionFile::open(&region, center.into())?
+        .read_chunk(center)?
+        .unwrap();
+    for ([x, y, z], state) in [bed.foot, bed.head].into_iter().zip(bed.states()) {
+        data.set_block(x, y, z, state).map_err(io::Error::other)?;
+    }
+    data.set_block(-5, 64, 8, BlockState::new("minecraft:ender_chest"))
+        .map_err(io::Error::other)?;
+    assert!(data.set_ender_chest(-5, 64, 8)?);
+    let mut fields = data.into_nbt();
+    fields.insert("foreign_chunk", Tag::Long(19));
+    let Some(Tag::List(records)) = fields.get_mut("block_entities") else {
+        panic!("missing block entity list");
+    };
+    let [Tag::Compound(chest)] = records.as_mut_slice() else {
+        panic!("missing ender chest record");
+    };
+    chest.insert("foreign_block_entity", Tag::Int(26));
+    replace_inline(
+        &region,
+        RegionChunk {
+            chunk: center,
+            timestamp: 125,
+            compression: Compression::Gzip,
+            bytes: &nbt::write_file(&fields).map_err(io::Error::other)?,
+        },
+    )?;
+
+    let mount = MountedJava::primary(root.path())?;
+    let (mut world, executor) = World::open_java(mount, &PlaySettings::default())?;
+    assert!(world.in_place_java());
+    assert!(world.copied());
+    world.registry = Some(Arc::new(RegistrySnapshot::load(
+        crate::registry::VANILLA_SNAPSHOT,
+    )?));
+    let (view, _) = world.watch(center)?;
+
+    let editable = |value| {
+        world.call(center, move |chunks| {
+            chunks.get_mut(&center).unwrap().editable = value;
+        })
+    };
+    editable(false)?;
+    assert!(!world.occupy_bed(&view, bed, true)?);
+    editable(true)?;
+    let token = world.call(center, move |chunks| {
+        chunks.get_mut(&center).unwrap().begin_write()
+    })?;
+    assert!(!world.occupy_bed(&view, bed, true)?);
+    assert_eq!(view.changes()?.count(), 0);
+    drop(token);
+
+    assert!(world.occupy_bed(&view, bed, true)?);
+    world.save_chunks()?;
+    let saved = RegionFile::open(&region, center.into())?
+        .read_chunk(center)?
+        .unwrap();
+    for pos @ [x, y, z] in [bed.foot, bed.head] {
+        assert!(
+            Bed::from_half(pos, saved.block(x, y, z).unwrap())
+                .unwrap()
+                .occupied
+        );
+    }
+    let saved = saved.into_nbt();
+    assert_eq!(saved.get("foreign_chunk"), fields.get("foreign_chunk"));
+    assert_eq!(saved.get("block_entities"), fields.get("block_entities"));
+
+    assert!(world.occupy_bed(&view, bed, false)?);
+    drop(view);
     executor.shutdown().unwrap();
     Ok(())
 }
