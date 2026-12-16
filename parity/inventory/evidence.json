@@ -12718,5 +12718,29 @@
     "kind": "unit",
     "behavior": "WorldStatisticsProvider aggregates region-grouped chunk, entity, and tile-entity statistics in encounter order.",
     "test": "src/canvas_vendor_api/spark/world.rs#missing_chunk_snapshot_skips_other_statistics_providers"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/FoliaSparkPlugin.java",
+    "kind": "unit",
+    "behavior": "FoliaSparkPlugin wraps command senders, exposes platform info and provider/hook factories, and isolates panics in class lookup.",
+    "test": "src/canvas_runtime/spark/mod.rs#sync_and_async_tasks_run_only_when_the_host_scheduler_delivers_them"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/TickGuard.java",
+    "kind": "unit",
+    "behavior": "TickGuard verifies startup, shutdown, global, entity, and chunk guard contracts and phase diagnostics.",
+    "test": "src/canvas_runtime/util/tick_guard.rs#started_guard_skips_ownership_until_start_and_preserves_error_reason"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/block/BlockTags.java",
+    "kind": "unit",
+    "behavior": "BlockTagCache stores O(1) per-state Canvas bitflags with dynamic override hooks preserving all five flags.",
+    "test": "src/canvas_runtime/world/block.rs#cache_retains_all_flags_and_distinguishes_missing_states_from_zero"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/migration/PearlsMigration.java",
+    "kind": "unit",
+    "behavior": "PearlsMigration deletes legacy pearls.dat only after successful destination write and preserves identical source/destination paths.",
+    "test": "src/canvas_runtime/tests.rs#legacy_pearls_remain_after_failed_write_and_are_deleted_after_success"
   }
 ]
