@@ -32,6 +32,7 @@ const HANDSHAKE_BYTES: usize = 4 * VARINT_BYTES + HOST_BYTES + 2;
 
 pub(crate) struct Handshake {
     pub host: String,
+    pub raw_host: String,
     pub port: u16,
     pub protocol: i32,
     pub transferred: bool,
@@ -249,6 +250,7 @@ fn serve(
         }
         2 | 3 if let Some(handler) = login => {
             // PaperNetworkClient.prepareVirtualHost strips FML metadata and a trailing SRV dot.
+            let raw_host = host.to_owned();
             let host = host.split('\0').next().unwrap_or_default();
             let request = Handshake {
                 protocol: version as i32,
@@ -256,6 +258,7 @@ fn serve(
                 remote: stream.peer_addr()?,
                 transferred: intent == 3,
                 host: host.strip_suffix('.').unwrap_or(host).to_owned(),
+                raw_host,
             };
             return handler(stream, request);
         }

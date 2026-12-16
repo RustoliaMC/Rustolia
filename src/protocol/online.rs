@@ -1,6 +1,5 @@
-//! Protocol 777 online login after the handshake. The caller explicitly
-//! selects a session verifier. Algorithm choices match the Java Crypt class.
-//! Login never falls back to an offline identity.
+//! Protocol 777 session-service and proxy-authenticated login after the handshake.
+//! Algorithm choices for the encrypted route match the Java Crypt class.
 
 mod authority;
 mod stream;
@@ -9,6 +8,7 @@ mod tests;
 pub use authority::MinecraftSessionVerifier;
 pub use stream::EncryptedStream;
 
+use super::proxy::{ForwardedLogin, ProxyForwarding};
 use super::{Connection, frame, invalid, put_string, put_varint, read_string, varint};
 use getrandom::SysRng;
 use rsa::{Pkcs1v15Encrypt, PrivateKey, PublicKey, pkcs8::EncodePublicKey, traits::PublicKeyParts};
@@ -59,6 +59,11 @@ pub struct OnlineSession {
     threshold: i32,
 }
 
+pub(crate) struct ForwardedSession {
+    session_id: [u8; 16],
+    threshold: i32,
+}
+
 fn name_valid(name: &str) -> bool {
     (1..=16).contains(&name.len())
         && name
@@ -104,6 +109,84 @@ impl AuthenticatedProfile {
     }
 }
 
+fn session_id() -> io::Result<[u8; 16]> {
+    let mut id = [0; 16];
+    getrandom::fill(&mut id).map_err(io::Error::other)?;
+    id[6] = id[6] & 0x0f | 0x40;
+    id[8] = id[8] & 0x3f | 0x80;
+    Ok(id)
+}
+
+fn read_hello(stream: &mut TcpStream) -> io::Result<String> {
+    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(15)))?;
+    stream.set_nodelay(true)?;
+    let hello = frame(stream, 80)?;
+    let mut data = hello.as_slice();
+    if varint(&mut data, 5)? != 0 {
+        return Err(invalid("expected login hello"));
+    }
+    let name = read_string(&mut data, 16)?;
+    // The UUID in the client hello is not authoritative.
+    if !name_valid(name) || data.len() != 16 {
+        return Err(invalid("invalid login hello"));
+    }
+    Ok(name.to_owned())
+}
+
+fn finish_login(
+    connection: &mut Connection<impl io::Read + io::Write>,
+    threshold: i32,
+    success: &[u8],
+) -> io::Result<()> {
+    if threshold >= 0 {
+        let mut compression = Vec::new();
+        put_varint(&mut compression, threshold as usize);
+        connection.send(3, &compression)?;
+        connection.set_compression(threshold);
+    }
+    connection.send(2, success)?;
+    let ack = connection.receive()?;
+    if ack.id != 3 || !ack.payload.is_empty() {
+        return Err(invalid("expected login acknowledgement"));
+    }
+    Ok(())
+}
+
+impl ForwardedSession {
+    pub(crate) fn new(threshold: i32) -> io::Result<Self> {
+        Ok(Self {
+            session_id: session_id()?,
+            threshold,
+        })
+    }
+
+    pub(crate) fn accept(
+        &self,
+        mut stream: TcpStream,
+        forwarding: &ProxyForwarding,
+        hostname: &str,
+    ) -> io::Result<(Connection<TcpStream>, ForwardedLogin)> {
+        let name = read_hello(&mut stream)?;
+        let mut connection = Connection::new(stream);
+        let forwarded = forwarding
+            .forward_login(&mut connection, hostname, &name)?
+            .ok_or_else(|| invalid("expected proxy forwarding"))?;
+        // The proxy supplies the authoritative name and UUID.
+        let Some(success) = forwarded
+            .profile
+            .encode(&forwarded.profile.name, &self.session_id)
+        else {
+            let mut reason = Vec::new();
+            put_string(&mut reason, r#"{"text":"Unable to verify player details"}"#);
+            connection.send(0, &reason)?;
+            return Err(invalid("invalid forwarded profile"));
+        };
+        finish_login(&mut connection, self.threshold, &success)?;
+        Ok((connection, forwarded))
+    }
+}
+
 impl OnlineSession {
     /// The key and server session UUID are shared across connections.
     /// Each handshake uses an independent four-byte challenge.
@@ -113,14 +196,10 @@ impl OnlineSession {
             .to_public_key_der()
             .map_err(io::Error::other)?
             .to_vec();
-        let mut session_id = [0; 16];
-        getrandom::fill(&mut session_id).map_err(io::Error::other)?;
-        session_id[6] = session_id[6] & 0x0f | 0x40;
-        session_id[8] = session_id[8] & 0x3f | 0x80;
         Ok(Self {
             key: Box::new(key),
             public_der,
-            session_id,
+            session_id: session_id()?,
             threshold,
         })
     }
@@ -133,24 +212,12 @@ impl OnlineSession {
         verifier: &(impl SessionVerifier + ?Sized),
     ) -> io::Result<(Connection<EncryptedStream>, AuthenticatedProfile)> {
         let peer = stream.peer_addr()?.ip();
-        stream.set_read_timeout(Some(Duration::from_secs(15)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(15)))?;
-        stream.set_nodelay(true)?;
-        let hello = frame(&mut stream, 80)?;
-        let mut data = hello.as_slice();
-        if varint(&mut data, 5)? != 0 {
-            return Err(invalid("expected login hello"));
-        }
-        let name = read_string(&mut data, 16)?;
-        // The UUID in the client hello is not authoritative.
-        if !name_valid(name) || data.len() != 16 {
-            return Err(invalid("invalid online login hello"));
-        }
+        let name = read_hello(&mut stream)?;
         let (mut connection, hash) = self.exchange(stream)?;
-        let verification = verifier.verify(name, &hash, peer);
+        let verification = verifier.verify(&name, &hash, peer);
         let unavailable = verification.is_err();
         let authenticated = verification.ok().flatten().and_then(|profile| {
-            let body = profile.encode(name, &self.session_id)?;
+            let body = profile.encode(&name, &self.session_id)?;
             Some((profile, body))
         });
         let Some((profile, success)) = authenticated else {
@@ -164,17 +231,7 @@ impl OnlineSession {
             let _ = connection.send(0, &reason);
             return Err(io::ErrorKind::PermissionDenied.into());
         };
-        if self.threshold >= 0 {
-            let mut compression = Vec::new();
-            put_varint(&mut compression, self.threshold as usize);
-            connection.send(3, &compression)?;
-            connection.set_compression(self.threshold);
-        }
-        connection.send(2, &success)?;
-        let ack = connection.receive()?;
-        if ack.id != 3 || !ack.payload.is_empty() {
-            return Err(invalid("expected login acknowledgement"));
-        }
+        finish_login(&mut connection, self.threshold, &success)?;
         Ok((connection, profile))
     }
 

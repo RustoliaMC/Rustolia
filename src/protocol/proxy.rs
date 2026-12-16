@@ -149,7 +149,15 @@ impl ProxyForwarding {
                 let query = VelocityQuery::new(u32::from_be_bytes(id), MODERN_LAZY_SESSION)?;
                 let packet = query.packet();
                 connection.send(packet.id, &packet.payload)?;
-                query.read_answer(&connection.receive()?, secret, server_address)
+                connection
+                    .receive()
+                    .map_err(|error| match error.kind() {
+                        io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock => invalid(VELOCITY_REQUIRED),
+                        _ => invalid(VERIFY_DETAILS),
+                    })
+                    .and_then(|answer| query.read_answer(&answer, secret, server_address))
             }
             Self::BungeeCord => parse_bungeecord(server_address, login_name),
         };

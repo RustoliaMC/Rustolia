@@ -10,6 +10,7 @@ use rustolia::level::{Compatibility, LevelMetadata, LevelSave, upgrade_world_sav
 use rustolia::play::{DedicatedWorld, LocalServer, Operators, PlaySettings};
 use rustolia::plugin_host::{SidecarLaunchSpec, preflight_server_plugins};
 use rustolia::properties::ServerProperties;
+use rustolia::protocol::proxy::ProxyForwarding;
 use rustolia::queue::Priority;
 use rustolia::region::ChunkPos;
 use rustolia::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
@@ -520,6 +521,7 @@ pub fn server(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     canvas.apply_dimension(directory)?;
     let autosave = canvas.autosave_interval()?;
     let mut settings = configured(root, directory, &properties, &canvas)?;
+    settings.proxy_forwarding = ProxyForwarding::load(root)?;
     assets::load(&mut settings, &registry, true)?;
     let mode = if properties.online_mode {
         "online"
@@ -533,6 +535,27 @@ pub fn server(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     };
     let interval = autosave.map_or_else(|| "off".to_owned(), |span| format!("{span:?}"));
     println!("Rustolia 26.3 | {mode} | {policy} | autosave {interval}");
+    match &settings.proxy_forwarding {
+        ProxyForwarding::None => {}
+        ProxyForwarding::Velocity { .. } => {
+            output.line("Proxy forwarding: ", format_args!("Velocity (modern)"));
+        }
+        ProxyForwarding::BungeeCord => {
+            output.line("Proxy forwarding: ", format_args!("BungeeCord (legacy)"));
+            output.error(
+                "Warning: ",
+                format_args!("Restrict backend access to the trusted BungeeCord proxy"),
+            );
+        }
+    }
+    if properties.online_mode && settings.proxy_forwarding != ProxyForwarding::None {
+        output.error(
+            "Warning: ",
+            format_args!(
+                "Proxy forwarding handles login authentication; set backend online-mode=false"
+            ),
+        );
+    }
     output.line("Loading world ", format_args!("{}", directory.display()));
     let server = LocalServer::with_properties(world, registry, settings)?;
     let (server, result) =

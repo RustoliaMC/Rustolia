@@ -156,7 +156,8 @@ pub use roster::{
 
 use crate::paper_server_runtime::antixray::ChunkPacketBlockControllerAntiXray;
 use crate::properties::{GameMode, ServerProperties};
-use crate::protocol::online::{AuthenticatedProfile as Profile, SessionVerifier};
+use crate::protocol::online::{AuthenticatedProfile as Profile, ForwardedSession, SessionVerifier};
+use crate::protocol::proxy::ProxyForwarding;
 use crate::protocol::{
     ConfigurationTasks, Connection, LoginSession, PreparedConfiguration, VERSION, invalid,
     put_string, put_varint, varint,
@@ -182,11 +183,11 @@ pub const MAX_PLAYERS: usize = 4;
 const CENTER: ChunkPos = ChunkPos::new(2, 2);
 const SPAWN: [f64; 3] = [40.5, 64., 40.5];
 
-/// Local test policy. An installed session verifier always requires encryption.
-/// Both routes bind exclusively to the local IPv4 loopback address.
+/// Login policy and gameplay settings for a listening server.
 #[derive(Clone)]
 pub struct PlaySettings {
     pub verifier: Option<Arc<dyn SessionVerifier + Send + Sync>>,
+    pub proxy_forwarding: ProxyForwarding,
     /// None preserves the no-config lab's unrestricted command set.
     pub operators: Option<Arc<Operators>>,
     pub threshold: i32,
@@ -455,6 +456,7 @@ impl Default for PlaySettings {
     fn default() -> Self {
         Self {
             verifier: None,
+            proxy_forwarding: ProxyForwarding::None,
             operators: None,
             threshold: 256,
             brand: "Rustolia".into(),
@@ -1181,7 +1183,9 @@ impl LocalServer {
         } = world;
         let port = properties.port()?;
         settings.terrain_seed = seed;
-        if properties.online_mode != settings.verifier.is_some() {
+        if settings.proxy_forwarding == ProxyForwarding::None
+            && properties.online_mode != settings.verifier.is_some()
+        {
             return Err(invalid("session verifier does not match online-mode"));
         }
         settings.enforce_secure_profile = properties.enforce_secure_profile;
@@ -1262,7 +1266,7 @@ impl LocalServer {
         } else {
             TcpListener::bind((Ipv4Addr::LOCALHOST, port))?
         };
-        let session = transport::Route::new(&settings)?;
+        let session = LoginRoute::new(&settings)?;
         let configuration =
             PreparedConfiguration::new(&registry, &settings.brand, settings.threshold)?;
         let (mut world, executor) = match settings.terrain_seed {
@@ -1411,8 +1415,8 @@ impl LocalServer {
         let rules = admission.clone();
         let login = move |stream: TcpStream, handshake: crate::status::Handshake| {
             let result = (|| {
+                let (mut conn, profile, handshake) = session.accept(stream, handshake)?;
                 let address = handshake.remote.ip().to_canonical();
-                let (mut conn, profile) = session.accept(stream)?;
                 let denied = || {
                     rules.as_ref().and_then(|access| {
                         let operator = settings
@@ -1428,6 +1432,7 @@ impl LocalServer {
                 if let Some(events) = events {
                     let connection = ConnectionInfo::from(crate::status::Handshake {
                         host: handshake.host.clone(),
+                        raw_host: String::new(),
                         ..handshake
                     });
                     let initial = denied().or_else(|| players.login_denial(&profile));
@@ -1757,6 +1762,55 @@ impl LocalServer {
 }
 
 const RESERVATION_DENIED: &str = "World full or name already connected";
+
+enum LoginRoute {
+    Direct(transport::Route),
+    Forwarded(ForwardedSession, ProxyForwarding),
+}
+
+impl LoginRoute {
+    fn new(settings: &PlaySettings) -> io::Result<Self> {
+        Ok(match &settings.proxy_forwarding {
+            ProxyForwarding::None => Self::Direct(transport::Route::new(settings)?),
+            forwarding => Self::Forwarded(
+                ForwardedSession::new(settings.threshold)?,
+                forwarding.clone(),
+            ),
+        })
+    }
+
+    fn accept(
+        &self,
+        stream: TcpStream,
+        mut handshake: crate::status::Handshake,
+    ) -> io::Result<(
+        Connection<transport::Transport>,
+        Profile,
+        crate::status::Handshake,
+    )> {
+        let (connection, profile) = match self {
+            Self::Direct(route) => route.accept(stream)?,
+            Self::Forwarded(session, forwarding) => {
+                let server_address = match forwarding {
+                    ProxyForwarding::BungeeCord => handshake.raw_host.as_str(),
+                    _ => handshake.host.as_str(),
+                };
+                let (connection, forwarded) = session.accept(stream, forwarding, server_address)?;
+                handshake.remote.set_ip(forwarded.address.to_canonical());
+                handshake.host = forwarded
+                    .hostname
+                    .strip_suffix('.')
+                    .unwrap_or(&forwarded.hostname)
+                    .to_owned();
+                (
+                    connection.map_stream(transport::Transport::Local),
+                    forwarded.profile,
+                )
+            }
+        };
+        Ok((connection, profile, handshake))
+    }
+}
 
 fn disconnect_login(
     conn: &mut Connection<transport::Transport>,
