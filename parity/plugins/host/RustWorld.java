@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.function.Supplier;
 import java.util.function.IntUnaryOperator;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.world.clock.WorldClocks;
 import net.minecraft.world.level.block.AbstractCauldronBlock;
@@ -34,9 +35,12 @@ import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.block.CraftBlockState;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.event.world.ClockTimeSkipEvent;
 import org.bukkit.event.world.TimeSkipEvent;
+import org.bukkit.craftbukkit.inventory.CraftItemStack;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
 import org.bukkit.craftbukkit.util.CraftMagicNumbers;
 
@@ -161,6 +165,50 @@ final class RustWorld {
                 if (id <= 0) throw new UnsupportedOperationException("Entity spawn is unavailable");
                 yield spawnedEntity(api, dimension, id, type, at);
             }
+            case "dropItem", "dropItemNaturally" -> {
+                if (!live || args.length != 2) throw new UnsupportedOperationException(method.toString());
+                var at = worldLocation((Location) args[0]).clone();
+                var stack = (ItemStack) args[1];
+                if (stack == null || stack.isEmpty() || stack.getType().isAir() || stack.getAmount() <= 0) {
+                    throw new IllegalArgumentException("A non-empty item stack is required");
+                }
+                var nms = CraftItemStack.asNMSCopy(stack);
+                if (!nms.getComponentsPatch().isEmpty()) {
+                    throw new UnsupportedOperationException("Custom item components are unavailable for live drops");
+                }
+                boolean natural = method.getName().equals("dropItemNaturally");
+                int id = api.dropItem(dimension, BuiltInRegistries.ITEM.getKey(nms.getItem()).toString(),
+                    at.getX(), at.getY(), at.getZ(), natural, nms.getCount());
+                if (id == -2) throw new IllegalStateException("Item drop requires the destination region owner");
+                if (id <= 0) throw new UnsupportedOperationException("Item drop is unavailable");
+                if (natural) {
+                    var position = api.itemPosition(dimension, id);
+                    at.set(position[0], position[1], position[2]);
+                }
+                yield droppedItem(id, at, CraftItemStack.asBukkitCopy(nms));
+            }
+            case "getHighestBlockYAt", "getHighestBlockAt" -> {
+                if (!live) throw new UnsupportedOperationException(method.toString());
+                int x, z;
+                if (args.length == 1) {
+                    var at = worldLocation((Location) args[0]);
+                    x = at.getBlockX();
+                    z = at.getBlockZ();
+                } else if (args.length == 2 && args[0] instanceof Integer blockX) {
+                    x = blockX;
+                    z = (int) args[1];
+                } else {
+                    throw new UnsupportedOperationException(method.toString());
+                }
+                int y = api.highestBlockY(dimension, x, z);
+                if (y == RustApiBridge.HEIGHT_WRONG_OWNER) {
+                    throw new IllegalStateException("Surface lookup requires the region owner");
+                }
+                if (y == RustApiBridge.HEIGHT_UNAVAILABLE) {
+                    throw new UnsupportedOperationException("Surface lookup is unavailable");
+                }
+                yield method.getName().equals("getHighestBlockAt") ? block(x, y, z) : y;
+            }
             case "getNearbyEntities", "getNearbyPlayers" -> {
                 if (!live || args.length != 4 || !(args[3] instanceof Double z)) {
                     throw new UnsupportedOperationException(method.toString());
@@ -211,7 +259,7 @@ final class RustWorld {
                 yield distances.invoke(dimension, method.getName(), args);
             }
             case "getGameRules", "getGameRuleValue", "getGameRuleDefault", "isGameRule",
-                 "setGameRule", "setGameRuleValue", "getPVP", "setPVP", "getDifficulty" -> {
+                 "setGameRule", "setGameRuleValue", "getPVP", "setPVP", "getDifficulty", "setDifficulty" -> {
                 if (rules == null) throw new UnsupportedOperationException(method.toString());
                 yield rules.invoke(dimension, method, args);
             }
@@ -316,19 +364,32 @@ final class RustWorld {
             case "getEntityId" -> id;
             case "getType" -> type;
             case "getWorld" -> world;
-            case "getLocation" -> {
-                if (args == null) yield at.clone();
-                var output = (Location) args[0];
-                if (output != null) {
-                    output.setWorld(world);
-                    output.set(at.getX(), at.getY(), at.getZ());
-                    output.setYaw(at.getYaw());
-                    output.setPitch(at.getPitch());
-                }
-                yield output;
-            }
+            case "getLocation" -> entityLocation(at, args);
             default -> throw new UnsupportedOperationException(method.toString());
         });
+    }
+
+    private Item droppedItem(int id, Location at, ItemStack stack) {
+        return adapter(Item.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getEntityId" -> id;
+            case "getType" -> EntityType.ITEM;
+            case "getWorld" -> world;
+            case "getLocation" -> entityLocation(at, args);
+            case "getItemStack" -> stack.clone();
+            default -> throw new UnsupportedOperationException(method.toString());
+        });
+    }
+
+    private Location entityLocation(Location at, Object[] args) {
+        if (args == null) return at.clone();
+        var output = (Location) args[0];
+        if (output != null) {
+            output.setWorld(world);
+            output.set(at.getX(), at.getY(), at.getZ());
+            output.setYaw(at.getYaw());
+            output.setPitch(at.getPitch());
+        }
+        return output;
     }
 
     static <T> T adapter(Class<T> type, InvocationHandler operation) {

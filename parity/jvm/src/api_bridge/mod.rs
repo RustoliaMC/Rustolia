@@ -10,6 +10,7 @@ pub mod events;
 pub mod lifecycle;
 pub mod scheduling;
 pub mod services;
+pub(crate) mod world;
 
 #[cfg(test)]
 mod tests;

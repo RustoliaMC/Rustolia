@@ -45,6 +45,28 @@ pub(in crate::play) enum Reply {
     Unchanged(Difficulty),
 }
 
+impl super::GameRuleAccess {
+    /// Change the saved Overworld difficulty synchronously on the global owner.
+    pub fn plugin_set_difficulty(
+        &self,
+        requested: Difficulty,
+    ) -> Result<(), super::PluginBlockError> {
+        use super::PluginBlockError::{Unavailable, WrongOwner};
+
+        let owner = self.live.upgrade().ok_or(Unavailable)?;
+        if owner.is_stopped() {
+            return Err(Unavailable);
+        }
+        if !owner.owns_global() {
+            return Err(WrongOwner);
+        }
+        let saved = self.difficulty.upgrade().ok_or(Unavailable)?;
+        let state = self.state.upgrade().ok_or(Unavailable)?;
+        Time(state).apply_difficulty(&saved, self.difficulty_events.as_ref(), None, requested);
+        Ok(())
+    }
+}
+
 impl Time {
     pub(in crate::play) fn moon(&self) -> (i64, f32) {
         let ticks = self
@@ -100,6 +122,22 @@ impl Time {
         })
     }
 
+    fn apply_difficulty(
+        &self,
+        saved: &crate::difficulty::SavedDifficulty,
+        events: Option<&super::DifficultyEvents>,
+        sender: Option<i32>,
+        requested: Difficulty,
+    ) {
+        // Listeners may read the prior value. Never hold the global lock across the event.
+        if let Some(handler) = events {
+            handler(sender, saved.get().0, requested);
+        }
+        let mut state = self.0.lock().unwrap();
+        saved.set(requested);
+        state.difficulty.push(saved.get());
+    }
+
     pub(in crate::play) fn difficulty_command(
         &self,
         world: &World,
@@ -119,14 +157,7 @@ impl Time {
             if requested == current {
                 return Ok(Reply::Unchanged(current));
             }
-            // WorldDifficultyChangeEvent is non-cancellable. A listener may
-            // read the prior value. Never hold the global lock across it.
-            if let Some(handler) = &events {
-                handler(sender, current, requested);
-            }
-            let mut state = time.0.lock().unwrap();
-            saved.set(requested);
-            state.difficulty.push(saved.get());
+            time.apply_difficulty(&saved, events.as_ref(), sender, requested);
             // Hardcore can force the effective value to Hard. The command
             // still acknowledges the requested argument.
             Ok(Reply::Changed(requested))

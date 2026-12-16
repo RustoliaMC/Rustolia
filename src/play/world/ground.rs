@@ -31,7 +31,7 @@ use crate::menu::Inventory;
 use crate::nbt::{self, Tag};
 use crate::physics::PickupArea;
 use crate::player_data::Item;
-use crate::random::XoroshiroRandomSource;
+use crate::random::{RandomSource, XoroshiroRandomSource};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
@@ -51,6 +51,7 @@ pub(in crate::play) enum Source {
     Mob([f64; 3]),
     Block([i32; 3]),
     Face([i32; 3], usize),
+    Plugin([f64; 3], bool),
 }
 
 #[derive(Default)]
@@ -409,6 +410,15 @@ impl Ground {
                 &mut rng,
                 &self.registry,
             )?,
+            Source::Plugin(mut pos, natural) => {
+                if natural {
+                    let [dx, dy, dz] = std::array::from_fn(|_| rng.next_double() * 0.5 - 0.25);
+                    pos[0] += dx;
+                    pos[1] += dy - 0.125;
+                    pos[2] += dz;
+                }
+                GroundItem::mob_drop(id, uuid, stack, pos, &mut rng, &self.registry)?
+            }
             Source::Mob(pos) => {
                 GroundItem::mob_drop(id, uuid, stack, pos, &mut rng, &self.registry)?
             }
@@ -420,6 +430,21 @@ impl Ground {
             }
         };
         Ok(drop)
+    }
+
+    pub(super) fn prepare_plugin_drop(
+        &self,
+        pos: [f64; 3],
+        item: Item,
+        natural: bool,
+    ) -> io::Result<GroundItem> {
+        self.spawn(Source::Plugin(pos, natural), item)
+    }
+
+    pub(super) fn publish_plugin_drop(&self, drop: GroundItem) -> i32 {
+        let id = drop.id();
+        self.state.lock().unwrap().add_item(drop);
+        id
     }
 
     /// Inventory overflow has the same event as a hand throw but no

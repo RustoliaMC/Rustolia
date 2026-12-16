@@ -16,6 +16,8 @@ import static java.lang.foreign.ValueLayout.JAVA_INT;
 
 /** Synchronous Java bindings for the Rust plugin API. */
 final class RustApiBridge {
+    static final int HEIGHT_WRONG_OWNER = Integer.MIN_VALUE;
+    static final int HEIGHT_UNAVAILABLE = Integer.MIN_VALUE + 1;
     static final int CACHE_ENTITY_TYPES = 1;
     static final int TILE_ENTITY_SNAPSHOTS = 1 << 1;
     record Descriptor(byte[] paper, byte[] bukkit) {}
@@ -29,7 +31,10 @@ final class RustApiBridge {
     private final Linker linker = Linker.nativeLinker();
     private final MethodHandle preflight, blockState, blockAt, blockSet, spawnEntity, registry, health;
     private final MethodHandle sendMessage, hasPermission, setGameMode, setItem, setVitals, removeEntity, configFlags;
-    private final MethodHandle readDescriptor, visit, readKey;
+    private final MethodHandle dropItem, itemPosition, highestBlockY, setDifficulty;
+    private final MethodHandle readDescriptor, visit, readKey, receivePosition;
+    private static final FunctionDescriptor RECEIVE_POSITION =
+        FunctionDescriptor.ofVoid(JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE);
 
     RustApiBridge(SymbolLookup symbols) throws ReflectiveOperationException {
         preflight = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_preflight"),
@@ -43,6 +48,15 @@ final class RustApiBridge {
         spawnEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_spawn_entity"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_FLOAT, JAVA_FLOAT,
                 JAVA_INT, ADDRESS));
+        dropItem = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_drop_item"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_INT, JAVA_INT,
+                JAVA_INT, ADDRESS));
+        itemPosition = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_item_position"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        highestBlockY = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_highest_block_y"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        setDifficulty = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_set_difficulty"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
         removeEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_remove_entity"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
         registry = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_registry_id"),
@@ -64,6 +78,7 @@ final class RustApiBridge {
         readDescriptor = lookup.findVirtual(PreflightCallbacks.class, "read", READ_DESCRIPTOR.toMethodType());
         visit = lookup.findVirtual(PreflightCallbacks.class, "visit", VISIT.toMethodType());
         readKey = lookup.findVirtual(TextReader.class, "read", READ_KEY.toMethodType());
+        receivePosition = lookup.findVirtual(ItemPosition.class, "receive", RECEIVE_POSITION.toMethodType());
     }
 
     private static final class PreflightCallbacks {
@@ -179,6 +194,56 @@ final class RustApiBridge {
             return id;
         } catch (Throwable error) {
             throw new IllegalStateException("Rust entity spawn failed", error);
+        }
+    }
+
+    int dropItem(int dimension, String itemId, double x, double y, double z, boolean natural, int count) {
+        var reader = new TextReader(itemId, null);
+        try (var arena = Arena.ofConfined()) {
+            var read = linker.upcallStub(MethodHandles.insertArguments(readKey.bindTo(reader), 0, 0), READ_BYTE, arena);
+            int id = (int) dropItem.invokeExact(dimension, x, y, z, natural ? 1 : 0, count, reader.first.length, read);
+            if (reader.failure != null) throw reader.failure;
+            return id;
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust item drop failed", error);
+        }
+    }
+
+    private static final class ItemPosition {
+        final double[] coordinates = new double[3];
+
+        void receive(double x, double y, double z) {
+            coordinates[0] = x;
+            coordinates[1] = y;
+            coordinates[2] = z;
+        }
+    }
+
+    double[] itemPosition(int dimension, int id) {
+        var position = new ItemPosition();
+        try (var arena = Arena.ofConfined()) {
+            var receive = linker.upcallStub(receivePosition.bindTo(position), RECEIVE_POSITION, arena);
+            int status = (int) itemPosition.invokeExact(dimension, id, receive);
+            if (status != 0) throw new IllegalStateException("Dropped item position is unavailable");
+            return position.coordinates;
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust dropped item position lookup failed", error);
+        }
+    }
+
+    int highestBlockY(int dimension, int x, int z) {
+        try {
+            return (int) highestBlockY.invokeExact(dimension, x, z);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust surface lookup failed", error);
+        }
+    }
+
+    int setDifficulty(int dimension, int difficulty) {
+        try {
+            return (int) setDifficulty.invokeExact(dimension, difficulty);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust difficulty update failed", error);
         }
     }
 

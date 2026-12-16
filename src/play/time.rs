@@ -106,6 +106,7 @@ pub struct GameRuleAccess {
     live: Weak<TickWorld>,
     state: Weak<Mutex<State>>,
     difficulty: Weak<crate::difficulty::SavedDifficulty>,
+    difficulty_events: Option<DifficultyEvents>,
 }
 
 impl GameRuleAccess {
@@ -401,6 +402,7 @@ impl Time {
                 .as_ref()
                 .map(Arc::downgrade)
                 .unwrap_or_default(),
+            difficulty_events: world.difficulty_events.clone(),
         }
     }
 

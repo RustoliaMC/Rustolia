@@ -89,6 +89,11 @@ final class ApiBridgeProbe {
         if (bridge.spawnEntity(0, "minecraft:sheep", 1.5, 64, -1, 0, 0) != -1) {
             throw new AssertionError("Entity spawned without an active session");
         }
+        if (bridge.dropItem(0, "minecraft:diamond", 1.5, 64, -1, false, 1) != -1
+            || bridge.highestBlockY(0, 1, -1) != RustApiBridge.HEIGHT_UNAVAILABLE
+            || bridge.setDifficulty(0, 3) != -1) {
+            throw new AssertionError("World API resolved without an active session");
+        }
         if (bridge.removeEntity(0, 1) != -1) {
             throw new AssertionError("Entity removal accepted without an active session");
         }

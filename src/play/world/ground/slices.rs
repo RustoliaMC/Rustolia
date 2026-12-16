@@ -76,6 +76,25 @@ pub(super) struct Captured {
 }
 
 impl Ground {
+    pub(in crate::play::world) fn plugin_position(
+        &self,
+        id: i32,
+        live: &TickWorld,
+    ) -> Option<[f64; 3]> {
+        let (key, items) = {
+            let state = self.state.lock().unwrap();
+            let &(key, _) = state.slices.slots.get(&id)?;
+            (key, state.items.get(&key)?.clone())
+        };
+        if !live.owns(key) {
+            return None;
+        }
+        items
+            .iter()
+            .find(|item| item.id() == id)
+            .map(GroundItem::pos)
+    }
+
     pub(super) fn capture(&self) -> Captured {
         let state = self.state.lock().unwrap();
         let mut snapshot = Captured {

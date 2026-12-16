@@ -496,6 +496,110 @@ impl WorldAccess {
         .filter(|&id| id > 0)
         .ok_or(Unavailable)
     }
+
+    /// Read the highest non-air block from the resident column snapshot.
+    pub fn plugin_highest_block_y(&self, x: i32, z: i32) -> Result<i32, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        if !(-30_000_000..30_000_000).contains(&x) || !(-30_000_000..30_000_000).contains(&z) {
+            return Err(Unavailable);
+        }
+        let key = ChunkPos::new(x >> 4, z >> 4);
+        self.guard_chunk(key, "Cannot read plugin height async")
+            .map_err(|_| WrongOwner)?;
+        if !TickWorld::is_worker() || !self.live.owns(key) {
+            return Err(WrongOwner);
+        }
+        let chunk = self.owned_chunk(key).ok_or(Unavailable)?;
+        let range = self.dimension.build_range();
+        Ok(range
+            .clone()
+            .rev()
+            .find(|&y| {
+                chunk.block(x, y, z).is_some_and(|state| {
+                    !["minecraft:air", "minecraft:cave_air", "minecraft:void_air"]
+                        .iter()
+                        .any(|id| state.name() == id)
+                })
+            })
+            .unwrap_or(range.start - 1))
+    }
+
+    /// Publish a ground item on the owner of its requested and actual spawn columns.
+    pub fn plugin_drop_item(
+        &self,
+        pos: [f64; 3],
+        item: crate::player_data::Item,
+        natural: bool,
+    ) -> Result<i32, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        let range = self.dimension.build_range();
+        let valid_pos =
+            |pos: [f64; 3]| game::allowed(pos) && range.contains(&(pos[1].floor() as i32));
+        if !valid_pos(pos) {
+            return Err(Unavailable);
+        }
+        let key = EntityPose {
+            pos,
+            ..EntityPose::default()
+        }
+        .chunk();
+        let check_owner = |key| {
+            self.guard_chunk(key, "Cannot drop plugin item async")
+                .map_err(|_| WrongOwner)?;
+            if !TickWorld::is_worker() || !self.live.owns(key) {
+                return Err(WrongOwner);
+            }
+            if !self.live.owns_full_columns(std::iter::once(key)) {
+                return Err(Unavailable);
+            }
+            Ok(())
+        };
+        check_owner(key)?;
+
+        let owner = self.live.local_data_owner().ok_or(Unavailable)?;
+        let store = self
+            .chunk_stores
+            .lock()
+            .unwrap()
+            .get(&owner)
+            .and_then(Weak::upgrade)
+            .ok_or(Unavailable)?;
+        let chunks = store.try_lock().map_err(|_| Unavailable)?;
+        let editable = |key| {
+            chunks
+                .get(&key)
+                .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+                .ok_or(Unavailable)
+        };
+        editable(key)?;
+        let ground = self.ground.upgrade().ok_or(Unavailable)?;
+        let ground = ground.get().ok_or(Unavailable)?;
+        let drop = ground
+            .prepare_plugin_drop(pos, item, natural)
+            .map_err(|_| Unavailable)?;
+        if !valid_pos(drop.pos()) {
+            return Err(Unavailable);
+        }
+        if drop.chunk() != key {
+            check_owner(drop.chunk())?;
+            editable(drop.chunk())?;
+        }
+        Ok(ground.publish_plugin_drop(drop))
+    }
+
+    /// Read back the spawn coordinates while the calling region still owns the item.
+    pub fn plugin_item_position(&self, id: i32) -> Option<[f64; 3]> {
+        if !TickWorld::is_worker() {
+            return None;
+        }
+        self.ground
+            .upgrade()?
+            .get()?
+            .plugin_position(id, &self.live)
+    }
+
     /// Discard a live simulation entity on the worker that owns its column.
     pub fn plugin_remove_entity(&self, entity_id: i32) -> Result<bool, PluginBlockError> {
         use PluginBlockError::{Unavailable, WrongOwner};

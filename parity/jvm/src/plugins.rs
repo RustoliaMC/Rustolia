@@ -7,7 +7,7 @@ mod entities;
 
 use crate::api_bridge::{
     blocks as api_blocks, commands as api_commands, entities as api_entities, events::Events,
-    lifecycle,
+    lifecycle, world as api_world,
 };
 use crate::live::LiveAccess;
 use rustolia::entity::EntityHandle;
@@ -665,6 +665,79 @@ pub extern "C" fn rustolia_plugin_api_spawn_entity(
             Err(PluginBlockError::WrongOwner) => Some(blocks::WRONG_OWNER),
             Err(PluginBlockError::Unavailable) => None,
         }
+    })
+}
+
+/// Spawn a ground stack on the destination owner with a synchronous UTF-8 item ID reader.
+/// SAFETY: this library owns this symbol and never retains the reader.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_drop_item(
+    dimension: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    natural: i32,
+    count: i32,
+    length: i32,
+    read: Option<extern "C" fn(i32) -> i32>,
+) -> i32 {
+    use rustolia::play::PluginBlockError;
+    ffi(|| {
+        let natural = match natural {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        if length <= 0 {
+            return None;
+        }
+        let read = read?;
+        let item_id = bridge_text(length, 256, |offset| read(offset))?;
+        match api_world::drop_item(dimension, [x, y, z], natural, &item_id, count) {
+            Ok(id) => Some(id),
+            Err(PluginBlockError::WrongOwner) => Some(blocks::WRONG_OWNER),
+            Err(PluginBlockError::Unavailable) => None,
+        }
+    })
+}
+
+/// Read a ground item's position before returning to the owning tick.
+/// SAFETY: this library owns this symbol and never retains the visitor.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_item_position(
+    dimension: i32,
+    id: i32,
+    visit: Option<extern "C" fn(f64, f64, f64)>,
+) -> i32 {
+    ffi(|| {
+        let visit = visit?;
+        let [x, y, z] = api_world::item_position(dimension, id)?;
+        visit(x, y, z);
+        Some(0)
+    })
+}
+
+/// Read the current surface, reserving two sentinels below any valid height.
+/// SAFETY: this library owns this symbol and uses primitive parameters.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_highest_block_y(dimension: i32, x: i32, z: i32) -> i32 {
+    use rustolia::play::PluginBlockError;
+    match catch_unwind(|| api_world::highest_block_y(dimension, x, z)) {
+        Ok(Ok(y)) => y,
+        Ok(Err(PluginBlockError::WrongOwner)) => i32::MIN,
+        Ok(Err(PluginBlockError::Unavailable)) | Err(_) => i32::MIN + 1,
+    }
+}
+
+/// Set the live Overworld difficulty on the global owner.
+/// SAFETY: this library owns this symbol and uses primitive parameters.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_set_difficulty(dimension: i32, value: i32) -> i32 {
+    use rustolia::play::PluginBlockError;
+    ffi(|| match api_world::set_difficulty(dimension, value) {
+        Ok(()) => Some(0),
+        Err(PluginBlockError::WrongOwner) => Some(blocks::WRONG_OWNER),
+        Err(PluginBlockError::Unavailable) => None,
     })
 }
 

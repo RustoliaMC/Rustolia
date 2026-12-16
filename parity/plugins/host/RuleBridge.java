@@ -32,6 +32,7 @@ final class RuleBridge {
     private final Map<GameRule<?>, Integer> ids = new HashMap<>();
     private final MethodHandle read, set, difficulty;
     private final ThreadLocal<Difficulty> previous = new ThreadLocal<>();
+    private final ThreadLocal<Boolean> settingDifficulty = new ThreadLocal<>();
     final MemorySegment callback, difficultyCallback;
 
     RuleBridge(LiveHost host, SymbolLookup symbols, Arena arena) throws ReflectiveOperationException {
@@ -133,17 +134,20 @@ final class RuleBridge {
 
     private void difficultyChanged(int sender, int old, int requested) {
         if (!host.scheduler.enter()) return;
+        var outer = previous.get();
         try {
             if (!host.scheduler.isGlobal()) throw new IllegalStateException("Off-owner difficulty event");
             var actor = sender == -1 ? null : host.onlinePlayers().stream()
                 .filter(p -> p.getEntityId() == sender).findFirst().orElseThrow();
             previous.set(decodeDifficulty(old));
-            host.manager.callEvent(new WorldDifficultyChangeEvent(host.blocks.world, commandSource(actor),
+            host.manager.callEvent(new WorldDifficultyChangeEvent(host.blocks.world,
+                Boolean.TRUE.equals(settingDifficulty.get()) ? null : commandSource(actor),
                 decodeDifficulty(requested)));
         } catch (Throwable ex) {
             host.failure.compareAndSet(null, ex);
         } finally {
-            previous.remove();
+            if (outer == null) previous.remove();
+            else previous.set(outer);
             host.scheduler.leave();
         }
     }
@@ -171,6 +175,21 @@ final class RuleBridge {
         if (op.equals("getDifficulty")) {
             var old = previous.get();
             return old == null ? decodeDifficulty((int) difficulty.invokeExact()) : old;
+        }
+        if (op.equals("setDifficulty")) {
+            var level = (Difficulty) args[0];
+            if (level == null) throw new IllegalArgumentException("Difficulty is required");
+            var outer = settingDifficulty.get();
+            settingDifficulty.set(true);
+            try {
+                int status = host.api.setDifficulty(dimension, level.getValue());
+                if (status == -2) throw new IllegalStateException("Difficulty changes require the global region owner");
+                if (status != 0) throw new UnsupportedOperationException("Difficulty changes are unavailable");
+            } finally {
+                if (outer == null) settingDifficulty.remove();
+                else settingDifficulty.set(outer);
+            }
+            return null;
         }
         if (op.equals("getGameRules")) return keys.stream().map(GameRule::id).toArray(String[]::new);
         boolean writing = op.startsWith("set");

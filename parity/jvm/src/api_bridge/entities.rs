@@ -131,20 +131,25 @@ pub fn set_vitals(id: i32, field: i32, value: f64) -> Option<bool> {
     live.players.plugin_set_vital(id, vital)
 }
 
+pub(super) fn plain_item(
+    registry: &rustolia::registry::RegistrySnapshot,
+    item_id: &str,
+    count: i32,
+) -> Option<Item> {
+    let count = u8::try_from(count).ok()?;
+    let item = Item::new(item_id, count).ok()?;
+    let id = registry.id("minecraft:item", &item.id)?;
+    let metadata = registry.item_metadata(id)?;
+    (metadata.enabled && (1..=metadata.max_stack_size).contains(&count)).then_some(item)
+}
+
 pub fn set_item(id: i32, slot: i32, item_id: &str, count: i32) -> Option<bool> {
     let slot = usize::try_from(slot).ok().filter(|&slot| slot <= 40)?;
     let live = crate::plugins::live_access()?;
     let item = if item_id.is_empty() && count == 0 {
         None
     } else {
-        let count = u8::try_from(count).ok()?;
-        let item = Item::new(item_id, count).ok()?;
-        let id = live.registry.id("minecraft:item", &item.id)?;
-        let metadata = live.registry.item_metadata(id)?;
-        if !metadata.enabled || count > metadata.max_stack_size {
-            return None;
-        }
-        Some(item)
+        Some(plain_item(&live.registry, item_id, count)?)
     };
     live.players.plugin_set_item(id, slot, item)
 }

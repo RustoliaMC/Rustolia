@@ -7,6 +7,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundChangeDifficultyPacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundSetHealthPacket;
@@ -20,7 +21,9 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
+import org.bukkit.Difficulty;
 import org.bukkit.GameMode;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.Furnace;
 import org.bukkit.entity.EntityType;
@@ -60,6 +63,11 @@ final class LiveApiProbe {
             .spawnEntity(player.getLocation(), EntityType.SHEEP));
         expectFailure(IllegalStateException.class, () -> player.getWorld()
             .spawnEntity(player.getLocation().add(50_000, 0, 0), EntityType.SHEEP));
+        var world = player.getWorld();
+        var stack = new ItemStack(Material.EMERALD, 2);
+        expectFailure(UnsupportedOperationException.class, () -> world.dropItem(player.getLocation(), stack));
+        expectFailure(UnsupportedOperationException.class, () -> world.dropItemNaturally(player.getLocation(), stack));
+        expectFailure(IllegalStateException.class, () -> world.dropItem(player.getLocation().add(50_000, 0, 0), stack));
         previewVerified = true;
     }
 
@@ -123,6 +131,34 @@ final class LiveApiProbe {
         CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class, sheep::remove)).join();
         if (sheep.isDead() || !sheep.isValid()) throw new AssertionError("Off-owner removal changed the sheep");
 
+        var emeralds = new ItemStack(Material.EMERALD, 2);
+        expectFailure(IllegalArgumentException.class, () -> world.dropItem(null, emeralds));
+        expectFailure(IllegalArgumentException.class, () -> world.dropItem(spawnLocation, null));
+        expectFailure(IllegalArgumentException.class, () -> world.dropItem(spawnLocation, new ItemStack(Material.AIR)));
+        expectFailure(IllegalArgumentException.class, () -> world.dropItem(new Location(null, x, y, z), emeralds));
+        var namedEmerald = emeralds.clone();
+        namedEmerald.editMeta(meta -> meta.customName(net.kyori.adventure.text.Component.text("Named emerald")));
+        expectFailure(UnsupportedOperationException.class, () -> world.dropItem(spawnLocation, namedEmerald));
+        CompletableFuture.runAsync(() -> {
+            expectFailure(IllegalStateException.class, () -> world.dropItem(spawnLocation, emeralds));
+            expectFailure(IllegalStateException.class, () -> world.dropItemNaturally(spawnLocation, emeralds));
+        }).join();
+        var dropped = world.dropItem(spawnLocation, emeralds);
+        if (dropped.getEntityId() <= 0 || dropped.getType() != EntityType.ITEM || dropped.getWorld() != world
+            || !spawnLocation.equals(dropped.getLocation()) || !emeralds.equals(dropped.getItemStack())) {
+            throw new AssertionError("Unexpected live item handle");
+        }
+        dropped.getItemStack().setAmount(1);
+        if (dropped.getItemStack().getAmount() != 2) throw new AssertionError("Item snapshot leaked a mutable stack");
+        expectFailure(UnsupportedOperationException.class, () -> dropped.setItemStack(emeralds));
+        var natural = world.dropItemNaturally(spawnLocation, new ItemStack(Material.DIAMOND));
+        var scattered = natural.getLocation().subtract(spawnLocation);
+        if (natural.getEntityId() <= 0 || natural.getEntityId() == dropped.getEntityId()
+            || Math.abs(scattered.getX()) > 0.25 || Math.abs(scattered.getY() + 0.125) > 0.25
+            || Math.abs(scattered.getZ()) > 0.25 || scattered.lengthSquared() == 0) {
+            throw new AssertionError("Unexpected natural item drop " + scattered);
+        }
+
         var furnace = world.getBlockAt(FURNACE.getX(), FURNACE.getY(), FURNACE.getZ());
         var configured = (Furnace) furnace.getState();
         var captured = (Furnace) furnace.getState(true);
@@ -133,6 +169,18 @@ final class LiveApiProbe {
         }
 
         int editX = EDIT.getX(), editY = EDIT.getY(), editZ = EDIT.getZ();
+        var editLocation = new Location(world, editX, editY, editZ);
+        CompletableFuture.runAsync(() -> {
+            expectFailure(IllegalStateException.class, () -> world.getHighestBlockYAt(editX, editZ));
+            expectFailure(IllegalStateException.class, () -> world.getHighestBlockAt(editLocation));
+        }).join();
+        expectFailure(IllegalArgumentException.class, () -> world.getHighestBlockYAt((Location) null));
+        expectFailure(IllegalArgumentException.class, () -> world.getHighestBlockAt(new Location(null, editX, editY, editZ)));
+        if (world.getHighestBlockYAt(editX, editZ) != editY || world.getHighestBlockYAt(editLocation) != editY
+            || world.getHighestBlockAt(editX, editZ).getY() != editY
+            || world.getHighestBlockAt(editLocation).getType() != Material.GRASS_BLOCK) {
+            throw new AssertionError("Unexpected highest block in the flat world");
+        }
         int offOwner = CompletableFuture.supplyAsync(() -> api.blockSet(dimension, editX, editY, editZ, state)).join();
         CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class,
             () -> world.getBlockAt(editX, editY, editZ).setType(Material.OAK_LOG, false))).join();
@@ -144,7 +192,7 @@ final class LiveApiProbe {
         if (offOwner != -2
             || api.blockSet(dimension, FURNACE.getX(), FURNACE.getY(), FURNACE.getZ(), state) != -1
             || api.blockSet(dimension, editX, editY, editZ, state) != 0
-            || world.getBlockAt(editX, editY, editZ).getType() != Material.OAK_LOG) {
+            || world.getHighestBlockAt(editX, editZ).getType() != Material.OAK_LOG) {
             throw new AssertionError("Unexpected live block write status");
         }
         var birch = Blocks.BIRCH_LOG.defaultBlockState().asBlockData();
@@ -160,7 +208,8 @@ final class LiveApiProbe {
             || api.playerHasPermission(Integer.MAX_VALUE, "bridge.paper") >= 0
             || api.playerSendMessage(Integer.MAX_VALUE, MESSAGE) != 0
             || api.playerSendMessage(id, "é".repeat(4097)) >= 0
-            || api.playerSendMessage(id, MESSAGE + " " + sheep.getEntityId()) != 1
+            || api.playerSendMessage(id, MESSAGE + " " + sheep.getEntityId() + " " + dropped.getEntityId()
+                + " " + natural.getEntityId()) != 1
             || api.playerSetGameMode(Integer.MAX_VALUE, 0) != 0
             || api.playerSetGameMode(id, 4) >= 0
             || api.playerSetItem(Integer.MAX_VALUE, SLOT, "minecraft:diamond", 3) != 0
@@ -198,6 +247,14 @@ final class LiveApiProbe {
 
         // Let the tracker pair the sheep and the owner's mailbox apply the queued edits.
         var plugin = host.manager.getPlugin("BridgePaper");
+        expectFailure(IllegalArgumentException.class, () -> world.setDifficulty(null));
+        expectFailure(IllegalStateException.class, () -> world.setDifficulty(Difficulty.HARD));
+        host.scheduler.execute(plugin, () -> {
+            world.setDifficulty(Difficulty.HARD);
+            if (world.getDifficulty() != Difficulty.HARD) {
+                throw new AssertionError("Difficulty getter did not reflect the global update");
+            }
+        });
         player.getScheduler().runDelayed(plugin, task -> {
             if (player.getHealth() != 14.0 || player.getFoodLevel() != 12
                 || player.getSaturation() != 3.5f || player.getExhaustion() != 1.25f) {
@@ -228,14 +285,23 @@ final class LiveApiProbe {
                 }
             }
             boolean changedMode = false, oak = false, birch = false, set = false, cleared = false;
-            boolean vitals = false;
-            int sheepId = -1;
+            boolean vitals = false, hard = false;
+            int sheepId = -1, droppedId = -1, naturalId = -1;
+            var itemSpawns = new HashSet<Integer>();
             var sheepSpawns = new HashSet<Integer>();
             var sheepRemovals = new HashSet<Integer>();
-            while (!changedMode || !oak || !birch || !cleared || !vitals || !sheepRemovals.contains(sheepId)) {
+            while (!changedMode || !oak || !birch || !cleared || !vitals || !hard || !sheepRemovals.contains(sheepId)
+                || !itemSpawns.contains(droppedId) || !itemSpawns.contains(naturalId)) {
                 var packet = client.receivePlayPacket();
                 if (packet instanceof ClientboundAddEntityPacket add && add.getType() == EntityTypes.SHEEP && add.getId() > 0) {
                     sheepSpawns.add(add.getId());
+                }
+                if (packet instanceof ClientboundAddEntityPacket add && add.getType() == EntityTypes.ITEM && add.getId() > 0) {
+                    itemSpawns.add(add.getId());
+                }
+                if (packet instanceof ClientboundChangeDifficultyPacket change
+                    && change.difficulty() == net.minecraft.world.Difficulty.HARD && !change.locked()) {
+                    hard = true;
                 }
                 if (packet instanceof ClientboundRemoveEntitiesPacket gone) {
                     for (int removed : gone.entityIds()) {
@@ -248,7 +314,12 @@ final class LiveApiProbe {
                 }
                 if (packet instanceof ClientboundSystemChatPacket chat && !chat.overlay()) {
                     var message = chat.content().getString();
-                    if (message.startsWith(MESSAGE + " ")) sheepId = Integer.parseInt(message.substring(MESSAGE.length() + 1));
+                    if (message.startsWith(MESSAGE + " ")) {
+                        var ids = message.substring(MESSAGE.length() + 1).split(" ");
+                        sheepId = Integer.parseInt(ids[0]);
+                        droppedId = Integer.parseInt(ids[1]);
+                        naturalId = Integer.parseInt(ids[2]);
+                    }
                 }
                 if (packet instanceof ClientboundGameEventPacket event
                     && event.getEvent() == ClientboundGameEventPacket.CHANGE_GAME_MODE) {

@@ -211,6 +211,57 @@ fn spawn_abi_rejects_invalid_arguments_and_inactive_sessions() {
 }
 
 #[test]
+fn world_abi_rejects_invalid_arguments_and_inactive_sessions() {
+    use crate::plugins::{
+        rustolia_plugin_api_drop_item as drop_item, rustolia_plugin_api_highest_block_y as highest,
+        rustolia_plugin_api_set_difficulty as difficulty,
+    };
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    extern "C" fn diamond_byte(offset: i32) -> i32 {
+        i32::from(b"diamond"[offset as usize])
+    }
+    extern "C" fn invalid_utf8(_: i32) -> i32 {
+        0xff
+    }
+    for (dimension, natural, count, length) in [
+        (-1, 0, 1, 7),
+        (0, 2, 1, 7),
+        (0, 0, 0, 7),
+        (0, 0, 65, 7),
+        (0, 0, 1, 0),
+        (0, 0, 1, 257),
+        (0, 0, 1, 7),
+    ] {
+        assert_eq!(
+            drop_item(
+                dimension,
+                40.5,
+                64.,
+                40.5,
+                natural,
+                count,
+                length,
+                Some(diamond_byte)
+            ),
+            -1
+        );
+    }
+    assert_eq!(
+        drop_item(0, 40.5, 64., 40.5, 0, 1, 1, Some(invalid_utf8)),
+        -1
+    );
+    assert_eq!(drop_item(0, 40.5, 64., 40.5, 0, 1, 7, None), -1);
+    assert_eq!(highest(0, 40, 40), i32::MIN + 1);
+    assert_eq!(highest(-1, 40, 40), i32::MIN + 1);
+    assert_eq!(highest(0, i32::MAX, 40), i32::MIN + 1);
+    assert_eq!(difficulty(0, -1), -1);
+    assert_eq!(difficulty(0, 4), -1);
+    assert_eq!(difficulty(1, 3), -1);
+    assert_eq!(difficulty(0, 3), -1);
+}
+
+#[test]
 fn vitals_abi_rejects_invalid_arguments_and_inactive_sessions() {
     use crate::plugins::rustolia_plugin_api_player_set_vitals as set_vitals;
 
@@ -245,11 +296,14 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     use crate::plugins::{
         rustolia_plugin_api_block_at, rustolia_plugin_api_block_set as block_set,
         rustolia_plugin_api_block_state, rustolia_plugin_api_config_flags,
+        rustolia_plugin_api_drop_item as drop_item, rustolia_plugin_api_highest_block_y as highest,
         rustolia_plugin_api_player_has_permission, rustolia_plugin_api_player_health,
         rustolia_plugin_api_player_send_message, rustolia_plugin_api_player_set_gamemode,
         rustolia_plugin_api_player_set_item as set_item,
         rustolia_plugin_api_player_set_vitals as set_vitals, rustolia_plugin_api_registry_id,
-        rustolia_plugin_api_remove_entity as remove, rustolia_plugin_api_spawn_entity as spawn,
+        rustolia_plugin_api_remove_entity as remove,
+        rustolia_plugin_api_set_difficulty as difficulty,
+        rustolia_plugin_api_spawn_entity as spawn,
     };
     use rustolia::{
         chunk_wire::ChunkIds,
@@ -302,6 +356,10 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         spawn(0, x, y, z, yaw, pitch, SHEEP.len() as i32, Some(sheep_byte))
     };
 
+    let drop_diamond = |[x, y, z]: [f64; 3], count| {
+        drop_item(0, x, y, z, 0, count, ITEM.len() as i32, Some(item_byte))
+    };
+
     let snapshot = std::env::var_os("RUSTOLIA_PLUGIN_REGISTRY")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
@@ -327,6 +385,12 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     let sheep = registry
         .id("minecraft:entity_type", "minecraft:sheep")
         .unwrap();
+
+    let item_entity = registry
+        .id("minecraft:entity_type", "minecraft:item")
+        .unwrap();
+    let cave_air = registry.default_block_state("minecraft:cave_air").unwrap();
+    let void_air = registry.default_block_state("minecraft:void_air").unwrap();
 
     let (send, receive) = mpsc::channel();
     let (send_cause, receive_cause) = mpsc::channel();
@@ -431,6 +495,31 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     spawn_sheep([x + 50_000., y, z], 0., 0.),
                 ];
                 let spawned = spawn_sheep(SPAWN, 90., 15.);
+                let [x, y, z] = EDIT;
+                let negative_column =
+                    (-63..=y).all(|h| block_set(0, x + 2, h, z, cave_air as i32) == 1);
+                let empty_column =
+                    (-64..=y).all(|h| block_set(0, x + 3, h, z, void_air as i32) == 1);
+                let heights = [
+                    i32::from(negative_column),
+                    i32::from(empty_column),
+                    highest(0, x + 1, z),
+                    block_set(0, x + 1, y + 1, z, state as i32),
+                    block_set(0, x + 1, y + 2, z, cave_air as i32),
+                    highest(0, x + 1, z),
+                    highest(0, x + 50_000, z),
+                    highest(0, x + 2, z),
+                    highest(0, x + 3, z),
+                ];
+                let [x, y, z] = SPAWN;
+                let drops = [
+                    drop_diamond([x, y, z], 0),
+                    drop_diamond([x, y, z], 65),
+                    drop_diamond([x, 320., z], 1),
+                    drop_diamond([x, y, f64::NAN], 1),
+                    drop_diamond([x + 50_000., y, z], 1),
+                    drop_diamond([x, y, z], 1),
+                ];
                 let _ = send.send((
                     id,
                     queries,
@@ -439,6 +528,8 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     spawn_failures,
                     spawned,
                     vitals,
+                    heights,
+                    drops,
                 ));
             }
         })),
@@ -499,6 +590,34 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             let [x, y, z] = EDIT;
             assert_eq!(block_set(0, x, y, z, state as i32), -2);
             assert_eq!(spawn_sheep(SPAWN, 0., 0.), -2);
+            assert_eq!(highest(0, x, z), i32::MIN);
+            assert_eq!(highest(0, i32::MAX, z), i32::MIN + 1);
+            assert_eq!(outcome.7, [1, 1, 63, 1, 1, 64, i32::MIN, -64, -65]);
+            assert_eq!(drop_diamond(SPAWN, 1), -2);
+            assert_eq!(&outcome.8[..5], &[-1, -1, -1, -1, -2]);
+            let dropped = outcome.8[5];
+            assert!(dropped > 0, "drop returned {dropped}");
+
+            assert_eq!(difficulty(0, 3), -2);
+            let (send_difficulty, receive_difficulty) = mpsc::channel();
+            server
+                .world_access()
+                .scheduler()
+                .schedule_global(1, None, move |_, _| {
+                    let _ = send_difficulty.send([
+                        difficulty(0, 4),
+                        difficulty(1, 3),
+                        difficulty(0, 3),
+                        crate::rules::rustolia_live_difficulty(),
+                    ]);
+                })
+                .map_err(std::io::Error::other)?;
+            assert_eq!(
+                receive_difficulty
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(std::io::Error::other)?,
+                [-1, -1, 0, 3]
+            );
             let spawned = outcome.5;
             assert!(spawned > 0, "spawn returned {spawned}");
             assert_eq!(remove(0, spawned), -2);
@@ -507,24 +626,45 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             assert_eq!(outcome.6, [0, -1, -1, -1, -1, -1, -1, -1, 1, 1, 1, 1, 1]);
             let (mut delivered, mut changed_mode, mut changed_block) = (false, false, false);
             let (mut set, mut cleared) = (false, false);
-            let (mut saw_spawn, mut matched_vitals) = (false, 0);
+            let (mut saw_spawn, mut saw_drop, mut changed_difficulty) = (false, false, false);
+            let (mut saw_diamond, mut matched_vitals) = (false, 0);
             let (mut capped_saturation, mut capped_by_food) = (false, false);
             while !delivered
                 || !changed_mode
                 || !changed_block
                 || !cleared
                 || !saw_spawn
+                || !saw_drop
+                || !saw_diamond
+                || !changed_difficulty
                 || matched_vitals < 2
             {
                 let packet = client.receive()?;
                 delivered |= packet.id == 124 && packet.payload == message;
                 changed_mode |= packet.id == 39 && packet.payload == [3, 64, 0, 0, 0];
+                changed_difficulty |= packet.id == 10 && packet.payload == [3, 0];
                 if packet.id == 1 {
                     let mut add = PacketReader::new(&packet.payload, None)?;
-                    if add.var_int()? == spawned {
+                    let id = add.var_int()?;
+                    if id == spawned || id == dropped {
                         add.take(16)?; // UUID
-                        assert_eq!(add.var_int()? as u32, sheep);
-                        saw_spawn = true;
+                        let entity_type = add.var_int()? as u32;
+                        if id == spawned {
+                            assert_eq!(entity_type, sheep);
+                            saw_spawn = true;
+                        } else {
+                            assert_eq!(entity_type, item_entity);
+                            saw_drop = true;
+                        }
+                    }
+                }
+                if packet.id == rustolia::drops::SET_ENTITY_DATA {
+                    let mut data = PacketReader::new(&packet.payload, None)?;
+                    if data.var_int()? == dropped {
+                        assert_eq!(data.take(2)?, [8, 7]); // DATA_ITEM, ITEM_STACK
+                        assert_eq!(data.var_int()?, 1);
+                        assert_eq!(data.var_int()? as u32, diamond);
+                        saw_diamond = true;
                     }
                 }
                 if packet.id == 106 {
@@ -629,7 +769,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         join
     })();
     fs::remove_dir_all(&world).unwrap();
-    let (id, queries, operations, writes, spawn_failures, _, _) = result.unwrap();
+    let (id, queries, operations, writes, spawn_failures, ..) = result.unwrap();
     assert_eq!(spawn_failures, [-1, -1, -1, -1, -1, -2]);
     assert_eq!(
         queries,
