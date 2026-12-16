@@ -17,6 +17,7 @@ import net.minecraft.nbt.NbtIo;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundBossEventPacket;
 import net.minecraft.network.protocol.game.ClientboundChangeDifficultyPacket;
 import net.minecraft.network.protocol.game.ClientboundContainerClosePacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket;
@@ -40,6 +41,8 @@ import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateMobEffectPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
+import net.minecraft.world.BossEvent.BossBarColor;
+import net.minecraft.world.BossEvent.BossBarOverlay;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.SimpleBitStorage;
@@ -65,6 +68,9 @@ import org.bukkit.Color;
 import org.bukkit.ExplosionResult;
 import org.bukkit.GameRules;
 import org.bukkit.Bukkit;
+import org.bukkit.boss.BarColor;
+import org.bukkit.boss.BarFlag;
+import org.bukkit.boss.BarStyle;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -122,6 +128,7 @@ final class LiveApiProbe {
     private static final Vec3 APPLIED_VELOCITY = new Vec3(0.5, 0.75, -0.25);
     private static final String POTION_VERIFIED = "Rust bridge potion effects verified";
     private static final String WORLD_EFFECTS_END = "Rust bridge world effects end";
+    private static final String BOSS_BARS_END = "Rust bridge boss bars end";
     private static final String DIRECT_WORLD_SOUND = "probe:world_sound";
     private static final String COMMAND_ERROR = "An internal error occurred while attempting to perform this command";
     private static volatile boolean previewVerified;
@@ -1085,8 +1092,121 @@ final class LiveApiProbe {
         }
     }
 
+    private static void sendBossBars(Player player) {
+        expectFailureMessage(IllegalArgumentException.class, "color",
+            () -> Bukkit.createBossBar("Arena", null, BarStyle.SOLID));
+        expectFailureMessage(IllegalArgumentException.class, "style",
+            () -> Bukkit.createBossBar("Arena", BarColor.BLUE, null));
+        var bar = Bukkit.createBossBar("Arena", BarColor.BLUE, BarStyle.SEGMENTED_10, BarFlag.CREATE_FOG);
+        expectFailureMessage(IllegalArgumentException.class, "Progress must be between 0.0 and 1.0 (1.5)",
+            () -> bar.setProgress(1.5));
+        expectFailureMessage(IllegalArgumentException.class, "Progress must be between 0.0 and 1.0 (NaN)",
+            () -> bar.setProgress(Double.NaN));
+        expectFailureMessage(IllegalArgumentException.class, "player == null", () -> bar.addPlayer(null));
+        expectFailureMessage(IllegalArgumentException.class, "player == null", () -> bar.removePlayer(null));
+        bar.addPlayer(player);
+        bar.addPlayer(player);
+        bar.setTitle("Boss Phase 2");
+        bar.setProgress(0.5);
+        bar.setColor(BarColor.RED);
+        bar.setStyle(BarStyle.SOLID);
+        bar.addFlag(BarFlag.DARKEN_SKY);
+        bar.addFlag(BarFlag.DARKEN_SKY);
+        if (!bar.getPlayers().equals(List.of(player)) || !bar.getTitle().equals("Boss Phase 2")
+            || bar.getProgress() != 0.5 || bar.getColor() != BarColor.RED || bar.getStyle() != BarStyle.SOLID
+            || !bar.hasFlag(BarFlag.DARKEN_SKY) || !bar.hasFlag(BarFlag.CREATE_FOG)) {
+            throw new AssertionError("Unexpected Bukkit boss bar state");
+        }
+        bar.setVisible(false);
+        bar.setVisible(false);
+        bar.removeFlag(BarFlag.CREATE_FOG);
+        if (bar.isVisible() || !bar.getPlayers().equals(List.of(player)) || bar.hasFlag(BarFlag.CREATE_FOG)) {
+            throw new AssertionError("Unexpected hidden Bukkit boss bar state");
+        }
+        bar.setVisible(true);
+        bar.removeAll();
+        if (!bar.isVisible() || !bar.getPlayers().isEmpty()) throw new AssertionError("Bukkit boss bar removal failed");
+
+        var adv = net.kyori.adventure.bossbar.BossBar.bossBar(Component.text("Quest"), 0.25f,
+            net.kyori.adventure.bossbar.BossBar.Color.GREEN, net.kyori.adventure.bossbar.BossBar.Overlay.PROGRESS);
+        player.showBossBar(adv);
+        player.showBossBar(adv);
+        var active = player.activeBossBars().iterator();
+        if (!active.hasNext() || active.next() != adv || active.hasNext()) {
+            throw new AssertionError("Adventure boss bar membership failed");
+        }
+        adv.progress(0.75f);
+        adv.name(Component.text("Quest Done"));
+        adv.color(net.kyori.adventure.bossbar.BossBar.Color.PURPLE);
+        adv.overlay(net.kyori.adventure.bossbar.BossBar.Overlay.NOTCHED_12);
+        adv.addFlag(net.kyori.adventure.bossbar.BossBar.Flag.PLAY_BOSS_MUSIC);
+        player.hideBossBar(adv);
+        player.hideBossBar(adv);
+        if (player.activeBossBars().iterator().hasNext()) throw new AssertionError("Adventure boss bar removal failed");
+        adv.progress(1.0f);
+        player.sendMessage(Component.text(BOSS_BARS_END));
+    }
+
+    private static final class BossPackets implements ClientboundBossEventPacket.Handler {
+        private record Update(java.util.UUID id, String action, List<?> fields) {}
+
+        private final List<Update> updates = new ArrayList<>();
+
+        @Override public void add(java.util.UUID id, net.minecraft.network.chat.Component name, float progress,
+                                  BossBarColor color, BossBarOverlay overlay, boolean darken, boolean music, boolean fog) {
+            updates.add(new Update(id, "add", List.of(name.getString(), progress, color, overlay, darken, music, fog)));
+        }
+
+        @Override public void remove(java.util.UUID id) {
+            updates.add(new Update(id, "remove", List.of()));
+        }
+
+        @Override public void updateProgress(java.util.UUID id, float progress) {
+            updates.add(new Update(id, "progress", List.of(progress)));
+        }
+
+        @Override public void updateName(java.util.UUID id, net.minecraft.network.chat.Component name) {
+            updates.add(new Update(id, "name", List.of(name.getString())));
+        }
+
+        @Override public void updateStyle(java.util.UUID id, BossBarColor color, BossBarOverlay overlay) {
+            updates.add(new Update(id, "style", List.of(color, overlay)));
+        }
+
+        @Override public void updateProperties(java.util.UUID id, boolean darken, boolean music, boolean fog) {
+            updates.add(new Update(id, "properties", List.of(darken, music, fog)));
+        }
+
+        void verify() {
+            if (updates.size() != 16) throw new AssertionError("Unexpected boss event packets " + updates);
+            var bukkit = updates.getFirst().id();
+            var adventure = updates.get(9).id();
+            var expected = List.of(
+                new Update(bukkit, "add", List.of("Arena", 1.0f, BossBarColor.BLUE, BossBarOverlay.NOTCHED_10, false, false, true)),
+                new Update(bukkit, "name", List.of("Boss Phase 2")),
+                new Update(bukkit, "progress", List.of(0.5f)),
+                new Update(bukkit, "style", List.of(BossBarColor.RED, BossBarOverlay.NOTCHED_10)),
+                new Update(bukkit, "style", List.of(BossBarColor.RED, BossBarOverlay.PROGRESS)),
+                new Update(bukkit, "properties", List.of(true, false, true)),
+                new Update(bukkit, "remove", List.of()),
+                new Update(bukkit, "add", List.of("Boss Phase 2", 0.5f, BossBarColor.RED, BossBarOverlay.PROGRESS, true, false, false)),
+                new Update(bukkit, "remove", List.of()),
+                new Update(adventure, "add", List.of("Quest", 0.25f, BossBarColor.GREEN, BossBarOverlay.PROGRESS, false, false, false)),
+                new Update(adventure, "progress", List.of(0.75f)),
+                new Update(adventure, "name", List.of("Quest Done")),
+                new Update(adventure, "style", List.of(BossBarColor.PURPLE, BossBarOverlay.PROGRESS)),
+                new Update(adventure, "style", List.of(BossBarColor.PURPLE, BossBarOverlay.NOTCHED_12)),
+                new Update(adventure, "properties", List.of(false, true, false)),
+                new Update(adventure, "remove", List.of()));
+            if (bukkit.equals(adventure) || !updates.equals(expected)) {
+                throw new AssertionError("Unexpected boss event sequence " + updates);
+            }
+        }
+    }
+
     static void verify(LiveHost host, Player player) {
         if (!previewVerified) throw new AssertionError("Missing live block placement preview");
+        sendBossBars(player);
         var api = host.api;
         var worlds = host.worlds;
         var location = player.getLocation();
@@ -1406,6 +1526,8 @@ final class LiveApiProbe {
             var motionMetadata = new MotionMetadata();
             var potionMetadata = new PotionMetadata();
             var worldEffects = new WorldEffectsPackets();
+            var bossPackets = new BossPackets();
+            boolean bossBarsVerified = false;
             var addedEffects = new ArrayList<>();
             var removedEffects = new ArrayList<>();
             var expectedRemovals = List.of(MobEffects.SPEED, MobEffects.NIGHT_VISION, MobEffects.GLOWING, MobEffects.INVISIBILITY);
@@ -1437,8 +1559,10 @@ final class LiveApiProbe {
                 || !sawFlySpeed || !sawWalkSpeed || !sawMovementSpeed || !motionMetadata.complete()
                 || !potionVerified || !potionMetadata.flagsComplete() || addedEffects.size() < expectedUpdates.size()
                 || removedEffects.size() < expectedRemovals.size()
-                || spawnUpdates.size() < SpawnProbe.EXPECTED.size() || !commandError || !worldEffects.complete) {
+                || spawnUpdates.size() < SpawnProbe.EXPECTED.size() || !commandError || !worldEffects.complete
+                || !bossBarsVerified) {
                 var packet = client.receivePlayPacket();
+                if (packet instanceof ClientboundBossEventPacket boss) boss.dispatch(bossPackets);
                 if (motionCommandSent) worldEffects.read(packet, observedPlayer, true);
                 if (packet instanceof ClientboundSetDefaultSpawnPositionPacket spawnPacket && motionCommandSent) {
                     spawnUpdates.add(spawnPacket.respawnData());
@@ -1531,6 +1655,10 @@ final class LiveApiProbe {
                 }
                 if (packet instanceof ClientboundSystemChatPacket chat && !chat.overlay()) {
                     var message = chat.content().getString();
+                    if (message.equals(BOSS_BARS_END)) {
+                        bossPackets.verify();
+                        bossBarsVerified = true;
+                    }
                     if (message.equals(CONSOLE_BROADCAST) || message.equals(DENIED_BROADCAST)) {
                         throw new AssertionError("Received a broadcast without its permission");
                     }

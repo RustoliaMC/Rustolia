@@ -52,6 +52,7 @@ final class CommandBridge {
     private final PlayerTags tags;
     final PlayerPresentation presentation;
     final PlayerDisconnects disconnects;
+    final PluginBossBars bossBars;
     final PlayerOperators operators;
     final PlayerChannels channels;
     final PlayerResourcePacks packs;
@@ -68,6 +69,7 @@ final class CommandBridge {
         tags = new PlayerTags(host, symbols);
         presentation = new PlayerPresentation(host, symbols);
         disconnects = new PlayerDisconnects(host, symbols);
+        bossBars = new PluginBossBars(new ViewerChanges(symbols));
         operators = new PlayerOperators(host, symbols);
         channels = new PlayerChannels(host, symbols);
         packs = new PlayerResourcePacks(host, symbols);
@@ -235,6 +237,7 @@ final class CommandBridge {
         tags.attach(player, id);
         presentation.attach(player, id);
         disconnects.attach(player, id);
+        bossBars.attach(player);
         inventory.attach(player, host);
         menus.attach(player);
         var personal = ender.view(player, id);

@@ -13,6 +13,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
+import net.minecraft.network.protocol.game.ClientboundBossEventPacket;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntityType;
@@ -45,6 +46,7 @@ import static org.mockito.Mockito.*;
 @SuppressWarnings({"deprecation", "removal", "unchecked"})
 final class ViewerChanges {
     private static final int LIMIT = 1024 * 1024;
+    private static final int BOSS_EVENT = 23;
     private final ComponentWriter writer;
 
     ViewerChanges(SymbolLookup symbols) {
@@ -116,6 +118,18 @@ final class ViewerChanges {
         var request = ByteBuffer.allocate(data.writerIndex());
         data.getBytes(0, request);
         writer.sendBytes(id, mode, request);
+    }
+
+    void bossEvent(Collection<Player> viewers, ClientboundBossEventPacket packet) {
+        var out = new RegistryFriendlyByteBuf(Unpooled.buffer(128, LIMIT), CraftRegistry.getMinecraftRegistry());
+        try {
+            ClientboundBossEventPacket.STREAM_CODEC.encode(out, packet);
+            var request = ByteBuffer.allocate(out.writerIndex());
+            out.getBytes(0, request);
+            for (var viewer : viewers) writer.sendBytes(viewer.getEntityId(), BOSS_EVENT, request);
+        } finally {
+            out.release();
+        }
     }
 
     private Void tile(int id, BlockPos pos, BlockEntityType<?> type, net.minecraft.nbt.CompoundTag tag) {

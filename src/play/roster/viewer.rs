@@ -1,10 +1,12 @@
 //! Client-only changes never enter a chunk, player inventory or tracker baseline.
 use super::PlayerEntities;
 use crate::nbt::{Tag, read_network, read_network_prefix};
+use crate::protocol::boss::{BOSS_EVENT, Color, Overlay};
 use crate::protocol::{Packet, pack_position, put_varint, varint};
 use crate::registry::RegistrySnapshot;
 
 pub enum ViewerChange {
+    BossEvent(BossEventPayload),
     Block {
         pos: [i32; 3],
         state: u32,
@@ -69,6 +71,21 @@ pub enum ViewerChange {
     },
 }
 
+pub struct BossEventPayload(Vec<u8>);
+
+fn boss_progress(bytes: &[u8]) -> bool {
+    <[u8; 4]>::try_from(bytes).is_ok_and(|value| (0.0..=1.0).contains(&f32::from_be_bytes(value)))
+}
+
+fn boss_style(bytes: &[u8]) -> bool {
+    matches!(bytes, [color, overlay] if usize::from(*color) < Color::ALL.len()
+        && usize::from(*overlay) < Overlay::ALL.len())
+}
+
+fn boss_properties(bytes: &[u8]) -> bool {
+    matches!(bytes, [flags] if flags & !7 == 0)
+}
+
 fn component<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
     let (tag, size) = read_network_prefix(input, Default::default()).ok()?;
     if !matches!(tag, Tag::Compound(_) | Tag::String(_) | Tag::List(_)) {
@@ -80,9 +97,39 @@ fn component<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
 }
 
 impl ViewerChange {
+    pub fn boss_event(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > 1024 * 1024 {
+            return None;
+        }
+        // The operation and enum ordinals all fit in one canonical VarInt byte.
+        let (&operation, mut data) = bytes.get(16..)?.split_first()?;
+        let valid = match operation {
+            0 => {
+                component(&mut data)?;
+                data.len() == 7
+                    && boss_progress(&data[..4])
+                    && boss_style(&data[4..6])
+                    && boss_properties(&data[6..])
+            }
+            1 => data.is_empty(),
+            2 => boss_progress(data),
+            3 => component(&mut data).is_some() && data.is_empty(),
+            4 => boss_style(data),
+            5 => boss_properties(data),
+            _ => false,
+        };
+        valid.then(|| Self::BossEvent(BossEventPayload(bytes.to_vec())))
+    }
+
     fn packet(self, registry: &RegistrySnapshot) -> Option<Packet> {
         let mut payload = Vec::new();
         let id = match self {
+            Self::BossEvent(BossEventPayload(bytes)) => {
+                return Some(Packet {
+                    id: BOSS_EVENT,
+                    payload: bytes,
+                });
+            }
             Self::Message {
                 component: bytes,
                 overlay,

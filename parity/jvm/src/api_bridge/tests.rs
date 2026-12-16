@@ -484,6 +484,52 @@ fn menu_abi_rejects_invalid_arguments_and_inactive_sessions() {
 }
 
 #[test]
+fn boss_event_viewer_payload_checks_bounds_and_actions() {
+    use rustolia::play::ViewerChange;
+    const NAME: &[u8] = &[8, 0, 1, b'A'];
+    let request = |action, body: &[u8]| {
+        let mut bytes = vec![0; 16];
+        bytes.push(action);
+        bytes.extend_from_slice(body);
+        bytes
+    };
+    let add = [NAME, &[0x3f, 0x80, 0, 0, 1, 2, 4]].concat();
+    let valid: [&[u8]; 6] = [&add, &[], &[0x3f, 0, 0, 0], NAME, &[2, 0], &[7]];
+    for (action, body) in (0..).zip(valid) {
+        let mut bytes = request(action, body);
+        assert!(
+            ViewerChange::boss_event(&bytes).is_some(),
+            "action {action}"
+        );
+        bytes.push(0);
+        assert!(
+            ViewerChange::boss_event(&bytes).is_none(),
+            "trailing data for {action}"
+        );
+        assert!(ViewerChange::boss_event(&bytes[..16]).is_none());
+        if !body.is_empty() {
+            assert!(ViewerChange::boss_event(&bytes[..bytes.len() - 2]).is_none());
+        }
+    }
+    for (action, body) in [
+        (0, &[0, 0x3f, 0x80, 0, 0, 1, 2, 4][..]),
+        (2, &f32::NAN.to_be_bytes()),
+        (2, &1.5f32.to_be_bytes()),
+        (3, &[8, 0, 5, b'A']),
+        (4, &[7, 0]),
+        (4, &[0, 5]),
+        (5, &[8]),
+        (6, &[]),
+        (0x81, &[0]),
+    ] {
+        assert!(ViewerChange::boss_event(&request(action, body)).is_none());
+    }
+    let mut oversized = request(3, NAME);
+    oversized.resize(1024 * 1024 + 1, 0);
+    assert!(ViewerChange::boss_event(&oversized).is_none());
+}
+
+#[test]
 #[ignore = "requires the Canvas registry snapshot"]
 fn active_plugin_abi_queries_read_the_joining_players_owner() {
     let _serial = LIVE_API_TEST.lock().unwrap();
@@ -517,8 +563,9 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         chunk_wire::ChunkIds,
         play::{
             ControlReply, GameModeCause, LocalServer, PlaySettings, PlayerControl, PlayerEventKind,
+            ViewerChange,
         },
-        protocol::Connection,
+        protocol::{Connection, boss},
         protocol_game::{ClientboundGamePacket, ItemStack, PacketReader},
         storage::RegionFile,
     };
@@ -965,6 +1012,31 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             let (mut saw_negative_air, mut saw_over_max_air) = (false, false);
             let mut menu_id = None;
             let (mut menu_content, mut menu_closed) = (false, false);
+            let mut bar = boss::Bar::new([42; 16], rustolia::nbt::Tag::String("Arena".into()));
+            bar.color = boss::Color::Blue;
+            bar.overlay = boss::Overlay::Notched10;
+            bar.progress = 1.0;
+            bar.fog = true;
+            let add = bar.add_packet()?;
+            bar.name = rustolia::nbt::Tag::String("Boss Phase 2".into());
+            bar.progress = 0.5;
+            bar.color = boss::Color::Red;
+            bar.overlay = boss::Overlay::Progress;
+            bar.darken = true;
+            let boss_packets = [
+                add,
+                bar.name_packet()?,
+                bar.progress_packet(),
+                bar.style_packet(),
+                bar.properties_packet(),
+                boss::remove_packet(bar.id),
+            ];
+            let live = crate::plugins::live_access().unwrap();
+            for bytes in &boss_packets {
+                let change = ViewerChange::boss_event(bytes).unwrap();
+                assert!(live.players.send_view_change(outcome.0, &registry, change));
+            }
+            let mut received_boss_packets = 0;
             while !menu_closed
                 || !delivered
                 || !changed_mode
@@ -980,8 +1052,13 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 || flight_flags.len() < 3
                 || !saw_negative_air
                 || !saw_over_max_air
+                || received_boss_packets < boss_packets.len()
             {
                 let packet = client.receive()?;
+                if packet.id == boss::BOSS_EVENT {
+                    assert_eq!(packet.payload, boss_packets[received_boss_packets]);
+                    received_boss_packets += 1;
+                }
                 if packet.id == menu::OPEN_SCREEN {
                     let mut open = PacketReader::new(&packet.payload, None)?;
                     let id = open.var_int()?;
@@ -1090,7 +1167,6 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             assert!(player_state(outcome.0, 2) <= 0);
             assert_eq!(player_state(outcome.0, 3), 410);
             assert!(capped_saturation && capped_by_food);
-            let live = crate::plugins::live_access().unwrap();
             let (send_blast, receive_blast) = mpsc::channel();
             live.world
                 .scheduler()

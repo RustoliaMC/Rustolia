@@ -94,6 +94,7 @@ fn decode(mode: i32, mut bytes: &[u8]) -> Option<ViewerChange> {
                 components: bytes.to_vec(),
             });
         }
+        23 => return ViewerChange::boss_event(bytes),
         _ => {}
     }
     if mode == 4 {

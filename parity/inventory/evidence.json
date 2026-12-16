@@ -11722,5 +11722,23 @@
     "kind": "unit",
     "behavior": "The velocity and swing ABI returns failure for inactive sessions, a missing velocity visitor, non-finite velocity components and unsupported hand inputs.",
     "test": "parity/jvm/src/api_bridge/tests.rs#player_velocity_and_swing_abi_reject_invalid_and_inactive_calls"
+  },
+  {
+    "source": "canvas-server/paper-patches/base/0002-Region-Threading.patch::src/main/java/org/bukkit/craftbukkit/boss/CraftBossBar.java",
+    "kind": "integration",
+    "behavior": "The native active-session ABI test compares all six boss event packet bodies over TCP. The paired JVM test.sh LiveApiProbe validates constructor and mutator errors, duplicate membership, hidden changes, and the exact ordered add, update and remove packets for a Bukkit boss bar over TCP.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
+    "kind": "integration",
+    "behavior": "The native active-session ABI test verifies boss packet delivery over TCP. The paired JVM test.sh LiveApiProbe checks active Adventure membership and decodes the exact add, progress, name, style, property and remove packets for a live viewer over TCP.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundBossEventPacket.java",
+    "kind": "unit",
+    "behavior": "The viewer decoder accepts all six operation shapes and rejects oversized bodies, unknown or noncanonical operations, truncation, trailing data, malformed title tags, invalid progress, unknown style ordinals and unused property bits.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#boss_event_viewer_payload_checks_bounds_and_actions"
   }
 ]
