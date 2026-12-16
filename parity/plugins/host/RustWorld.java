@@ -14,6 +14,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Supplier;
 import java.util.function.IntUnaryOperator;
 import net.minecraft.core.BlockPos;
@@ -119,6 +120,8 @@ final class RustWorld {
     private RustWorld(SymbolLookup symbols, ThreadLocal<Long> clock, RustApiBridge api, int dimension) {
         var linker = Linker.nativeLinker();
         live = api != null;
+        var soundWriter = live ? new ComponentWriter(symbols, "rustolia_live_feedback", 1024 * 1024) : null;
+        var viewerChanges = live ? new ViewerChanges(symbols) : null;
         configFlags = live ? RustApiBridge.configFlagsHandle(symbols) : null;
         if (live) {
             chunkAt = MethodHandles.insertArguments(linker.downcallHandle(symbols.findOrThrow("rustolia_live_world_chunk_at"),
@@ -170,6 +173,26 @@ final class RustWorld {
                 if (entity instanceof org.bukkit.entity.Player player)
                     yield mounted != null && mounted.contains(dimension, player) ? player : null;
                 yield entity != null && entity.getWorld() == proxy ? entity : null;
+            }
+            case "playSound" -> {
+                var origin = method.getParameterTypes()[0];
+                if (!live || (origin != Location.class && origin != Entity.class)) {
+                    throw new UnsupportedOperationException(method.toString());
+                }
+                if (method.isDefault()) yield InvocationHandler.invokeDefault(proxy, method, args);
+                PlayerSounds.playWorld((World) proxy, soundWriter, args);
+                yield null;
+            }
+            case "spawnParticle" -> {
+                if (!live) throw new UnsupportedOperationException(method.toString());
+                if (method.isDefault()) {
+                    if (method.getParameterTypes()[1] == Location.class) {
+                        Objects.requireNonNull(args[1], "location cannot be null");
+                    }
+                    yield InvocationHandler.invokeDefault(proxy, method, args);
+                }
+                ViewerEffects.spawnWorldParticle((World) proxy, viewerChanges, args);
+                yield null;
             }
             case "spawnEntity" -> {
                 if (!live || args.length != 2) throw new UnsupportedOperationException(method.toString());
@@ -384,6 +407,19 @@ final class RustWorld {
             throw new IllegalArgumentException("Location must be in this world");
         }
         return location;
+    }
+
+    static double viewerDistanceSquared(World world, Player viewer, double x, double y, double z) {
+        if (viewer == null || !viewer.isOnline()) return Double.POSITIVE_INFINITY;
+        Location at;
+        try {
+            at = viewer.getLocation();
+        } catch (IllegalStateException disconnected) {
+            return Double.POSITIVE_INFINITY;
+        }
+        if (at.getWorld() != world) return Double.POSITIVE_INFINITY;
+        double dx = at.getX() - x, dy = at.getY() - y, dz = at.getZ() - z;
+        return dx * dx + dy * dy + dz * dz;
     }
 
     private static boolean validRadius(double radius) {

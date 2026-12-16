@@ -11638,5 +11638,23 @@
     "kind": "unit",
     "behavior": "The native world spawn setter reports an unavailable mutation without an active plugin session.",
     "test": "parity/jvm/src/api_bridge/tests.rs#world_spawn_abi_rejects_inactive_calls"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/World.java",
+    "kind": "integration",
+    "behavior": "The Java live TCP probe exercises default-category direct positional sound, null sound inputs, particle convenience overloads, null particle and location rejection, and invalid DustOptions data.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "The Java live TCP probe checks exact registered positional and entity sound fields and seeds for the player and a tracking observer. A 40-block sound is culled at volume 1 and delivered at volume 3. Off-tick sound is rejected.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "The Java live TCP probe checks DustOptions color and scale, offsets, count and force. At 60 blocks only the forced packet arrives. The empty receiver list delivers nothing, and a singleton receiver list excludes the observer.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
   }
 ]

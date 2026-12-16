@@ -10,6 +10,7 @@ import java.util.concurrent.CompletableFuture;
 import net.kyori.adventure.text.Component;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
@@ -18,6 +19,7 @@ import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundChangeDifficultyPacket;
 import net.minecraft.network.protocol.game.ClientboundExplodePacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
+import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerAbilitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveMobEffectPacket;
@@ -25,10 +27,14 @@ import net.minecraft.network.protocol.game.ClientboundSetDefaultSpawnPositionPac
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetHealthPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
+import net.minecraft.network.protocol.game.ClientboundSoundEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateMobEffectPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffects;
@@ -45,13 +51,17 @@ import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import org.bukkit.Difficulty;
+import org.bukkit.Color;
 import org.bukkit.ExplosionResult;
 import org.bukkit.GameRules;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Particle;
 import org.bukkit.Server;
+import org.bukkit.Sound;
+import org.bukkit.SoundCategory;
 import org.bukkit.World;
 import org.bukkit.block.Furnace;
 import org.bukkit.command.Command;
@@ -88,6 +98,8 @@ final class LiveApiProbe {
     private static final String DENIED_BROADCAST = "Rust bridge denied broadcast";
     private static final String PLAYER_STATE_COMMAND = "bridgeplayerstate";
     private static final String POTION_VERIFIED = "Rust bridge potion effects verified";
+    private static final String WORLD_EFFECTS_END = "Rust bridge world effects end";
+    private static final String DIRECT_WORLD_SOUND = "probe:world_sound";
     private static final String COMMAND_ERROR = "An internal error occurred while attempting to perform this command";
     private static volatile boolean previewVerified;
 
@@ -146,6 +158,100 @@ final class LiveApiProbe {
     private static void expectFailureMessage(Class<? extends RuntimeException> type, String message, Runnable write) {
         var failure = expectFailure(type, write);
         if (!message.equals(failure.getMessage())) throw new AssertionError("Unexpected player state rejection", failure);
+    }
+
+    private static void sendWorldEffects(LiveHost host, Player player) {
+        var near = player.getLocation();
+        var world = near.getWorld();
+        var soundFar = near.clone().add(40, 0, 0);
+        var pickup = Sound.ENTITY_EXPERIENCE_ORB_PICKUP;
+        var chime = Sound.BLOCK_AMETHYST_BLOCK_CHIME;
+        var players = SoundCategory.PLAYERS;
+        var blocks = SoundCategory.BLOCKS;
+        world.playSound(near, pickup, players, 1.0f, 1.25f, 42L);
+        world.playSound(soundFar, pickup, players, 1.0f, 1.25f, 43L);
+        world.playSound(soundFar, pickup, players, 3.0f, 1.25f, 44L);
+        world.playSound(player, chime, blocks, 0.75f, 1.0f, 99L);
+        var worldless = near.clone();
+        worldless.setWorld(null);
+        world.playSound(worldless, DIRECT_WORLD_SOUND, 0.5f, 0.75f);
+        world.playSound((Location) null, pickup, 1.0f, 1.0f);
+        world.playSound((org.bukkit.entity.Entity) null, "minecraft:block.amethyst_block.chime", blocks, 1.0f, 1.0f);
+        world.playSound(near, (String) null, players, 1.0f, 1.0f);
+        world.playSound(player, chime, null, 1.0f, 1.0f);
+        CompletableFuture.runAsync(() -> expectFailureMessage(IllegalStateException.class, "Asynchronous play sound!",
+            () -> world.playSound(near, pickup, players, 1.0f, 1.0f))).join();
+
+        var dust = new Particle.DustOptions(Color.RED, 1.5f);
+        var far = near.clone().add(60, 0, 0);
+        world.spawnParticle(Particle.DUST, near, 3, 0.25, 0.5, 0.75, 0.0, dust, false);
+        expectFailureMessage(IllegalArgumentException.class,
+            "data (class java.lang.String) should be class org.bukkit.Particle$DustOptions",
+            () -> world.spawnParticle(Particle.DUST, near, 1, "bad"));
+        expectFailure(IllegalArgumentException.class, () -> world.spawnParticle(null, near, 1));
+        expectFailure(NullPointerException.class, () -> world.spawnParticle(Particle.DUST, (Location) null, 1));
+        world.spawnParticle(Particle.DUST, far, 11, 0, 0, 0, 0, dust, false);
+        world.spawnParticle(Particle.DUST, far, 12, 0, 0, 0, 0, dust, true);
+        world.spawnParticle(Particle.DUST, List.of(), null, near.getX(), near.getY(), near.getZ(),
+            13, 0, 0, 0, 0, dust, false);
+        world.spawnParticle(Particle.DUST, List.of(player), player, near.getX(), near.getY(), near.getZ(),
+            14, 0, 0, 0, 0, dust, false);
+        for (var otherWorld : host.worlds.list()) {
+            if (otherWorld == world) continue;
+            otherWorld.playSound(near, pickup, players, 1.0f, 1.25f, 45L);
+            otherWorld.playSound(player, chime, blocks, 0.75f, 1.0f, 100L);
+            otherWorld.spawnParticle(Particle.DUST, List.of(player), null, near.getX(), near.getY(), near.getZ(),
+                15, 0, 0, 0, 0, dust, true);
+        }
+        for (var viewer : world.getPlayers()) {
+            viewer.sendMessage(Component.text(WORLD_EFFECTS_END));
+        }
+    }
+
+    private static final class WorldEffectsPackets {
+        private final Set<Long> sounds = new HashSet<>();
+        private final Set<Integer> particles = new HashSet<>();
+        private boolean directSound, complete;
+
+        void read(Object packet, int playerId, boolean self) {
+            if (packet instanceof ClientboundSoundPacket sound
+                && sound.getSound().value().equals(SoundEvents.EXPERIENCE_ORB_PICKUP)) {
+                long seed = sound.getSeed();
+                if ((seed != 42 && seed != 44) || !sounds.add(seed) || sound.getSource() != SoundSource.PLAYERS
+                    || sound.getVolume() != (seed == 42 ? 1.0f : 3.0f) || sound.getPitch() != 1.25f) {
+                    throw new AssertionError("Unexpected world positional sound with seed " + seed);
+                }
+            } else if (packet instanceof ClientboundSoundPacket sound
+                && sound.getSound().value().location().toString().equals(DIRECT_WORLD_SOUND)) {
+                if (directSound || sound.getSound().unwrapKey().isPresent() || sound.getSource() != SoundSource.MASTER
+                    || sound.getVolume() != 0.5f || sound.getPitch() != 0.75f) {
+                    throw new AssertionError("Unexpected direct world sound");
+                }
+                directSound = true;
+            } else if (packet instanceof ClientboundSoundEntityPacket sound
+                && sound.getSound().value().equals(SoundEvents.AMETHYST_BLOCK_CHIME)) {
+                if (sound.getId() != playerId || sound.getSeed() != 99L || !sounds.add(sound.getSeed())
+                    || sound.getSource() != SoundSource.BLOCKS || sound.getVolume() != 0.75f || sound.getPitch() != 1.0f) {
+                    throw new AssertionError("Unexpected world entity sound");
+                }
+            } else if (packet instanceof ClientboundLevelParticlesPacket dust && dust.particle() instanceof DustParticleOptions options) {
+                int count = dust.count();
+                if ((count != 3 && count != 12 && !(self && count == 14)) || !particles.add(count)
+                    || dust.overrideLimiter() != (count == 12) || dust.alwaysShow()
+                    || dust.xDist() != (count == 3 ? 0.25f : 0) || dust.yDist() != (count == 3 ? 0.5f : 0)
+                    || dust.zDist() != (count == 3 ? 0.75f : 0)
+                    || dust.xMaxSpeed() != 0 || dust.yMaxSpeed() != 0 || dust.zMaxSpeed() != 0
+                    || !options.getColor().equals(new org.joml.Vector3f(1, 0, 0)) || options.getScale() != 1.5f) {
+                    throw new AssertionError("Unexpected world dust packet " + dust);
+                }
+            } else if (packet instanceof ClientboundSystemChatPacket chat && chat.content().getString().equals(WORLD_EFFECTS_END)) {
+                var expectedParticles = self ? Set.of(3, 12, 14) : Set.of(3, 12);
+                if (!directSound || !sounds.equals(Set.of(42L, 44L, 99L)) || !particles.equals(expectedParticles)) {
+                    throw new AssertionError("Missing world effects, received sounds " + sounds + " and particles " + particles);
+                }
+                complete = true;
+            }
+        }
     }
 
     private static void verifyMotionAndVisualMutators(Player player) {
@@ -777,6 +883,7 @@ final class LiveApiProbe {
                 verifyCommandDispatch(host, plugin, player);
                 verifyMotionAndVisualMutators(player);
                 verifyPotionEffects(host, plugin, player);
+                sendWorldEffects(host, player);
                 if (api.playerSendMessage(id, POTION_VERIFIED) != 1) {
                     throw new AssertionError("Could not report the potion probe result");
                 }
@@ -917,6 +1024,7 @@ final class LiveApiProbe {
             boolean sawFlySpeed = false, sawWalkSpeed = false, sawMovementSpeed = false;
             var motionMetadata = new MotionMetadata();
             var potionMetadata = new PotionMetadata();
+            var worldEffects = new WorldEffectsPackets();
             var addedEffects = new ArrayList<>();
             var removedEffects = new ArrayList<>();
             var expectedRemovals = List.of(MobEffects.SPEED, MobEffects.NIGHT_VISION, MobEffects.GLOWING, MobEffects.INVISIBILITY);
@@ -948,8 +1056,9 @@ final class LiveApiProbe {
                 || !sawFlySpeed || !sawWalkSpeed || !sawMovementSpeed || !motionMetadata.complete()
                 || !potionVerified || !potionMetadata.flagsComplete() || addedEffects.size() < expectedUpdates.size()
                 || removedEffects.size() < expectedRemovals.size()
-                || spawnUpdates.size() < SpawnProbe.EXPECTED.size() || !commandError) {
+                || spawnUpdates.size() < SpawnProbe.EXPECTED.size() || !commandError || !worldEffects.complete) {
                 var packet = client.receivePlayPacket();
+                if (motionCommandSent) worldEffects.read(packet, observedPlayer, true);
                 if (packet instanceof ClientboundSetDefaultSpawnPositionPacket spawnPacket && motionCommandSent) {
                     spawnUpdates.add(spawnPacket.respawnData());
                 }
@@ -1085,8 +1194,12 @@ final class LiveApiProbe {
             }
             var observerMetadata = new MotionMetadata();
             var observerPotions = new PotionMetadata();
-            while (!observerMetadata.complete() || !observerPotions.flagsComplete() || !observerPotions.particlesComplete()) {
-                if (observer.receivePlayPacket() instanceof ClientboundSetEntityDataPacket data && data.id() == playerId) {
+            var observerEffects = new WorldEffectsPackets();
+            while (!observerMetadata.complete() || !observerPotions.flagsComplete() || !observerPotions.particlesComplete()
+                || !observerEffects.complete) {
+                var packet = observer.receivePlayPacket();
+                observerEffects.read(packet, playerId, false);
+                if (packet instanceof ClientboundSetEntityDataPacket data && data.id() == playerId) {
                     if (observerMetadata.complete()) observerPotions.read(data);
                     else observerMetadata.read(data);
                 }

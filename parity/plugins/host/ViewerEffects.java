@@ -1,5 +1,7 @@
 import io.netty.buffer.Unpooled;
 import java.nio.ByteBuffer;
+import java.util.List;
+import java.util.stream.IntStream;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -7,6 +9,7 @@ import org.bukkit.Effect;
 import org.bukkit.EntityEffect;
 import org.bukkit.Location;
 import org.bukkit.Particle;
+import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftEffect;
 import org.bukkit.craftbukkit.CraftParticle;
 import org.bukkit.craftbukkit.CraftRegistry;
@@ -35,18 +38,45 @@ record ViewerEffects(ViewerChanges changes, ComponentWriter writer, int id) {
     }
 
     private Void particle(org.mockito.invocation.InvocationOnMock call) {
+        particle(changes, IntStream.of(id), call.getArgument(0),
+            call.getArgument(1), call.getArgument(2), call.getArgument(3), call.getArgument(4),
+            call.getArgument(5), call.getArgument(6), call.getArgument(7),
+            call.getArgument(8), call.getArgument(9), call.getArgument(10),
+            call.getArgument(11), call.getArgument(12), call.getArgument(13));
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    static void spawnWorldParticle(World world, ViewerChanges changes, Object[] args) {
+        var receivers = (List<Player>) args[1];
+        var sender = (Player) args[2];
+        double x = (double) args[3], y = (double) args[4], z = (double) args[5];
+        boolean force = (boolean) args[14];
+        double range = force ? 512.0 : 32.0;
+        var viewers = (receivers == null ? world.getPlayers() : receivers).stream()
+            .filter(player -> RustWorld.viewerDistanceSquared(world, player, x, y, z) <= range * range)
+            .filter(player -> sender == null || player.canSee(sender))
+            .mapToInt(Player::getEntityId);
+        particle(changes, viewers, (Particle) args[0], x, y, z, (int) args[6],
+            (double) args[7], (double) args[8], (double) args[9],
+            (double) args[10], (double) args[11], (double) args[12],
+            args[13], force, (Particle.RandomizationType) args[15]);
+    }
+
+    private static void particle(ViewerChanges changes, IntStream viewers, Particle type,
+                                 double x, double y, double z, int count,
+                                 double offsetX, double offsetY, double offsetZ,
+                                 double speedX, double speedY, double speedZ, Object data,
+                                 boolean force, Particle.RandomizationType randomization) {
+        var options = CraftParticle.createParticleParam(type, data);
         var out = new RegistryFriendlyByteBuf(Unpooled.buffer(128, 1024 * 1024), CraftRegistry.getMinecraftRegistry());
         try {
-            Particle type = call.getArgument(0);
-            Object data = call.getArgument(11);
-            for (int axis = 1; axis <= 3; axis++) out.writeDouble(call.getArgument(axis, Double.class));
-            for (int axis = 5; axis <= 10; axis++) out.writeFloat(call.getArgument(axis, Double.class).floatValue());
-            out.writeInt(call.getArgument(4, Integer.class));
-            out.writeBoolean(call.getArgument(12, Boolean.class));
-            out.writeByte(call.getArgument(13, Particle.RandomizationType.class).ordinal());
-            ParticleTypes.STREAM_CODEC.encode(out, CraftParticle.createParticleParam(type, data));
-            changes.submit(id, 10, out);
-            return null;
+            out.writeDouble(x).writeDouble(y).writeDouble(z);
+            out.writeFloat((float) offsetX).writeFloat((float) offsetY).writeFloat((float) offsetZ);
+            out.writeFloat((float) speedX).writeFloat((float) speedY).writeFloat((float) speedZ);
+            out.writeInt(count).writeBoolean(force).writeByte(randomization.ordinal());
+            ParticleTypes.STREAM_CODEC.encode(out, options);
+            viewers.forEach(id -> changes.submit(id, 10, out));
         } finally {
             out.release();
         }

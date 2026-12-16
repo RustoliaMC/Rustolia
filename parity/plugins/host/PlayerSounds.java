@@ -1,6 +1,7 @@
 import io.papermc.paper.adventure.PaperAdventure;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import net.kyori.adventure.sound.Sound;
 import net.kyori.adventure.sound.SoundStop;
@@ -11,6 +12,7 @@ import org.bukkit.Instrument;
 import org.bukkit.Location;
 import org.bukkit.Note;
 import org.bukkit.SoundCategory;
+import org.bukkit.World;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
@@ -35,30 +37,72 @@ final class PlayerSounds {
         return ThreadLocalRandom.current().nextLong();
     }
 
-    private Void play(Object origin, Identifier sound, boolean direct, SoundSource source,
-                      float volume, float pitch, long seed) {
+    private static ByteBuffer encode(Object origin, Identifier sound, boolean direct, SoundSource source,
+                                     float volume, float pitch, long seed) {
         var name = sound.toString().getBytes(StandardCharsets.UTF_8);
         var data = ByteBuffer.allocate(42 + name.length);
         data.put((byte) source.ordinal()).put((byte) (direct ? 1 : 0));
         data.putFloat(volume).putFloat(pitch).putLong(seed);
         if (origin instanceof Entity actor) {
             data.putInt(actor.getEntityId()).put(name);
-            writer.sendBytes(id, 9, data);
-        } else if (origin instanceof Location where) {
+        } else {
+            var where = (Location) origin;
             data.putDouble(where.getX()).putDouble(where.getY()).putDouble(where.getZ()).put(name);
-            writer.sendBytes(id, 8, data);
         }
+        return data;
+    }
+
+    private Void play(Object origin, Identifier sound, boolean direct, SoundSource source,
+                      float volume, float pitch, long seed) {
+        writer.sendBytes(id, origin instanceof Entity ? 9 : 8,
+            encode(origin, sound, direct, source, volume, pitch, seed));
         return null;
+    }
+
+    private static Identifier bukkitKey(Object sound) {
+        return Identifier.parse(sound instanceof String name ? name : ((org.bukkit.Sound) sound).getKey().toString());
+    }
+
+    static void playWorld(World world, ComponentWriter writer, Object[] args) {
+        if (!org.bukkit.Bukkit.isPrimaryThread()) throw new IllegalStateException("Asynchronous play sound!");
+        Object origin = args[0], sound = args[1];
+        var category = (SoundCategory) args[2];
+        if (origin == null || sound == null || category == null) return;
+        if (origin instanceof Entity actor && !world.equals(actor.getWorld())) return;
+
+        float volume = (float) args[3], pitch = (float) args[4];
+        var data = encode(origin, bukkitKey(sound), sound instanceof String, SoundSource.valueOf(category.name()),
+            volume, pitch, args.length == 6 ? (long) args[5] : seed());
+        if (origin instanceof Entity actor) {
+            Set<Player> tracking;
+            try {
+                tracking = actor.getTrackedBy();
+            } catch (UnsupportedOperationException unavailable) {
+                // Minimal entity handles may have no exposed tracker.
+                tracking = Set.of();
+            }
+            for (var player : world.getPlayers()) {
+                if (player.isOnline() && (player == actor || tracking.contains(player))) {
+                    writer.sendBytes(player.getEntityId(), 9, data);
+                }
+            }
+        } else {
+            var where = (Location) origin;
+            double range = volume > 1.0F ? 16.0F * volume : 16.0;
+            for (var player : world.getPlayers()) {
+                if (RustWorld.viewerDistanceSquared(world, player, where.getX(), where.getY(), where.getZ()) < range * range) {
+                    writer.sendBytes(player.getEntityId(), 8, data);
+                }
+            }
+        }
     }
 
     private Void bukkit(InvocationOnMock call) {
         Object target = call.getArgument(0), sound = call.getArgument(1);
         SoundCategory category = call.getArgument(2);
         if (target == null || sound == null || category == null) return null;
-        var key = sound instanceof String name ? Identifier.parse(name)
-            : Identifier.parse(((org.bukkit.Sound) sound).getKey().toString());
         long random = call.getArguments().length == 6 ? call.getArgument(5, Long.class) : seed();
-        return play(target, key, sound instanceof String, SoundSource.valueOf(category.name()),
+        return play(target, bukkitKey(sound), sound instanceof String, SoundSource.valueOf(category.name()),
             call.getArgument(3), call.getArgument(4), random);
     }
 
