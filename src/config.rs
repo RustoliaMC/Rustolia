@@ -19,6 +19,7 @@ mod paper_canvas;
 mod reload;
 mod time_span;
 mod validate;
+mod validation;
 
 pub use drops::{
     ChunkDelivery, MapSettings, Phantoms, PortalSettings, StatSettings, TntSettings,
@@ -39,6 +40,7 @@ pub use reload::{
 };
 
 pub use time_span::{TimeSpan, TimeUnit};
+pub use validation::{NumberComparison, StringType, StringValidation, Type};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
