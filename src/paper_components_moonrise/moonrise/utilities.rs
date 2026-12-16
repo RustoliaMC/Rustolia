@@ -184,7 +184,7 @@ pub struct AllocatingRateLimiter {
 
 impl AllocatingRateLimiter {
     pub fn new(rate: f64, interval_ns: i64, allocation: f64, time: i64) -> Self {
-        let max_allocation = rate * (interval_ns as f64 / 1.0e9);
+        let max_allocation = Self::get_max_allocation(rate, interval_ns);
         Self {
             rate,
             interval_ns,
@@ -208,11 +208,22 @@ impl AllocatingRateLimiter {
     pub fn allocation(&self) -> f64 {
         self.allocation
     }
+    pub fn get_allocation(&self) -> f64 {
+        self.allocation()
+    }
     pub fn last_update(&self) -> i64 {
         self.last_update
     }
 
+    pub fn get_max_allocation(rate: f64, interval_ns: i64) -> f64 {
+        rate * (interval_ns as f64 / 1.0e9)
+    }
+
     pub fn tick(&mut self, time: i64) {
+        self.tick_allocation(time);
+    }
+
+    pub fn tick_allocation(&mut self, time: i64) {
         let elapsed = time.wrapping_sub(self.last_update).max(0);
         self.last_update = time;
         self.allocation = java_min(
@@ -222,6 +233,10 @@ impl AllocatingRateLimiter {
     }
 
     pub fn preview(&self, max_take: i64) -> i64 {
+        self.preview_allocation(max_take)
+    }
+
+    pub fn preview_allocation(&self, max_take: i64) -> i64 {
         if max_take < 0 {
             0
         } else {
@@ -230,6 +245,10 @@ impl AllocatingRateLimiter {
     }
 
     pub fn take(&mut self, max_take: i64) -> i64 {
+        self.take_allocation(max_take)
+    }
+
+    pub fn take_allocation(&mut self, max_take: i64) -> i64 {
         if max_take < 0 {
             return 0;
         }
@@ -254,10 +273,13 @@ impl AllocatingRateLimiter {
 }
 
 fn java_min(first: f64, second: f64) -> f64 {
-    if first.is_nan() || second.is_nan() {
-        f64::NAN
+    if first == 0.0 && second == 0.0 {
+        // Java Math.min selects negative zero if either operand is negative zero.
+        f64::from_bits(first.to_bits() | second.to_bits())
+    } else if first.is_nan() || first <= second {
+        first
     } else {
-        first.min(second)
+        second
     }
 }
 
@@ -271,10 +293,13 @@ impl<F: Fn()> LazyRunnable<F> {
     pub fn set(&self, runnable: F) -> Result<(), F> {
         self.0.set(runnable)
     }
+
+    pub fn set_runnable(&self, runnable: F) {
+        assert!(self.set(runnable).is_ok(), "Runnable already set");
+    }
+
     pub fn run(&self) -> bool {
-        let Some(runnable) = self.0.get() else {
-            return false;
-        };
+        let runnable = self.0.get().expect("Runnable is not set");
         runnable();
         true
     }
@@ -426,5 +451,66 @@ pub fn fma_supported() -> bool {
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
     {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn allocating_rate_limiter_matches_java_clock_carry_and_numeric_edges() {
+        let mut limiter = AllocatingRateLimiter::new(8.0, 1_000_000_000, 0.0, 0);
+        limiter.tick_allocation(187_500_000);
+        assert_eq!(limiter.take_allocation(-1), 0);
+        assert_eq!(limiter.get_allocation(), 1.5);
+        assert_eq!(limiter.preview_allocation(10), 1);
+        assert_eq!(limiter.take_allocation(10), 1);
+        assert_eq!(limiter.get_allocation(), 0.0);
+
+        limiter.tick_allocation(125_000_000);
+        assert_eq!(limiter.last_update(), 125_000_000);
+        assert_eq!(limiter.get_allocation(), 0.0);
+        limiter.tick_allocation(187_500_000);
+        assert_eq!(limiter.take_allocation(10), 1);
+        limiter.return_unused(2);
+        assert_eq!(limiter.get_allocation(), 1.0);
+        assert_eq!(limiter.take_allocation(10), 1);
+        limiter.reset(8.0, 1_000_000_000, 0.0, i64::MAX - 62_499_999);
+        limiter.tick_allocation(i64::MIN);
+        assert_eq!(limiter.get_allocation(), 0.5);
+        assert_eq!(limiter.preview_allocation(10), 0);
+
+        limiter.reset(f64::MAX, i64::MAX, f64::INFINITY, 0);
+        assert!(limiter.get_allocation().is_infinite());
+        assert_eq!(limiter.preview_allocation(i64::MAX), i64::MAX);
+        assert_eq!(limiter.take_allocation(i64::MAX), i64::MAX);
+        limiter.reset(f64::INFINITY, 1_000_000_000, 0.0, 0);
+        limiter.tick_allocation(0);
+        assert!(limiter.get_allocation().is_nan());
+        assert_eq!(limiter.take_allocation(10), 0);
+        limiter.reset(-0.0, 1_000_000_000, 0.0, 0);
+        assert_eq!(limiter.get_allocation().to_bits(), (-0.0f64).to_bits());
+        limiter.reset(0.0, 1_000_000_000, -0.0, 0);
+        assert_eq!(limiter.get_allocation().to_bits(), (-0.0f64).to_bits());
+    }
+
+    #[test]
+    fn lazy_runnable_panics_if_unset_or_set_twice_and_runs_repeatedly() {
+        let calls = AtomicUsize::new(0);
+        let lazy = LazyRunnable::new();
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lazy.run())).is_err());
+        let callback = || {
+            calls.fetch_add(1, Ordering::Relaxed);
+        };
+        lazy.set_runnable(callback);
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lazy.set_runnable(callback)))
+                .is_err()
+        );
+        assert!(lazy.run());
+        assert!(lazy.run());
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 }
