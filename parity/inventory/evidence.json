@@ -13354,5 +13354,185 @@
     "kind": "unit",
     "behavior": "The native player recipe and respawn ABI rejects inactive calls, oversized recipe input and missing decision callbacks.",
     "test": "parity/jvm/src/api_bridge/tests.rs#player_recipe_and_respawn_abi_rejects_invalid_and_inactive_calls"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CachedShapeData.java",
+    "kind": "unit",
+    "behavior": "CachedShapeData stores Z-major bitset words, exclusive bounds, and single-AABB detection.",
+    "test": "src/phys/shapes/discrete.rs#cached_shape_data_uses_z_major_words_and_exclusive_bounds"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CollisionDiscreteVoxelShape.java",
+    "kind": "unit",
+    "behavior": "CollisionDiscreteVoxelShape memoizes CachedShapeData snapshots across empty, full, and subshape grids.",
+    "test": "src/phys/shapes/discrete.rs#collision_discrete_voxel_shape_memoizes_empty_full_and_subshape_snapshots"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CachedToAABBs.java",
+    "kind": "unit",
+    "behavior": "CachedToAABBs shares backing AABBs across offsets and materializes cancelled offsets once.",
+    "test": "src/phys/shapes/voxel.rs#cached_to_aabbs_reuses_root_and_materializes_cancelled_offsets_once"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CollisionVoxelShape.java",
+    "kind": "unit",
+    "behavior": "CollisionVoxelShape caches single-AABB and full-block state, slices clamped faces, and scans translated cells.",
+    "test": "src/phys/shapes/voxel.rs#collision_voxel_shape_scans_translated_cells_in_both_directions"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/MergedORCache.java",
+    "kind": "unit",
+    "behavior": "MergedORCache lazily allocates 16 identity-keyed union slots and hits from either operand.",
+    "test": "src/phys/shapes/voxel.rs#merged_or_cache_uses_operand_identity_and_hits_from_either_side"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Atom.java",
+    "kind": "unit",
+    "behavior": "Atom preserves name display, equality, and identity lookup.",
+    "test": "src/util_runtime/packrat/state.rs#atom_display_and_record_equality_preserve_lookup_identity"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Scope.java",
+    "kind": "unit",
+    "behavior": "Scope preserves flat frame markers, empty slots, split/clear/merge/pop, and latest-slot getAny.",
+    "test": "src/util_runtime/packrat/state.rs#scope_split_clear_merge_and_pop_keep_frame_markers_and_empty_slots"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/DelayedException.java",
+    "kind": "unit",
+    "behavior": "DelayedException captures input and UTF-16 cursor context on creation.",
+    "test": "src/util_runtime/packrat/state.rs#delayed_exceptions_capture_context_when_created"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/ErrorEntry.java",
+    "kind": "unit",
+    "behavior": "ErrorEntry preserves error reason and evaluates suggestions from current parse state.",
+    "test": "src/util_runtime/packrat/state.rs#error_entry_preserves_reason_and_supplies_values_from_current_state"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/SuggestionSupplier.java",
+    "kind": "unit",
+    "behavior": "SuggestionSupplier supplies empty or state-derived completion values.",
+    "test": "src/util_runtime/packrat/state.rs#error_entry_preserves_reason_and_supplies_values_from_current_state"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/ErrorCollector.java",
+    "kind": "unit",
+    "behavior": "ErrorCollector::LongestOnly retains furthest-cursor ties and discards older entries on finish.",
+    "test": "src/util_runtime/packrat/state.rs#error_collector_longest_only_retains_ties_and_finish_discards_older_entries"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Dictionary.java",
+    "kind": "unit",
+    "behavior": "Dictionary binds forward and alias entries by Atom identity and rejects duplicates.",
+    "test": "src/util_runtime/packrat/state.rs#dictionary_forward_named_alias_and_validation_use_atom_identity"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Rule.java",
+    "kind": "unit",
+    "behavior": "Rule scopes actions cleanly and restores frames on failure or unwind.",
+    "test": "src/util_runtime/packrat/state.rs#wrapped_rule_scopes_action_and_leaves_cursor_at_child_or_action_failure"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/NamedRule.java",
+    "kind": "unit",
+    "behavior": "NamedRule invokes its owning dictionary entry directly without memoizing.",
+    "test": "src/util_runtime/packrat/state.rs#named_rule_value_runs_without_memoizing_and_uses_its_own_dictionary_entry"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/ParseState.java",
+    "kind": "unit",
+    "behavior": "ParseState validates balanced frames and finishes errors only on top-rule success.",
+    "test": "src/util_runtime/packrat/state.rs#parse_top_rule_finishes_only_on_success_and_respects_silent_collector"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/CachedParseState.java",
+    "kind": "unit",
+    "behavior": "CachedParseState memoizes positive and negative rule results per position and shares state across silent views.",
+    "test": "src/util_runtime/packrat/state.rs#cached_parse_state_memoizes_success_at_each_position_and_grows_slot_tables"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Control.java",
+    "kind": "unit",
+    "behavior": "Control resets reused nested cut slots while preserving outer cuts.",
+    "test": "src/util_runtime/packrat/state.rs#nested_controls_reset_reused_slots_and_preserve_outer_cuts"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileFixException.java",
+    "kind": "unit",
+    "behavior": "FileFixException preserves optional cause, message formatting, and crash report details.",
+    "test": "src/filefix/errors.rs#file_fix_exception_nullable_constructor_and_reported_cause"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/filefix/AbortedFileFixException.java",
+    "kind": "unit",
+    "behavior": "AbortedFileFixException retains original cause, failed revert moves, and capabilities.",
+    "test": "src/filefix/errors.rs#aborted_file_fix_exception_keeps_original_cause_and_failed_moves"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/filefix/AtomicMoveNotSupportedFileFixException.java",
+    "kind": "unit",
+    "behavior": "AtomicMoveNotSupportedFileFixException reports filesystem capabilities without a wrapped cause.",
+    "test": "src/filefix/errors.rs#atomic_move_not_supported_file_fix_exception_has_only_capabilities"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/filefix/CanceledFileFixException.java",
+    "kind": "unit",
+    "behavior": "CanceledFileFixException has no message or underlying cause.",
+    "test": "src/filefix/errors.rs#canceled_file_fix_exception_has_no_message_or_cause"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/filefix/FailedCleanupFileFixException.java",
+    "kind": "unit",
+    "behavior": "FailedCleanupFileFixException preserves folder name, cause, and suppressed errors.",
+    "test": "src/filefix/errors.rs#failed_cleanup_file_fix_exception_keeps_folder_cause_and_suppression"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSCreationException.java",
+    "kind": "unit",
+    "behavior": "CowFSCreationException formats its file path and preserves typed io::Error payload.",
+    "test": "src/filefix/errors.rs#cow_fs_creation_exception_uses_the_single_argument_as_file"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSDirectoryNotEmptyException.java",
+    "kind": "unit",
+    "behavior": "CowFSDirectoryNotEmptyException formats its file path and maps to DirectoryNotEmpty.",
+    "test": "src/filefix/errors.rs#cow_fs_directory_not_empty_exception_uses_the_single_argument_as_file"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSFileAlreadyExistsException.java",
+    "kind": "unit",
+    "behavior": "CowFSFileAlreadyExistsException formats its file path and maps to AlreadyExists.",
+    "test": "src/filefix/errors.rs#cow_fs_file_already_exists_exception_uses_the_single_argument_as_file"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSFileSystemException.java",
+    "kind": "unit",
+    "behavior": "CowFSFileSystemException formats file, optional other file, and reason matching OpenJDK FileSystemException.",
+    "test": "src/filefix/errors.rs#cow_fs_file_system_exception_formats_file_other_file_and_reason"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSIllegalArgumentException.java",
+    "kind": "unit",
+    "behavior": "CowFSIllegalArgumentException treats its single argument as message and maps to InvalidInput.",
+    "test": "src/filefix/errors.rs#cow_fs_illegal_argument_exception_uses_the_single_argument_as_message"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSNoSuchFileException.java",
+    "kind": "unit",
+    "behavior": "CowFSNoSuchFileException preserves cause through io::Error conversion and maps to NotFound.",
+    "test": "src/filefix/errors.rs#cow_fs_no_such_file_exception_keeps_its_cause_through_io_conversion"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSNotDirectoryException.java",
+    "kind": "unit",
+    "behavior": "CowFSNotDirectoryException formats its file path and maps to NotADirectory.",
+    "test": "src/filefix/errors.rs#cow_fs_not_directory_exception_uses_the_single_argument_as_file"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSSymlinkException.java",
+    "kind": "unit",
+    "behavior": "CowFSSymlinkException formats its file path and preserves typed io::Error payload.",
+    "test": "src/filefix/errors.rs#cow_fs_symlink_exception_uses_the_single_argument_as_file"
   }
 ]

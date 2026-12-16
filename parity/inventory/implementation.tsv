@@ -3900,11 +3900,11 @@ canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_tick_iter
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/CollisionUtil.java	partial	src/physics.rs; src/phys/aabb.rs	partial (Moonrise CollisionUtil axis order, epsilon, step-up)
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/ExplosionBlockCache.java	partial	src/moonrise_paper/runtime.rs	Moonrise server runtime patches, common helpers, and Paper integration contracts
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/block/CollisionBlockState.java	partial	src/moonrise_paper/runtime.rs	Moonrise server runtime patches, common helpers, and Paper integration contracts
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CachedShapeData.java	partial	src/phys/shapes/voxel.rs	partial (Moonrise CachedShapeData per-direction face cache)
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CachedToAABBs.java	partial	src/phys/shapes/voxel.rs	partial (Moonrise CachedToAABBs memoized AABB list)
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CollisionDiscreteVoxelShape.java	partial	src/phys/shapes/discrete.rs	partial (Moonrise CollisionDiscreteVoxelShape bitset occupancy)
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CollisionVoxelShape.java	partial	src/phys/shapes/voxel.rs	partial (Moonrise CollisionVoxelShape face shapes and occlusion)
-canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/MergedORCache.java	partial	src/phys/shapes/voxel.rs	partial (Moonrise MergedORCache single-entry union cache)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CachedShapeData.java	ported	src/phys/shapes/voxel.rs	1:1 Rust port of Moonrise CachedShapeData (Z-major padded bitset words, exclusive bounds, single-AABB detection)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CachedToAABBs.java	ported	src/phys/shapes/voxel.rs	1:1 Rust port of Moonrise CachedToAABBs (shared backing list across offsets, single materialization including cancelled-to-zero offsets)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CollisionDiscreteVoxelShape.java	ported	src/phys/shapes/discrete.rs	1:1 Rust port of Moonrise CollisionDiscreteVoxelShape (memoized occupancy snapshots invalidated on mutation)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/CollisionVoxelShape.java	ported	src/phys/shapes/voxel.rs	1:1 Rust port of Moonrise CollisionVoxelShape (cached single AABB, full-block check, clamped faces, translated collision scans)
+canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/shape/MergedORCache.java	ported	src/phys/shapes/voxel.rs	1:1 Rust port of Moonrise MergedORCache (lazy 16-slot identity-keyed union cache checked from both operands)
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/util/CollisionDirection.java	partial	src/moonrise_paper/runtime.rs	Moonrise server runtime patches, common helpers, and Paper integration contracts
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/collisions/util/FluidOcclusionCacheKey.java	partial	src/fluids/engine.rs, src/fluids/read.rs	Fluid state/occlusion helpers
 canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/entity_tracker/EntityTrackerEntity.java	partial	src/moonrise_paper/runtime.rs	Moonrise server runtime patches, common helpers, and Paper integration contracts
@@ -6143,12 +6143,12 @@ canvas-server/src/minecraft/java/net/minecraft/util/eventlog/EventLogDirectory.j
 canvas-server/src/minecraft/java/net/minecraft/util/eventlog/JsonEventLog.java	partial	src/util_runtime/eventlog.rs	EventLogDirectory atomic gzip rotation and Gson-compatible JsonEventLog
 canvas-server/src/minecraft/java/net/minecraft/util/eventlog/JsonEventLogReader.java	partial	src/util_runtime/eventlog.rs	EventLogDirectory atomic gzip rotation and Gson-compatible JsonEventLog
 canvas-server/src/minecraft/java/net/minecraft/util/eventlog/package-info.java	partial	src/util_runtime/eventlog.rs	EventLogDirectory atomic gzip rotation and Gson-compatible JsonEventLog
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/AbortedFileFixException.java	partial	src/filefix/errors.rs	AbortedFileFixException error variant
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/AtomicMoveNotSupportedFileFixException.java	partial	src/filefix/errors.rs	AtomicMoveNotSupportedFileFixException error variant
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/CanceledFileFixException.java	partial	src/filefix/errors.rs	CanceledFileFixException error variant
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/FailedCleanupFileFixException.java	partial	src/filefix/errors.rs	FailedCleanupFileFixException error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/AbortedFileFixException.java	ported	src/filefix/errors.rs	1:1 Rust port of AbortedFileFixException (original cause, failed moves, capabilities)
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/AtomicMoveNotSupportedFileFixException.java	ported	src/filefix/errors.rs	1:1 Rust port of AtomicMoveNotSupportedFileFixException (capabilities crash report)
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/CanceledFileFixException.java	ported	src/filefix/errors.rs	1:1 Rust port of CanceledFileFixException (no message or cause)
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/FailedCleanupFileFixException.java	ported	src/filefix/errors.rs	1:1 Rust port of FailedCleanupFileFixException (new world folder, cause, suppressed errors)
 canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileFix.java	partial	src/filefix/runner.rs	FileFix migration runner, schema ladder, and journaled commit
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileFixException.java	partial	src/filefix/errors.rs	FileFixException error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileFixException.java	ported	src/filefix/errors.rs	1:1 Rust port of FileFixException (cause-derived message, source chain, crash report details)
 canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileFixUtil.java	partial	src/filefix/operations.rs	FileFixUtil file fix helper operations
 canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileFixerUpper.java	partial	src/filefix/runner.rs	FileFixerUpper migration runner, schema ladder, and journaled commit
 canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileSystemCapabilities.java	partial	src/filefix/vfs.rs	FileSystemCapabilities atomic move and hard-link probe
@@ -6190,32 +6190,32 @@ canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/Di
 canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/FileMove.java	partial	src/filefix/vfs.rs	Copy-on-write VFS FileMove implementation
 canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/FileNode.java	partial	src/filefix/vfs.rs	Copy-on-write VFS FileNode implementation
 canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/Node.java	partial	src/filefix/vfs.rs	Copy-on-write VFS Node implementation
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSCreationException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSCreationException error variant
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSDirectoryNotEmptyException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSDirectoryNotEmptyException error variant
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSFileAlreadyExistsException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSFileAlreadyExistsException error variant
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSFileSystemException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSFileSystemException error variant
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSIllegalArgumentException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSIllegalArgumentException error variant
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSNoSuchFileException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSNoSuchFileException error variant
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSNotDirectoryException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSNotDirectoryException error variant
-canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSSymlinkException.java	partial	src/filefix/errors.rs	Copy-on-write VFS CowFSSymlinkException error variant
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSCreationException.java	ported	src/filefix/errors.rs	1:1 Rust port of CowFSCreationException
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSDirectoryNotEmptyException.java	ported	src/filefix/errors.rs	1:1 Rust port of CowFSDirectoryNotEmptyException
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSFileAlreadyExistsException.java	ported	src/filefix/errors.rs	1:1 Rust port of CowFSFileAlreadyExistsException
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSFileSystemException.java	ported	src/filefix/errors.rs	1:1 Rust port of CowFSFileSystemException (file, other file, and reason formatting)
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSIllegalArgumentException.java	ported	src/filefix/errors.rs	1:1 Rust port of CowFSIllegalArgumentException
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSNoSuchFileException.java	ported	src/filefix/errors.rs	1:1 Rust port of CowFSNoSuchFileException
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSNotDirectoryException.java	ported	src/filefix/errors.rs	1:1 Rust port of CowFSNotDirectoryException
+canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/CowFSSymlinkException.java	ported	src/filefix/errors.rs	1:1 Rust port of CowFSSymlinkException
 canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/exception/package-info.java	partial	src/filefix/errors.rs	Copy-on-write VFS package-info error variant
 canvas-server/src/minecraft/java/net/minecraft/util/filefix/virtualfilesystem/package-info.java	partial	src/filefix/vfs.rs	Copy-on-write VFS package-info implementation
 canvas-server/src/minecraft/java/net/minecraft/util/monitoring/jmx/MinecraftServerStatistics.java	partial	src/util_runtime/monitoring.rs	MinecraftServerStatistics JMX tick time metrics adapter
 canvas-server/src/minecraft/java/net/minecraft/util/monitoring/jmx/package-info.java	partial	src/util_runtime/monitoring.rs	MinecraftServerStatistics JMX tick time metrics adapter
 canvas-server/src/minecraft/java/net/minecraft/util/package-info.java	partial	src/util_core/mod.rs	Package nullability declarations for net.minecraft.util
 canvas-server/src/minecraft/java/net/minecraft/util/parsing/package-info.java	partial	src/util_runtime/mod.rs	Runtime utility parsing/debug/monitoring module root
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Atom.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/CachedParseState.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Control.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/DelayedException.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Dictionary.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/ErrorCollector.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/ErrorEntry.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/NamedRule.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/ParseState.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Rule.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Scope.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
-canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/SuggestionSupplier.java	partial	src/util_runtime/packrat/state.rs	Packrat Atom, Scope, Control, CachedParseState, Rule, Dictionary, ErrorCollector
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Atom.java	ported	src/util_runtime/packrat/state.rs	1:1 Rust port of Packrat Atom (of/display/identity lookup)
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/CachedParseState.java	ported	src/util_runtime/packrat/state.rs	1:1 Rust port of Packrat CachedParseState (positive/negative per-position memoization and silent view)
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Control.java	ported	src/util_runtime/packrat/state.rs	1:1 Rust port of Packrat Control (reusable nested cut control slots)
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/DelayedException.java	ported	src/util_runtime/packrat/state.rs	1:1 Rust port of Packrat DelayedException (simple and dynamic UTF-16 context capture)
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Dictionary.java	ported	src/util_runtime/packrat/state.rs	1:1 Rust port of Packrat Dictionary (forward/alias/validation and duplicate rejection)
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/ErrorCollector.java	ported	src/util_runtime/packrat/state.rs	1:1 Rust port of Packrat ErrorCollector (Nop and LongestOnly furthest-cursor ties and finish)
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/ErrorEntry.java	ported	src/util_runtime/packrat/state.rs	1:1 Rust port of Packrat ErrorEntry (cursor, reason, suggestion supplier)
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/NamedRule.java	ported	src/util_runtime/packrat/state.rs	1:1 Rust port of Packrat NamedRule (direct invocation against owning dictionary entry)
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/ParseState.java	ported	src/util_runtime/packrat/state.rs	1:1 Rust port of Packrat ParseState (parseTopRule, silent view, balanced frame enforcement)
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Rule.java	ported	src/util_runtime/packrat/state.rs	1:1 Rust port of Packrat Rule (term-backed scoped rule invocation with unwind cleanup)
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Scope.java	ported	src/util_runtime/packrat/state.rs	1:1 Rust port of Packrat Scope (flat frame-marked stack, split/clear/merge/pop, empty slots, getAny)
+canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/SuggestionSupplier.java	ported	src/util_runtime/packrat/state.rs	1:1 Rust port of Packrat SuggestionSupplier (empty and dynamic suppliers)
 canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/Term.java	partial	src/util_runtime/packrat/term.rs	Packrat Term combinators, Dictionary builders, and Scope depth terms
 canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/CommandArgumentParser.java	partial	src/util_runtime/packrat/commands.rs	Packrat command Grammar, StringReader rules, and suggestion parsers
 canvas-server/src/minecraft/java/net/minecraft/util/parsing/packrat/commands/Grammar.java	partial	src/util_runtime/packrat/commands.rs	Packrat command Grammar, StringReader rules, and suggestion parsers
