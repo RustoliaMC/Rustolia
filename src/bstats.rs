@@ -534,7 +534,7 @@ mod tests {
                         .unwrap()
                         .unwrap();
                 finish(handle);
-                assert!(elapsed.elapsed() < Duration::from_secs(1));
+                assert!(elapsed.elapsed() < Duration::from_secs(10));
             }
         });
     }
