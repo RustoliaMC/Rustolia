@@ -6,5 +6,6 @@ pub mod chunk {}
 pub mod chunk_spawn;
 pub mod chunk_system;
 pub mod distance;
+pub mod region_bar;
 
 pub use distance::PerWorldDistanceConfig;
