@@ -376,6 +376,35 @@ fn entity_view_abi_rejects_invalid_arguments_and_inactive_sessions() {
 }
 
 #[test]
+fn spawned_entity_abis_reject_invalid_arguments_and_inactive_sessions() {
+    use crate::{
+        rustolia_plugin_api_entity_check_owner as owner,
+        rustolia_plugin_api_mob_equipment_read as read,
+        rustolia_plugin_api_mob_equipment_write as write,
+        rustolia_plugin_api_teleport_entity as teleport,
+        rustolia_plugin_api_world_chunk_loaded as loaded,
+    };
+
+    extern "C" fn visit(_: i32, _: i32, _: i64) {}
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    assert_eq!(loaded(-1, 0, 0), -1);
+    assert_eq!(loaded(0, i32::MIN, i32::MAX), -1);
+    assert_eq!(owner(0, 0), -1);
+    assert_eq!(owner(0, 1), -1);
+    assert_eq!(teleport(0, 1, 0., 64., 0., 0., 0.), -1);
+    assert_eq!(teleport(-1, 1, 0., 64., 0., 0., 0.), -1);
+    assert_eq!(teleport(0, 0, 0., 64., 0., 0., 0.), -1);
+    assert_eq!(teleport(0, 1, f64::NAN, 64., 0., 0., 0.), -1);
+    assert_eq!(teleport(0, 1, 0., 64., 0., 0., f32::INFINITY), -1);
+    for slot in [-1, 0, 5, 6, 7, i32::MAX] {
+        assert_eq!(read(0, 1, slot, Some(visit)), -1);
+        assert_eq!(write(0, 1, slot, 2, Some(stack_word)), -1);
+    }
+    assert_eq!(read(0, 1, 0, None), -1);
+    assert_eq!(write(0, 1, 0, 2, None), -1);
+}
+
+#[test]
 fn entity_metadata_abi_rejects_invalid_arguments_and_inactive_sessions() {
     use crate::rustolia_plugin_api_edit_entity as edit;
 
@@ -1551,6 +1580,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             assert!(player_state(outcome.0, 2) <= 0);
             assert_eq!(player_state(outcome.0, 3), 410);
             assert!(capped_saturation && capped_by_food);
+            verify_spawned_entity_abi_packets(&live.world, &registry, &mut client, spawned, SPAWN)?;
             let (send_blast, receive_blast) = mpsc::channel();
             live.world
                 .scheduler()
@@ -2055,6 +2085,162 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     assert!(rustolia_plugin_api_player_health(id).is_nan());
     assert_eq!(player_state(id, 4), i64::MIN);
     assert_eq!(edit_state(id, 2, 0), -1);
+}
+
+fn verify_spawned_entity_abi_packets(
+    world: &rustolia::play::WorldAccess,
+    registry: &RegistrySnapshot,
+    client: &mut rustolia::protocol::Connection<std::net::TcpStream>,
+    mob: i32,
+    [x, y, z]: [f64; 3],
+) -> std::io::Result<()> {
+    use crate::{
+        rustolia_plugin_api_entity_check_owner as owner,
+        rustolia_plugin_api_mob_equipment_read as read,
+        rustolia_plugin_api_mob_equipment_write as write,
+        rustolia_plugin_api_teleport_entity as teleport,
+        rustolia_plugin_api_world_chunk_loaded as loaded,
+    };
+    use rustolia::{
+        menu,
+        protocol_game::{PacketReader, PacketWriter},
+    };
+    use std::{io, sync::mpsc, time::Duration};
+
+    thread_local! {
+        static EQUIPMENT_BYTES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+    extern "C" fn equipment_bytes(length: i32, offset: i32, word: i64) {
+        let count = (length - offset).min(8) as usize;
+        EQUIPMENT_BYTES.with_borrow_mut(|bytes| {
+            if offset == 0 {
+                bytes.clear();
+            }
+            bytes.extend_from_slice(&word.to_be_bytes()[..count]);
+        });
+    }
+
+    let source = ChunkPos::new(x as i32 >> 4, z as i32 >> 4);
+    let target = ChunkPos::new(source.x + 1, source.z);
+    let dest_x = f64::from(target.x * 16) + 1.5;
+    assert_eq!(loaded(0, source.x, source.z), 1);
+    assert_eq!(loaded(0, target.x, target.z), 1);
+    assert_eq!(loaded(0, 1000, 1000), 0);
+    assert_eq!(loaded(-1, source.x, source.z), -1);
+    assert_eq!(owner(0, mob), -2);
+    assert_eq!(teleport(0, mob, x, y, z, 0., 0.), -2);
+    assert_eq!(read(0, mob, 0, Some(equipment_bytes)), -2);
+    STACK_PAYLOAD.with_borrow_mut(|bytes| *bytes = vec![1, 0]);
+    assert_eq!(write(0, mob, 0, 2, Some(stack_word)), -2);
+
+    let mut sword = Item::new("minecraft:diamond_sword", 1)?;
+    sword.set_damage(12)?;
+    let mut expected = Vec::new();
+    menu::write_stack(&mut expected, registry, Some(&sword))?;
+    let mut body = PacketWriter::new();
+    body.var_int(1)?; // count
+    body.var_int(registry.id("minecraft:item", &sword.id).unwrap() as i32)?;
+    body.put(&[1, 0])?; // one added component, zero removals
+    body.var_int(
+        registry
+            .id("minecraft:data_component_type", "minecraft:damage")
+            .unwrap() as i32,
+    )?;
+    body.put(&[1, 12])?; // delimited damage component
+    let body = body.finish();
+    let mut payload = vec![body.len() as u8];
+    payload.extend(body);
+
+    let (send, receive) = mpsc::channel();
+    let edit_world = world.clone();
+    world
+        .scheduler()
+        .schedule(source, 1, None, move |_, _| {
+            let view = || edit_world.plugin_entities(mob).pop().unwrap();
+            let before = view();
+            assert_eq!(owner(0, mob), 1);
+            assert_eq!(teleport(0, mob, x, y, z, f32::NAN, 0.), -1);
+            assert_eq!(teleport(0, mob, f64::INFINITY, y, z, 0., 0.), -1);
+            assert_eq!(teleport(0, mob, 16000.5, y, 16000.5, 0., 0.), 0);
+            assert_eq!(teleport(0, i32::MAX, x, y, z, 0., 0.), 0);
+            assert_eq!(view().pose.pos, before.pose.pos);
+            for slot in [-1, 6, 7] {
+                assert_eq!(read(0, mob, slot, Some(equipment_bytes)), -1);
+                assert_eq!(write(0, mob, slot, 2, Some(stack_word)), -1);
+            }
+            assert_eq!(read(0, mob, 0, None), -1);
+            assert_eq!(write(0, mob, 0, 2, None), -1);
+            assert_eq!(write(0, mob, 0, 1, Some(stack_word)), -1);
+            assert_eq!(
+                write(0, mob, 0, super::menus::LIMIT as i32 + 1, Some(stack_word)),
+                -1
+            );
+            STACK_PAYLOAD.with_borrow_mut(|bytes| bytes.clone_from(&payload));
+            assert_eq!(write(0, mob, 0, payload.len() as i32, Some(stack_word)), 1);
+            assert_eq!(teleport(0, mob, x, y, z, 90., 15.), 1);
+            assert_eq!(teleport(0, mob, dest_x, y, z, 45., 10.), 1);
+            let after = view();
+            assert_eq!(after.uuid, before.uuid);
+            assert_eq!(after.health, before.health);
+            assert_eq!(after.flags, before.flags);
+            assert_eq!(after.pose.pos, [dest_x, y, z]);
+            assert_eq!(after.pose.rotation, [45., 10.]);
+            assert!(read(0, mob, 0, Some(equipment_bytes)) > 0);
+            let _ = send.send(EQUIPMENT_BYTES.with_borrow(Clone::clone));
+        })
+        .map_err(io::Error::other)?;
+    assert_eq!(
+        receive
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(io::Error::other)?,
+        expected
+    );
+
+    let mut equipped = false;
+    let mut moved = false;
+    while !equipped || !moved {
+        let packet = client.receive()?;
+        if packet.id == 104 || packet.id == rustolia::drops::ENTITY_POSITION_SYNC {
+            let mut data = PacketReader::new(&packet.payload, None)?;
+            if data.var_int()? != mob {
+                continue;
+            }
+            if packet.id == 104 {
+                let equipment = [&[0], expected.as_slice()].concat();
+                equipped |= data.take(equipment.len())? == equipment;
+            } else {
+                assert_eq!(data.take(1)?, [0]); // PositionPath.Linear
+                let update_x = f64::from_be_bytes(data.take(8)?.try_into().unwrap());
+                moved |= (update_x - dest_x).abs() < 0.5;
+            }
+        }
+    }
+
+    let (send, receive) = mpsc::channel();
+    world
+        .scheduler()
+        .schedule(target, 1, None, move |_, _| {
+            STACK_PAYLOAD.with_borrow_mut(|bytes| *bytes = vec![1, 0]);
+            assert_eq!(write(0, mob, 0, 2, Some(stack_word)), 1);
+            assert_eq!(read(0, mob, 0, Some(equipment_bytes)), 1);
+            let _ = send.send(EQUIPMENT_BYTES.with_borrow(Clone::clone));
+        })
+        .map_err(io::Error::other)?;
+    assert_eq!(
+        receive
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(io::Error::other)?,
+        [0]
+    );
+    loop {
+        let packet = client.receive()?;
+        if packet.id == 104 {
+            let mut data = PacketReader::new(&packet.payload, None)?;
+            if data.var_int()? == mob && data.take(2)? == [0, 0] {
+                return Ok(());
+            }
+        }
+    }
 }
 
 #[test]

@@ -11,6 +11,10 @@ use std::io;
 mod trial;
 
 const SLOTS: [&str; 4] = ["feet", "legs", "chest", "head"];
+
+// Species-specific gear still supplies slots that the plugin has never set.
+// An explicit empty slot overrides that gear just like a nonempty stack.
+pub(crate) type PluginEquipment = [Option<Option<Item>>; 6];
 const PIECES: [(&str, u16); 4] = [
     ("boots", 13),
     ("leggings", 15),
@@ -76,6 +80,23 @@ impl Kind {
 }
 
 impl Mob {
+    pub(crate) fn plugin_equipment_slot(&self, slot: usize) -> Option<&Option<Item>> {
+        self.plugin_equipment.as_ref()?.get(slot)?.as_ref()
+    }
+
+    pub(crate) fn equipped_item(&self, slot: usize) -> Option<Item> {
+        if let Some(item) = self.plugin_equipment_slot(slot) {
+            return item.clone();
+        }
+        match slot {
+            0 => self.hand_item(0).cloned().or_else(|| self.main_hand()),
+            1 => self.hand_item(1).cloned().or_else(|| self.offhand()),
+            5 if self.captain() => Some(Item::ominous_banner()),
+            2..=5 => self.gear.piece(slot - 2),
+            _ => None,
+        }
+    }
+
     pub(crate) fn arm_horseman(&mut self) {
         if self.kind == Kind::Skeleton {
             self.gear.pieces[3].get_or_insert(4);

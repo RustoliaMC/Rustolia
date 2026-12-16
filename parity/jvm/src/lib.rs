@@ -10,6 +10,52 @@ mod plugins;
 mod rules;
 mod services;
 
+// SAFETY: this library owns these symbols with primitive-only arguments or
+// synchronous callbacks that are never retained.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_world_chunk_loaded(dimension: i32, cx: i32, cz: i32) -> i32 {
+    plugins::ffi(|| api_bridge::world::world_chunk_loaded(dimension, cx, cz))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_entity_check_owner(dimension: i32, id: i32) -> i32 {
+    plugins::ffi(|| api_bridge::entities::entity_check_owner(dimension, id))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_teleport_entity(
+    dimension: i32,
+    id: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f32,
+    pitch: f32,
+) -> i32 {
+    plugins::ffi(|| api_bridge::entities::teleport_entity(dimension, id, [x, y, z], yaw, pitch))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_mob_equipment_read(
+    dimension: i32,
+    id: i32,
+    slot: i32,
+    visit: Option<api_bridge::containers::VisitWord>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::entities::mob_equipment_read(dimension, id, slot, visit?))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_mob_equipment_write(
+    dimension: i32,
+    id: i32,
+    slot: i32,
+    length: i32,
+    read: Option<api_bridge::menus::ReadWord>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::entities::mob_equipment_write(dimension, id, slot, length, read))
+}
+
 /// Stream a container's 27 stacks to a synchronous word visitor.
 /// SAFETY: this library owns this symbol and never retains the visitor.
 #[unsafe(no_mangle)]

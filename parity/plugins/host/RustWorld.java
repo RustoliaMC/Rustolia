@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.IntUnaryOperator;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -43,6 +44,7 @@ import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.block.CraftBlockState;
 import org.bukkit.entity.Entity;
 import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.EntityTeleportEvent;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.LightningStrike;
@@ -53,6 +55,8 @@ import org.bukkit.event.world.ClockTimeSkipEvent;
 import org.bukkit.event.world.TimeSkipEvent;
 import org.bukkit.event.weather.LightningStrikeEvent;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
+import org.bukkit.inventory.EntityEquipment;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
 import org.bukkit.craftbukkit.util.CraftMagicNumbers;
@@ -467,6 +471,13 @@ final class RustWorld {
                 if (args.length != 2) throw new UnsupportedOperationException(method.toString());
                 yield chunk((int) args[0], (int) args[1]);
             }
+            case "isChunkLoaded" -> {
+                if (!live) throw new UnsupportedOperationException(method.toString());
+                if (args.length == 2) yield api.worldChunkLoaded(dimension, (int) args[0], (int) args[1]);
+                var chunk = (Chunk) args[0];
+                Preconditions.checkArgument(chunk != null, "null chunk");
+                yield chunk.getWorld() == proxy && api.worldChunkLoaded(dimension, chunk.getX(), chunk.getZ());
+            }
             case "getBlockAt" -> {
                 if (args.length == 1 && args[0] instanceof org.bukkit.Location at) {
                     yield block(at.getBlockX(), at.getBlockY(), at.getBlockZ());
@@ -629,6 +640,14 @@ final class RustWorld {
                 case "isValid" -> currentEntity(view) != null;
                 case "getLocation" -> entityLocation(entityLocation(currentOrInitial(view)), args);
                 case "getBoundingBox" -> entityBounds(currentOrInitial(view));
+                case "teleport" -> throw new UnsupportedOperationException("Use teleportAsync for region-threaded worlds");
+                case "teleportAsync" -> teleportAsync((Entity) proxy, view, (Location) args[0]);
+                case "getEquipment" -> {
+                    if (Float.isNaN(view.maxHealth()) && entityType != EntityType.ARMOR_STAND) {
+                        throw new UnsupportedOperationException(method.toString());
+                    }
+                    yield equipment((LivingEntity) proxy);
+                }
                 case "getHealth" -> {
                     var current = currentEntity(view);
                     float health = current == null ? view.health() : current.health();
@@ -677,13 +696,7 @@ final class RustWorld {
                 case "getItemStack" -> {
                     var payload = currentOrInitial(view).item();
                     if (payload.length == 0) throw new IllegalStateException("Live item stack is unavailable");
-                    var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(
-                        io.netty.buffer.Unpooled.wrappedBuffer(payload), CraftRegistry.getMinecraftRegistry());
-                    try {
-                        yield CraftItemStack.asBukkitCopy(net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer));
-                    } finally {
-                        buffer.release();
-                    }
+                    yield decodeStack(payload);
                 }
                 case "customName", "getCustomName", "setCustomName" -> {
                     if (args == null) {
@@ -737,6 +750,100 @@ final class RustWorld {
         if (status < 0) throw new UnsupportedOperationException("Entity edit is unavailable");
     }
 
+    private CompletableFuture<Boolean> teleportAsync(Entity entity, RustApiBridge.EntityView initial, Location location) {
+        Preconditions.checkArgument(location != null, "location cannot be null");
+        var target = location.clone();
+        Preconditions.checkArgument(target.getWorld() != null, "Target world cannot be null");
+        target.checkFinite();
+        var current = currentEntity(initial);
+        if (current == null) return CompletableFuture.completedFuture(false);
+        int status = api.checkEntityOwner(dimension, initial.id());
+        checkEntityWrite(status);
+        if (status == 0) return CompletableFuture.completedFuture(false);
+
+        var event = new EntityTeleportEvent(entity, entityLocation(current), target);
+        org.bukkit.Bukkit.getPluginManager().callEvent(event);
+        var to = event.getTo();
+        if (event.isCancelled() || to == null || to.getWorld() != world) {
+            return CompletableFuture.completedFuture(false);
+        }
+        to.checkFinite();
+        int moved = api.teleportEntity(dimension, initial.id(), to.getX(), to.getY(), to.getZ(), to.getYaw(), to.getPitch());
+        return CompletableFuture.completedFuture(moved == 1);
+    }
+
+    private static ItemStack decodeStack(byte[] bytes) {
+        var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(
+            io.netty.buffer.Unpooled.wrappedBuffer(bytes), CraftRegistry.getMinecraftRegistry());
+        try {
+            var stack = net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer);
+            if (buffer.isReadable()) throw new IllegalStateException("Extra item stack bytes");
+            return CraftItemStack.asBukkitCopy(stack);
+        } finally {
+            buffer.release();
+        }
+    }
+
+    private static int equipmentSlot(EquipmentSlot slot) {
+        Preconditions.checkArgument(slot != null, "slot must not be null");
+        return switch (slot) {
+            case HAND -> 0;
+            case OFF_HAND -> 1;
+            case FEET -> 2;
+            case LEGS -> 3;
+            case CHEST -> 4;
+            case HEAD -> 5;
+            default -> throw new UnsupportedOperationException("Unsupported equipment slot: " + slot);
+        };
+    }
+
+    private EntityEquipment equipment(LivingEntity holder) {
+        int id = holder.getEntityId();
+        return adapter(EntityEquipment.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getHolder" -> holder;
+            case "getItem" -> readEquipment(id, equipmentSlot((EquipmentSlot) args[0]));
+            case "setItem" -> {
+                writeEquipment(id, equipmentSlot((EquipmentSlot) args[0]), (ItemStack) args[1]);
+                yield null;
+            }
+            case "getArmorContents" -> new ItemStack[] {
+                readEquipment(id, 2), readEquipment(id, 3), readEquipment(id, 4), readEquipment(id, 5)
+            };
+            case "setArmorContents" -> {
+                var armor = (ItemStack[]) args[0];
+                for (int i = 0; i < 4; i++) writeEquipment(id, i + 2, armor != null && i < armor.length ? armor[i] : null);
+                yield null;
+            }
+            case "clear" -> {
+                for (int slot = 0; slot < 6; slot++) writeEquipment(id, slot, null);
+                yield null;
+            }
+            default -> {
+                int slot = switch (method.getName()) {
+                    case "getItemInHand", "setItemInHand", "getItemInMainHand", "setItemInMainHand" -> 0;
+                    case "getItemInOffHand", "setItemInOffHand" -> 1;
+                    case "getBoots", "setBoots" -> 2;
+                    case "getLeggings", "setLeggings" -> 3;
+                    case "getChestplate", "setChestplate" -> 4;
+                    case "getHelmet", "setHelmet" -> 5;
+                    default -> throw new UnsupportedOperationException(method.toString());
+                };
+                if (args == null) yield readEquipment(id, slot);
+                writeEquipment(id, slot, (ItemStack) args[0]);
+                yield null;
+            }
+        });
+    }
+
+    private ItemStack readEquipment(int id, int slot) {
+        return decodeStack(api.mobEquipment(dimension, id, slot));
+    }
+
+    private void writeEquipment(int id, int slot, ItemStack item) {
+        checkEntityWrite(api.writeMobEquipment(dimension, id, slot,
+            PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(item))));
+    }
+
     private Location entityLocation(Location at, Object[] args) {
         if (args == null) return at.clone();
         var output = (Location) args[0];
@@ -760,11 +867,19 @@ final class RustWorld {
     }
 
     private Chunk chunk(int x, int z) throws Throwable {
-        checked((int) chunkAt.invokeExact(x, z));
+        if (!live) checked((int) chunkAt.invokeExact(x, z));
         return adapter(Chunk.class, (proxy, method, args) -> switch (method.getName()) {
             case "getX" -> x;
             case "getZ" -> z;
             case "getWorld" -> world;
+            case "isLoaded" -> {
+                if (!live) throw new UnsupportedOperationException(method.toString());
+                yield api.worldChunkLoaded(dimension, x, z);
+            }
+            case "getEntities" -> {
+                if (!live) throw new UnsupportedOperationException(method.toString());
+                yield chunkEntities(x, z);
+            }
             case "getBlock" -> {
                 int lx = (int) args[0], y = (int) args[1], lz = (int) args[2];
                 if ((lx | lz) >>> 4 != 0 || y < world.getMinHeight() || y >= world.getMaxHeight()) {
@@ -774,6 +889,27 @@ final class RustWorld {
             }
             default -> throw new UnsupportedOperationException(method.toString());
         });
+    }
+
+    private Entity[] chunkEntities(int x, int z) {
+        var entities = new ArrayList<Entity>();
+        for (var player : world.getPlayers()) {
+            Location at;
+            try {
+                at = player.getLocation();
+            } catch (IllegalStateException disconnected) {
+                continue;
+            }
+            if (at.getWorld() == world && (at.getBlockX() >> 4) == x && (at.getBlockZ() >> 4) == z) {
+                entities.add(player);
+            }
+        }
+        for (var view : api.entityViews(dimension, 0)) {
+            if (((int) Math.floor(view.x()) >> 4) == x && ((int) Math.floor(view.z()) >> 4) == z) {
+                entities.add(entityHandle(view));
+            }
+        }
+        return entities.toArray(Entity[]::new);
     }
 
     private org.bukkit.Location location(int x, int y, int z, Object[] args) {

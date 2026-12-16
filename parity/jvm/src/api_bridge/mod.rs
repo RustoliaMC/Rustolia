@@ -17,5 +17,15 @@ pub mod scheduling;
 pub mod services;
 pub(crate) mod world;
 
+fn visit_bytes(bytes: &[u8], visit: containers::VisitWord) -> Option<i32> {
+    let length = i32::try_from(bytes.len()).ok()?;
+    for (index, chunk) in bytes.chunks(8).enumerate() {
+        let mut word = [0; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        visit(length, (index * 8) as i32, i64::from_be_bytes(word));
+    }
+    Some(length)
+}
+
 #[cfg(test)]
 mod tests;

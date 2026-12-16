@@ -99,14 +99,85 @@ pub(crate) fn entity_views(
                 bytes.extend(stack);
             }
         }
-        let length = i32::try_from(bytes.len()).ok()?;
-        for (index, chunk) in bytes.chunks(8).enumerate() {
-            let mut word = [0; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
-            visit(length, (index * 8) as i32, i64::from_be_bytes(word));
-        }
+        super::visit_bytes(&bytes, visit)?;
     }
     i32::try_from(views.len()).ok()
+}
+
+pub(crate) fn entity_check_owner(dimension: i32, id: i32) -> Option<i32> {
+    if id <= 0 || crate::live::in_event_frame() {
+        return None;
+    }
+    let live = crate::plugins::live_access()?;
+    entity_status(live.dimension(dimension)?.plugin_check_entity_owner(id))
+}
+
+pub(crate) fn teleport_entity(
+    dimension: i32,
+    id: i32,
+    pos: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+) -> Option<i32> {
+    if id <= 0 || crate::live::in_event_frame() {
+        return None;
+    }
+    let live = crate::plugins::live_access()?;
+    entity_status(
+        live.dimension(dimension)?
+            .plugin_teleport_entity(id, pos, yaw, pitch),
+    )
+}
+
+pub(crate) fn mob_equipment_read(
+    dimension: i32,
+    id: i32,
+    slot: i32,
+    visit: super::containers::VisitWord,
+) -> Option<i32> {
+    let slot = equipment_slot(id, slot)?;
+    let live = crate::plugins::live_access()?;
+    let item = match live
+        .dimension(dimension)?
+        .plugin_get_mob_equipment(id, slot)
+    {
+        Ok(item) => item,
+        Err(PluginBlockError::WrongOwner) => return Some(-2),
+        Err(PluginBlockError::Unavailable) => return None,
+    };
+    let mut bytes = Vec::new();
+    rustolia::menu::write_stack(&mut bytes, &live.registry, item.as_ref()).ok()?;
+    (bytes.len() <= LIMIT).then_some(())?;
+    super::visit_bytes(&bytes, visit)
+}
+
+pub(crate) fn mob_equipment_write(
+    dimension: i32,
+    id: i32,
+    slot: i32,
+    length: i32,
+    read: Option<ReadWord>,
+) -> Option<i32> {
+    let slot = equipment_slot(id, slot)?;
+    if crate::live::in_event_frame() {
+        return None;
+    }
+    let live = crate::plugins::live_access()?;
+    let world = live.dimension(dimension)?;
+    let item = read_stack_payload(&live.registry, length, read)?;
+    entity_status(world.plugin_set_mob_equipment(id, slot, item))
+}
+
+fn equipment_slot(id: i32, slot: i32) -> Option<usize> {
+    (id > 0 && (0..6).contains(&slot)).then_some(slot as usize)
+}
+
+fn entity_status(result: Result<bool, PluginBlockError>) -> Option<i32> {
+    match result {
+        Ok(changed) => Some(i32::from(changed)),
+        Err(PluginBlockError::WrongOwner) => Some(-2),
+        Err(PluginBlockError::Unavailable) => None,
+    }
 }
 
 pub(crate) fn mob_check_owner(dimension: i32, id: i32) -> Option<i32> {

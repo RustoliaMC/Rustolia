@@ -5,6 +5,7 @@ import java.lang.foreign.SymbolLookup;
 import java.net.Socket;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -20,6 +21,8 @@ import net.minecraft.nbt.NbtIo;
 import net.minecraft.network.chat.numbers.BlankFormat;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
+import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundBossEventPacket;
@@ -118,6 +121,7 @@ import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
+import org.bukkit.event.entity.EntityTeleportEvent;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
@@ -1651,6 +1655,201 @@ final class LiveApiProbe {
             && data.packedItems().stream().anyMatch(field -> field.id() == 9 && field.value().equals(health));
     }
 
+    private static final class SpawnedEntityProbe {
+        private final LiveHost host;
+        private final Plugin plugin;
+        private final Player player;
+        private org.bukkit.entity.Zombie zombie;
+
+        SpawnedEntityProbe(LiveHost host, Plugin plugin, Player player) {
+            this.host = host;
+            this.plugin = plugin;
+            this.player = player;
+        }
+
+        void run(String step) {
+            var world = player.getWorld();
+            switch (step) {
+                case "spawn" -> {
+                    var at = player.getLocation();
+                    var spawn = world.getChunkAt(at);
+                    var unloaded = world.getChunkAt(1000, 1000);
+                    zombie = (org.bukkit.entity.Zombie) world.spawnEntity(at.clone().add(0, 2, 0), EntityType.ZOMBIE);
+                    var entities = Arrays.asList(spawn.getEntities());
+                    if (!world.isChunkLoaded(spawn.getX(), spawn.getZ()) || !world.isChunkLoaded(spawn) || !spawn.isLoaded()
+                        || world.isChunkLoaded(1000, 1000) || world.isChunkLoaded(unloaded) || unloaded.isLoaded()
+                        || unloaded.getEntities().length != 0 || unloaded.isLoaded()
+                        || !entities.contains(player) || !entities.contains(zombie) || !world.getEntities().contains(zombie)) {
+                        throw new AssertionError("Live chunk membership or loaded status is wrong");
+                    }
+                    expectFailureMessage(IllegalArgumentException.class, "null chunk", () -> world.isChunkLoaded(null));
+                    for (var other : Bukkit.getWorlds()) {
+                        if (other != world && world.isChunkLoaded(other.getChunkAt(spawn.getX(), spawn.getZ()))) {
+                            throw new AssertionError("World accepted a chunk from another dimension");
+                        }
+                    }
+                    player.sendMessage("Spawned zombie " + zombie.getEntityId());
+                }
+                case "equip" -> {
+                    var gear = zombie.getEquipment();
+                    var helmet = new ItemStack(Material.IRON_HELMET);
+                    helmet.addEnchantment(Enchantment.PROTECTION, 2);
+                    gear.setItemInMainHand(excalibur(), true);
+                    gear.setArmorContents(new ItemStack[] { null, null, null, helmet });
+                    verifyExcalibur(gear.getItemInMainHand());
+                    verifyExcalibur(gear.getItemInHand());
+                    verifyExcalibur(gear.getItem(org.bukkit.inventory.EquipmentSlot.HAND));
+                    var armor = gear.getArmorContents();
+                    if (gear.getHolder() != zombie || !helmet.equals(gear.getHelmet()) || armor.length != 4
+                        || !helmet.equals(armor[3]) || !armor[0].isEmpty() || !armor[1].isEmpty() || !armor[2].isEmpty()) {
+                        throw new AssertionError("Wrong entity equipment holder or armor order");
+                    }
+                    expectFailureMessage(IllegalArgumentException.class, "slot must not be null", () -> gear.getItem(null));
+                    expectFailure(UnsupportedOperationException.class, () -> gear.setItem(org.bukkit.inventory.EquipmentSlot.BODY, helmet));
+                    CompletableFuture.runAsync(() -> expectFailureMessage(IllegalStateException.class,
+                        "Not on entity owner", gear::clear)).join();
+                }
+                case "move" -> move(world);
+                case "clear" -> {
+                    var gear = zombie.getEquipment();
+                    verifyExcalibur(gear.getItemInMainHand());
+                    gear.clear();
+                    if (!gear.getItemInMainHand().isEmpty() || !gear.getItemInOffHand().isEmpty()
+                        || Arrays.stream(gear.getArmorContents()).anyMatch(item -> !item.isEmpty())) {
+                        throw new AssertionError("Cleared equipment remained in the simulation");
+                    }
+                }
+                case "remove" -> {
+                    var at = zombie.getLocation();
+                    zombie.remove();
+                    if (zombie.teleportAsync(at).join()) throw new AssertionError("Removed mob teleported");
+                    player.sendMessage("Spawned zombie removed");
+                }
+                default -> throw new AssertionError("Unknown spawned-entity step " + step);
+            }
+        }
+
+        private void move(World world) {
+            var from = zombie.getLocation();
+            var source = world.getChunkAt(from);
+            var requested = from.clone().add(1, 0, 0);
+            var target = new Location(world, (source.getX() + 1) * 16 + 1.5, from.getY(), from.getZ(), 90, 15);
+            var destination = world.getChunkAt(target);
+            if (!destination.isLoaded()) throw new AssertionError("Adjacent teleport chunk is unavailable");
+            var cause = org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.PLUGIN;
+            expectFailureMessage(UnsupportedOperationException.class, "Use teleportAsync for region-threaded worlds",
+                () -> zombie.teleport(requested));
+            expectFailureMessage(UnsupportedOperationException.class, "Use teleportAsync for region-threaded worlds",
+                () -> zombie.teleport(requested, cause));
+            expectFailureMessage(UnsupportedOperationException.class, "Use teleportAsync for region-threaded worlds",
+                () -> zombie.teleport(player));
+            expectFailureMessage(UnsupportedOperationException.class, "Use teleportAsync for region-threaded worlds",
+                () -> zombie.teleport(player, cause));
+            expectFailureMessage(IllegalArgumentException.class, "location cannot be null", () -> zombie.teleportAsync(null));
+            expectFailureMessage(IllegalArgumentException.class, "Target world cannot be null",
+                () -> zombie.teleportAsync(new Location(null, 0, 0, 0)));
+            CompletableFuture.runAsync(() -> expectFailureMessage(IllegalStateException.class,
+                "Not on entity owner", () -> zombie.teleportAsync(requested))).join();
+
+            var far = new Location(world, 16000.5, from.getY(), 16000.5);
+            if (zombie.teleportAsync(far).join() || world.isChunkLoaded(1000, 1000) || !from.equals(zombie.getLocation())) {
+                throw new AssertionError("Unloaded destination changed the entity or loaded its chunk");
+            }
+            for (var other : Bukkit.getWorlds()) {
+                if (other != world && zombie.teleportAsync(new Location(other, from.getX(), from.getY(), from.getZ())).join()) {
+                    throw new AssertionError("Cross-world teleport succeeded");
+                }
+            }
+
+            var events = new ArrayList<EntityTeleportEvent>();
+            var listener = new Listener() {};
+            host.manager.registerEvent(EntityTeleportEvent.class, listener, EventPriority.NORMAL, (ignored, raw) -> {
+                var event = (EntityTeleportEvent) raw;
+                if (event.getEntity() != zombie) return;
+                events.add(event);
+                switch (events.size()) {
+                    case 1 -> event.setCancelled(true);
+                    case 2 -> event.setTo(null);
+                    default -> event.setTo(target);
+                }
+            }, plugin);
+            try {
+                var flag = io.papermc.paper.entity.TeleportFlag.EntityState.RETAIN_PASSENGERS;
+                if (zombie.teleportAsync(requested).join() || !from.equals(zombie.getLocation())
+                    || zombie.teleportAsync(requested, flag).join() || !from.equals(zombie.getLocation())
+                    || !zombie.teleportAsync(requested, cause, flag).join()
+                    || events.size() != 3 || events.stream().anyMatch(event -> !from.equals(event.getFrom()))
+                    || !target.equals(zombie.getLocation()) || world.getEntity(zombie.getUniqueId()) != zombie
+                    || Arrays.asList(source.getEntities()).contains(zombie)
+                    || !Arrays.asList(destination.getEntities()).contains(zombie)) {
+                    throw new AssertionError("Teleport cancellation, redirected pose, or chunk membership was wrong");
+                }
+                player.sendMessage("Spawned zombie moved " + target.getX());
+            } finally {
+                HandlerList.unregisterAll(listener);
+            }
+        }
+    }
+
+    private static void verifySpawnedEntityPackets(LocalClient client) throws Exception {
+        String command = PLAYER_STATE_COMMAND + " spawned ";
+        client.command(command + "spawn");
+        int id;
+        while (true) {
+            if (client.receivePlayPacket() instanceof ClientboundSystemChatPacket chat
+                && chat.content().getString().startsWith("Spawned zombie ")) {
+                id = Integer.parseInt(chat.content().getString().substring("Spawned zombie ".length()));
+                break;
+            }
+        }
+        client.command(command + "equip");
+        verifyMobEquipmentPackets(client, id, false);
+        client.command(command + "move");
+        Double targetX = null;
+        var positions = new ArrayList<Double>();
+        while (targetX == null || !positions.contains(targetX)) {
+            var packet = client.receivePlayPacket();
+            if (packet instanceof ClientboundSystemChatPacket chat && chat.content().getString().startsWith("Spawned zombie moved ")) {
+                targetX = Double.parseDouble(chat.content().getString().substring("Spawned zombie moved ".length()));
+            }
+            if (packet instanceof ClientboundEntityPositionSyncPacket position && position.id() == id) {
+                positions.add(position.position().endPosition().x);
+            }
+        }
+        client.command(command + "clear");
+        verifyMobEquipmentPackets(client, id, true);
+        client.command(command + "remove");
+        while (!(client.receivePlayPacket() instanceof ClientboundSystemChatPacket chat
+            && chat.content().getString().equals("Spawned zombie removed"))) {
+            // The owner also verifies teleport returns false after removal.
+        }
+    }
+
+    private static void verifyMobEquipmentPackets(LocalClient client, int id, boolean cleared) throws Exception {
+        boolean hand = false, head = false;
+        while (!hand || !head) {
+            if (!(client.receivePlayPacket() instanceof ClientboundSetEquipmentPacket packet) || packet.getEntity() != id) continue;
+            for (var entry : packet.getSlots()) {
+                var item = entry.getSecond();
+                switch (entry.getFirst()) {
+                    case MAINHAND -> {
+                        if (cleared ? !item.isEmpty() : !item.is(Items.DIAMOND_SWORD)) continue;
+                        if (!cleared) verifyExcalibur(item);
+                        hand = true;
+                    }
+                    case HEAD -> {
+                        if (cleared ? !item.isEmpty() : !item.is(Items.IRON_HELMET)) continue;
+                        if (!cleared && item.get(DataComponents.ENCHANTMENTS).entrySet().stream().noneMatch(
+                            enchant -> enchant.getKey().is(Enchantments.PROTECTION) && enchant.getIntValue() == 2)) {
+                            throw new AssertionError("Helmet packet dropped its enchantment");
+                        }
+                        head = true;
+                    }
+                }
+            }
+        }
+    }
+
     private static void verifyDamagePackets(LocalClient client, LocalClient observer, int playerId) throws Exception {
         String command = PLAYER_STATE_COMMAND + " damage ";
         client.command(command + "spawn");
@@ -2166,6 +2365,7 @@ final class LiveApiProbe {
         verifyFlightAndExposure(player);
         var plugin = host.manager.getPlugin("BridgePaper");
         var damageProbe = new DamageProbe(host, plugin, player);
+        var spawnedEntityProbe = new SpawnedEntityProbe(host, plugin, player);
         class PlayerStateCommand extends Command implements PluginIdentifiableCommand {
             PlayerStateCommand() {
                 super(PLAYER_STATE_COMMAND);
@@ -2181,6 +2381,10 @@ final class LiveApiProbe {
                 if (sender != player) throw new AssertionError("Unexpected player state probe sender");
                 if (args.length == 2 && args[0].equals("damage")) {
                     damageProbe.run(args[1]);
+                    return true;
+                }
+                if (args.length == 2 && args[0].equals("spawned")) {
+                    spawnedEntityProbe.run(args[1]);
                     return true;
                 }
                 if (args.length == 1 && args[0].equals("velocityswing")) {
@@ -2588,6 +2792,7 @@ final class LiveApiProbe {
             verifyVelocityAndSwingPackets(observer, playerId);
             MenuProbe.verifyPackets(client);
             verifyDamagePackets(client, observer, playerId);
+            verifySpawnedEntityPackets(client);
             socket.shutdownOutput();
             MenuProbe.awaitDisconnect(observer);
         }

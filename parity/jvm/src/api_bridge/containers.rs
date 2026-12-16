@@ -23,13 +23,7 @@ pub(crate) fn read(dimension: i32, pos: [i32; 3], state_id: i32, visit: VisitWor
             return None;
         }
     }
-    let length = bytes.len() as i32;
-    for (index, chunk) in bytes.chunks(8).enumerate() {
-        let mut word = [0; 8];
-        word[..chunk.len()].copy_from_slice(chunk);
-        visit(length, (index * 8) as i32, i64::from_be_bytes(word));
-    }
-    Some(length)
+    super::visit_bytes(&bytes, visit)
 }
 
 pub(crate) fn write(

@@ -371,6 +371,19 @@ impl WorldAccess {
         self.live.clone()
     }
 
+    /// Check for a published, accessible column without taking a ticket.
+    pub fn is_chunk_loaded(&self, cx: i32, cz: i32) -> bool {
+        let pos = ChunkPos::new(cx, cz);
+        self.live.chunk_state(pos).is_some_and(|state| {
+            !state.unloading && state.status != crate::ticket::FullChunkStatus::Inaccessible
+        }) && self
+            .index
+            .lock()
+            .unwrap()
+            .get(&pos)
+            .is_some_and(|chunk| chunk.strong_count() > 0)
+    }
+
     /// Check the caller against this world's current Canvas guard setting.
     pub fn guard_chunk(&self, pos: ChunkPos, reason: &str) -> Result<GuardOutcome, GuardError> {
         let severity = *self.guard_severity.read().unwrap();

@@ -37,6 +37,7 @@ mod copper;
 mod environment;
 mod equipment;
 pub(crate) use copper::CopperGolem;
+pub(crate) use equipment::PluginEquipment;
 mod protection;
 pub(crate) use environment::{BeforeExtinguish, sky_darkening};
 pub(crate) use equipment::Gear;
@@ -1252,6 +1253,8 @@ pub(crate) struct Mob {
     // Transient Paper world setting. Zombie.setBaby installs an ADD_MULTIPLIED_BASE modifier.
     pub baby_speed: f64,
     pub gear: Gear,
+    pub(crate) plugin_equipment: Option<Box<PluginEquipment>>,
+    pub(crate) plugin_teleports: u32,
     pub horse: Horse,
     pub(crate) camel: camel::Camel,
     pub ravager: Option<Box<Ravager>>,
@@ -1477,6 +1480,8 @@ impl Mob {
             last_damage: 0.,
             damage_sequence: 0,
             protectors: None,
+            plugin_equipment: None,
+            plugin_teleports: 0,
             damage_type: "minecraft:generic",
             attacker: None,
             damage_projectile: None,

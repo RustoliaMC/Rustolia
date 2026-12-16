@@ -113,3 +113,9 @@ pub(crate) fn set_difficulty(dimension: i32, value: i32) -> Result<(), PluginBlo
         .ok_or(Unavailable)?
         .plugin_set_difficulty(difficulty)
 }
+pub(crate) fn world_chunk_loaded(dimension: i32, cx: i32, cz: i32) -> Option<i32> {
+    let live = crate::plugins::live_access()?;
+    Some(i32::from(
+        live.dimension(dimension)?.is_chunk_loaded(cx, cz),
+    ))
+}

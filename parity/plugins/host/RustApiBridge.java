@@ -60,6 +60,7 @@ final class RustApiBridge {
     private final MethodHandle menuOpen, menuClose, menuWord;
     private final MethodHandle containerRead, containerWrite, receiveContainer;
     private final MethodHandle entityViews, receiveEntity, editEntity;
+    private final MethodHandle worldChunkLoaded, entityCheckOwner, teleportEntity, mobEquipmentRead, mobEquipmentWrite;
     private static final FunctionDescriptor CONTAINER_WORD =
         FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_LONG);
     private static final FunctionDescriptor MENU_WORD = FunctionDescriptor.of(JAVA_LONG, JAVA_INT);
@@ -72,6 +73,16 @@ final class RustApiBridge {
         FunctionDescriptor.ofVoid(JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE);
 
     RustApiBridge(SymbolLookup symbols) throws ReflectiveOperationException {
+        worldChunkLoaded = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_world_chunk_loaded"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        entityCheckOwner = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_entity_check_owner"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
+        teleportEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_teleport_entity"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_FLOAT, JAVA_FLOAT));
+        mobEquipmentRead = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_mob_equipment_read"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        mobEquipmentWrite = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_mob_equipment_write"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         admissionControl = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_admission_control"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
         admissionEdit = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_admission_edit"),
@@ -401,6 +412,53 @@ final class RustApiBridge {
         void receive(int length, int offset, long word) {
             if (offset == 0) bytes = ByteBuffer.allocate((length + 7) & ~7);
             bytes.putLong(offset, word);
+        }
+    }
+
+    boolean worldChunkLoaded(int dimension, int x, int z) {
+        try {
+            return (int) worldChunkLoaded.invokeExact(dimension, x, z) == 1;
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust chunk status query failed", error);
+        }
+    }
+
+    int checkEntityOwner(int dimension, int id) {
+        try {
+            return (int) entityCheckOwner.invokeExact(dimension, id);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust entity ownership check failed", error);
+        }
+    }
+
+    int teleportEntity(int dimension, int id, double x, double y, double z, float yaw, float pitch) {
+        try {
+            return (int) teleportEntity.invokeExact(dimension, id, x, y, z, yaw, pitch);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust entity teleport failed", error);
+        }
+    }
+
+    byte[] mobEquipment(int dimension, int id, int slot) {
+        var receiver = new ContainerBytes();
+        int length;
+        try (var arena = Arena.ofConfined()) {
+            var visit = linker.upcallStub(receiveContainer.bindTo(receiver), CONTAINER_WORD, arena);
+            length = (int) mobEquipmentRead.invokeExact(dimension, id, slot, visit);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust mob equipment read failed", error);
+        }
+        if (length == -2) throw new IllegalStateException("Not on entity owner");
+        if (length < 1) throw new UnsupportedOperationException("Entity equipment is unavailable");
+        return Arrays.copyOf(receiver.bytes.array(), length);
+    }
+
+    int writeMobEquipment(int dimension, int id, int slot, byte[] payload) {
+        try (var arena = Arena.ofConfined()) {
+            var read = linker.upcallStub(menuWord.bindTo(payload), MENU_WORD, arena);
+            return (int) mobEquipmentWrite.invokeExact(dimension, id, slot, payload.length, read);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust mob equipment write failed", error);
         }
     }
 

@@ -61,6 +61,8 @@ struct Observed {
     crossbow: Option<(u16, bool)>,
     carried_item: Option<Box<crate::player_data::Item>>,
     offhand: Option<Box<crate::player_data::Item>>,
+    plugin_equipment: Option<Box<crate::mobs::PluginEquipment>>,
+    plugin_teleports: u32,
     witch_particles: u32,
     passengers: [Option<i32>; 4],
     sent_passengers: [Option<i32>; 4],
@@ -1322,45 +1324,23 @@ fn mount_gear(
 }
 
 // ClientboundSetEquipmentPacket uses ordinal slots and a continuation
-// bit on each entry except the last. Only helmets wear out on these mobs.
+// bit on each entry except the last.
 fn equipment(
     conn: &mut Socket,
     registry: &RegistrySnapshot,
-    mob: &Mob,
-    pair: bool,
+    id: i32,
+    entries: impl IntoIterator<Item = (usize, Option<crate::player_data::Item>)>,
 ) -> io::Result<()> {
-    let mut data = wire::header(mob.id);
-    let mut previous = None;
-    let mut entry = |slot: u8, item: Option<crate::player_data::Item>| -> io::Result<()> {
-        if let Some(index) = previous {
-            data[index] |= 0x80;
-        }
-        previous = Some(data.len());
-        data.push(slot);
-        crate::menu::write_stack(&mut data, registry, item.as_ref())
-    };
-    if pair {
-        if let Some(item) = mob.hand_item(0).cloned().or_else(|| mob.main_hand()) {
-            entry(0, Some(item))?;
-        }
-        if let Some(item) = mob.hand_item(1).cloned().or_else(|| mob.offhand()) {
-            entry(1, Some(item))?;
-        }
-        if mob.captain() {
-            entry(5, Some(crate::player_data::Item::ominous_banner()))?;
-        }
-        for index in 0..4 {
-            if let Some(piece) = mob.gear.piece(index) {
-                entry(2 + index as u8, Some(piece))?;
-            }
-        }
-    } else {
-        entry(5, mob.gear.piece(3))?;
+    let mut entries = entries.into_iter().peekable();
+    if entries.peek().is_none() {
+        return Ok(());
     }
-    if previous.is_some() {
-        conn.send(104, &data)?;
+    let mut data = wire::header(id);
+    while let Some((slot, item)) = entries.next() {
+        data.push(slot as u8 | if entries.peek().is_some() { 0x80 } else { 0 });
+        crate::menu::write_stack(&mut data, registry, item.as_ref())?;
     }
-    Ok(())
+    conn.send(104, &data)
 }
 
 impl Observed {
@@ -1397,14 +1377,25 @@ impl Observed {
             conn.send(crate::armor::UPDATE_ATTRIBUTES, data)?;
         }
         let mut worn = [None, None];
-        if equipment_slots(mob).iter().any(Option::is_some) {
+        let mount_equipment = equipment_slots(mob).iter().any(Option::is_some);
+        if mount_equipment {
             mount_gear(conn, session.registry, mob, &mut worn)?;
-            if mob.protectors.is_some() {
-                equipment(conn, session.registry, mob, true)?;
-            }
-        } else {
-            equipment(conn, session.registry, mob, true)?;
         }
+        equipment(
+            conn,
+            session.registry,
+            mob.id,
+            (0..6).filter_map(|slot| {
+                if !mount_equipment
+                    || mob.protectors.is_some()
+                    || mob.plugin_equipment_slot(slot).is_some()
+                {
+                    mob.equipped_item(slot).map(|item| (slot, Some(item)))
+                } else {
+                    None
+                }
+            }),
+        )?;
         conn.send(0, &[])?;
         // Paper forces an absolute baseline when adding an observer.
         conn.send(
@@ -1437,6 +1428,8 @@ impl Observed {
             crossbow: mob.crossbow_state(),
             carried_item: mob.hand_item(0).cloned().map(Box::new),
             offhand: mob.hand_item(1).cloned().map(Box::new),
+            plugin_equipment: mob.plugin_equipment.clone(),
+            plugin_teleports: mob.plugin_teleports,
             witch_particles: mob.brain.witch.as_deref().map_or(0, |w| w.particles),
             passengers: mob.rider_ids(),
             sent_passengers: [None; 4],
@@ -1633,7 +1626,9 @@ impl Observed {
         let enderman_teleported = self.teleports != mob.brain.enderman.teleports;
         let teleported = enderman_teleported
             || self.wolf_teleports != mob.wolf.teleports
-            || self.protection_teleport != mob.brain.protection_teleport;
+            || self.protection_teleport != mob.brain.protection_teleport
+            || self.plugin_teleports != mob.plugin_teleports;
+        self.plugin_teleports = mob.plugin_teleports;
         self.wolf_teleports = mob.wolf.teleports;
         if enderman_teleported {
             event(session.conn, mob.id, 46)?; // EntityEvent.TELEPORT
@@ -1647,19 +1642,37 @@ impl Observed {
             self.witch_particles = w.particles;
         }
         let offhand = mob.hand_item(1);
-        if self.offhand.as_deref() != offhand {
+        if mob.plugin_equipment_slot(1).is_none() && self.offhand.as_deref() != offhand {
             let mut body = wire::header(mob.id);
             body.push(1);
             crate::menu::write_stack(&mut body, session.registry, offhand)?;
             session.conn.send(104, &body)?;
             self.offhand = offhand.cloned().map(Box::new);
         }
-        if self.carried_item.as_deref() != mob.hand_item(0) {
+        if mob.plugin_equipment_slot(0).is_none()
+            && self.carried_item.as_deref() != mob.hand_item(0)
+        {
             let mut body = wire::header(mob.id);
             body.push(0);
             crate::menu::write_stack(&mut body, session.registry, mob.hand_item(0))?;
             session.conn.send(104, &body)?;
             self.carried_item = mob.hand_item(0).cloned().map(Box::new);
+        }
+        if self.plugin_equipment != mob.plugin_equipment {
+            equipment(
+                session.conn,
+                session.registry,
+                mob.id,
+                (0..6).filter_map(|slot| {
+                    let item = mob.plugin_equipment_slot(slot)?;
+                    let previous = self
+                        .plugin_equipment
+                        .as_ref()
+                        .and_then(|gear| gear[slot].as_ref());
+                    (previous != Some(item)).then(|| (slot, item.clone()))
+                }),
+            )?;
+            self.plugin_equipment.clone_from(&mob.plugin_equipment);
         }
         let previous = self.clock;
         self.clock += u64::from(mob.ticks.wrapping_sub(self.ticks) as u32);
@@ -1749,17 +1762,18 @@ impl Observed {
         self.metadata = metadata;
         mount_gear(conn, session.registry, mob, &mut self.worn)?;
         if self.crossbow != mob.crossbow_state() {
-            let mut data = wire::header(mob.id);
-            data.push(0);
-            crate::menu::write_stack(&mut data, session.registry, mob.main_hand().as_ref())?;
-            conn.send(104, &data)?;
+            if mob.plugin_equipment_slot(0).is_none() {
+                equipment(conn, session.registry, mob.id, [(0, mob.main_hand())])?;
+            }
             self.crossbow = mob.crossbow_state();
         }
         if self.gear != mob.gear {
-            if self.gear.helmet() && !mob.gear.helmet() {
-                event(conn, mob.id, 49)?; // BREAK_HEAD
+            if mob.plugin_equipment_slot(5).is_none() {
+                if self.gear.helmet() && !mob.gear.helmet() {
+                    event(conn, mob.id, 49)?; // BREAK_HEAD
+                }
+                equipment(conn, session.registry, mob.id, [(5, mob.gear.piece(3))])?;
             }
-            equipment(conn, session.registry, mob, false)?;
             self.gear = mob.gear;
         }
         let modifiers_changed = self.modifiers != modifiers;

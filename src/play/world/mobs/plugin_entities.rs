@@ -1,5 +1,6 @@
 use super::*;
 use crate::mobs::Leash;
+use crate::player_data::Item;
 
 pub(in crate::play::world) enum Group {
     Mob,
@@ -18,6 +19,29 @@ fn locate<T>(groups: &HashMap<ChunkPos, T>, matches: impl Fn(&T) -> bool) -> Opt
 fn discard<T>(group: &mut Vec<T>, matches: impl Fn(&T) -> bool) -> Option<T> {
     let index = group.iter().position(matches)?;
     Some(group.remove(index))
+}
+
+fn relocate<T: Default, E>(
+    groups: &mut HashMap<ChunkPos, T>,
+    source: ChunkPos,
+    target: ChunkPos,
+    entries: impl Fn(&mut T) -> &mut Vec<E>,
+    mut move_entity: impl FnMut(&mut E) -> bool,
+) -> bool {
+    let Some(group) = groups.get_mut(&source).map(&entries) else {
+        return false;
+    };
+    let Some(index) = group.iter_mut().position(&mut move_entity) else {
+        return false;
+    };
+    if source != target {
+        let entity = group.remove(index);
+        if group.is_empty() {
+            groups.remove(&source);
+        }
+        entries(groups.entry(target).or_default()).push(entity);
+    }
+    true
 }
 
 impl Simulation {
@@ -385,6 +409,199 @@ fn metadata_flags(visible: bool, glowing: bool, silent: bool, invulnerable: bool
 }
 
 impl WorldAccess {
+    pub fn plugin_check_entity_owner(&self, id: i32) -> Result<bool, PluginBlockError> {
+        let mobs = self.mobs.upgrade().ok_or(PluginBlockError::Unavailable)?;
+        let sim = mobs.get().ok_or(PluginBlockError::Unavailable)?;
+        let Some((key, _)) = sim.plugin_entity(id) else {
+            return Ok(false);
+        };
+        self.check_plugin_entity_owner(key)?;
+        Ok(true)
+    }
+
+    pub fn plugin_teleport_entity(
+        &self,
+        id: i32,
+        pos: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+    ) -> Result<bool, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        if id <= 0 || !game::allowed(pos) || !yaw.is_finite() || !pitch.is_finite() {
+            return Err(Unavailable);
+        }
+        let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+        let sim = mobs.get().ok_or(Unavailable)?;
+        let Some((source, group)) = sim.plugin_entity(id) else {
+            return Ok(false);
+        };
+        let location = EntityPose {
+            pos,
+            rotation: [yaw, pitch],
+            ..EntityPose::default()
+        };
+        let target = location.chunk();
+        self.with_plugin_entity_column(source, |chunks| {
+            if !self.is_chunk_loaded(target.x, target.z) {
+                return Ok(false);
+            }
+            if !self.live.owns(target) {
+                return Err(WrongOwner);
+            }
+            if !self.live.owns_full_columns(std::iter::once(target))
+                || !chunks.get(&target).is_some_and(|chunk| {
+                    chunk.editable && !chunk.copied && chunk.writing.strong_count() == 0
+                })
+            {
+                return Ok(false);
+            }
+            let move_pose = |pose: &mut EntityPose| {
+                pose.pos = pos;
+                pose.rotation = [yaw, pitch];
+                pose.motion = [0.; 3];
+                pose.grounded = false;
+            };
+            Ok(match group {
+                Group::Mob => {
+                    let mut state = sim.state.lock().unwrap();
+                    let mut transmitter = false;
+                    let moved =
+                        relocate(&mut state.by_chunk, source, target, Arc::make_mut, |mob| {
+                            if mob.id != id
+                                || mob.health <= 0.
+                                || mob.brain.cart.is_some()
+                                || mob.brain.mob_mount.is_some()
+                                || mob.rider_ids().iter().any(Option::is_some)
+                            {
+                                return false;
+                            }
+                            move_pose(&mut mob.pose);
+                            mob.brain.head_yaw = yaw;
+                            mob.fall_distance = 0.;
+                            mob.plugin_teleports = mob.plugin_teleports.wrapping_add(1);
+                            transmitter = mob.attributes.has(crate::attributes::Key::Transmit);
+                            true
+                        });
+                    state.waypoints.changed(transmitter);
+                    moved
+                }
+                Group::Stand => relocate(
+                    &mut sim.stands.lock().unwrap(),
+                    source,
+                    target,
+                    |v| v,
+                    |stand| {
+                        if stand.id != id || stand.health <= 0. {
+                            return false;
+                        }
+                        move_pose(&mut stand.pose);
+                        true
+                    },
+                ),
+                Group::Boat => relocate(
+                    &mut sim.boats.lock().unwrap(),
+                    source,
+                    target,
+                    |v| v,
+                    |boat| {
+                        if boat.id != id || !boat.passengers().is_empty() {
+                            return false;
+                        }
+                        move_pose(&mut boat.pose);
+                        true
+                    },
+                ),
+                _ => false,
+            })
+        })
+    }
+
+    pub fn plugin_get_mob_equipment(
+        &self,
+        id: i32,
+        slot: usize,
+    ) -> Result<Option<Item>, PluginBlockError> {
+        use PluginBlockError::Unavailable;
+
+        if slot >= 6 {
+            return Err(Unavailable);
+        }
+        let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+        let sim = mobs.get().ok_or(Unavailable)?;
+        let (key, group) = sim.plugin_entity(id).ok_or(Unavailable)?;
+        self.check_plugin_entity_owner(key)?;
+        match group {
+            Group::Mob => sim
+                .state
+                .lock()
+                .unwrap()
+                .by_chunk
+                .get(&key)
+                .and_then(|mobs| mobs.iter().find(|mob| mob.id == id && mob.health > 0.))
+                .map(|mob| mob.equipped_item(slot)),
+            Group::Stand => sim
+                .stands
+                .lock()
+                .unwrap()
+                .get(&key)
+                .and_then(|stands| {
+                    stands
+                        .iter()
+                        .find(|stand| stand.id == id && stand.health > 0.)
+                })
+                .map(|stand| stand.equipment[slot].clone()),
+            _ => None,
+        }
+        .ok_or(Unavailable)
+    }
+
+    pub fn plugin_set_mob_equipment(
+        &self,
+        id: i32,
+        slot: usize,
+        item: Option<Item>,
+    ) -> Result<bool, PluginBlockError> {
+        use PluginBlockError::Unavailable;
+
+        if slot >= 6 {
+            return Err(Unavailable);
+        }
+        let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+        let sim = mobs.get().ok_or(Unavailable)?;
+        let Some((key, group)) = sim.plugin_entity(id) else {
+            return Ok(false);
+        };
+        self.with_plugin_entity_column(key, |_| {
+            match group {
+                Group::Mob => {
+                    let mut state = sim.state.lock().unwrap();
+                    let Some(mob) = state.by_chunk.get_mut(&key).and_then(|mobs| {
+                        Arc::make_mut(mobs)
+                            .iter_mut()
+                            .find(|mob| mob.id == id && mob.health > 0.)
+                    }) else {
+                        return Ok(false);
+                    };
+                    mob.plugin_equipment.get_or_insert_with(Default::default)[slot] = Some(item);
+                }
+                Group::Stand => {
+                    let mut stands = sim.stands.lock().unwrap();
+                    let Some(stand) = stands.get_mut(&key).and_then(|stands| {
+                        stands
+                            .iter_mut()
+                            .find(|stand| stand.id == id && stand.health > 0.)
+                    }) else {
+                        return Ok(false);
+                    };
+                    Arc::make_mut(&mut stand.equipment)[slot] = item;
+                }
+                _ => return Err(Unavailable),
+            }
+            Ok(true)
+        })
+    }
+
     pub fn plugin_check_mob_owner(&self, id: i32) -> Result<(), PluginBlockError> {
         self.with_plugin_mob(id, |_, _, _| Ok(()))
     }

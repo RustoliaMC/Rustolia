@@ -12394,5 +12394,47 @@
     "kind": "unit",
     "behavior": "Verify collection preserves input order, repeated chunks and existing output, and clearing removes prior coverage.",
     "test": "src/canvas_runtime/world/chunk_spawn.rs#natural_spawn_collection_keeps_order_duplicates_and_existing_output"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "The native ABI sees the live spawn column and reports a far column unloaded. The Java TCP probe parity/plugins/host/LiveApiProbe.java#verifySpawnedEntityPackets checks both isChunkLoaded overloads and the null chunk exception.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftChunk.java",
+    "kind": "integration",
+    "behavior": "The native integration test checks loaded columns and the relocated mob pose. The Java probe parity/plugins/host/LiveApiProbe.java#verifySpawnedEntityPackets checks Chunk.isLoaded, player and cached mob identity, and old and new chunk membership after a redirected teleport.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java",
+    "kind": "integration",
+    "behavior": "The native integration test checks teleport arguments, ownership and an absolute TCP position update. The Java probe parity/plugins/host/LiveApiProbe.java#verifySpawnedEntityPackets checks synchronous refusal and async cancellation, null and redirected event destinations.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftEntityEquipment.java",
+    "kind": "integration",
+    "behavior": "The native integration test round-trips and clears a damage component on a mob's mainhand stack. The Java probe parity/plugins/host/LiveApiProbe.java#verifySpawnedEntityPackets checks the holder, armor ordering, component-bearing hand and helmet, and broadcast after clear.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftEntityEquipment.java",
+    "kind": "unit",
+    "behavior": "The spawned-entity ABI rejects inactive sessions, invalid slots, and missing stack callbacks.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#spawned_entity_abis_reject_invalid_arguments_and_inactive_sessions"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetEquipmentPacket.java",
+    "kind": "integration",
+    "behavior": "The native TCP fixture observes component-bearing mainhand gear followed by an empty slot. The Java probe parity/plugins/host/LiveApiProbe.java#verifyMobEquipmentPackets also decodes a component-bearing helmet and its clear update.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundEntityPositionSyncPacket.java",
+    "kind": "integration",
+    "behavior": "The native TCP fixture sees an absolute position for the same mob ID after a move across loaded columns. In parity/plugins/host/LiveApiProbe.java#verifySpawnedEntityPackets the TCP position also reflects the destination selected by the Bukkit listener.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
   }
 ]
