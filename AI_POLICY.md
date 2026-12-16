@@ -1,3 +1,5 @@
+# LOL
+
 # AI Policy - CanvasMC
 
 It has been more and more often seen in our repositories that we find
