@@ -12664,5 +12664,29 @@
     "kind": "unit",
     "behavior": "Verify the Java stub name, description and unchanged builder, and confirm its commented-out registration matches exclusion from the Rust command tree and help dialog.",
     "test": "src/play/game/command/canvas/help.rs#diagnostics_regiondata_matches_the_unregistered_canvas_stub"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/migration/CanvasFileMigration.java",
+    "kind": "unit",
+    "behavior": "CanvasFileMigration claims the startup migration notice once across overlapping imports and restores host interrupt state on interrupted delay.",
+    "test": "src/canvas_runtime/tests.rs#interrupted_notice_restores_host_interrupt_and_is_not_repeated"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/Util.java",
+    "kind": "unit",
+    "behavior": "Util covers phased gradient bounds, injectable completion polling, locale snake_to_camel_case, and system flag parsing.",
+    "test": "src/canvas_runtime/util/util_codecs_tests.rs#util_adapts_java_integer_digits_locale_and_property_lookup"
+  },
+  {
+    "source": "canvas-server/src/main/java/me/lucko/spark/paper/common/command/modules/SamplerModule.java",
+    "kind": "unit",
+    "behavior": "SamplerModule validates Canvas region pinning, thread filter, timeout, export, and tick-only flag precedence and errors.",
+    "test": "src/canvas_vendor_api/spark/mod.rs#completion_exports_once_and_unpins_after_failure_report_or_local_save"
+  },
+  {
+    "source": "canvas-server/src/main/java/me/lucko/spark/paper/common/platform/world/WorldStatisticsProvider.java",
+    "kind": "unit",
+    "behavior": "WorldStatisticsProvider aggregates region-grouped chunk, entity, and tile-entity statistics in encounter order.",
+    "test": "src/canvas_vendor_api/spark/world.rs#missing_chunk_snapshot_skips_other_statistics_providers"
   }
 ]
