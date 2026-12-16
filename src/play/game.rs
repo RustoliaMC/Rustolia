@@ -631,6 +631,7 @@ impl Player {
             inventory: &self.inventory,
             selected: self.selected,
             vitals: self.life.state,
+            max_health: self.max_health(),
             experience: self.experience,
             xp_delay: self.xp_delay,
             sleep_ticks: self.life.sleep_ticks,

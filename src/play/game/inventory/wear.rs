@@ -13,6 +13,7 @@ impl Player {
         let roster::DetailSource {
             selected,
             vitals,
+            max_health,
             experience,
             xp_delay,
             sleep_ticks,
@@ -27,6 +28,7 @@ impl Player {
                     inventory,
                     selected,
                     vitals,
+                    max_health,
                     experience,
                     xp_delay,
                     sleep_ticks,

@@ -28,7 +28,7 @@ final class RustApiBridge {
 
     private final Linker linker = Linker.nativeLinker();
     private final MethodHandle preflight, blockState, blockAt, blockSet, spawnEntity, registry, health;
-    private final MethodHandle sendMessage, hasPermission, setGameMode, setItem, configFlags;
+    private final MethodHandle sendMessage, hasPermission, setGameMode, setItem, setVitals, removeEntity, configFlags;
     private final MethodHandle readDescriptor, visit, readKey;
 
     RustApiBridge(SymbolLookup symbols) throws ReflectiveOperationException {
@@ -43,6 +43,8 @@ final class RustApiBridge {
         spawnEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_spawn_entity"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_FLOAT, JAVA_FLOAT,
                 JAVA_INT, ADDRESS));
+        removeEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_remove_entity"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
         registry = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_registry_id"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         health = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_health"),
@@ -54,6 +56,8 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
         setItem = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_set_item"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        setVitals = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_set_vitals"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_DOUBLE));
         configFlags = configFlagsHandle(symbols);
 
         var lookup = MethodHandles.lookup();
@@ -178,6 +182,14 @@ final class RustApiBridge {
         }
     }
 
+    int removeEntity(int dimension, int id) {
+        try {
+            return (int) removeEntity.invokeExact(dimension, id);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust entity removal failed", error);
+        }
+    }
+
     int registryId(String registry, String entry) {
         var reader = new TextReader(registry, entry);
         try (var arena = Arena.ofConfined()) {
@@ -223,6 +235,14 @@ final class RustApiBridge {
             return (int) setGameMode.invokeExact(id, mode);
         } catch (Throwable error) {
             throw new IllegalStateException("Rust player game mode request failed", error);
+        }
+    }
+
+    int playerSetVitals(int id, int field, double value) {
+        try {
+            return (int) setVitals.invokeExact(id, field, value);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player vitals request failed", error);
         }
     }
 

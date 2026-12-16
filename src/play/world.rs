@@ -496,6 +496,44 @@ impl WorldAccess {
         .filter(|&id| id > 0)
         .ok_or(Unavailable)
     }
+    /// Discard a live simulation entity on the worker that owns its column.
+    pub fn plugin_remove_entity(&self, entity_id: i32) -> Result<bool, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        if entity_id <= 0 {
+            return Err(Unavailable);
+        }
+        if !TickWorld::is_worker() {
+            return Err(WrongOwner);
+        }
+        let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+        let sim = mobs.get().ok_or(Unavailable)?;
+        let Some((key, group)) = sim.plugin_entity(entity_id) else {
+            return Ok(false);
+        };
+        self.guard_chunk(key, "Cannot remove plugin entity async")
+            .map_err(|_| WrongOwner)?;
+        if !self.live.owns(key) {
+            return Err(WrongOwner);
+        }
+        if !self.live.owns_full_columns(std::iter::once(key)) {
+            return Err(Unavailable);
+        }
+        let owner = self.live.local_data_owner().ok_or(Unavailable)?;
+        let store = self
+            .chunk_stores
+            .lock()
+            .unwrap()
+            .get(&owner)
+            .and_then(Weak::upgrade)
+            .ok_or(Unavailable)?;
+        let chunks = store.try_lock().map_err(|_| Unavailable)?;
+        chunks
+            .get(&key)
+            .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+            .ok_or(Unavailable)?;
+        Ok(sim.plugin_discard(key, group, entity_id))
+    }
 }
 
 struct Loaded {

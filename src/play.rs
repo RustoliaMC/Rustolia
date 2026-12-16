@@ -147,7 +147,7 @@ pub type DimensionRuleEvents =
 use roster::Roster;
 pub use roster::{
     EnderSnapshot, PlayerControlState, PlayerDetails, PlayerEntities, PlayerEvent, PlayerEventKind,
-    PlayerEvents, PlayerLocation, PlayerSnapshot,
+    PlayerEvents, PlayerLocation, PlayerSnapshot, PluginVital,
 };
 
 use crate::paper_server_runtime::antixray::ChunkPacketBlockControllerAntiXray;

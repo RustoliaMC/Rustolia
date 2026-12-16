@@ -159,7 +159,7 @@ final class RustWorld {
                     at.getX(), at.getY(), at.getZ(), at.getYaw(), at.getPitch());
                 if (id == -2) throw new IllegalStateException("Entity spawn requires the destination region owner");
                 if (id <= 0) throw new UnsupportedOperationException("Entity spawn is unavailable");
-                yield spawnedEntity(id, type, at);
+                yield spawnedEntity(api, dimension, id, type, at);
             }
             case "getNearbyEntities", "getNearbyPlayers" -> {
                 if (!live || args.length != 4 || !(args[3] instanceof Double z)) {
@@ -299,8 +299,20 @@ final class RustWorld {
         return nearby;
     }
 
-    private Entity spawnedEntity(int id, EntityType type, Location at) {
+    private Entity spawnedEntity(RustApiBridge api, int dimension, int id, EntityType type, Location at) {
+        var removed = new java.util.concurrent.atomic.AtomicBoolean();
         return adapter(Entity.class, (proxy, method, args) -> switch (method.getName()) {
+            case "remove" -> {
+                if (!removed.get()) {
+                    int result = api.removeEntity(dimension, id);
+                    if (result == -2) throw new IllegalStateException("Entity removal requires the region owner");
+                    if (result < 0) throw new UnsupportedOperationException("Entity removal is unavailable");
+                    removed.set(true);
+                }
+                yield null;
+            }
+            case "isDead" -> removed.get();
+            case "isValid" -> !removed.get();
             case "getEntityId" -> id;
             case "getType" -> type;
             case "getWorld" -> world;

@@ -211,6 +211,34 @@ fn spawn_abi_rejects_invalid_arguments_and_inactive_sessions() {
 }
 
 #[test]
+fn vitals_abi_rejects_invalid_arguments_and_inactive_sessions() {
+    use crate::plugins::rustolia_plugin_api_player_set_vitals as set_vitals;
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    assert_eq!(set_vitals(0, 0, 14.), -1);
+    assert_eq!(set_vitals(1, -1, 14.), -1);
+    assert_eq!(set_vitals(1, 0, 0.), -1);
+    assert_eq!(set_vitals(1, 0, f64::NAN), -1);
+    assert_eq!(set_vitals(1, 1, 1.5), -1);
+    assert_eq!(set_vitals(1, 2, f64::MAX), -1);
+    assert_eq!(set_vitals(1, 3, f64::INFINITY), -1);
+    for (field, value) in [(0, 14.), (1, 12.), (2, 3.5), (3, 1.25)] {
+        assert_eq!(set_vitals(1, field, value), -1);
+    }
+}
+
+#[test]
+fn remove_abi_rejects_invalid_arguments_and_inactive_sessions() {
+    use crate::plugins::rustolia_plugin_api_remove_entity as remove;
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    assert_eq!(remove(-1, 1), -1);
+    assert_eq!(remove(0, 0), -1);
+    assert_eq!(remove(0, -1), -1);
+    assert_eq!(remove(0, 1), -1);
+}
+
+#[test]
 #[ignore = "requires the Canvas registry snapshot"]
 fn active_plugin_abi_queries_read_the_joining_players_owner() {
     let _serial = LIVE_API_TEST.lock().unwrap();
@@ -219,8 +247,9 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         rustolia_plugin_api_block_state, rustolia_plugin_api_config_flags,
         rustolia_plugin_api_player_has_permission, rustolia_plugin_api_player_health,
         rustolia_plugin_api_player_send_message, rustolia_plugin_api_player_set_gamemode,
-        rustolia_plugin_api_player_set_item as set_item, rustolia_plugin_api_registry_id,
-        rustolia_plugin_api_spawn_entity as spawn,
+        rustolia_plugin_api_player_set_item as set_item,
+        rustolia_plugin_api_player_set_vitals as set_vitals, rustolia_plugin_api_registry_id,
+        rustolia_plugin_api_remove_entity as remove, rustolia_plugin_api_spawn_entity as spawn,
     };
     use rustolia::{
         chunk_wire::ChunkIds,
@@ -368,6 +397,21 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     set_item(id, SLOT, 3, ITEM.len() as i32, Some(item_byte)),
                     set_item(id, SLOT, 0, 0, None),
                 ];
+                let vitals = [
+                    set_vitals(i32::MAX, 0, 14.),
+                    set_vitals(id, 0, 0.),
+                    set_vitals(id, 0, -1.),
+                    set_vitals(id, 0, f64::NAN),
+                    set_vitals(id, 0, 20. + f64::EPSILON * 20.),
+                    set_vitals(id, 1, 1.5),
+                    set_vitals(id, 2, f64::INFINITY),
+                    set_vitals(id, 3, f64::MAX),
+                    set_vitals(id, 0, 14.),
+                    set_vitals(id, 2, 123.),
+                    set_vitals(id, 1, 12.),
+                    set_vitals(id, 2, 3.5),
+                    set_vitals(id, 3, 1.25),
+                ];
                 let [x, y, z] = SPAWN;
                 let spawn_failures = [
                     spawn(
@@ -387,7 +431,15 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     spawn_sheep([x + 50_000., y, z], 0., 0.),
                 ];
                 let spawned = spawn_sheep(SPAWN, 90., 15.);
-                let _ = send.send((id, queries, operations, writes, spawn_failures, spawned));
+                let _ = send.send((
+                    id,
+                    queries,
+                    operations,
+                    writes,
+                    spawn_failures,
+                    spawned,
+                    vitals,
+                ));
             }
         })),
         ..PlaySettings::default()
@@ -449,10 +501,21 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             assert_eq!(spawn_sheep(SPAWN, 0., 0.), -2);
             let spawned = outcome.5;
             assert!(spawned > 0, "spawn returned {spawned}");
+            assert_eq!(remove(0, spawned), -2);
+            assert_eq!(remove(-1, spawned), -1);
+            assert_eq!(remove(0, 0), -1);
+            assert_eq!(outcome.6, [0, -1, -1, -1, -1, -1, -1, -1, 1, 1, 1, 1, 1]);
             let (mut delivered, mut changed_mode, mut changed_block) = (false, false, false);
             let (mut set, mut cleared) = (false, false);
-            let mut saw_spawn = false;
-            while !delivered || !changed_mode || !changed_block || !cleared || !saw_spawn {
+            let (mut saw_spawn, mut matched_vitals) = (false, 0);
+            let (mut capped_saturation, mut capped_by_food) = (false, false);
+            while !delivered
+                || !changed_mode
+                || !changed_block
+                || !cleared
+                || !saw_spawn
+                || matched_vitals < 2
+            {
                 let packet = client.receive()?;
                 delivered |= packet.id == 124 && packet.payload == message;
                 changed_mode |= packet.id == 39 && packet.payload == [3, 64, 0, 0, 0];
@@ -463,6 +526,17 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                         assert_eq!(add.var_int()? as u32, sheep);
                         saw_spawn = true;
                     }
+                }
+                if packet.id == 106 {
+                    let mut health = PacketReader::new(&packet.payload, None)?;
+                    let value = f32::from_be_bytes(health.take(4)?.try_into().unwrap());
+                    let food = health.var_int()?;
+                    let saturation = f32::from_be_bytes(health.take(4)?.try_into().unwrap());
+                    health.finish()?;
+                    capped_saturation |= (value, food, saturation) == (14., 20, 20.);
+                    capped_by_food |= (value, food, saturation) == (14., 12, 12.);
+                    // Saturation and exhaustion each send this health payload.
+                    matched_vitals += usize::from((value, food, saturation) == (14., 12, 3.5));
                 }
                 if matches!(packet.id, 8 | 110) {
                     match ClientboundGamePacket::decode(packet.id as i32, &packet.payload)? {
@@ -486,6 +560,57 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     }
                 }
             }
+            assert!(capped_saturation && capped_by_food);
+            let live = crate::plugins::live_access().unwrap();
+            let (send_removed, receive_removed) = mpsc::channel();
+            live.world
+                .scheduler()
+                .schedule(
+                    ChunkPos::new(SPAWN[0] as i32 >> 4, SPAWN[2] as i32 >> 4),
+                    1,
+                    None,
+                    move |_, _| {
+                        let details = crate::plugins::live_access()
+                            .unwrap()
+                            .players
+                            .details(outcome.0)
+                            .unwrap();
+                        let _ = send_removed.send((
+                            remove(0, spawned),
+                            remove(0, spawned),
+                            details.vitals,
+                        ));
+                    },
+                )
+                .map_err(std::io::Error::other)?;
+            let (removed, absent, vitals) = receive_removed
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(std::io::Error::other)?;
+            assert_eq!((removed, absent), (1, 0));
+            assert_eq!(
+                (
+                    vitals.health,
+                    vitals.food,
+                    vitals.saturation,
+                    vitals.exhaustion
+                ),
+                (14., 12, 3.5, 1.25)
+            );
+            loop {
+                let packet = client.receive()?;
+                if packet.id == rustolia::drops::REMOVE_ENTITIES {
+                    let mut removed = PacketReader::new(&packet.payload, None)?;
+                    let count = removed.var_int()?;
+                    let mut found = false;
+                    for _ in 0..count {
+                        found |= removed.var_int()? == spawned;
+                    }
+                    removed.finish()?;
+                    if found {
+                        break;
+                    }
+                }
+            }
             Ok(outcome)
         })();
         let shutdown = server.shutdown();
@@ -504,7 +629,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         join
     })();
     fs::remove_dir_all(&world).unwrap();
-    let (id, queries, operations, writes, spawn_failures, _) = result.unwrap();
+    let (id, queries, operations, writes, spawn_failures, _, _) = result.unwrap();
     assert_eq!(spawn_failures, [-1, -1, -1, -1, -1, -2]);
     assert_eq!(
         queries,
@@ -689,6 +814,7 @@ fn player_snapshot_projects_through_all_three_entity_contracts_and_inventory() {
             frozen: 0,
         },
         details: PlayerDetails {
+            max_health: 20.,
             vitals: rustolia::player_data::Vitals {
                 health: 17.5,
                 ..Default::default()

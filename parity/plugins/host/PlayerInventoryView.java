@@ -238,6 +238,28 @@ final class PlayerInventoryView {
         return null;
     }
 
+    private Void setVital(LiveHost host, Player player, int id, int field, double value) throws Throwable {
+        if (!host.ownsEntity(player)) throw new IllegalStateException("Not on player owner");
+        if (!Double.isFinite(value)) throw new IllegalArgumentException("Non-finite player vital");
+        value = switch (field) {
+            case 0 -> {
+                if (value == 0) throw new UnsupportedOperationException("Setting health to zero requires the death event");
+                if ((float) value <= 0 || value > status(id).maxHealth()) {
+                    throw new IllegalArgumentException("Health is outside the supported range");
+                }
+                yield value;
+            }
+            // The owner applies the food-dependent saturation cap after earlier queued edits.
+            case 1, 2 -> Math.clamp(value, 0, 20);
+            case 3 -> Math.clamp(value, 0, 40);
+            default -> throw new IllegalArgumentException("Unknown player vital");
+        };
+        if (api.playerSetVitals(id, field, value) != 1) {
+            throw new UnsupportedOperationException("Player vitals edit is unavailable");
+        }
+        return null;
+    }
+
     void attach(Player player, LiveHost host) {
         int id = player.getEntityId();
         var items = view(player, host, id);
@@ -257,6 +279,10 @@ final class PlayerInventoryView {
         when(player.getFoodLevel()).thenAnswer(call -> status(id).food());
         when(player.getSaturation()).thenAnswer(call -> status(id).saturation());
         when(player.getExhaustion()).thenAnswer(call -> status(id).exhaustion());
+        doAnswer(call -> setVital(host, player, id, 0, call.<Double>getArgument(0))).when(player).setHealth(anyDouble());
+        doAnswer(call -> setVital(host, player, id, 1, call.<Integer>getArgument(0))).when(player).setFoodLevel(anyInt());
+        doAnswer(call -> setVital(host, player, id, 2, call.<Float>getArgument(0))).when(player).setSaturation(anyFloat());
+        doAnswer(call -> setVital(host, player, id, 3, call.<Float>getArgument(0))).when(player).setExhaustion(anyFloat());
         when(player.getFallDistance()).thenAnswer(call -> status(id).fallDistance());
         when(player.getExp()).thenAnswer(call -> status(id).progress());
         when(player.getLevel()).thenAnswer(call -> status(id).level());

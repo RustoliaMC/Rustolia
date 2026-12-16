@@ -8,7 +8,7 @@ use rustolia::{
     bukkit_api_entity as bukkit, bukkit_api_inventory as inventory,
     craftbukkit_entity_am::{self as am, EntityHost as _},
     craftbukkit_entity_nz as nz, craftbukkit_inventory as craft_inventory,
-    play::{PlayerControlState, PlayerDetails, PluginBlockError},
+    play::{PlayerControlState, PlayerDetails, PluginBlockError, PluginVital},
     player_data::Item,
 };
 
@@ -33,6 +33,20 @@ pub fn spawn_live_entity(
         }
     }
     world.plugin_spawn_entity(entity_id, pos, yaw, pitch)
+}
+
+pub fn remove_live_entity(dimension: i32, id: i32) -> Result<bool, PluginBlockError> {
+    use PluginBlockError::Unavailable;
+
+    let live = crate::plugins::live_access().ok_or(Unavailable)?;
+    let world = live.dimension(dimension).ok_or(Unavailable)?;
+    if id <= 0 {
+        return Err(Unavailable);
+    }
+    if crate::live::in_event_frame() {
+        return Err(Unavailable);
+    }
+    world.plugin_remove_entity(id)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -82,6 +96,39 @@ pub fn set_gamemode(id: i32, mode: i32) -> Option<bool> {
     crate::plugins::live_access()?
         .players
         .plugin_game_mode(id, mode)
+}
+
+pub fn set_vitals(id: i32, field: i32, value: f64) -> Option<bool> {
+    if id <= 0 || !value.is_finite() {
+        return None;
+    }
+    let live = crate::plugins::live_access()?;
+    let float = value as f32;
+    let vital = match field {
+        0 if float.is_finite() && float > 0. => {
+            // Validate the original double before narrowing to the wire float.
+            let Some(view) = live.players.details(id) else {
+                return live
+                    .players
+                    .plugin_player_uuid(id)
+                    .is_none()
+                    .then_some(false);
+            };
+            if value > f64::from(view.max_health) {
+                return None;
+            }
+            PluginVital::Health(float)
+        }
+        1 if value.fract() == 0.
+            && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value) =>
+        {
+            PluginVital::Food(value as i32)
+        }
+        2 if float.is_finite() => PluginVital::Saturation(float),
+        3 if float.is_finite() => PluginVital::Exhaustion(float),
+        _ => return None,
+    };
+    live.players.plugin_set_vital(id, vital)
 }
 
 pub fn set_item(id: i32, slot: i32, item_id: &str, count: i32) -> Option<bool> {
@@ -290,9 +337,7 @@ impl am::EntityAccess for Request<'_> {
     ) -> am::EntityResult<am::Value> {
         match (operation.method, args) {
             ("get_health", []) => Ok(am::Value::Double(self.health())),
-            ("get_max_health", []) => Ok(am::Value::Double(f64::from(
-                rustolia::player_data::Vitals::default().health,
-            ))),
+            ("get_max_health", []) => Ok(am::Value::Double(f64::from(self.0.details.max_health))),
             ("is_on_ground", []) => Ok(am::Value::Bool(self.0.state.grounded)),
             _ => Err(am::EntityError::Unsupported(operation.method)),
         }

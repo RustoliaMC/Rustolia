@@ -160,6 +160,7 @@ mod witch_potion;
 mod wither_break;
 pub(in crate::play) use wind::Gust;
 pub(super) use wind::rays as explosion_rays;
+mod plugin_entities;
 mod targeting;
 mod wolf;
 mod wolf_event;

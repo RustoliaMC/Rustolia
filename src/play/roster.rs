@@ -525,6 +525,15 @@ pub struct PlayerLivingState {
     pub absorption: f32,
 }
 
+/// A plugin's queued edit to one field of a player's vitals.
+#[derive(Clone, Copy, Debug)]
+pub enum PluginVital {
+    Health(f32),
+    Food(i32),
+    Saturation(f32),
+    Exhaustion(f32),
+}
+
 /// Optional, detached per-login view. Inventory slots follow PlayerData
 /// order. An unchanged inventory is shared across consecutive snapshots.
 #[derive(Clone, Debug, PartialEq)]
@@ -532,6 +541,7 @@ pub struct PlayerDetails {
     pub inventory: Arc<crate::menu::Inventory>,
     pub selected: usize,
     pub vitals: crate::player_data::Vitals,
+    pub max_health: f32,
     pub experience: crate::experience::Experience,
     pub xp_delay: i32,
     pub sleep_ticks: i32,
@@ -541,6 +551,7 @@ pub(super) struct DetailSource<'a> {
     pub inventory: &'a crate::menu::Inventory,
     pub selected: usize,
     pub vitals: crate::player_data::Vitals,
+    pub max_health: f32,
     pub experience: crate::experience::Experience,
     pub xp_delay: i32,
     pub sleep_ticks: i32,
@@ -553,6 +564,7 @@ impl DetailSource<'_> {
                 inventory: Arc::new(self.inventory.clone()),
                 selected: self.selected,
                 vitals: self.vitals,
+                max_health: self.max_health,
                 experience: self.experience,
                 xp_delay: self.xp_delay,
                 sleep_ticks: self.sleep_ticks,
@@ -567,6 +579,7 @@ impl DetailSource<'_> {
         }
         current.selected = self.selected;
         current.vitals = self.vitals;
+        current.max_health = self.max_health;
         current.experience = self.experience;
         current.xp_delay = self.xp_delay;
         current.sleep_ticks = self.sleep_ticks;
@@ -704,6 +717,30 @@ impl PlayerEntities {
             return None;
         }
         self.plugin_command(id, mailbox::Request::PluginSetItem { slot, item })
+    }
+
+    /// Queue a vitals edit for the current player owner.
+    pub fn plugin_set_vital(&self, id: i32, vital: PluginVital) -> Option<bool> {
+        match vital {
+            PluginVital::Health(value) => {
+                if !value.is_finite() || value <= 0. {
+                    return None;
+                }
+                let Some(view) = self.details(id) else {
+                    return self.plugin_player_uuid(id).is_none().then_some(false);
+                };
+                if view.vitals.health <= 0. || value > view.max_health {
+                    return None;
+                }
+            }
+            PluginVital::Saturation(value) | PluginVital::Exhaustion(value)
+                if !value.is_finite() =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+        self.plugin_command(id, mailbox::Request::PluginSetVital(vital))
     }
 
     fn plugin_command(&self, id: i32, request: mailbox::Request) -> Option<bool> {
@@ -2749,6 +2786,7 @@ mod tests {
                 selected: 3,
                 xp_delay: 2,
                 sleep_ticks: 0,
+                max_health: 20.,
                 vitals: crate::player_data::Vitals {
                     health,
                     ..Default::default()

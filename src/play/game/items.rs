@@ -201,6 +201,7 @@ impl Tracker {
             let points = pickup.points;
             if points > 0 {
                 player.xp_delay = pickup.delay;
+                let max_health = player.max_health();
                 let repaired = crate::enchantments::mend_with(
                     &mut player.inventory,
                     player.selected,
@@ -216,6 +217,7 @@ impl Tracker {
                                 inventory,
                                 selected: player.selected,
                                 vitals: player.life.state,
+                                max_health,
                                 experience: player.experience,
                                 xp_delay: player.xp_delay,
                                 sleep_ticks: player.life.sleep_ticks,

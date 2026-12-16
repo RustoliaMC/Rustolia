@@ -1653,6 +1653,7 @@ impl Player {
         if session.player_details && !alive {
             session.slot.refresh_details(roster::DetailSource {
                 vitals: respawn_vitals,
+                max_health: respawn_vitals.health,
                 experience,
                 xp_delay: 0,
                 ..self.details()

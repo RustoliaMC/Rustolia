@@ -89,6 +89,9 @@ final class ApiBridgeProbe {
         if (bridge.spawnEntity(0, "minecraft:sheep", 1.5, 64, -1, 0, 0) != -1) {
             throw new AssertionError("Entity spawned without an active session");
         }
+        if (bridge.removeEntity(0, 1) != -1) {
+            throw new AssertionError("Entity removal accepted without an active session");
+        }
         if (bridge.registryId("minecraft:block", "minecraft:stone") != -1) {
             throw new AssertionError("Registry ID resolved without an active session");
         }
@@ -97,7 +100,7 @@ final class ApiBridgeProbe {
         }
         if (bridge.playerSendMessage(1, "héllo") != -1 || bridge.playerHasPermission(1, "probe.use") != -1
             || bridge.playerSetGameMode(1, 0) != -1 || bridge.playerSetItem(1, 40, "", 0) != -1
-            || bridge.configFlags() != -1) {
+            || bridge.playerSetVitals(1, 0, 14) != -1 || bridge.configFlags() != -1) {
             throw new AssertionError("Live player or configuration API resolved without an active session");
         }
         System.out.println("Rust plugin API preflight and inactive-session sentinels passed.");

@@ -668,6 +668,18 @@ pub extern "C" fn rustolia_plugin_api_spawn_entity(
     })
 }
 
+/// Discard a live entity on the owning region.
+/// SAFETY: this library owns this symbol and uses primitive parameters.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_remove_entity(dimension: i32, id: i32) -> i32 {
+    use rustolia::play::PluginBlockError;
+    ffi(|| match api_entities::remove_live_entity(dimension, id) {
+        Ok(removed) => Some(i32::from(removed)),
+        Err(PluginBlockError::WrongOwner) => Some(blocks::WRONG_OWNER),
+        Err(PluginBlockError::Unavailable) => None,
+    })
+}
+
 /// Resolve a Paper registry key and entry key to the live native ID.
 /// SAFETY: this library owns this symbol and never retains the reader.
 #[unsafe(no_mangle)]
@@ -741,6 +753,13 @@ pub extern "C" fn rustolia_plugin_api_player_has_permission(
 #[unsafe(no_mangle)]
 pub extern "C" fn rustolia_plugin_api_player_set_gamemode(id: i32, mode: i32) -> i32 {
     ffi(|| api_entities::set_gamemode(id, mode).map(i32::from))
+}
+
+/// Queue a player vitals edit for the owning region.
+/// SAFETY: this library owns this symbol and uses primitive parameters.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_set_vitals(id: i32, field: i32, value: f64) -> i32 {
+    ffi(|| api_entities::set_vitals(id, field, value).map(i32::from))
 }
 
 /// Queue a player inventory write with a synchronous UTF-8 item ID reader.

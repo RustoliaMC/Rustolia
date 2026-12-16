@@ -8,6 +8,8 @@ import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
+import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
+import net.minecraft.network.protocol.game.ClientboundSetHealthPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
@@ -48,7 +50,8 @@ final class LiveApiProbe {
         int dimension = host.worlds.index(player.getWorld());
         int stone = api.blockStateId("stone");
         if (stone < 0 || api.blockStateAt(dimension, pos.getX(), pos.getY(), pos.getZ()) != proposed
-            || api.blockSet(dimension, EDIT.getX(), EDIT.getY(), EDIT.getZ(), stone) != -1) {
+            || api.blockSet(dimension, EDIT.getX(), EDIT.getY(), EDIT.getZ(), stone) != -1
+            || api.removeEntity(dimension, Integer.MAX_VALUE) != -1) {
             throw new AssertionError("Live block placement preview must be read-only");
         }
         expectFailure(UnsupportedOperationException.class, () -> player.getWorld()
@@ -116,7 +119,9 @@ final class LiveApiProbe {
             || sheep.getWorld() != world || !spawnLocation.equals(sheep.getLocation())) {
             throw new AssertionError("Unexpected live sheep handle");
         }
-        expectFailure(UnsupportedOperationException.class, sheep::remove);
+        if (sheep.isDead() || !sheep.isValid()) throw new AssertionError("New sheep is not live");
+        CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class, sheep::remove)).join();
+        if (sheep.isDead() || !sheep.isValid()) throw new AssertionError("Off-owner removal changed the sheep");
 
         var furnace = world.getBlockAt(FURNACE.getX(), FURNACE.getY(), FURNACE.getZ());
         var configured = (Furnace) furnace.getState();
@@ -175,7 +180,34 @@ final class LiveApiProbe {
         expectFailure(UnsupportedOperationException.class, () -> inventory.setItem(0, named));
         inventory.setItemInOffHand(diamonds);
         inventory.clear(SLOT);
-        net.minecraft.server.Bootstrap.realStdoutPrintln("RUSTOLIA LIVE API VERIFIED");
+        CompletableFuture.runAsync(() -> {
+            expectFailure(IllegalStateException.class, () -> player.setHealth(14.0));
+            expectFailure(IllegalStateException.class, () -> player.setFoodLevel(12));
+            expectFailure(IllegalStateException.class, () -> player.setSaturation(3.5f));
+            expectFailure(IllegalStateException.class, () -> player.setExhaustion(1.25f));
+        }).join();
+        expectFailure(IllegalArgumentException.class, () -> player.setHealth(player.getMaxHealth() + 1));
+        expectFailure(IllegalArgumentException.class, () -> player.setHealth(Double.NaN));
+        expectFailure(IllegalArgumentException.class, () -> player.setSaturation(Float.NaN));
+        expectFailure(IllegalArgumentException.class, () -> player.setExhaustion(Float.POSITIVE_INFINITY));
+        expectFailure(UnsupportedOperationException.class, () -> player.setHealth(0.0));
+        player.setHealth(14.0);
+        player.setFoodLevel(12);
+        player.setSaturation(3.5f);
+        player.setExhaustion(1.25f);
+
+        // Let the tracker pair the sheep and the owner's mailbox apply the queued edits.
+        var plugin = host.manager.getPlugin("BridgePaper");
+        player.getScheduler().runDelayed(plugin, task -> {
+            if (player.getHealth() != 14.0 || player.getFoodLevel() != 12
+                || player.getSaturation() != 3.5f || player.getExhaustion() != 1.25f) {
+                throw new AssertionError("Player getters did not reflect the vitals edits");
+            }
+            sheep.remove();
+            if (!sheep.isDead() || sheep.isValid()) throw new AssertionError("Removed sheep is still live");
+            sheep.remove();
+            net.minecraft.server.Bootstrap.realStdoutPrintln("RUSTOLIA LIVE API VERIFIED");
+        }, null, 20);
     }
 
     public static void main(String[] args) throws Exception {
@@ -196,12 +228,23 @@ final class LiveApiProbe {
                 }
             }
             boolean changedMode = false, oak = false, birch = false, set = false, cleared = false;
+            boolean vitals = false;
             int sheepId = -1;
             var sheepSpawns = new HashSet<Integer>();
-            while (!changedMode || !oak || !birch || !cleared || !sheepSpawns.contains(sheepId)) {
+            var sheepRemovals = new HashSet<Integer>();
+            while (!changedMode || !oak || !birch || !cleared || !vitals || !sheepRemovals.contains(sheepId)) {
                 var packet = client.receivePlayPacket();
                 if (packet instanceof ClientboundAddEntityPacket add && add.getType() == EntityTypes.SHEEP && add.getId() > 0) {
                     sheepSpawns.add(add.getId());
+                }
+                if (packet instanceof ClientboundRemoveEntitiesPacket gone) {
+                    for (int removed : gone.entityIds()) {
+                        if (sheepSpawns.contains(removed)) sheepRemovals.add(removed);
+                    }
+                }
+                if (packet instanceof ClientboundSetHealthPacket health
+                    && health.getHealth() == 14.0f && health.getFood() == 12 && health.getSaturation() == 3.5f) {
+                    vitals = true;
                 }
                 if (packet instanceof ClientboundSystemChatPacket chat && !chat.overlay()) {
                     var message = chat.content().getString();

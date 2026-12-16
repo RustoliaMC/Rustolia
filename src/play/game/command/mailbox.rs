@@ -6,7 +6,10 @@ use super::{
     Player, Roster, Session, World, advancement, effect, enchant, recipe, sounds, team, title,
 };
 use crate::commands::{ExperienceAction, ExperienceUnit, RegionBar};
-use crate::{play::GameModeCause, player_data::BarPlacement};
+use crate::{
+    play::{GameModeCause, PluginVital},
+    player_data::BarPlacement,
+};
 use std::collections::VecDeque;
 use std::io;
 use std::sync::{Arc, Mutex, mpsc};
@@ -52,6 +55,7 @@ pub(in crate::play) enum Request {
     Equip(Box<crate::play::world::farming::Wear>),
     EnforceMode(crate::commands::GameMode),
     PluginMode(crate::commands::GameMode),
+    PluginSetVital(PluginVital),
     PluginSetItem {
         slot: usize,
         item: Option<crate::player_data::Item>,
@@ -655,6 +659,36 @@ impl Player {
         }
     }
 
+    fn apply_plugin_vital(
+        &mut self,
+        session: &mut Session<'_>,
+        vital: PluginVital,
+    ) -> io::Result<()> {
+        // Health bounds can change between submission and mailbox delivery.
+        if let PluginVital::Health(health) = vital
+            && (self.dead() || !(health > 0. && health <= self.max_health()))
+        {
+            return Ok(());
+        }
+        let state = &mut self.life.state;
+        match vital {
+            PluginVital::Health(health) => state.health = health,
+            PluginVital::Food(food) => {
+                state.food = food.clamp(0, 20);
+                state.saturation = state.saturation.min(state.food as f32);
+            }
+            PluginVital::Saturation(saturation) => {
+                state.saturation = saturation.clamp(0., state.food as f32);
+            }
+            PluginVital::Exhaustion(exhaustion) => state.exhaustion = exhaustion.clamp(0., 40.),
+        }
+        // Natural food ticks only sync saturation when it crosses zero.
+        // Explicit plugin edits send the exact saturation to the client.
+        self.life.sent = None;
+        session.publish(self);
+        self.sync_health(session)
+    }
+
     pub(in crate::play::game) fn poll_commands(
         &mut self,
         session: &mut Session<'_>,
@@ -675,6 +709,7 @@ impl Player {
                 Request::PluginMode(mode) => {
                     self.apply_game_mode(mode, session, GameModeCause::Plugin)?;
                 }
+                Request::PluginSetVital(vital) => self.apply_plugin_vital(session, vital)?,
                 Request::PluginSetItem { slot, item } => {
                     if slot >= 36 {
                         let mut inventory = self.inventory.clone();

@@ -25,7 +25,7 @@ impl From<rustolia::play::PlayerDetails> for Status {
     fn from(view: rustolia::play::PlayerDetails) -> Self {
         let life = view.vitals;
         let xp = view.experience;
-        let max_health = rustolia::player_data::Vitals::default().health;
+        let max_health = view.max_health;
         Self {
             health: life.health.clamp(0., max_health),
             food: life.food,
@@ -243,6 +243,7 @@ mod tests {
         assert_eq!(size_of::<Status>(), 52);
         assert_eq!(std::mem::offset_of!(Status, selected), 40);
         let state = Status::from(rustolia::play::PlayerDetails {
+            max_health: 20.,
             inventory: std::sync::Arc::new(std::array::from_fn(|_| None)),
             vitals: rustolia::player_data::Vitals {
                 health: 17.5,
