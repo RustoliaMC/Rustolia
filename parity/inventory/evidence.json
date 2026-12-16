@@ -11320,5 +11320,29 @@
     "kind": "unit",
     "behavior": "Encode relative double pos and integer blockPos, remove UUID, and transform fractional coordinates and yaw about the template pivot.",
     "test": "src/play/world/operator/templates/entities.rs#operator_template_entity_layout_and_transforms"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/validation/NumberComparison.java",
+    "kind": "unit",
+    "behavior": "Verify all six Canvas float comparison modes, null and NaN handling, missing-bound BETWEEN error, and Java Float.toString error formatting.",
+    "test": "tests/config.rs#number_comparison_matches_java_float_rules"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/validation/NumberComparison.java",
+    "kind": "integration",
+    "behavior": "Exercise NumberComparison live through ServerConfig and WorldConfig validation during YAML loading.",
+    "test": "tests/config.rs#live_config_checks_use_canvas_validators"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/validation/StringValidation.java",
+    "kind": "unit",
+    "behavior": "Verify SingleWord, GreedyPhrase, and Identifier validation with example lists, Java Character.isWhitespace, UTF-16 Short.MAX_VALUE bounds, strict namespace/path checks, and normalized path errors.",
+    "test": "tests/config.rs#string_validation_matches_java_whitespace_and_identifier_rules"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/configuration/validation/StringValidation.java",
+    "kind": "integration",
+    "behavior": "Exercise StringValidation live through ServerConfig brand and WorldConfig projectile identifier validation during YAML and patch loading.",
+    "test": "tests/config.rs#live_config_checks_use_canvas_validators"
   }
 ]
