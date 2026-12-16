@@ -1,6 +1,10 @@
 //! Canvas stores suspended pearls by owner in server SavedData. Rust also
 //! checkpoints each dimension's motion state beside other projectiles.
 use super::*;
+use crate::canvas_runtime::util::migration::{
+    CanvasFileMigration, FILE_MIGRATION, MigrationHost, MigrationLogLevel, PearlsMigration,
+    WorldMigrationContext,
+};
 use crate::level::{self, saved};
 use crate::nbt::{Compound, Tag};
 use crate::play::operators::{format_uuid, parse_uuid};
@@ -25,16 +29,21 @@ fn key(fields: &Compound, name: &str) -> io::Result<String> {
     }
 }
 
-fn wrap(mut root: Compound) -> Compound {
-    if matches!(root.get("data"), Some(Tag::Compound(_))) {
-        return root;
+struct StartupMigration;
+
+impl MigrationHost for StartupMigration {
+    fn log(&mut self, level: MigrationLogLevel, message: &str) {
+        let level = match level {
+            MigrationLogLevel::Info => "INFO",
+            MigrationLogLevel::Warn => "WARN",
+        };
+        eprintln!("[{level}] {message}");
     }
-    let mut wrapped = Compound::new();
-    if let Some(version) = root.remove("DataVersion") {
-        wrapped.insert("DataVersion", version);
+
+    fn migration_delay_disabled(&self) -> bool {
+        std::env::var("paper.disableMigrationDelay")
+            .is_ok_and(|value| value.eq_ignore_ascii_case("true"))
     }
-    wrapped.insert("data", Tag::Compound(root));
-    wrapped
 }
 
 impl Pearls {
@@ -43,23 +52,50 @@ impl Pearls {
         if primary.world.copied() {
             return Ok(None);
         }
+        Self::open_saved(levels, &FILE_MIGRATION).map(Some)
+    }
+
+    fn open_saved(levels: &[Mounted], migration: &CanvasFileMigration) -> io::Result<Self> {
+        let primary = &levels[0];
         let root = &primary.directory;
-        let mut prior = saved::read_saved_in(root, "canvas", FILE)?;
-        // The pre-26.1 path is relative to the server working directory.
-        // Use the explicit server root only. Never remove the original
-        // outside the disposable world.
+        let prior = saved::read_saved_in(root, "canvas", FILE)?;
+        if prior
+            .as_ref()
+            .is_some_and(PearlsMigration::is_modern_pearls_tag)
+        {
+            let mut state = Self::restore(levels, prior.as_ref())?;
+            state.prior = prior;
+            return Ok(state);
+        }
+
+        // Only consult an explicit server root for the pre-26.1 file.
+        // A disposable world can import that file but may not remove it.
         let mut source = prior.clone();
         if source.is_none()
             && let Some(server) = &primary.settings.config_root
         {
-            source = match level::read_gzip(&server.join(FILE)) {
+            let context = WorldMigrationContext::new(root, server)?;
+            source = match level::read_gzip(context.old_pearls_path()) {
                 Ok(tag) => Some(tag),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e),
             };
         }
-        let document = source.map(wrap);
-        let mut fields = match document.as_ref().and_then(|doc| doc.get("data")) {
+        let Some(mut document) = source else {
+            return Self::restore(levels, None);
+        };
+
+        migration.import_pearls(&mut StartupMigration, || {
+            PearlsMigration::migrate_pearls_tag(&mut document);
+            let mut state = Self::restore(levels, Some(&document))?;
+            Self::replace(root, prior.as_ref(), &document)?;
+            state.prior = Some(document);
+            Ok(state)
+        })
+    }
+
+    fn restore(levels: &[Mounted], document: Option<&Compound>) -> io::Result<Self> {
+        let mut fields = match document.and_then(|doc| doc.get("data")) {
             Some(Tag::Compound(fields)) => fields.clone(),
             _ => Compound::new(),
         };
@@ -95,18 +131,12 @@ impl Pearls {
                 }
             }
         }
-        if let Some(doc) = document
-            && prior.as_ref() != Some(&doc)
-        {
-            Self::replace(root, prior.as_ref(), &doc)?;
-            prior = Some(doc);
-        }
-        Ok(Some(Self {
-            prior,
+        Ok(Self {
+            prior: None,
             unmounted,
             originals,
             fields,
-        }))
+        })
     }
 
     fn replace(root: &Path, prior: Option<&Compound>, doc: &Compound) -> io::Result<()> {
@@ -169,4 +199,62 @@ impl Pearls {
         self.originals.retain(|uuid, _| seen.contains(uuid));
         Ok(())
     }
+}
+
+#[test]
+fn live_pearls_migration_retains_working_file_and_prefers_world_saved_data() -> io::Result<()> {
+    let server = tempfile::tempdir()?;
+    let root = server.path().join("world");
+    std::fs::create_dir(&root)?;
+    let (world, executor) = World::open(&root, TickRate::default())?;
+    let levels = [Mounted {
+        world: Arc::new(world),
+        settings: PlaySettings {
+            config_root: Some(server.path().to_owned()),
+            ..Default::default()
+        },
+        directory: root.clone(),
+    }];
+    let context = WorldMigrationContext::new(&root, server.path())?;
+    let source = context.old_pearls_path();
+    let bad: Compound = [("Data", Tag::Int(1))].into_iter().collect();
+    let bytes = crate::nbt::encode_gzip_save(&bad)?;
+    std::fs::write(source, &bytes)?;
+    let Err(error) = Pearls::open(&levels) else {
+        panic!("invalid pearl data was accepted");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(std::fs::read(source)?, bytes);
+    assert!(!context.new_pearls_path().exists());
+
+    let legacy: Compound = [
+        ("DataVersion", Tag::Int(crate::chunk::DATA_VERSION)),
+        ("source", Tag::String("working directory".into())),
+    ]
+    .into_iter()
+    .collect();
+    let bytes = crate::nbt::encode_gzip_save(&legacy)?;
+    std::fs::write(source, &bytes)?;
+    let imported = Pearls::open(&levels)?.unwrap();
+    assert_eq!(imported.fields.get("source"), legacy.get("source"));
+    assert_eq!(std::fs::read(source)?, bytes);
+    let mut expected = legacy.clone();
+    PearlsMigration::migrate_pearls_tag(&mut expected);
+    assert_eq!(level::read_gzip(context.new_pearls_path())?, expected);
+
+    let destination: Compound = [("source", Tag::String("world data".into()))]
+        .into_iter()
+        .collect();
+    saved::replace_saved_in(&root, "canvas", FILE, &destination, |_| Ok(()))?;
+    let imported = Pearls::open(&levels)?.unwrap();
+    assert_eq!(imported.fields.get("source"), destination.get("source"));
+    let modern = std::fs::read(context.new_pearls_path())?;
+    assert!(PearlsMigration::is_modern_pearls_tag(&level::read_gzip(
+        context.new_pearls_path()
+    )?));
+    assert_eq!(Pearls::open(&levels)?.unwrap().fields, imported.fields);
+    assert_eq!(std::fs::read(context.new_pearls_path())?, modern);
+    assert_eq!(std::fs::read(source)?, bytes);
+    executor.shutdown().expect("world executor panicked");
+    Ok(())
 }

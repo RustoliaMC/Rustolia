@@ -1,4 +1,5 @@
 use super::{Spawn, boolean, compound, dimension_path, game_type, int, integer, invalid, string};
+use crate::canvas_runtime::world::PerWorldDistanceConfig;
 use crate::nbt::{Compound, Tag};
 use std::io;
 
@@ -109,12 +110,10 @@ impl LevelOverrides {
         if !matches!(difficulty.as_str(), "peaceful" | "easy" | "normal" | "hard") {
             return Err(invalid("invalid Paper difficulty"));
         }
-        let distances = compound(data, "Canvas.Distance")?;
-        let distance = |key| {
-            let distance = distances.and_then(|fields| int(fields, key, -1).ok());
-            // PerWorldDistanceConfig normalizes historical -1 to unset.
-            distance.filter(|&n| n != -1)
-        };
+        let distances = compound(data, "Canvas.Distance")?.cloned().map_or_else(
+            PerWorldDistanceConfig::default,
+            PerWorldDistanceConfig::CODEC.decode,
+        );
         Ok(Self {
             data_version: int(&root, "DataVersion", -1)?,
             spawn,
@@ -124,8 +123,8 @@ impl LevelOverrides {
             difficulty,
             hardcore: boolean(settings, "hardcore", false)?,
             difficulty_locked: boolean(settings, "locked", false)?,
-            view_distance: distance("ViewDistance"),
-            simulation_distance: distance("SimulationDistance"),
+            view_distance: distances.view_distance_as_optional(),
+            simulation_distance: distances.simulation_distance_as_optional(),
             root,
         })
     }

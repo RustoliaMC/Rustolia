@@ -71,15 +71,23 @@ impl PerWorldDistanceConfig {
     }
 
     pub fn view_distance_or_default(&self, properties: &ServerProperties) -> i32 {
-        self.view_distance_as_optional()
-            .filter(|&distance| distance > 0)
-            .unwrap_or(properties.view_distance)
+        self.view_distance_or(properties.view_distance)
     }
 
     pub fn simulation_distance_or_default(&self, properties: &ServerProperties) -> i32 {
+        self.simulation_distance_or(properties.simulation_distance)
+    }
+
+    pub(crate) fn view_distance_or(&self, server_value: i32) -> i32 {
+        self.view_distance_as_optional()
+            .filter(|&distance| distance > 0)
+            .unwrap_or(server_value)
+    }
+
+    pub(crate) fn simulation_distance_or(&self, server_value: i32) -> i32 {
         self.simulation_distance_as_optional()
             .filter(|&distance| distance > 0)
-            .unwrap_or(properties.simulation_distance)
+            .unwrap_or(server_value)
     }
 
     pub fn is_view_distance_overridden(&self) -> bool {

@@ -1,6 +1,7 @@
 //! Preserve imported Paper overrides. Native overrides follow the same
 //! per-dimension ownership as the native spawn file.
 use super::*;
+use crate::canvas_runtime::world::PerWorldDistanceConfig;
 use crate::nbt::{Compound, Tag};
 use tempfile::NamedTempFile;
 
@@ -9,7 +10,7 @@ const NAMES: [&str; 2] = ["ViewDistance", "SimulationDistance"];
 pub(in crate::play::world) struct Overrides {
     path: PathBuf,
     prior: Option<Compound>,
-    pub(in crate::play::world) values: [i32; 2],
+    pub(in crate::play::world) config: PerWorldDistanceConfig,
 }
 
 fn read(path: &Path) -> io::Result<Option<Compound>> {
@@ -27,35 +28,36 @@ impl Overrides {
             .marker
             .with_file_name(format!("rustolia.{level}.distance.dat"));
         let prior = read(&path)?;
-        let mut values = [
-            save.view_distance.unwrap_or(-1),
-            save.simulation_distance.unwrap_or(-1),
-        ];
-        if let Some(root) = &prior {
+        let config = if let Some(root) = &prior {
             let Some(Tag::Compound(data)) = root.get("Canvas.Distance") else {
                 return Err(invalid("missing Canvas.Distance record"));
             };
-            for (i, field) in NAMES.into_iter().enumerate() {
-                let Some(Tag::Int(value)) = data.get(field) else {
-                    return Err(invalid("missing distance override"));
-                };
-                values[i] = *value;
+            if NAMES
+                .iter()
+                .any(|name| !matches!(data.get(name), Some(Tag::Int(_))))
+            {
+                return Err(invalid("missing distance override"));
             }
-        }
+            (PerWorldDistanceConfig::CODEC.decode)(data.clone())
+        } else {
+            PerWorldDistanceConfig::new(save.view_distance, save.simulation_distance)
+        };
         Ok(Self {
             path,
             prior,
-            values,
+            config,
         })
     }
 
     pub(in crate::play::world) fn set(
         &mut self,
         save: &Save,
-        index: usize,
+        simulation: bool,
         value: i32,
     ) -> io::Result<()> {
-        if self.values[index] == value {
+        let view = self.config.snapshot_view_distance();
+        let tick = self.config.snapshot_simulation_distance();
+        if (if simulation { tick } else { view }) == value {
             return Ok(());
         }
         save.check_writer()?;
@@ -64,15 +66,21 @@ impl Overrides {
         if read(&self.path)? != self.prior {
             return Err(invalid("distance overrides changed outside the server"));
         }
-        let mut values = self.values;
-        values[index] = value;
+        let config = PerWorldDistanceConfig::new(Some(view), Some(tick));
+        if simulation {
+            config.set_simulation_distance(value);
+        } else {
+            config.set_view_distance(value);
+        }
+        let encoded = (PerWorldDistanceConfig::CODEC.encode)(&config);
         let mut root = self.prior.clone().unwrap_or_default();
         let mut data = match root.remove("Canvas.Distance") {
             Some(Tag::Compound(fields)) => fields,
             _ => Compound::new(),
         };
-        for (field, value) in NAMES.into_iter().zip(values) {
-            data.insert(field, Tag::Int(value));
+        // Native sidecars written by older servers require both integer fields.
+        for field in NAMES {
+            data.insert(field, encoded.get(field).cloned().unwrap_or(Tag::Int(-1)));
         }
         root.insert("DataVersion", Tag::Int(DATA_VERSION));
         root.insert("Canvas.Distance", Tag::Compound(data));
@@ -84,7 +92,7 @@ impl Overrides {
         } else {
             stage.persist(&self.path)?;
         }
-        self.values = values;
+        self.config = config;
         self.prior = Some(root);
         File::open(dir)?.sync_all()?;
         Ok(())

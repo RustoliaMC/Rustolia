@@ -4280,7 +4280,7 @@
   {
     "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/FasterRandomSource.java",
     "kind": "unit",
-    "behavior": "Exercise JDK Xoroshiro128PlusPlus vectors and interleaved tick selections and growth draws with the high int and bounded integer paths.",
+    "behavior": "Exercise the shared FasterRandomSource used by live farming with JDK vectors and interleaved tick selections and growth draws.",
     "test": "src/play/world/farming/index.rs#jdk_farm_selection_interleaves_growth_draws_across_three_words"
   },
   {
@@ -11968,5 +11968,41 @@
     "kind": "unit",
     "behavior": "Check raw snapshots, server property fallbacks and set/unset behavior across the signed integer range.",
     "test": "src/canvas_runtime/util/migration_random_tests.rs#distance_snapshots_and_defaults_distinguish_missing_and_nonpositive_overrides"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/PerWorldDistanceConfig.java",
+    "kind": "unit",
+    "behavior": "Mounted Canvas setters persist a positive view override, use server properties for zero simulation distance, and restore both settings on reopen.",
+    "test": "src/play/world/distances.rs#mounted_distances_persist_canvas_overrides_and_keep_plugin_settings_separate"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/PerWorldDistanceConfig.java",
+    "kind": "unit",
+    "behavior": "WorldAccess plugin getters and setters see live effective distances while their transient requests leave the persisted overrides intact.",
+    "test": "src/play/world/distances.rs#mounted_distances_persist_canvas_overrides_and_keep_plugin_settings_separate"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/PerWorldDistanceConfig.java",
+    "kind": "unit",
+    "behavior": "The imported level.dat decoder normalizes the legacy sentinel and applies Canvas numeric conversion while preserving the source NBT.",
+    "test": "src/play/world/distances.rs#imported_canvas_distances_use_the_level_dat_codec"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/migration/CanvasFileMigration.java",
+    "kind": "unit",
+    "behavior": "Startup can retry a failed coordinated pearl import, and skips rewriting an already modern world destination.",
+    "test": "src/play/dimensions/pearls.rs#live_pearls_migration_retains_working_file_and_prefers_world_saved_data"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/migration/PearlsMigration.java",
+    "kind": "unit",
+    "behavior": "Live startup rejects invalid legacy pearl data before publishing the world destination and retains the original file on both failure and success.",
+    "test": "src/play/dimensions/pearls.rs#live_pearls_migration_retains_working_file_and_prefers_world_saved_data"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/migration/PearlsMigration.java",
+    "kind": "unit",
+    "behavior": "Startup wraps an existing unwrapped world destination even when a working-directory source exists, preserving destination precedence.",
+    "test": "src/play/dimensions/pearls.rs#live_pearls_migration_retains_working_file_and_prefers_world_saved_data"
   }
 ]

@@ -1,10 +1,9 @@
 //! ServerLevel.optimiseRandomTick and the farm subset of Moonrise's
 //! per-section ticking block list. Locations are packed in YZX order.
 use super::{berries, crops, grass, leaves, saplings};
+pub(in crate::play::world) use crate::canvas_runtime::util::FasterRandomSource as FastRandom;
 use crate::chunk::{BlockState, ChunkData, ChunkSection};
-use crate::random::{
-    PositionalRandomFactory, RandomSource, RandomState, XoroshiroRandomSource, position_seed,
-};
+use crate::random::RandomSource;
 use std::collections::BTreeMap;
 use std::io;
 
@@ -170,96 +169,6 @@ impl Index {
             }
         }
         Ok(())
-    }
-}
-
-/// RegionizedWorldData.simpleUnsafeLocalRandom normally uses Canvas's
-/// FasterRandomSource. Its JDK Xoroshiro128PlusPlus has the same seed and
-/// word stream as the Minecraft source, but uses the high int and JDK bounds.
-#[derive(Clone)]
-pub(in crate::play::world) struct FastRandom(XoroshiroRandomSource);
-
-impl FastRandom {
-    pub(in crate::play::world) fn new(seed: i64) -> Self {
-        Self(XoroshiroRandomSource::new(seed))
-    }
-}
-
-impl RandomSource for FastRandom {
-    type Fork = Self;
-    type Factory = FastFactory;
-    type State = RandomState<[u64; 2]>;
-
-    fn state(&self) -> Self::State {
-        self.0.state()
-    }
-
-    fn from_state(state: Self::State) -> Option<Self> {
-        XoroshiroRandomSource::from_state(state).map(Self)
-    }
-
-    fn fork(&mut self) -> Self {
-        Self::new(self.next_long())
-    }
-
-    fn fork_positional(&mut self) -> FastFactory {
-        FastFactory(self.next_long())
-    }
-
-    fn set_seed(&mut self, seed: i64) {
-        self.0.set_seed(seed);
-    }
-
-    fn next_bits(&mut self, bits: u32) -> u32 {
-        self.0.next_bits(bits)
-    }
-
-    fn next_long(&mut self) -> i64 {
-        self.0.next_long()
-    }
-
-    fn next_bounded(&mut self, bound: i32) -> i32 {
-        assert!(bound > 0);
-        let mask = bound - 1;
-        if bound & mask == 0 {
-            return self.next_int() & mask;
-        }
-        loop {
-            let u = self.next_bits(31) as i32;
-            let candidate = u % bound;
-            if (u - candidate).wrapping_add(mask) >= 0 {
-                return candidate;
-            }
-        }
-    }
-
-    fn next_double(&mut self) -> f64 {
-        (self.next_long() as u64 >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    fn gaussian_cache(&mut self) -> &mut Option<f64> {
-        self.0.gaussian_cache()
-    }
-}
-
-pub(in crate::play::world) struct FastFactory(i64);
-
-impl PositionalRandomFactory for FastFactory {
-    type Source = FastRandom;
-
-    fn at(&self, x: i32, y: i32, z: i32) -> FastRandom {
-        FastRandom::new(self.0 ^ position_seed(x, y, z))
-    }
-
-    fn from_hash_of(&self, name: &str) -> FastRandom {
-        let hash = name
-            .encode_utf16()
-            .fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(i32::from(c)));
-        FastRandom::new(self.0 ^ i64::from(hash))
-    }
-
-    fn from_seed(&self, seed: i64) -> FastRandom {
-        FastRandom::new(seed)
     }
 }
 

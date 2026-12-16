@@ -120,34 +120,34 @@ impl CanvasFileMigration {
         context: &WorldMigrationContext,
         host: &mut impl MigrationHost,
     ) -> Result<(), MigrationError> {
+        let mut shown = lock(&self.message_shown);
+        if PearlsMigration.has_old_data(context)? && !PearlsMigration.has_new_data(context)? {
+            Self::conduct_pearls(&mut shown, host, || PearlsMigration.conduct(context))?;
+        }
+        Ok(())
+    }
+
+    /// Run the same coordinator around an import into the live SavedData store.
+    pub(crate) fn import_pearls<T>(
+        &self,
+        host: &mut impl MigrationHost,
+        import: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        Self::conduct_pearls(&mut lock(&self.message_shown), host, || {
+            import().map_err(MigrationError::wrap("Couldn't conduct pearl migration"))
+        })
+        .map_err(|error| io::Error::new(error.cause.kind(), error))
+    }
+
+    fn conduct_pearls<T>(
+        shown: &mut bool,
+        host: &mut impl MigrationHost,
+        conduct: impl FnOnce() -> Result<T, MigrationError>,
+    ) -> Result<T, MigrationError> {
         use MigrationLogLevel::{Info, Warn};
 
-        // Each registered type appears once, and startup migrations run serially.
-        let migrations: [(&str, &dyn Migration); 1] = [("PEARLS", &PearlsMigration)];
-        let mut shown = lock(&self.message_shown);
-        let mut todo = Vec::new();
-        for (name, migration) in migrations {
-            if migration.has_old_data(context)? && !migration.has_new_data(context)? {
-                todo.push((name, migration));
-            }
-        }
-        if todo.is_empty() {
-            return Ok(());
-        }
-
         host.log(Info, "Beginning migration of Canvas filesave features");
-        let names = todo
-            .iter()
-            .map(|(name, _)| *name)
-            .collect::<Vec<_>>()
-            .join(", ");
-        host.log(
-            Info,
-            &format!(
-                "{} migration types awaiting conduction: [{names}]",
-                todo.len()
-            ),
-        );
+        host.log(Info, "1 migration types awaiting conduction: [PEARLS]");
         if !*shown {
             *shown = true;
             host.log(
@@ -167,15 +167,13 @@ impl CanvasFileMigration {
             host.log(Info, "Continuing with Canvas file migration, please wait");
         }
 
-        for (name, migration) in todo {
-            host.log(Info, &format!("Conducting {name} migration"));
-            migration.conduct(context)?;
-        }
+        host.log(Info, "Conducting PEARLS migration");
+        let result = conduct()?;
         host.log(
             Info,
             "All Canvas features migrated successfully, continuing with startup",
         );
-        Ok(())
+        Ok(result)
     }
 }
 

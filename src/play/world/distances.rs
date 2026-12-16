@@ -97,9 +97,8 @@ impl World {
             |p| [p.view_distance, p.simulation_distance],
         );
         let overrides = save::canvas::Overrides::open(&self.save)?;
-        let [load, tick] = overrides.values;
-        let load = if load > 0 { load } else { view };
-        let tick = if tick > 0 { tick } else { simulation };
+        let load = overrides.config.view_distance_or(view);
+        let tick = overrides.config.simulation_distance_or(simulation);
         self.distances = Some(Arc::new(Distances {
             server: [view, simulation],
             overrides: Mutex::new(overrides),
@@ -119,16 +118,14 @@ impl World {
             .distances
             .as_ref()
             .ok_or_else(|| invalid("distances unavailable"))?;
-        let index = usize::from(simulation);
         let mut state = distances.overrides.lock().unwrap();
         if let Some(new) = value {
-            state.set(&self.save, index, new)?;
+            state.set(&self.save, simulation, new)?;
         }
-        let current = state.values[index];
-        let effective = if current <= 0 {
-            distances.server[index]
+        let effective = if simulation {
+            state.config.simulation_distance_or(distances.server[1])
         } else {
-            current
+            state.config.view_distance_or(distances.server[0])
         };
         if value.is_some() {
             let field = if simulation {
@@ -299,4 +296,87 @@ impl View {
         }
         Ok(())
     }
+}
+
+#[test]
+fn mounted_distances_persist_canvas_overrides_and_keep_plugin_settings_separate() -> io::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let properties = ServerProperties::from_bytes(b"view-distance=12\nsimulation-distance=8\n")?;
+    let (mut world, executor) = World::open(root.path(), TickRate::default())?;
+    world.configure_distances(Some(&properties))?;
+    let api = world.access();
+    assert_eq!([api.view_distance(), api.simulation_distance()], [12, 8]);
+
+    assert_eq!(world.canvas_distance(false, Some(9))?, 9);
+    assert_eq!(world.canvas_distance(true, Some(0))?, 8);
+    assert_eq!([api.view_distance(), api.simulation_distance()], [9, 8]);
+    assert!(api.set_view_distance(6));
+    assert!(api.set_simulation_distance(4));
+    assert_eq!([api.view_distance(), api.simulation_distance()], [6, 4]);
+    assert_eq!(world.canvas_distance(false, None)?, 9);
+    assert_eq!(world.canvas_distance(true, None)?, 8);
+    executor.shutdown().expect("world executor panicked");
+    drop(api);
+    drop(world);
+
+    let (mut world, executor) = World::open(root.path(), TickRate::default())?;
+    world.configure_distances(Some(&properties))?;
+    let api = world.access();
+    assert_eq!([api.view_distance(), api.simulation_distance()], [9, 8]);
+    assert_eq!(world.canvas_distance(false, Some(-1))?, 12);
+    assert_eq!(api.view_distance(), 12);
+    let sidecar = crate::level::read_gzip(&root.path().join("rustolia.overworld.distance.dat"))?;
+    let Some(crate::nbt::Tag::Compound(fields)) = sidecar.get("Canvas.Distance") else {
+        panic!("missing sidecar distance record");
+    };
+    assert_eq!(fields.get("ViewDistance"), Some(&crate::nbt::Tag::Int(-1)));
+    assert_eq!(
+        fields.get("SimulationDistance"),
+        Some(&crate::nbt::Tag::Int(0))
+    );
+    executor.shutdown().expect("world executor panicked");
+    Ok(())
+}
+
+#[test]
+fn imported_canvas_distances_use_the_level_dat_codec() -> io::Result<()> {
+    use crate::nbt::{Compound, Tag};
+
+    let spawn = [
+        ("pos", Tag::IntArray(vec![0, 64, 0])),
+        ("yaw", Tag::Float(0)),
+        ("pitch", Tag::Float(0)),
+    ]
+    .into_iter()
+    .collect();
+    let difficulty = [
+        ("difficulty", Tag::String("normal".into())),
+        ("hardcore", Tag::Byte(0)),
+        ("locked", Tag::Byte(0)),
+    ]
+    .into_iter()
+    .collect();
+    let distances = [
+        ("ViewDistance", Tag::Short(-1)),
+        ("SimulationDistance", Tag::Double(6.75_f64.to_bits())),
+    ]
+    .into_iter()
+    .collect();
+    let data = [
+        ("spawn", Tag::Compound(spawn)),
+        ("game_time", Tag::Long(0)),
+        ("game_type", Tag::Int(0)),
+        ("initialized", Tag::Byte(1)),
+        ("Canvas.Distance", Tag::Compound(distances)),
+        ("difficulty_settings", Tag::Compound(difficulty)),
+    ]
+    .into_iter()
+    .collect();
+    let root: Compound = [("data", Tag::Compound(data))].into_iter().collect();
+    let loaded = crate::level::LevelOverrides::from_nbt("minecraft:overworld", root.clone())?;
+    assert_eq!(loaded.view_distance, None);
+    assert_eq!(loaded.simulation_distance, Some(6));
+    assert_eq!(loaded.as_nbt(), &root);
+    Ok(())
 }
