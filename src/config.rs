@@ -17,6 +17,7 @@ mod fields;
 mod log_cleaner;
 mod paper_canvas;
 mod reload;
+mod time_span;
 mod validate;
 
 pub use drops::{
@@ -36,6 +37,8 @@ pub use reload::{
     CANVAS_CONFIG_VERSION, ConfigChange, ConfigReloadReport, ConfigReloader, LiveDimensionConfig,
     LiveServerConfig, LiveServerSnapshot,
 };
+
+pub use time_span::{TimeSpan, TimeUnit};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;

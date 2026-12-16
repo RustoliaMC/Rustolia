@@ -161,3 +161,133 @@ fn roundtrip(end: bool) -> io::Result<()> {
     assert_eq!(saved.inventory(0), data.inventory(0));
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn live_credits_echo_ping_and_reject_wrong_body_lengths() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let properties = ServerProperties::from_bytes(
+        b"server-port=0\nlevel-name=world\nonline-mode=false\nwhite-list=false\nlevel-seed=-123456771\n\
+          generate-structures=false\nview-distance=2\nsimulation-distance=2\n",
+    )?;
+    let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
+    let server = LocalServer::with_properties(
+        DedicatedWorld::resolve(root.path(), &properties)?,
+        registry,
+        PlaySettings {
+            threshold: -1,
+            ..PlaySettings::default()
+        },
+    )?;
+    end_pair(&server)?;
+    let end = &server.worlds.get(BuiltinDimension::End).unwrap().world;
+    let (view, _) = end.watch(ChunkPos::new(6, 0))?;
+    end.set_block(&view, [100, 48, 0], BlockState::new("minecraft:obsidian"))?;
+    end.set_block(&view, [100, 49, 0], BlockState::new("minecraft:air"))?;
+    end.set_block(&view, [100, 50, 0], BlockState::new("minecraft:air"))?;
+    end.save_chunks()?;
+    let store = PlayerStore::open_disposable(root.path().join("world"))?;
+
+    for (name, size) in [("CreditsShort", 7), ("CreditsLong", 9)] {
+        let profile = Profile::offline(name)?;
+        let mut data = PlayerData::new_creative(
+            name,
+            profile.id,
+            PlayerPose {
+                pos: [100.5, 49., 0.5],
+                grounded: true,
+                ..Default::default()
+            },
+        )?;
+        data.set_dimension(BuiltinDimension::End);
+        store.save(&data)?;
+        let socket = std::net::TcpStream::connect(server.address())?;
+        socket.set_read_timeout(Some(Duration::from_secs(20)))?;
+        let mut client = Connection::new(socket);
+        let mut handshake = b"\x89\x06\x09localhost".to_vec();
+        handshake.extend(server.address().port().to_be_bytes());
+        handshake.push(2);
+        client.send(0, &handshake)?;
+        let mut hello = vec![name.len() as u8];
+        hello.extend(name.as_bytes());
+        hello.extend([0; 16]);
+        client.send(0, &hello)?;
+        assert_eq!(client.receive()?.id, 2);
+        client.send(3, &[])?;
+        loop {
+            let packet = client.receive()?;
+            match packet.id {
+                3 => break,
+                4 => client.send(4, &packet.payload)?,
+                15 => client.send(7, &[0])?,
+                _ => (),
+            }
+        }
+        client.send(3, &[])?;
+        let teleport = receive_until(&mut client, |packet| packet.id == 73)?;
+        let id_len = teleport
+            .payload
+            .iter()
+            .position(|byte| byte & 128 == 0)
+            .unwrap()
+            + 1;
+        let mut reply = teleport.payload[..id_len + 24].to_vec();
+        reply.extend(&teleport.payload[id_len + 48..id_len + 56]);
+        client.send(0, &reply)?;
+        client.send(44, &[])?;
+        let mut movement = Vec::new();
+        for coordinate in [103.5_f64, 49., 0.5] {
+            movement.extend(coordinate.to_be_bytes());
+        }
+        movement.push(1);
+        client.send(30, &movement)?;
+        receive_until(&mut client, |packet| {
+            packet.id == 39 && packet.payload == [4, 0, 0, 0, 0]
+        })?;
+
+        let ping = (-123_456_789_i64).to_be_bytes();
+        client.send(38, &ping)?;
+        assert_eq!(
+            receive_until(&mut client, |packet| packet.id == 63)?.payload,
+            ping
+        );
+        client.send(38, &vec![0; size])?;
+        loop {
+            match client.receive() {
+                Ok(packet) => assert_ne!(packet.id, 63),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+                    ) =>
+                {
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    server.shutdown()
+}
+
+fn receive_until(
+    client: &mut Connection<std::net::TcpStream>,
+    matches: impl Fn(&Packet) -> bool,
+) -> io::Result<Packet> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for play packet"
+        );
+        let packet = client.receive()?;
+        if matches(&packet) {
+            return Ok(packet);
+        }
+        match packet.id {
+            11 => client.send(11, &32_f32.to_be_bytes())?,
+            45 => client.send(28, &packet.payload)?,
+            _ => (),
+        }
+    }
+}

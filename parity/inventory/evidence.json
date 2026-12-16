@@ -10916,7 +10916,7 @@
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetCommandBlockPacket.java",
     "kind": "integration",
-    "behavior": "Gate command block edits on a ready creative operator, save command text and update mode and conditional state.",
+    "behavior": "Play packet 55 sends the pinned region-threading rejection to both non-operators and creative operators. The command block and its block entity state stay unchanged.",
     "test": "src/play/game/operator_packets/tests.rs#operator_packet_owner_permissions_and_persistence"
   },
   {
@@ -11104,5 +11104,95 @@
     "kind": "differential",
     "behavior": "Compare reply acceptance, latency windows, timeout and alternate-mode handling against the Canvas trace.",
     "test": "tests/keepalive_parity.rs#keepalive_windows_timeouts_and_replies_match_both_canvas_paths"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetCommandMinecartPacket.java",
+    "kind": "integration",
+    "behavior": "Play packet 56 sends the pinned command-minecart region-threading rejection to both non-operators and creative operators.",
+    "test": "src/play/game/operator_packets/tests.rs#operator_packet_owner_permissions_and_persistence"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetStructureBlockPacket.java",
+    "kind": "integration",
+    "behavior": "Play packet 60 saves a compressed structure template, prepares a mismatched load size, then places the mirrored and rotated blocks while preserving the structure-void destination. Verify owner updates, failure feedback and persistence after reopening.",
+    "test": "src/play/game/operator_packets/tests.rs#operator_packet_owner_permissions_and_persistence"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundTestInstanceBlockActionPacket.java",
+    "kind": "integration",
+    "behavior": "Play packet 65 Query and Init return status without editing block entity data. Set and Reset publish owner updates, including the reset status and removal of the error message. The fixture also verifies the data updates for Save, Export and Run with an unknown test and persistence after reopening.",
+    "test": "src/play/game/operator_packets/tests.rs#operator_packet_owner_permissions_and_persistence"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ServerboundPongPacket.java",
+    "kind": "integration",
+    "behavior": "Configuration packet 5 consumes signed 32-bit pongs without a reply or exhausting the pending task budget. A truncated or trailing body fails with invalid data.",
+    "test": "src/protocol/configuration/session.rs#configuration_pong_is_a_no_op_and_requires_exactly_four_bytes"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ServerboundPongPacket.java",
+    "kind": "integration",
+    "behavior": "Live Play packet 45 consumes a signed 32-bit pong without a reply. A subsequent ping still receives its own echo. Three-byte and five-byte pongs terminate the connection.",
+    "test": "tests/player_animations_integration.rs#live_play_accepts_pong_and_echoes_ping_but_rejects_wrong_body_lengths"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/ping/ServerboundPingRequestPacket.java",
+    "kind": "unit",
+    "behavior": "Round-trip the signed 64-bit ping body, rejecting every truncated prefix and a trailing byte.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_require_complete_bodies"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/ping/ServerboundPingRequestPacket.java",
+    "kind": "integration",
+    "behavior": "Status packet 1 rejects an empty body, a truncated long and a long with a trailing byte, then closes the connection.",
+    "test": "tests/status.rs#status_ping_rejects_truncated_and_trailing_bodies"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/ping/ServerboundPingRequestPacket.java",
+    "kind": "integration",
+    "behavior": "Live Play packet 38 echoes the signed 64-bit value in packet 63. A truncated long or trailing byte terminates the connection.",
+    "test": "tests/player_animations_integration.rs#live_play_accepts_pong_and_echoes_ping_but_rejects_wrong_body_lengths"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/ping/ServerboundPingRequestPacket.java",
+    "kind": "integration",
+    "behavior": "While the player is watching End credits, Play packet 38 echoes the signed long and terminates the connection on either a truncated or a trailing body.",
+    "test": "src/play/game/portal/roundtrip.rs#live_credits_echo_ping_and_reject_wrong_body_lengths"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/TimeSpan.java",
+    "kind": "unit",
+    "behavior": "Parse every Canvas alias case-insensitively with Java trim and regex whitespace rules, preserve signed-long parse bounds and format counts using the first unit alias.",
+    "test": "src/config/time_span.rs#parses_canvas_aliases_and_formats_the_first_alias"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/TimeSpan.java",
+    "kind": "unit",
+    "behavior": "Construct signed spans and reject units without an alias. Verify signed-long nanosecond conversion limits and whole-unit conversion truncation.",
+    "test": "src/config/time_span.rs#signed_construction_and_nano_conversion_match_java_long_bounds"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/TimeSpan.java",
+    "kind": "unit",
+    "behavior": "Verify the default Instant arithmetic, estimated week, month and year durations after opting in, mutable opt-in and signed nanosecond overflow in large-unit mode.",
+    "test": "src/config/time_span.rs#instant_arithmetic_distinguishes_native_and_large_unit_modes"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/TimeSpan.java",
+    "kind": "unit",
+    "behavior": "Accept the two endpoints of the Java Instant range and reject a nanosecond beyond either endpoint.",
+    "test": "src/config/time_span.rs#rejects_instants_outside_java_bounds"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/TimeSpan.java",
+    "kind": "integration",
+    "behavior": "Validate unit aliases and signed-long parse bounds in the live autosave and log cleaner configuration fields. Reject large autosave units.",
+    "test": "tests/config.rs#validate_server_fields_and_time_units"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/TimeSpan.java",
+    "kind": "integration",
+    "behavior": "Apply the parsed day and week spans to the startup log cleaner. Remove files strictly before the cutoff and retain files exactly at the cutoff.",
+    "test": "src/config/log_cleaner.rs#startup_cleaner_uses_strict_day_and_week_cutoffs_and_skips_special_entries"
   }
 ]

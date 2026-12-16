@@ -5,6 +5,7 @@ use crate::chunk_wire::{ChunkIds, LightPacket};
 use crate::commands::view::Swing;
 use crate::level::BuiltinDimension;
 use crate::protocol::{ClientInformation, ConfiguredClient, Packet, keepalive::Reply};
+use crate::protocol_game::{ServerboundPingRequestPacket, WireCodec};
 use std::io::Read;
 use std::time::{Duration, Instant};
 
@@ -731,9 +732,9 @@ impl Player {
             16 | 23 | 27 | 45 | 55 | 56 | 59 | 60 | 61 | 65 => {
                 self.operator_packet(session, packet.id, data)?;
             }
-            id if self.life.sleeping.is_some()
-                && !matches!(id, 0 | 5..=15 | 30..=33 | 38 | 42 | 44) => {}
-            id if self.dead() && !matches!(id, 0 | 6 | 10..=15 | 38 | 44) => {}
+            id if self.life.sleeping.is_some() && !matches!(id, 0 | 5..=15 | 30..=33 | 42 | 44) => {
+            }
+            id if self.dead() && !matches!(id, 0 | 6 | 10..=15 | 44) => {}
             0 => {
                 let id = varint(&mut data, 5)?;
                 if id == self.teleport {
@@ -923,10 +924,6 @@ impl Player {
                     }
                 }
             }
-            38 if data.len() == 8 => {
-                conn.send(63, data)?;
-                conn.flush_packets()?;
-            }
             39 if !self.waiting => self.handle_place_recipe(session, data)?,
             40 => {
                 let [flags] = read(&mut data)?;
@@ -1011,8 +1008,8 @@ impl Player {
             67 if !self.waiting => self.use_item(session, data)?,
             68 if !self.waiting => command::canvas::help::click(session, data)?,
             // Guarded actions above are ignored when the player's state disallows them.
-            1 | 3 | 5 | 7 | 8 | 9 | 17 | 18 | 20 | 24 | 26 | 36 | 37 | 38 | 39 | 42 | 43 | 49
-            | 52 | 53 | 57 | 58 | 62 | 63 | 64 | 67 | 68 => (),
+            1 | 3 | 5 | 7 | 8 | 9 | 17 | 18 | 20 | 24 | 26 | 36 | 37 | 39 | 42 | 43 | 49 | 52
+            | 53 | 57 | 58 | 62 | 63 | 64 | 67 | 68 => (),
             _ => return Err(invalid("unknown game packet")),
         }
         Ok(())
@@ -1555,15 +1552,16 @@ pub(super) fn run(
                         keepalive.handoff();
                     }
                 }
+            } else if packet.id == 38 {
+                // Ping requests use the same listener while the player watches credits.
+                let ping = ServerboundPingRequestPacket::decode(&packet.payload)
+                    .map_err(|_| invalid("invalid ping request"))?;
+                conn.send(63, &ping.time.to_be_bytes())?;
+                conn.flush_packets()?;
             } else {
                 let id = packet.id;
                 if player.watching_credits() && (id != 12 || packet.payload != [0]) {
-                    if player.operator_packet(&mut session, id, &packet.payload)? {
-                        continue;
-                    }
-                    if id == 38 && packet.payload.len() == 8 {
-                        session.conn.send(63, &packet.payload)?;
-                    }
+                    player.operator_packet(&mut session, id, &packet.payload)?;
                     continue;
                 }
                 let previous = player.pose.pos;

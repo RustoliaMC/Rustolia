@@ -108,6 +108,41 @@ fn barrier(client: &mut Client, reject_swings: bool) {
     });
 }
 
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn live_play_accepts_pong_and_echoes_ping_but_rejects_wrong_body_lengths() {
+    let world = tempfile::tempdir().unwrap();
+    let server = start(&world);
+    let ping = i64::MIN.to_be_bytes();
+    let mut client = connect(&server, "Probe");
+    client.send(45, &i32::MIN.to_be_bytes()).unwrap();
+    client.send(38, &ping).unwrap();
+    let response = until(&mut client, |packet| packet.id == 63);
+    assert_eq!(response.payload, ping);
+    drop(client);
+
+    for (index, (id, size)) in [(45, 3), (45, 5), (38, 7), (38, 9)].into_iter().enumerate() {
+        let mut client = connect(&server, &format!("Malformed{index}"));
+        client.send(id, &vec![0; size]).unwrap();
+        loop {
+            match client.receive() {
+                Ok(packet) => assert_ne!(packet.id, 63),
+                Err(error) => {
+                    assert!(
+                        matches!(
+                            error.kind(),
+                            ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset
+                        ),
+                        "{error}"
+                    );
+                    break;
+                }
+            }
+        }
+    }
+    server.shutdown().unwrap();
+}
+
 fn expect_swing(client: &mut Client, entity: i32, hand: i32, animation: i32, duration: i32) {
     let packet = until(client, |packet| packet.id == SWING_ANIMATION);
     let mut body = PacketReader::new(&packet.payload);

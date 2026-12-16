@@ -75,9 +75,9 @@ impl Player {
         session: &mut Session<'_>,
         id: u32,
         body: &[u8],
-    ) -> io::Result<bool> {
+    ) -> io::Result<()> {
         let Some(action) = Action::decode(id, body)? else {
-            return Ok(false);
+            return Ok(());
         };
         let feedback = match action {
             Action::Pong | Action::Unsupported => None,
@@ -105,7 +105,7 @@ impl Player {
                     || self.life.sleeping.is_some()
                     || !can_edit(self.abilities.mode, session.slot.operator_level())
                 {
-                    return Ok(true);
+                    return Ok(());
                 }
                 match session.world.edit_operator_block(&session.view, edit)? {
                     OperatorUpdate::None => None,
@@ -124,7 +124,7 @@ impl Player {
         if let Some(feedback) = feedback {
             send_feedback(session, feedback)?;
         }
-        Ok(true)
+        Ok(())
     }
 }
 

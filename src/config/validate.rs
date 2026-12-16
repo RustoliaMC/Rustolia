@@ -1,4 +1,4 @@
-use super::{CanvasConfig, ServerConfig, WorldConfig, invalid};
+use super::{CanvasConfig, ServerConfig, TimeSpan, WorldConfig, invalid};
 use std::io;
 use std::time::Duration;
 
@@ -7,9 +7,12 @@ impl CanvasConfig {
     /// saves. TimeSpan.asNanoSpan checks signed long overflow at scheduling
     /// time, after configuration parsing has accepted the count and unit.
     pub fn autosave_interval(&self) -> io::Result<Option<Duration>> {
-        let span = valid_time_span(&self.server.autosave.autosave_frequency, false)
-            .ok_or_else(|| invalid("invalid autosave.autosave-frequency"))?;
-        let nanos = i64::try_from(span)
+        let span = TimeSpan::parse(self.server.autosave.autosave_frequency.as_str())
+            .map_err(|_| invalid("invalid autosave.autosave-frequency"))?;
+        span.verify_isnt_large_unit()
+            .map_err(|_| invalid("invalid autosave.autosave-frequency"))?;
+        let nanos = span
+            .as_nano_span()
             .map_err(|_| invalid("autosave.autosave-frequency exceeds signed long nanoseconds"))?;
         Ok((nanos > 0).then(|| Duration::from_nanos(nanos as u64)))
     }
@@ -60,12 +63,12 @@ impl ServerConfig {
                 "purpur-containers.barrel-rows must be between 1 and 6",
             ));
         }
-        if valid_time_span(&self.autosave.autosave_frequency, false).is_none() {
-            return Err(invalid("invalid autosave.autosave-frequency"));
-        }
+        TimeSpan::parse(self.autosave.autosave_frequency.as_str())
+            .and_then(|span| span.verify_isnt_large_unit().map(|_| ()))
+            .map_err(|_| invalid("invalid autosave.autosave-frequency"))?;
         // Check the cleaner's configuration without reading or removing logs.
         if self.logs.enable_log_cleaner
-            && valid_time_span(&self.logs.cleaner_time_span, true).is_none()
+            && TimeSpan::parse(self.logs.cleaner_time_span.as_str()).is_err()
         {
             return Err(invalid("invalid logs.cleaner-time-span"));
         }
@@ -127,33 +130,4 @@ impl WorldConfig {
         }
         Ok(())
     }
-}
-
-// io.canvasmc.canvas.util.TimeSpan.parse accepts a positive or zero Java
-// long, optional ASCII whitespace and a case-insensitive unit alias. Use
-// i128 so every valid count fits even for ChronoUnit.YEARS.
-pub(super) fn valid_time_span(text: &str, accept_large: bool) -> Option<i128> {
-    const SECOND: i128 = 1_000_000_000;
-    const DAY: i128 = 86_400 * SECOND;
-    const YEAR: i128 = 31_556_952 * SECOND; // ChronoUnit.getDuration()
-    let text = text.trim_matches(|c| c <= ' ');
-    let index = text.find(|c: char| !c.is_ascii_digit())?;
-    let count = text[..index].parse::<i64>().ok()?;
-    let unit = text[index..]
-        .trim_start_matches([' ', '\t', '\r', '\n', '\x0b', '\x0c'])
-        .to_ascii_lowercase();
-    let nanos = match unit.as_str() {
-        "ns" | "nano" | "nanos" | "nanosecond" | "nanoseconds" => 1,
-        "us" | "micro" | "micros" | "microsecond" | "microseconds" => 1_000,
-        "ms" | "milli" | "millis" | "millisecond" | "milliseconds" => 1_000_000,
-        "s" | "sec" | "secs" | "second" | "seconds" => SECOND,
-        "m" | "min" | "mins" | "minute" | "minutes" => 60 * SECOND,
-        "h" | "hr" | "hrs" | "hour" | "hours" => 3_600 * SECOND,
-        "d" | "day" | "days" => DAY,
-        "w" | "week" | "weeks" if accept_large => 7 * DAY,
-        "mo" | "month" | "months" if accept_large => YEAR / 12,
-        "y" | "yr" | "yrs" | "year" | "years" if accept_large => YEAR,
-        _ => return None,
-    };
-    Some(i128::from(count) * nanos)
 }

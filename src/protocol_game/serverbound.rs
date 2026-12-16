@@ -47,6 +47,7 @@ impl WireCodec for ServerboundCommandSuggestionPacket {
 
 wire_struct!(ServerboundConfigurationAcknowledgedPacket {});
 wire_struct!(ServerboundPongPacket { id: i32 });
+wire_struct!(ServerboundPingRequestPacket { time: i64 });
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServerboundDebugSubscriptionRequestPacket {

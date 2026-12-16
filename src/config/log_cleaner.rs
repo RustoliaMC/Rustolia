@@ -1,8 +1,8 @@
-use super::{CanvasConfig, invalid, validate::valid_time_span};
+use super::{CanvasConfig, TimeSpan, invalid};
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct CleanReport {
@@ -41,12 +41,11 @@ fn clean_at(root: &Path, config: &CanvasConfig, now: SystemTime) -> io::Result<C
             return Ok(report);
         }
     };
-    let nanos = valid_time_span(&logs.cleaner_time_span, true)
-        .and_then(|span| i64::try_from(span).ok())
-        .ok_or_else(|| {
+    let cutoff = TimeSpan::parse(logs.cleaner_time_span.as_str())
+        .and_then(|span| span.accept_large_units().past_at(now))
+        .map_err(|_| {
             invalid("invalid logs.cleaner-time-span or exceeds signed long nanoseconds")
         })?;
-    let retention = Duration::from_nanos(nanos as u64);
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
@@ -64,11 +63,7 @@ fn clean_at(root: &Path, config: &CanvasConfig, now: SystemTime) -> io::Result<C
         let path = entry.path();
         let remove_if_old = || -> io::Result<bool> {
             let metadata = path.symlink_metadata()?;
-            if metadata.is_file()
-                && now
-                    .duration_since(metadata.modified()?)
-                    .is_ok_and(|age| age > retention)
-            {
+            if metadata.is_file() && metadata.modified()? < cutoff {
                 fs::remove_file(&path)?;
                 return Ok(true);
             }
@@ -91,6 +86,7 @@ mod tests {
     use super::*;
     use crate::{config::ConfigReloader, properties::ServerProperties};
     use std::fs::{File, FileTimes};
+    use std::time::Duration;
 
     fn file_at(path: &Path, modified: SystemTime) {
         File::create(path)

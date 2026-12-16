@@ -560,6 +560,7 @@ fn operator_packet_codecs_require_complete_bodies() {
     check::<ServerboundDebugSubscriptionRequestPacket>("03 00 0a 0e");
     check::<ServerboundJigsawGeneratePacket>("00 00 00 c0 00 00 6f f7 ff ff ff ff 0f 01");
     check::<ServerboundPongPacket>("fe dc ba 98");
+    check::<ServerboundPingRequestPacket>("80 00 00 00 00 00 00 00");
     check::<ServerboundSetCommandBlockPacket>("00 00 00 c0 00 00 6f f7 01 61 02 07");
     check::<ServerboundSetCommandMinecartPacket>("91 01 01 61 01");
     check::<ServerboundSetJigsawBlockPacket>(

@@ -6,6 +6,7 @@ use super::{
 use crate::nbt::{Tag, write_network};
 use crate::protocol::keepalive::{KeepAlive, Reply};
 use crate::protocol::{Connection, FRAME_LIMIT, Packet, frame, invalid, put_string};
+use crate::protocol_game::{ServerboundPongPacket, WireCodec};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -203,6 +204,10 @@ impl<'a, S: Read + Write> Session<'a, S> {
                         }
                     }
                 }
+                5 => {
+                    ServerboundPongPacket::decode(body).map_err(|_| invalid("invalid pong"))?;
+                    budget += 1;
+                }
                 6 => {
                     let (id, action) = crate::protocol::custom::pack_status(body)?;
                     self.pack_status = Some(action);
@@ -313,5 +318,32 @@ mod tests {
         client.send(7, &[0]).unwrap();
         let mut session = Session::new(&mut server, &tasks, Some(|stream| stream), true);
         session.wait_for(Barrier::KnownPacks).unwrap();
+    }
+
+    #[test]
+    fn configuration_pong_is_a_no_op_and_requires_exactly_four_bytes() {
+        let tasks = ConfigurationTasks::default();
+        for size in 0..=5 {
+            let (mut client, mut server) = pair();
+            if size == 4 {
+                for id in i32::MIN..i32::MIN + 64 {
+                    client.send(5, &id.to_be_bytes()).unwrap();
+                }
+                client.send(7, &[0]).unwrap();
+            } else {
+                client.send(5, &vec![0; size]).unwrap();
+            }
+            let mut session = Session::new(&mut server, &tasks, Some(|stream| stream), false);
+            let result = session.wait_for(Barrier::KnownPacks);
+            if size == 4 {
+                result.unwrap();
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert_eq!(error.to_string(), "invalid pong");
+            }
+            drop(server);
+            assert_eq!(client.stream().read(&mut [0]).unwrap(), 0);
+        }
     }
 }

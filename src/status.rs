@@ -6,6 +6,7 @@ mod icon;
 mod service;
 use crate::properties::ServerProperties;
 use crate::protocol::{VERSION, frame, invalid, put_varint, varint};
+use crate::protocol_game::{ServerboundPingRequestPacket, WireCodec};
 pub use service::StatusService;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -280,11 +281,13 @@ fn serve(
                 send_json(&stream, json)?;
                 replied = true;
             }
-            1 if payload.len() == 8 => {
+            1 => {
+                let ping = ServerboundPingRequestPacket::decode(payload)
+                    .map_err(|_| invalid("invalid ping request"))?;
                 // Pong echoes the exact big-endian long, including its sign bit.
                 let mut pong = [0; 10];
                 pong[..2].copy_from_slice(&[9, 1]);
-                pong[2..].copy_from_slice(payload);
+                pong[2..].copy_from_slice(&ping.time.to_be_bytes());
                 return (&stream).write_all(&pong);
             }
             _ => return Err(invalid("unexpected status packet")),

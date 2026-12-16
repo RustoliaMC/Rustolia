@@ -73,6 +73,21 @@ fn probe_with_protocol_minus_one_can_ping_without_requesting_status() {
 }
 
 #[test]
+fn status_ping_rejects_truncated_and_trailing_bodies() {
+    for size in [0, 7, 9] {
+        let (mut client, server) = connect();
+        client.write_all(HANDSHAKE).unwrap();
+        let mut packet = vec![size + 1, 1];
+        packet.resize(usize::from(size) + 2, 0);
+        client.write_all(&packet).unwrap();
+        let error = server.join().unwrap().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "invalid ping request");
+        assert_eq!(client.read(&mut [0]).unwrap(), 0);
+    }
+}
+
+#[test]
 fn extended_spigot_hostname_and_clean_close_after_status() {
     let (mut client, server) = connect();
     // 256 ASCII bytes, longer than vanilla's original hostname limit.
