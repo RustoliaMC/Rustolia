@@ -593,3 +593,109 @@ fn util_random_factory_defaults_and_derivation_use_canvas_seed_rules() {
     );
     assert!(Util::derive(legacy, &mut xoroshiro_rng, 0, 0, 0).is_err());
 }
+
+#[test]
+fn util_wait_uses_wrapping_deadline_and_caps_each_park() {
+    let clock = Cell::new(i64::MAX - 100);
+    let parks = std::cell::RefCell::new(Vec::new());
+    assert!(!Util::wait_for_completion_with(
+        || false,
+        TimeUnit::Microseconds,
+        1_500,
+        || clock.get(),
+        |duration| {
+            parks.borrow_mut().push(duration);
+            clock.set(clock.get().wrapping_add(duration.as_nanos() as i64));
+        },
+    ));
+    assert_eq!(
+        parks.into_inner(),
+        [Duration::from_millis(1), Duration::from_micros(500)]
+    );
+
+    let completed = Cell::new(false);
+    assert!(Util::wait_for_completion_with(
+        || completed.get(),
+        TimeUnit::Seconds,
+        1,
+        || 0,
+        |_| completed.set(true),
+    ));
+}
+
+#[test]
+fn util_gradient_phase_applies_before_utf16_children_and_matches_java_reversal() {
+    let red = [255, 0, 0];
+    let blue = [0, 0, 255];
+    let colors = [red, blue];
+    let gradient = Util::gradient_component_with_phase(
+        "abcd",
+        false,
+        Some(|style: &mut bool| *style = true),
+        &colors,
+        0.5,
+    )
+    .unwrap();
+    assert!(gradient.style);
+    assert_eq!(
+        gradient
+            .children
+            .into_iter()
+            .map(|(_, color)| color)
+            .collect::<Vec<_>>(),
+        [[128, 0, 128], [64, 0, 191], blue, [64, 0, 191]]
+    );
+    let gradient =
+        Util::gradient_component_with_phase("abcd", (), None::<fn(&mut ())>, &colors, -0.5)
+            .unwrap();
+    assert_eq!(
+        gradient
+            .children
+            .into_iter()
+            .map(|(_, color)| color)
+            .collect::<Vec<_>>(),
+        [[128, 0, 128], [191, 0, 64], red, [191, 0, 64]]
+    );
+    assert_eq!(
+        Util::gradient_component_with_phase("x", (), None::<fn(&mut ())>, &colors, 1.5)
+            .unwrap_err(),
+        "Phase must be in range [-1, 1]"
+    );
+}
+
+#[test]
+fn util_adapts_java_integer_digits_locale_and_property_lookup() {
+    for (raw, value) in [
+        ("-2147483648", Some(i32::MIN)),
+        ("+2147483647", Some(i32::MAX)),
+        ("2147483648", None),
+        ("-2147483649", None),
+        ("+Ｆ", None),
+        ("-٢", Some(-2)),
+        ("１２", Some(12)),
+        ("𝟙", None),
+        ("-0", Some(0)),
+        (" 1", None),
+    ] {
+        assert_eq!(super::parse_java_int(raw), value);
+    }
+    assert_eq!(
+        Util::snake_to_camel_case_with("I_SECOND", |first| {
+            assert_eq!(first, "I");
+            "ı".into()
+        }),
+        "ıSECOND"
+    );
+    assert!(Util::is_flag_enabled_with(
+        "Canvas.option",
+        |flag| -> Option<String> {
+            assert_eq!(flag, "Canvas.option");
+            Some(String::new())
+        }
+    ));
+    assert!(!Util::is_flag_enabled_with(
+        "absent",
+        |_| -> Option<String> { None }
+    ));
+    assert_eq!(Util::BUILD_PROJECT, "canvas");
+}

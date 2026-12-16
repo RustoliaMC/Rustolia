@@ -1830,3 +1830,119 @@ fn field_properties_use_hierarchy_order_and_retain_alias_metadata() {
         ["known", "unknownA", "unknownZ"]
     );
 }
+
+mod migration_notice_contracts {
+    use crate::canvas_runtime::util::migration::{
+        CanvasFileMigration, MigrationHost, MigrationLogLevel,
+    };
+    use std::io;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct InterruptedHost {
+        failed: bool,
+        events: Vec<String>,
+    }
+
+    impl MigrationHost for InterruptedHost {
+        fn log(&mut self, _: MigrationLogLevel, message: &str) {
+            self.events.push(message.into());
+        }
+
+        fn migration_delay_disabled(&self) -> bool {
+            false
+        }
+
+        fn wait_for_migration(&mut self, duration: Duration) -> io::Result<()> {
+            assert_eq!(duration, Duration::from_secs(8));
+            self.events.push("wait".into());
+            self.failed = true;
+            Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "interrupted by host",
+            ))
+        }
+
+        fn restore_interrupt(&mut self) {
+            assert!(self.failed);
+            self.events.push("restore".into());
+        }
+    }
+
+    #[test]
+    fn interrupted_notice_restores_host_interrupt_and_is_not_repeated() {
+        let coordinator = CanvasFileMigration::default();
+        let mut host = InterruptedHost::default();
+        let error = coordinator
+            .import_pearls::<()>(&mut host, || panic!("interrupted import ran"))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(
+            error.to_string(),
+            "Interrupted while waiting before startup Canvas file migration"
+        );
+        assert!(host.events.ends_with(&["wait".into(), "restore".into()]));
+        assert!(
+            !host
+                .events
+                .iter()
+                .any(|line| line == "Conducting PEARLS migration")
+        );
+
+        host.events.clear();
+        assert_eq!(coordinator.import_pearls(&mut host, || Ok(42)).unwrap(), 42);
+        assert_eq!(host.events.len(), 4);
+        assert!(!host.events.iter().any(|line| line == "wait"));
+    }
+
+    struct NoticeHost<'a> {
+        waits: &'a AtomicUsize,
+        warnings: &'a AtomicUsize,
+    }
+
+    impl MigrationHost for NoticeHost<'_> {
+        fn log(&mut self, level: MigrationLogLevel, _: &str) {
+            if level == MigrationLogLevel::Warn {
+                self.warnings.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        fn migration_delay_disabled(&self) -> bool {
+            false
+        }
+
+        fn wait_for_migration(&mut self, duration: Duration) -> io::Result<()> {
+            assert_eq!(duration, Duration::from_secs(8));
+            self.waits.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn migration_notice_is_claimed_once_for_overlapping_imports() {
+        let coordinator = CanvasFileMigration::default();
+        let waits = AtomicUsize::new(0);
+        let warnings = AtomicUsize::new(0);
+        let calls = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let mut host = NoticeHost {
+                        waits: &waits,
+                        warnings: &warnings,
+                    };
+                    coordinator
+                        .import_pearls(&mut host, || {
+                            calls.fetch_add(1, Ordering::Relaxed);
+                            Ok(())
+                        })
+                        .unwrap();
+                });
+            }
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 4);
+        assert_eq!(waits.load(Ordering::Relaxed), 1);
+        assert_eq!(warnings.load(Ordering::Relaxed), 2);
+    }
+}

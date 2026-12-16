@@ -7,6 +7,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const PEARLS_FILE: &str = "pearls.dat";
@@ -98,6 +99,9 @@ pub trait MigrationHost {
     /// The host supplies the value of Paper's disableMigrationDelay option.
     fn migration_delay_disabled(&self) -> bool;
 
+    /// Restores the host thread's interruption state after an interrupted wait.
+    fn restore_interrupt(&mut self) {}
+
     fn wait_for_migration(&mut self, duration: Duration) -> io::Result<()> {
         std::thread::sleep(duration);
         Ok(())
@@ -107,11 +111,13 @@ pub trait MigrationHost {
 /// One coordinator serves all levels in the server process.
 #[derive(Default)]
 pub struct CanvasFileMigration {
-    message_shown: Mutex<bool>,
+    message_shown: AtomicBool,
+    migration: Mutex<()>,
 }
 
 pub static FILE_MIGRATION: CanvasFileMigration = CanvasFileMigration {
-    message_shown: Mutex::new(false),
+    message_shown: AtomicBool::new(false),
+    migration: Mutex::new(()),
 };
 
 impl CanvasFileMigration {
@@ -120,9 +126,9 @@ impl CanvasFileMigration {
         context: &WorldMigrationContext,
         host: &mut impl MigrationHost,
     ) -> Result<(), MigrationError> {
-        let mut shown = lock(&self.message_shown);
+        let _migration = lock(&self.migration);
         if PearlsMigration.has_old_data(context)? && !PearlsMigration.has_new_data(context)? {
-            Self::conduct_pearls(&mut shown, host, || PearlsMigration.conduct(context))?;
+            self.conduct_pearls(host, || PearlsMigration.conduct(context))?;
         }
         Ok(())
     }
@@ -133,14 +139,15 @@ impl CanvasFileMigration {
         host: &mut impl MigrationHost,
         import: impl FnOnce() -> io::Result<T>,
     ) -> io::Result<T> {
-        Self::conduct_pearls(&mut lock(&self.message_shown), host, || {
+        let _migration = lock(&self.migration);
+        self.conduct_pearls(host, || {
             import().map_err(MigrationError::wrap("Couldn't conduct pearl migration"))
         })
         .map_err(|error| io::Error::new(error.cause.kind(), error))
     }
 
     fn conduct_pearls<T>(
-        shown: &mut bool,
+        &self,
         host: &mut impl MigrationHost,
         conduct: impl FnOnce() -> Result<T, MigrationError>,
     ) -> Result<T, MigrationError> {
@@ -148,8 +155,7 @@ impl CanvasFileMigration {
 
         host.log(Info, "Beginning migration of Canvas filesave features");
         host.log(Info, "1 migration types awaiting conduction: [PEARLS]");
-        if !*shown {
-            *shown = true;
+        if !self.message_shown.swap(true, Ordering::Relaxed) {
             host.log(
                 Warn,
                 "If you do not have a backup of these files, interrupt the server now.",
@@ -158,11 +164,16 @@ impl CanvasFileMigration {
                 Warn,
                 "Use Ctrl+C, your panel kill function, etc. Pausing for 8 seconds to wait",
             );
-            if !host.migration_delay_disabled() {
-                host.wait_for_migration(Duration::from_secs(8))
-                    .map_err(MigrationError::wrap(
-                        "Interrupted while waiting before startup Canvas file migration",
-                    ))?;
+            if !host.migration_delay_disabled()
+                && let Err(cause) = host.wait_for_migration(Duration::from_secs(8))
+            {
+                let message = if cause.kind() == io::ErrorKind::Interrupted {
+                    host.restore_interrupt();
+                    "Interrupted while waiting before startup Canvas file migration"
+                } else {
+                    "Couldn't wait before startup Canvas file migration"
+                };
+                return Err(MigrationError { message, cause });
             }
             host.log(Info, "Continuing with Canvas file migration, please wait");
         }

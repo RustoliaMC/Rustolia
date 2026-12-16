@@ -273,6 +273,8 @@ pub struct Util;
 
 impl Util {
     pub const BUILD_PROJECT: &str = "canvas";
+    /// The Canvas build API adapter delegates transport and lookup to the host.
+    pub const CANVAS_CLIENT: version::CanvasVersionFetcher = version::CanvasVersionFetcher;
 
     pub fn get_random(factory: PositionalRandomFactory) -> PositionalRandom {
         match factory {
@@ -326,6 +328,16 @@ impl Util {
 
     /// Polls completion without consuming the outcome, including failed futures.
     pub fn wait_for_completion(is_done: impl Fn() -> bool, unit: TimeUnit, wait: i64) -> bool {
+        Self::wait_for_completion_with(is_done, unit, wait, time::nanos, std::thread::park_timeout)
+    }
+
+    fn wait_for_completion_with(
+        mut is_done: impl FnMut() -> bool,
+        unit: TimeUnit,
+        wait: i64,
+        mut now: impl FnMut() -> i64,
+        mut park: impl FnMut(Duration),
+    ) -> bool {
         let nanos_per_unit = match unit {
             TimeUnit::Nanoseconds => 1,
             TimeUnit::Microseconds => 1_000,
@@ -336,13 +348,13 @@ impl Util {
             TimeUnit::Days => 86_400_000_000_000,
         };
         let nanos = wait.saturating_mul(nanos_per_unit);
-        let deadline = time::nanos().wrapping_add(nanos);
+        let deadline = now().wrapping_add(nanos);
         while !is_done() {
-            let remaining = deadline.wrapping_sub(time::nanos());
+            let remaining = deadline.wrapping_sub(now());
             if remaining <= 0 {
                 break;
             }
-            std::thread::park_timeout(Duration::from_nanos(remaining.min(1_000_000) as u64));
+            park(Duration::from_nanos(remaining.min(1_000_000) as u64));
         }
         is_done()
     }
@@ -396,15 +408,30 @@ impl Util {
     /// The host supplies the style type and applies its builder to the parent.
     pub fn gradient_component<S>(
         text: &str,
-        mut style: S,
+        style: S,
         apply_style: impl FnOnce(&mut S),
         colors: &[Rgb],
     ) -> Result<GradientComponent<S>, &'static str> {
+        Self::gradient_component_with_phase(text, style, Some(apply_style), colors, 0.0)
+    }
+
+    pub fn gradient_component_with_phase<S>(
+        text: &str,
+        mut style: S,
+        apply_style: Option<impl FnOnce(&mut S)>,
+        colors: &[Rgb],
+        phase: f32,
+    ) -> Result<GradientComponent<S>, &'static str> {
         validate_gradient(colors)?;
-        apply_style(&mut style);
+        if phase.abs() > 1.0 {
+            return Err("Phase must be in range [-1, 1]");
+        }
+        if let Some(apply) = apply_style {
+            apply(&mut style);
+        }
         Ok(GradientComponent {
             style,
-            children: gradient_children(text, colors)?,
+            children: gradient_children_with_phase(text, colors, phase)?,
         })
     }
 
@@ -441,13 +468,18 @@ impl Util {
     }
 
     pub fn snake_to_camel_case(text: &str) -> String {
+        Self::snake_to_camel_case_with(text, str::to_lowercase)
+    }
+
+    /// Lets a host supply Java's default-locale lowercase mapping.
+    pub fn snake_to_camel_case_with(text: &str, lowercase: impl FnOnce(&str) -> String) -> String {
         if text.is_empty() {
             return String::new();
         }
         let text = text.trim_end_matches('_');
         assert!(!text.is_empty(), "Index 0 out of bounds for length 0");
         let mut parts = text.split('_');
-        let mut result = parts.next().unwrap_or_default().to_lowercase();
+        let mut result = lowercase(parts.next().unwrap_or_default());
         for part in parts {
             result.push_str(&Self::capitalize(part));
         }
@@ -528,6 +560,10 @@ impl Util {
     pub fn is_flag_enabled(value: Option<&str>) -> bool {
         value.is_some_and(|value| value.is_empty() || value.eq_ignore_ascii_case("true"))
     }
+
+    pub fn is_flag_enabled_with(flag: &str, lookup: impl FnOnce(&str) -> Option<String>) -> bool {
+        Self::is_flag_enabled(lookup(flag).as_deref())
+    }
 }
 
 fn time_unit(seconds: f64) -> (&'static str, i64) {
@@ -564,24 +600,48 @@ fn validate_gradient(colors: &[Rgb]) -> Result<(), &'static str> {
 
 fn gradient_children(text: &str, colors: &[Rgb]) -> Result<Vec<(u16, Rgb)>, &'static str> {
     validate_gradient(colors)?;
+    gradient_children_with_phase(text, colors, 0.0)
+}
+
+fn gradient_children_with_phase(
+    text: &str,
+    colors: &[Rgb],
+    phase: f32,
+) -> Result<Vec<(u16, Rgb)>, &'static str> {
     let sector_length = text.encode_utf16().count() / (colors.len() - 1);
+    let negative = phase < 0.0;
+    let phase = (if negative { 1.0 + phase } else { phase }) * sector_length as f32;
     let step = 1.0 / sector_length as f32;
     let mut color = 0;
     let mut index = 0;
     text.encode_utf16()
         .map(|unit| {
-            let mut factor = step * index as f32;
-            if factor > 1.0 {
+            if step * index as f32 > 1.0 {
                 color += 1;
                 index = 0;
-                factor = step * 0.0;
             }
+            let mut factor = step * (index as f32 + phase);
             index += 1;
-            let next = colors
-                .get(color + 1)
-                .ok_or("Gradient color index out of bounds")?;
+            if factor > 1.0 {
+                factor = 1.0 - (factor - 1.0);
+            }
+            if color + 1 >= colors.len() {
+                return Err("Gradient color index out of bounds");
+            }
+            let at = |index: usize| {
+                colors[if negative {
+                    colors.len() - 1 - index
+                } else {
+                    index
+                }]
+            };
+            let (first, next) = if negative && !colors.len().is_multiple_of(2) {
+                (at(color + 1), at(color))
+            } else {
+                (at(color), at(color + 1))
+            };
             let rgb = std::array::from_fn(|channel| {
-                let first = f32::from(colors[color][channel]);
+                let first = f32::from(first[channel]);
                 let interpolated = first + factor * (f32::from(next[channel]) - first);
                 (f64::from(interpolated) + 0.5).floor() as u8
             });
@@ -644,4 +704,25 @@ fn java_decimal_digit(unit: u16) -> Option<u16> {
     let zero = ZEROES[prefix.checked_sub(1)?];
     let digit = unit - zero;
     (digit < 10).then_some(digit)
+}
+
+pub(crate) fn parse_java_int(text: &str) -> Option<i32> {
+    let (negative, digits) = if let Some(digits) = text.strip_prefix('-') {
+        (true, digits)
+    } else {
+        (false, text.strip_prefix('+').unwrap_or(text))
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let negative_value = digits.encode_utf16().try_fold(0_i32, |value, unit| {
+        value
+            .checked_mul(10)?
+            .checked_sub(i32::from(java_decimal_digit(unit)?))
+    })?;
+    if negative {
+        Some(negative_value)
+    } else {
+        negative_value.checked_neg()
+    }
 }
