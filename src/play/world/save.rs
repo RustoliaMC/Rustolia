@@ -47,14 +47,15 @@ pub(super) struct Prepared {
     pub data: Arc<ChunkData>,
     pub editable: bool,
     pub generated: bool,
-    copy: Option<(Copies, [u8; 32])>,
+    copy: Option<(Copies, Option<[u8; 32]>)>,
 }
 
 // A live publication may diverge from its disk image while a furnace is
 // ticking. Bind the last durable image to the publication, not a viewer.
 struct Baseline {
     publication: Weak<Snapshot>,
-    digest: [u8; 32],
+    // Newly generated Java terrain starts with an empty Anvil slot.
+    digest: Option<[u8; 32]>,
 }
 
 type Copies = Arc<Mutex<HashMap<ChunkPos, Baseline>>>;
@@ -90,7 +91,7 @@ impl Receipt {
             let mut copies = self.copies.lock().unwrap();
             for (pos, digest) in self.digests {
                 if let Some(entry) = copies.get_mut(&pos) {
-                    entry.digest = digest;
+                    entry.digest = Some(digest);
                 }
             }
         }
@@ -280,9 +281,9 @@ pub(super) struct Save {
     java_hardcore: Option<bool>,
     copies: Copies,
     generator: Option<Arc<Generator>>,
+    poi: poi::Index,
     // Only untouched generator output can enter this bounded halo cache.
     // On-disk terrain and live publications always take precedence.
-    poi: poi::Index,
     pristine: terrain::Pristine,
     // Share the worker cap across both queues while giving views the next
     // available slots when background work has filled the level's budget.
@@ -699,6 +700,10 @@ impl Save {
         self.generator.as_deref()
     }
 
+    fn preview_generator(&self) -> Option<&Generator> {
+        self.generator().filter(|_| self.java.is_none())
+    }
+
     pub(super) fn is_flat(&self) -> bool {
         !self.is_copy() && self.generator().is_none_or(|g| g.flat_height().is_some())
     }
@@ -868,7 +873,7 @@ impl Save {
                     if chunk.pos() != pos {
                         return Err(invalid("chunk coordinates disagree with the region index"));
                     }
-                    copy = Some((self.copies.clone(), sha256(&bytes)));
+                    copy = Some((self.copies.clone(), Some(sha256(&bytes))));
                     Some(chunk)
                 } else {
                     file.read_chunk(pos)?
@@ -878,7 +883,7 @@ impl Save {
             };
             match value {
                 Some(mut data) if !copied || *data.status() == "minecraft:full" => {
-                    if let Some(generator) = self.generator.as_ref() {
+                    if let Some(generator) = self.preview_generator() {
                         data.prepare_preview(generator.stage())
                             .map_err(io::Error::other)?;
                     }
@@ -887,9 +892,8 @@ impl Save {
                     prepared.copy = copy;
                     chunks.push(prepared);
                 }
-                _ if copied => {
-                    // Unfinished or missing Java chunks have no generated
-                    // terrain in this build. Their empty view is read-only.
+                value if copied && (value.is_some() || self.generator.is_none()) => {
+                    // Keep unfinished Anvil records and staged-copy holes read-only.
                     chunks.push(Prepared::stored(
                         self.empty_copy_chunk(pos).map_err(io::Error::other)?,
                         false,
@@ -1001,24 +1005,28 @@ impl Save {
         let Some(saved) = saved else {
             return Ok(false);
         };
-        let region = RegionPos::from(pos);
-        if !self
-            .directory
-            .join(region.name())
-            .symlink_metadata()?
-            .is_file()
-        {
-            return Ok(false);
+        let Some(mut file) = self.open_region(RegionPos::from(pos))? else {
+            return Ok(saved.is_none());
+        };
+        match (file.entry(pos)?, saved) {
+            (None, None) => Ok(true),
+            (Some(entry), Some(digest)) if !entry.external => Ok(file
+                .read(pos)?
+                .is_some_and(|bytes| sha256(&bytes) == digest)),
+            _ => Ok(false),
         }
-        let mut file = RegionFile::open(&self.directory, region)?;
-        if !file.entry(pos)?.is_some_and(|e| !e.external) {
-            return Ok(false);
+    }
+
+    pub(super) fn track_new_java_columns(&self, columns: &mut [Prepared]) {
+        if self.java.is_some() {
+            for column in columns.iter_mut().filter(|column| column.generated) {
+                column.copy = Some((self.copies.clone(), None));
+            }
         }
-        Ok(file.read(pos)?.is_some_and(|bytes| sha256(&bytes) == saved))
     }
 
     fn encode(&self, chunk: &ChunkData) -> io::Result<Vec<u8>> {
-        let fields = if let Some(generator) = self.generator() {
+        let fields = if let Some(generator) = self.preview_generator() {
             let fields = chunk.preview_nbt();
             if self.dimension() != level::BuiltinDimension::Overworld {
                 Self::validate_dimension(chunk, false, self.dimension())?;

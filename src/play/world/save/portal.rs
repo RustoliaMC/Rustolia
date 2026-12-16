@@ -66,7 +66,7 @@ impl Save {
                 None => None,
             };
             let Some(bytes) = bytes else {
-                if level != FULL_CHUNK_LEVEL || self.is_copy() {
+                if level != FULL_CHUNK_LEVEL || (self.is_copy() && self.generator.is_none()) {
                     empty.insert(pos);
                 } else if self.generator.is_some() {
                     missing.push(pos);
@@ -86,7 +86,7 @@ impl Save {
             if self.is_copy() && *chunk.status() != "minecraft:full" {
                 continue;
             }
-            if let Some(generator) = self.generator.as_ref() {
+            if let Some(generator) = self.preview_generator() {
                 chunk
                     .prepare_preview(generator.stage())
                     .map_err(io::Error::other)?;

@@ -1912,7 +1912,7 @@ impl World {
                 optimize_treasure_map_locating: settings.optimize_treasure_map_locating,
                 fluid_post_processing: save
                     .generator()
-                    .is_some()
+                    .is_some_and(|_| !save.is_copy())
                     .then_some(settings.fluid_post_processing_algorithm),
                 drop_window: Duration::from_nanos(rate.interval_ns() as u64),
                 time: None,
@@ -2345,6 +2345,7 @@ impl World {
         let dirty = self.dirty.clone();
         let registry = self.registry.clone();
         let copied = self.save.is_copy();
+        self.save.track_new_java_columns(&mut prepared);
         if let Some(registry) = registry.as_ref() {
             let dimension = self.dimension();
             for entry in prepared.iter_mut().filter(|entry| entry.editable) {

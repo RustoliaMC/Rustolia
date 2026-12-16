@@ -79,16 +79,12 @@ impl MountedJava {
 
     pub fn layout(&self, id: BuiltinDimension) -> io::Result<Dimension> {
         self.check()?;
-        let mut path = self.path.clone();
-        if id == BuiltinDimension::Overworld && !present(&path.join("region"))? {
-            let namespaced = dimension_path(&path, id.id())?;
-            if namespaced_present(&path, &namespaced)? {
-                path = namespaced;
-            }
+        if id == BuiltinDimension::Overworld {
+            return overworld_layout(&self.path);
         }
         Ok(Dimension {
             id: id.id().into(),
-            path,
+            path: self.path.clone(),
         })
     }
 
@@ -117,6 +113,43 @@ impl MountedJava {
             return Ok(super::LevelSave::inspect(root)?.metadata);
         }
         Ok(super::LevelSave::inspect(&self.primary_path)?.metadata)
+    }
+
+    pub fn terrain_preset(&self) -> crate::climate::BiomePreset {
+        use crate::climate::BiomePreset;
+        match self.id {
+            BuiltinDimension::Overworld => BiomePreset::Overworld,
+            BuiltinDimension::Nether => BiomePreset::Nether,
+            BuiltinDimension::End => BiomePreset::End,
+        }
+    }
+
+    pub fn generation_options(
+        &self,
+        dimension: &Dimension,
+        metadata: &LevelMetadata,
+    ) -> io::Result<Option<(i64, bool)>> {
+        if let Some(settings) = dimension.world_gen_settings()? {
+            return Ok(Some((settings.seed, settings.generate_structures)));
+        }
+        let has_local_metadata = match &self.local {
+            Some((root, _)) => super::has_level_data(root)?,
+            None => false,
+        };
+        if has_local_metadata && let Some(options) = level_generation_options(metadata)? {
+            return Ok(Some(options));
+        }
+        if self.id != BuiltinDimension::Overworld
+            && let Some(settings) = overworld_layout(&self.primary_path)?.world_gen_settings()?
+        {
+            return Ok(Some((settings.seed, settings.generate_structures)));
+        }
+        if has_local_metadata {
+            let primary = super::LevelSave::inspect(&self.primary_path)?;
+            level_generation_options(&primary.metadata)
+        } else {
+            level_generation_options(metadata)
+        }
     }
 
     pub fn check(&self) -> io::Result<()> {
@@ -150,6 +183,52 @@ impl MountedJava {
     }
 }
 
+fn overworld_layout(root: &Path) -> io::Result<Dimension> {
+    let id = BuiltinDimension::Overworld.id();
+    let mut path = root.to_owned();
+    if !present(&root.join("region"))? {
+        let namespaced = dimension_path(root, id)?;
+        if namespaced_present(root, &namespaced)? {
+            path = namespaced;
+        }
+    }
+    Ok(Dimension {
+        id: id.into(),
+        path,
+    })
+}
+
+fn level_generation_options(metadata: &LevelMetadata) -> io::Result<Option<(i64, bool)>> {
+    use crate::nbt::Tag;
+    let Some(seed) = metadata.world_seed()? else {
+        return Ok(None);
+    };
+    let data = metadata.fields();
+    let settings = match data
+        .get("world_gen_settings")
+        .or_else(|| data.get("WorldGenSettings"))
+    {
+        Some(Tag::Compound(settings)) => Some(settings),
+        _ => None,
+    };
+    let structures = match settings
+        .and_then(|settings| {
+            settings
+                .get("generate_structures")
+                .or_else(|| settings.get("generate_features"))
+        })
+        .or_else(|| data.get("MapFeatures"))
+    {
+        Some(Tag::Byte(n)) => *n != 0,
+        Some(Tag::Short(n)) => *n != 0,
+        Some(Tag::Int(n)) => *n != 0,
+        Some(Tag::Long(n)) => *n != 0,
+        None => true,
+        _ => return Err(super::invalid("invalid Java generate-structures setting")),
+    };
+    Ok(Some((seed, structures)))
+}
+
 fn present(path: &Path) -> io::Result<bool> {
     match check_directory(path) {
         Ok(()) => Ok(true),
@@ -167,4 +246,39 @@ fn namespaced_present(root: &Path, path: &Path) -> io::Result<bool> {
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nbt::{Compound, Tag};
+
+    #[test]
+    fn generation_options_read_modern_and_legacy_level_data() -> io::Result<()> {
+        let modern: Compound = [
+            ("seed", Tag::Long(-99)),
+            ("generate_structures", Tag::Byte(0)),
+        ]
+        .into_iter()
+        .collect();
+        let options = |extra: Option<(&str, Tag)>| {
+            let data = [
+                ("version", Tag::Int(super::super::ANVIL_VERSION)),
+                ("RandomSeed", Tag::Long(17)),
+                ("MapFeatures", Tag::Byte(1)),
+            ]
+            .into_iter()
+            .chain(extra)
+            .collect();
+            let metadata =
+                LevelMetadata::from_nbt([("Data", Tag::Compound(data))].into_iter().collect())?;
+            level_generation_options(&metadata)
+        };
+        assert_eq!(options(None)?, Some((17, true)));
+        assert_eq!(
+            options(Some(("WorldGenSettings", Tag::Compound(modern))))?,
+            Some((-99, false))
+        );
+        Ok(())
+    }
 }
