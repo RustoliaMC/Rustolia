@@ -12904,5 +12904,77 @@
     "kind": "integration",
     "behavior": "Validated owner edits project level, progress and earned total to getters, send the final values over the TCP connection, and survive native player save and readback.",
     "test": "parity/jvm/src/api_bridge/tests.rs#private_player_packets_latency_and_experience_survive_live_tcp"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/com/mojang/brigadier/CommandDispatcher.java",
+    "kind": "unit",
+    "behavior": "Offset parsing ranks candidate parse results, wraps parser panics, tracks consumer context segments, and preserves duplicate registration and redirect/fork behavior.",
+    "test": "src/canvas_vendor_api/brigadier/mod.rs#offset_parsing_ranks_candidates_and_wraps_parser_panics"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/com/mojang/brigadier/builder/ArgumentBuilder.java",
+    "kind": "unit",
+    "behavior": "ArgumentBuilder copy_from, forward, and child node merging preserve original node metadata, redirect modifiers, and fork flags.",
+    "test": "src/canvas_vendor_api/brigadier/mod.rs#builder_copy_forward_and_node_merge_preserve_original_metadata"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/com/mojang/brigadier/exceptions/CommandSyntaxException.java",
+    "kind": "unit",
+    "behavior": "CommandSyntaxException preserves UTF-16 context windows, returns None for negative cursors, and keeps lossless UTF-16 context slices.",
+    "test": "src/canvas_vendor_api/brigadier/mod.rs#syntax_context_preserves_utf16_windows_and_negative_cursors"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/com/mojang/brigadier/tree/CommandNode.java",
+    "kind": "unit",
+    "behavior": "CommandNode orders literals before arguments using UTF-16 order, resolves path lookup, and detects directional ambiguities.",
+    "test": "src/canvas_vendor_api/brigadier/mod.rs#node_order_paths_and_directional_ambiguities"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/com/mojang/brigadier/tree/LiteralCommandNode.java",
+    "kind": "unit",
+    "behavior": "LiteralCommandNode matches at UTF-16 cursor offsets, respects case boundaries, and emits matching completion suggestions.",
+    "test": "src/canvas_vendor_api/brigadier/mod.rs#literal_offsets_and_suggestions_use_case_and_utf16_boundaries"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/com/mojang/logging/LogUtils.java",
+    "kind": "unit",
+    "behavior": "LogUtils resolves caller and simple logger names, FATAL marker ID, root level configuration, and deferred string formatting suppliers.",
+    "test": "src/canvas_vendor_api/logging.rs#logger_names_marker_and_supplier_follow_the_caller"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/org/apache/logging/log4j/core/appender/AsyncAppender.java",
+    "kind": "unit",
+    "behavior": "AsyncAppender resolves named appender references and errorRef overflow routing with filters, levels, location flags, and recursion guards.",
+    "test": "src/canvas_vendor_api/logging.rs#nonblocking_overflow_uses_error_ref_with_the_event_snapshot"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/org/apache/logging/log4j/core/appender/AsyncAppenderEventDispatcher.java",
+    "kind": "unit",
+    "behavior": "AsyncAppenderEventDispatcher drains queued and in-flight events across a timed stop barrier and ignores duplicate stops.",
+    "test": "src/canvas_vendor_api/logging.rs#stop_barrier_drains_pending_events_after_a_timed_join"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/concurrentutil/executor/thread/BalancedPrioritisedThreadPool.java",
+    "kind": "unit",
+    "behavior": "BalancedPrioritisedThreadPool survives task panics, accepts nested submissions, prunes drained queues, and joins core workers on detached-queue shutdown.",
+    "test": "src/canvas_vendor_api/concurrent.rs#workers_survive_task_panics_and_accept_nested_submissions"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/concurrentutil/scheduler/SchedulableTick.java",
+    "kind": "unit",
+    "behavior": "SchedulableTick orders wrapping tick deadlines and signed insertion order, assigns unique cross-thread IDs, and preserves one-time tick state callbacks.",
+    "test": "src/canvas_vendor_api/concurrent.rs#tick_callbacks_preserve_state_and_control_rescheduling"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/com/mojang/authlib/services/MinecraftServicesDiscoveryService.java",
+    "kind": "unit",
+    "behavior": "MinecraftServicesDiscoveryService parses discovery documents, caps exponential retry backoff at 64m, and refreshes explicit offline mode on the 24h interval.",
+    "test": "src/canvas_vendor_api/auth.rs#discovery_retry_caps_and_explicit_offline_uses_refresh_interval"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/com/mojang/authlib/services/MinecraftServicesProfileRepository.java",
+    "kind": "unit",
+    "behavior": "MinecraftServicesProfileRepository validates player names, batches 10-name pages, reports original-case misses, and retries HTTP 429 with fresh discovery after 750ms.",
+    "test": "src/canvas_vendor_api/auth.rs#repository_retries_429_with_fresh_discovery_and_resets_per_page"
   }
 ]
