@@ -1,10 +1,11 @@
 //! Canvas plans a spread away from region ticks and schedules one command
 //! teleport on each selected entity. No player or region lock spans a search.
 use super::{Roster, Session, World, allowed, mailbox, team, time};
+use crate::canvas_runtime::util::FasterRandomSource;
 use crate::chunk::ChunkData;
 use crate::commands::Spread;
 use crate::nbt::Tag;
-use crate::random::{RandomSource, XoroshiroRandomSource};
+use crate::random::RandomSource;
 use crate::region::ChunkPos;
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -14,6 +15,16 @@ use team::{Arg, Reply, failure};
 
 type Target = (usize, mpsc::SyncSender<mailbox::Request>);
 type Point = [f64; 2];
+
+fn roll_position(random: &mut FasterRandomSource, low: Point, high: Point) -> Point {
+    std::array::from_fn(|i| {
+        if low[i] >= high[i] {
+            low[i]
+        } else {
+            random.next_double() * (high[i] - low[i]) + low[i]
+        }
+    })
+}
 
 struct Plan {
     request: Spread,
@@ -119,7 +130,7 @@ impl Plan {
             Ok(terrain) => terrain,
             Err(error) => return failure(error.to_string()),
         };
-        let mut random = XoroshiroRandomSource::new(getrandom::u64().unwrap_or_default() as i64);
+        let mut random = FasterRandomSource::new(getrandom::u64().unwrap_or_default() as i64);
         let low = self
             .request
             .center
@@ -128,8 +139,7 @@ impl Plan {
             .request
             .center
             .map(|n| f64::from(n + self.request.range));
-        let mut roll =
-            || std::array::from_fn(|i| low[i] + random.next_double() * (high[i] - low[i]));
+        let mut roll = || roll_position(&mut random, low, high);
         let mut points: Vec<Point> = (0..self.groups).map(|_| roll()).collect();
         let mut landings = vec![[0.; 3]; self.groups];
         let mut closest = 0.;
@@ -377,5 +387,29 @@ impl<'a> Terrain<'a> {
             air = 0;
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spread_rolls_use_canvas_fast_random_and_skip_collapsed_axes() {
+        let mut random = FasterRandomSource::new(0);
+        let [x, z] = roll_position(&mut random, [0.0, 4.0], [1.0, 4.0]);
+        assert_eq!(
+            x,
+            (0x2a2c_a488_f66f_517e_u64 >> 11) as f64 / (1_u64 << 53) as f64
+        );
+        assert_eq!(z, 4.0);
+
+        let [x, z] = roll_position(&mut random, [-4.0, 0.0], [-4.0, 1.0]);
+        assert_eq!(x, -4.0);
+        assert_eq!(
+            z,
+            (0xccbc_22d7_2e97_c372_u64 >> 11) as f64 / (1_u64 << 53) as f64
+        );
+        assert_eq!(random.next_long() as u64, 0x404e_64b8_26f4_b9f4);
     }
 }

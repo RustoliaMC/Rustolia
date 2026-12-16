@@ -1,4 +1,6 @@
 use super::Util;
+use crate::canvas_vendor_api::brigadier::{StringRange, Suggestion, Suggestions};
+use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -268,4 +270,80 @@ impl SilentLogger {
     }
 
     pub fn log(&self, _message: fmt::Arguments<'_>) {}
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct StringSuggestionProvider(Vec<Suggestion>);
+
+impl StringSuggestionProvider {
+    pub fn new<S: Into<String>>(values: impl IntoIterator<Item = S>) -> Self {
+        Self(
+            values
+                .into_iter()
+                .map(|value| Suggestion::new(StringRange::default(), value, None))
+                .collect(),
+        )
+    }
+
+    fn matching(&self, remaining: &str) -> Vec<&Suggestion> {
+        let prefix = remaining.to_lowercase();
+        let mut seen = HashSet::new();
+        let mut matches: Vec<_> = self
+            .0
+            .iter()
+            .filter(|candidate| {
+                candidate.text != remaining
+                    && matches_suggestion_prefix(&prefix, &candidate.text.to_lowercase())
+                    && seen.insert(candidate.text.as_str())
+            })
+            .collect();
+        matches.sort_by(|left, right| left.compare_ignore_case(right));
+        matches
+    }
+
+    pub fn suggestions(&self, remaining: &str) -> Vec<&str> {
+        self.matching(remaining)
+            .into_iter()
+            .map(|candidate| candidate.text.as_str())
+            .collect()
+    }
+
+    /// `start` is the UTF-16 offset where the builder's remaining input begins.
+    pub fn get_suggestions(&self, input: &str, start: usize) -> Option<Suggestions> {
+        let end = input.encode_utf16().count();
+        if start > end {
+            return None;
+        }
+        let byte_start = input
+            .char_indices()
+            .scan(0, |offset, (index, ch)| {
+                let current = *offset;
+                *offset += ch.len_utf16();
+                Some((current, index))
+            })
+            .chain([(end, input.len())])
+            .find_map(|(offset, index)| (offset == start).then_some(index));
+        let Some(byte_start) = byte_start else {
+            // A remaining string that begins with a low surrogate cannot match a Rust candidate.
+            return Some(Suggestions::default());
+        };
+        let range = StringRange::new(start, end);
+        let values: Vec<_> = self
+            .matching(&input[byte_start..])
+            .into_iter()
+            .map(|candidate| Suggestion::new(range, candidate.text.clone(), None))
+            .collect();
+        Some(if values.is_empty() {
+            Suggestions::default()
+        } else {
+            Suggestions { range, values }
+        })
+    }
+}
+
+fn matches_suggestion_prefix(prefix: &str, input: &str) -> bool {
+    input.starts_with(prefix)
+        || input
+            .match_indices(['.', '_', '/'])
+            .any(|(index, _)| input[index + 1..].starts_with(prefix))
 }

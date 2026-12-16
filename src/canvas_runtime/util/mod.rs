@@ -1,6 +1,7 @@
 //! Canvas runtime collections, guards, codecs, and formatting helpers.
 
 pub mod codecs;
+mod cpu_info;
 pub mod map;
 pub mod migration;
 #[cfg(test)]
@@ -9,9 +10,14 @@ mod misc;
 pub mod random;
 mod references;
 mod tick_guard;
+#[cfg(test)]
+mod util_codecs_tests;
 pub mod version;
 
-pub use misc::{MissingWorld, ServerLocation, SilentLogLevel, SilentLogger};
+pub use cpu_info::CpuInfoReport;
+pub use misc::{
+    MissingWorld, ServerLocation, SilentLogLevel, SilentLogger, StringSuggestionProvider,
+};
 pub use random::{FasterRandomSource, FasterRandomSourcePositionalRandomFactory};
 pub use references::{
     CanonicalReference, CanonicalReferenceError, LockedReference, WeakConcurrentCollection,
@@ -22,8 +28,11 @@ pub use tick_guard::{
     TickLogLevel, TickThread,
 };
 
+use crate::nbt_tags_server::resources::Identifier;
+use crate::random::position_seed;
+use crate::util_core::time::{self, TimeUnit};
 use std::cmp::Ordering;
-use std::fmt::{self, Write};
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -239,113 +248,14 @@ impl<T> IntoIterator for CollectingList<T> {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct StringSuggestionProvider(Vec<String>);
-
-impl StringSuggestionProvider {
-    pub fn new<S: Into<String>>(values: impl IntoIterator<Item = S>) -> Self {
-        Self(values.into_iter().map(Into::into).collect())
-    }
-
-    pub fn suggestions(&self, remaining: &str) -> Vec<&str> {
-        let remaining_lower = remaining.to_lowercase();
-        let mut unique = std::collections::HashSet::new();
-        let mut matches: Vec<_> = self
-            .0
-            .iter()
-            .map(String::as_str)
-            .filter(|value| {
-                let value_lower = value.to_lowercase();
-                value != &remaining
-                    && (value_lower.starts_with(&remaining_lower)
-                        || value_lower.match_indices('_').any(|(index, _)| {
-                            value_lower[index + 1..].starts_with(&remaining_lower)
-                        }))
-                    && unique.insert(*value)
-            })
-            .collect();
-        matches.sort_by_cached_key(|value| value.to_lowercase());
-        matches
-    }
-}
-
-pub struct CpuInfoReport;
-
-impl CpuInfoReport {
-    pub fn is_linux() -> bool {
-        cfg!(target_os = "linux")
-    }
-
-    pub fn gather_cpu_report() -> io::Result<String> {
-        if !Self::is_linux() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "CPU topology report requires Linux",
-            ));
-        }
-        let cpuinfo = fs::read_to_string("/proc/cpuinfo")?;
-        let count = std::thread::available_parallelism()?;
-        Ok(Self::format_report(
-            &cpuinfo,
-            Path::new("/sys/devices/system/cpu"),
-            count.get(),
-        ))
-    }
-
-    pub fn format_report(cpuinfo: &str, sys_cpu: &Path, processors: usize) -> String {
-        let model = cpuinfo
-            .lines()
-            .find(|line| line.starts_with("model name"))
-            .and_then(|line| line.split_once(": "))
-            .map_or("", |(_, model)| model);
-        let mut out = format!(
-            "CPU Model: {model}\n====================================\nCPU   CORE   SOCKET  L1d:L1i:L2:L3\n"
-        );
-        for cpu in 0..processors {
-            let root = sys_cpu.join(format!("cpu{cpu}"));
-            let core = read_line(&root.join("topology/core_id"))
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(cpu as i32);
-            let socket = read_line(&root.join("topology/physical_package_id"))
-                .and_then(|value| value.parse::<i32>().ok())
-                .unwrap_or(0);
-            let caches = [
-                ("Data", None),
-                ("Instruction", None),
-                ("Unified", Some("2")),
-                ("Unified", Some("3")),
-            ];
-            let ids = caches.map(|(kind, level)| {
-                (0..8)
-                    .find_map(|index| {
-                        let cache = root.join(format!("cache/index{index}"));
-                        let matches = read_line(&cache.join("type")).as_deref() == Some(kind)
-                            && level.is_none_or(|level| {
-                                read_line(&cache.join("level")).as_deref() == Some(level)
-                            });
-                        matches.then(|| {
-                            read_line(&cache.join("id")).unwrap_or_else(|| index.to_string())
-                        })
-                    })
-                    .unwrap_or_else(|| "?".into())
-            });
-            let [l1d, l1i, l2, l3] = ids;
-            writeln!(out, "{cpu:<5} {core:<6} {socket:<7} {l1d}:{l1i}:{l2}:{l3}")
-                .expect("writing to String");
-        }
-        out
-    }
-}
-
-fn read_line(path: &Path) -> Option<String> {
-    fs::read_to_string(path)
-        .ok()?
-        .lines()
-        .next()
-        .map(|line| line.trim().to_owned())
-}
-
 pub type Rgb = [u8; 3];
+
+/// A styled parent with one colored child per Java UTF-16 code unit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GradientComponent<S> {
+    pub style: S,
+    pub children: Vec<(u16, Rgb)>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PositionalRandomFactory {
@@ -383,14 +293,7 @@ impl Util {
         y: i32,
         z: i32,
     ) -> Result<(), &'static str> {
-        let seed = i64::from(x.wrapping_mul(3_129_871))
-            ^ i64::from(z).wrapping_mul(116_129_781)
-            ^ i64::from(y);
-        let seed = seed
-            .wrapping_mul(seed)
-            .wrapping_mul(42_317_861)
-            .wrapping_add(seed.wrapping_mul(11))
-            >> 16;
+        let seed = position_seed(x, y, z);
         match (factory, random) {
             (
                 PositionalRandomFactory::Xoroshiro { seed_lo, seed_hi },
@@ -421,73 +324,128 @@ impl Util {
         receiver.recv_timeout(wait)
     }
 
+    /// Polls completion without consuming the outcome, including failed futures.
+    pub fn wait_for_completion(is_done: impl Fn() -> bool, unit: TimeUnit, wait: i64) -> bool {
+        let nanos_per_unit = match unit {
+            TimeUnit::Nanoseconds => 1,
+            TimeUnit::Microseconds => 1_000,
+            TimeUnit::Milliseconds => 1_000_000,
+            TimeUnit::Seconds => 1_000_000_000,
+            TimeUnit::Minutes => 60_000_000_000,
+            TimeUnit::Hours => 3_600_000_000_000,
+            TimeUnit::Days => 86_400_000_000_000,
+        };
+        let nanos = wait.saturating_mul(nanos_per_unit);
+        let deadline = time::nanos().wrapping_add(nanos);
+        while !is_done() {
+            let remaining = deadline.wrapping_sub(time::nanos());
+            if remaining <= 0 {
+                break;
+            }
+            std::thread::park_timeout(Duration::from_nanos(remaining.min(1_000_000) as u64));
+        }
+        is_done()
+    }
+
+    pub fn join_completion<T>(is_done: impl Fn() -> bool, join: impl FnOnce() -> T) -> T {
+        while !is_done() {
+            std::thread::park_timeout(Duration::from_nanos(100_000));
+        }
+        join()
+    }
+
     pub fn remove_directory_contents_if(
         directory: &Path,
         mut predicate: impl FnMut(&Path) -> bool,
     ) -> io::Result<()> {
-        for entry in fs::read_dir(directory)? {
-            let path = entry?.path();
-            if path.is_file() && predicate(&path) {
-                fs::remove_file(path)?;
-            }
+        if !directory.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "File provided was not a directory",
+            ));
         }
-        Ok(())
+        let mut clear = || -> io::Result<()> {
+            // Files.walk without FOLLOW_LINKS visits a symlink root but never descends it.
+            if fs::symlink_metadata(directory)?.is_symlink() {
+                return Ok(());
+            }
+            let entries = fs::read_dir(directory)?.collect::<io::Result<Vec<_>>>()?;
+            for entry in entries {
+                let path = entry.path();
+                if path.is_file() && predicate(&path) {
+                    fs::remove_file(path)?;
+                }
+            }
+            Ok(())
+        };
+        clear().map_err(|error| io::Error::new(error.kind(), DirectoryCleanupError(error)))
     }
 
     pub fn gradient(text: &str, colors: &[Rgb]) -> Result<Vec<(char, Rgb)>, &'static str> {
-        if colors.len() < 2 {
-            return Err("Gradients must have at least two colors");
-        }
-        let sector_length = text.encode_utf16().count() / (colors.len() - 1);
-        if sector_length == 0 {
-            return Ok(text.chars().map(|ch| (ch, [0; 3])).collect());
-        }
-        let step = 1.0 / sector_length as f32;
-        let mut color = 0;
+        let code_units = gradient_children(text, colors)?;
         let mut index = 0;
         Ok(text
             .chars()
             .map(|ch| {
-                let mut rgb = [0; 3];
-                for _ in 0..ch.len_utf16() {
-                    if step * index as f32 > 1.0 {
-                        color += 1;
-                        index = 0;
-                    }
-                    let factor = step * index as f32;
-                    index += 1;
-                    let (first, second) =
-                        (colors[color], colors[(color + 1).min(colors.len() - 1)]);
-                    rgb = std::array::from_fn(|channel| {
-                        let first = f32::from(first[channel]);
-                        (first + factor * (f32::from(second[channel]) - first)).round() as u8
-                    });
-                }
-                (ch, rgb)
+                index += ch.len_utf16();
+                (ch, code_units[index - 1].1)
             })
             .collect())
+    }
+
+    /// The host supplies the style type and applies its builder to the parent.
+    pub fn gradient_component<S>(
+        text: &str,
+        mut style: S,
+        apply_style: impl FnOnce(&mut S),
+        colors: &[Rgb],
+    ) -> Result<GradientComponent<S>, &'static str> {
+        validate_gradient(colors)?;
+        apply_style(&mut style);
+        Ok(GradientComponent {
+            style,
+            children: gradient_children(text, colors)?,
+        })
     }
 
     pub fn world_name(dimension: &str) -> String {
         let (namespace, path) = dimension
             .split_once(':')
             .unwrap_or(("minecraft", dimension));
-        let path = path.replace('/', "_");
-        if namespace.eq_ignore_ascii_case("minecraft") {
+        let path = path.replace(['/', ':'], "_");
+        if namespace.is_empty() || namespace.eq_ignore_ascii_case("minecraft") {
             path
         } else {
             format!("{namespace}_{path}")
         }
     }
 
+    pub fn get_level_name(dimension: &Identifier) -> String {
+        Self::world_name(dimension.as_str())
+    }
+
+    /// Accepts the key supplied by a Bukkit world adapter.
+    pub fn get_world_name(key: &str) -> Option<String> {
+        Identifier::parse(key).map(|dimension| Self::get_level_name(&dimension))
+    }
+
     pub fn capitalize(text: &str) -> String {
-        let mut chars = text.chars();
-        chars.next().map_or_else(String::new, |first| {
-            first.to_uppercase().chain(chars).collect()
-        })
+        let Some(first) = text.chars().next() else {
+            return String::new();
+        };
+        let uppercase = java_uppercase_char(first);
+        let mut result = String::with_capacity(text.len());
+        result.push(uppercase);
+        result.push_str(&text[first.len_utf8()..]);
+        result
     }
 
     pub fn snake_to_camel_case(text: &str) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        let text = text.trim_end_matches('_');
+        assert!(!text.is_empty(), "Index 0 out of bounds for length 0");
         let mut parts = text.split('_');
         let mut result = parts.next().unwrap_or_default().to_lowercase();
         for part in parts {
@@ -524,18 +482,22 @@ impl Util {
 
     pub fn format_nanos_to_largest_decimal_unit(nanos: i64) -> String {
         if nanos < 1_000 {
-            return format!("{nanos}.00ns");
+            return format!("{}ns", format_two_decimals(nanos as f64));
         }
         if nanos < 1_000_000_000 {
-            return format!("{:.2}ms", nanos as f64 / 1_000_000.0);
+            return format!("{}ms", format_two_decimals(nanos as f64 / 1_000_000.0));
         }
         let seconds = nanos as f64 / 1_000_000_000.0;
         if seconds < 60.0 {
-            return format!("{seconds:.2}s");
+            return format!("{}s", format_two_decimals(seconds));
         }
         let (unit, scale) = time_unit(seconds);
         let value = seconds / scale as f64;
-        format!("{value:.2} {unit}{}", if value == 1.0 { "" } else { "s" })
+        format!(
+            "{} {unit}{}",
+            format_two_decimals(value),
+            if value == 1.0 { "" } else { "s" }
+        )
     }
 
     pub fn ensure_schedule_handle<H: PartialEq>(
@@ -547,6 +509,19 @@ impl Util {
             Ok(())
         } else {
             Err(TickGuardError(reason.into()))
+        }
+    }
+
+    /// Compares the host scheduler's task handle by identity.
+    pub fn ensure_schedule_handle_identity<H>(
+        expected: Option<&H>,
+        current: Option<&H>,
+        reason: &str,
+    ) -> Result<(), TickGuardError> {
+        match (expected, current) {
+            (None, None) => Ok(()),
+            (Some(expected), Some(current)) if std::ptr::eq(expected, current) => Ok(()),
+            _ => Err(TickGuardError(reason.into())),
         }
     }
 
@@ -563,4 +538,110 @@ fn time_unit(seconds: f64) -> (&'static str, i64) {
     } else {
         ("day", 86_400)
     }
+}
+
+#[derive(Debug)]
+struct DirectoryCleanupError(io::Error);
+
+impl fmt::Display for DirectoryCleanupError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("Couldn't clear directory contents")
+    }
+}
+
+impl std::error::Error for DirectoryCleanupError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+fn validate_gradient(colors: &[Rgb]) -> Result<(), &'static str> {
+    if colors.len() < 2 {
+        return Err("Gradients must have at least two colors!");
+    }
+    Ok(())
+}
+
+fn gradient_children(text: &str, colors: &[Rgb]) -> Result<Vec<(u16, Rgb)>, &'static str> {
+    validate_gradient(colors)?;
+    let sector_length = text.encode_utf16().count() / (colors.len() - 1);
+    let step = 1.0 / sector_length as f32;
+    let mut color = 0;
+    let mut index = 0;
+    text.encode_utf16()
+        .map(|unit| {
+            let mut factor = step * index as f32;
+            if factor > 1.0 {
+                color += 1;
+                index = 0;
+                factor = step * 0.0;
+            }
+            index += 1;
+            let next = colors
+                .get(color + 1)
+                .ok_or("Gradient color index out of bounds")?;
+            let rgb = std::array::from_fn(|channel| {
+                let first = f32::from(colors[color][channel]);
+                let interpolated = first + factor * (f32::from(next[channel]) - first);
+                (f64::from(interpolated) + 0.5).floor() as u8
+            });
+            Ok((unit, rgb))
+        })
+        .collect()
+}
+
+fn java_uppercase_char(ch: char) -> char {
+    match ch {
+        // Character.toUpperCase(char) only sees the first UTF-16 unit.
+        ch if ch.len_utf16() == 2 => ch,
+        // These Greek letters have a simple uppercase alongside the full expansion.
+        '\u{1f80}'..='\u{1f87}' | '\u{1f90}'..='\u{1f97}' | '\u{1fa0}'..='\u{1fa7}' => {
+            char::from_u32(ch as u32 + 8).unwrap()
+        }
+        '\u{1fb3}' => '\u{1fbc}',
+        '\u{1fc3}' => '\u{1fcc}',
+        '\u{1ff3}' => '\u{1ffc}',
+        _ => {
+            let mut uppercase = ch.to_uppercase();
+            let first = uppercase.next().unwrap();
+            if uppercase.next().is_none() {
+                first
+            } else {
+                ch
+            }
+        }
+    }
+}
+
+fn format_two_decimals(value: f64) -> String {
+    // Java Formatter rounds the shortest decimal representation, with half-up ties.
+    let decimal = value.abs().to_string();
+    let (integral, fraction) = decimal.split_once('.').unwrap_or((&decimal, ""));
+    let mut digits = fraction.bytes().chain(std::iter::repeat(b'0'));
+    let mut hundredths =
+        u32::from(digits.next().unwrap() - b'0') * 10 + u32::from(digits.next().unwrap() - b'0');
+    hundredths += u32::from(digits.next().unwrap() >= b'5');
+    let whole = integral
+        .parse::<u64>()
+        .expect("duration magnitude fits in u64");
+    let sign = if value.is_sign_negative() { "-" } else { "" };
+    format!(
+        "{sign}{}.{:02}",
+        whole + u64::from(hundredths / 100),
+        hundredths % 100
+    )
+}
+
+fn java_decimal_digit(unit: u16) -> Option<u16> {
+    // Character.digit(char, radix) recognizes the BMP decimal digit blocks.
+    const ZEROES: &[u16] = &[
+        0x0030, 0x0660, 0x06f0, 0x07c0, 0x0966, 0x09e6, 0x0a66, 0x0ae6, 0x0b66, 0x0be6, 0x0c66,
+        0x0ce6, 0x0d66, 0x0de6, 0x0e50, 0x0ed0, 0x0f20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946,
+        0x19d0, 0x1a80, 0x1a90, 0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0,
+        0xa9f0, 0xaa50, 0xabf0, 0xff10,
+    ];
+    let prefix = ZEROES.partition_point(|&zero| zero <= unit);
+    let zero = ZEROES[prefix.checked_sub(1)?];
+    let digit = unit - zero;
+    (digit < 10).then_some(digit)
 }

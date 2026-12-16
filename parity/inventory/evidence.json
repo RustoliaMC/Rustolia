@@ -12058,5 +12058,101 @@
     "kind": "unit",
     "behavior": "The live profiler distinguishes a selected region, the global tick, and the server-wide average while the first region tick is in progress.",
     "test": "src/canvas_runtime/spark/plugin_tests.rs#spark_profiler_queries_live_region_and_global_handle_scopes"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/Codecs.java",
+    "kind": "unit",
+    "behavior": "Exercise canonical and lenient Java UUID group parsing, Unicode hexadecimal digits, overflow, malformed groups, and canonical output.",
+    "test": "src/canvas_runtime/util/util_codecs_tests.rs#uuid_codec_uses_java_group_parsing_and_canonical_encoding"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/Codecs.java",
+    "kind": "unit",
+    "behavior": "Decode and encode all six primitive and array atomic codecs, checking mutation, empty lists, signed zero, and NaN payloads.",
+    "test": "src/canvas_runtime/util/util_codecs_tests.rs#atomic_scalar_and_array_codecs_encode_the_current_value"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/Codecs.java",
+    "kind": "unit",
+    "behavior": "Match fixed-size error and partial result behavior and normalize bounds with Java signed-zero and NaN handling.",
+    "test": "src/canvas_runtime/util/util_codecs_tests.rs#aabb_codec_validates_length_and_normalizes_like_minecraft"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/Codecs.java",
+    "kind": "unit",
+    "behavior": "Delegate encode/decode errors and partial values through both wrapper codecs and verify that snapshots survive later updates.",
+    "test": "src/canvas_runtime/util/util_codecs_tests.rs#wrapper_codecs_delegate_errors_and_encode_live_snapshots"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/CpuInfoReport.java",
+    "kind": "unit",
+    "behavior": "Compare the complete report using fixture procfs/sysfs data with topology parsing, cache matching, empty IDs, and index and missing-value fallbacks.",
+    "test": "src/canvas_runtime/util/util_codecs_tests.rs#cpu_report_matches_topology_cache_precedence_and_fallbacks"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/CpuInfoReport.java",
+    "kind": "unit",
+    "behavior": "Check unsupported platforms, unreadable procfs, absent model data, and a first model line without the separator.",
+    "test": "src/canvas_runtime/util/util_codecs_tests.rs#cpu_report_uses_first_model_line_even_without_a_colon"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/StringSuggestionProvider.java",
+    "kind": "unit",
+    "behavior": "Verify all Canvas prefix boundaries, original casing, duplicates, empty input, nonmatches, and case-insensitive ordering.",
+    "test": "src/canvas_runtime/util/util_codecs_tests.rs#suggestions_follow_canvas_boundaries_deduplication_and_case_order"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/StringSuggestionProvider.java",
+    "kind": "unit",
+    "behavior": "Verify replacement ranges in UTF-16 code units and the empty Brigadier result.",
+    "test": "src/canvas_runtime/util/util_codecs_tests.rs#suggestions_use_utf16_ranges_and_brigadiers_empty_result"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/Util.java",
+    "kind": "unit",
+    "behavior": "Verify unit transitions, Java half-up decimal formatting, unrounded plurality, and signed wrapping in relative time.",
+    "test": "src/canvas_runtime/util/util_codecs_tests.rs#util_duration_formats_boundaries_rounding_and_plurality"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/Util.java",
+    "kind": "unit",
+    "behavior": "Verify identifier naming, Java UTF-16 capitalization, and snake-case splitting.",
+    "test": "src/canvas_runtime/util/util_codecs_tests.rs#util_world_names_and_java_string_rules"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/Util.java",
+    "kind": "unit",
+    "behavior": "Verify colored UTF-16 children, interpolation and rounding, zero-sized sectors, and parent styling.",
+    "test": "src/canvas_runtime/util/util_codecs_tests.rs#util_gradient_preserves_per_utf16_child_colors_and_parent_style"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/Util.java",
+    "kind": "unit",
+    "behavior": "Verify shallow traversal, predicate application, invalid-directory errors, and preservation of nested files.",
+    "test": "src/canvas_runtime/util/util_codecs_tests.rs#util_directory_cleanup_selects_only_direct_regular_files"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/Util.java",
+    "kind": "unit",
+    "behavior": "Verify regular-file link removal, preservation of broken and directory links, and skipping a symlink root.",
+    "test": "src/canvas_runtime/util/util_codecs_tests.rs#util_directory_cleanup_follows_file_links_but_leaves_directory_links"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/Util.java",
+    "kind": "unit",
+    "behavior": "Verify schedule handle identity, lenient flag parsing, and future completion, exception, and timeout handling.",
+    "test": "src/canvas_runtime/util/util_codecs_tests.rs#util_schedule_flags_and_future_adapters"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/Util.java",
+    "kind": "unit",
+    "behavior": "Verify both positional factories, their default states, derived seed arithmetic, and invalid source pairing.",
+    "test": "src/canvas_runtime/util/util_codecs_tests.rs#util_random_factory_defaults_and_derivation_use_canvas_seed_rules"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/FasterRandomSource.java",
+    "kind": "unit",
+    "behavior": "Verify the live spreadplayers position roller uses the seeded JDK stream and consumes no random word on a collapsed axis.",
+    "test": "src/play/game/command/spread.rs#spread_rolls_use_canvas_fast_random_and_skip_collapsed_axes"
   }
 ]
