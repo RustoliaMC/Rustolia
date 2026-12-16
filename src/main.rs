@@ -10,13 +10,13 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::net::{Ipv4Addr, TcpListener};
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 
 const USAGE: &str = "Rustolia | Canvas 26.3 port in progress
 
-  rustolia                                  Start the server in the current directory
-  rustolia server [root] [--no-plugins | --plugins <path>...]   Start the server (root defaults to .)
+  rustolia [--accept-eula] [--force-upgrade]  Start the server in the current directory
+  rustolia server [root] [--accept-eula] [--force-upgrade] [--no-plugins | --plugins <path>...]
   rustolia preflight-plugins <path>...           Validate local plugin JARs or directories
   rustolia play [dir] [port] [config-root]   Local flat world or copy (run/flat, 25565)
   rustolia terrain <dir> <seed> [port] [config-root]   Local overworld preview
@@ -38,8 +38,11 @@ Play defaults to offline login. A config root enables server.properties online-m
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.first().and_then(|arg| arg.to_str()) {
-        None if args.is_empty() => return server(&[]),
-        Some("server") => return server(&args[1..]),
+        None if args.is_empty() => return console::server(&[]),
+        Some("server") => return console::server(&args[1..]),
+        Some("--accept-eula" | "--force-upgrade" | "--no-plugins" | "--plugins") => {
+            return console::server(&args);
+        }
         Some("preflight-plugins") if args.len() >= 2 => {
             let paths: Vec<_> = args[1..].iter().map(PathBuf::from).collect();
             let plan = rustolia::plugin_host::preflight_server_plugins(&paths)
@@ -246,39 +249,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         _ => Err(USAGE.into()),
     }
-}
-
-fn server(mut args: &[OsString]) -> Result<(), Box<dyn Error>> {
-    const SERVER_USAGE: &str = "Usage: rustolia server [root] [--no-plugins | --plugins <path>...]";
-    let mut root = Path::new(".");
-    if let Some((first, rest)) = args.split_first()
-        && !first.to_string_lossy().starts_with('-')
-    {
-        root = Path::new(first);
-        args = rest;
-    }
-    let mut paths = Vec::new();
-    let mut disabled = false;
-    while let Some((flag, rest)) = args.split_first() {
-        if flag == "--no-plugins" {
-            disabled = true;
-            args = rest;
-            continue;
-        }
-        let count = rest
-            .iter()
-            .take_while(|arg| !arg.to_string_lossy().starts_with('-'))
-            .count();
-        if flag != "--plugins" || count == 0 {
-            return Err(SERVER_USAGE.into());
-        }
-        paths.extend(rest[..count].iter().map(PathBuf::from));
-        args = &rest[count..];
-    }
-    if disabled && !paths.is_empty() {
-        return Err(SERVER_USAGE.into());
-    }
-    console::server(root, (!disabled).then_some(paths.as_slice()))
 }
 
 fn demo() -> Result<(), Box<dyn Error>> {

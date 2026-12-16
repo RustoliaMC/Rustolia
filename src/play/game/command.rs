@@ -191,9 +191,7 @@ pub(super) fn available(world: &World, level: Option<u8>, regionbar: bool) -> Co
             .with(CanvasHelp)
             .with(CanvasReload);
     }
-    if level.is_none_or(|n| n >= 4) {
-        commands = commands.with(SaveOn).with(SaveOff);
-    }
+    commands = commands.with_save_commands(level);
     if !world.dev_commands || level.is_some_and(|level| level < 3) {
         commands = commands.without(Raid);
     }
@@ -235,14 +233,16 @@ pub(super) fn send_level(conn: &mut Socket, id: i32, level: u8) -> io::Result<()
 }
 
 pub(super) fn for_mounts(
-    commands: CommandSet,
+    mut commands: CommandSet,
     worlds: Option<&crate::play::dimensions::Worlds>,
 ) -> CommandSet {
     if advancement::catalog(worlds).is_none() {
-        commands.without(CommandKind::Advancement)
-    } else {
-        commands
+        commands = commands.without(CommandKind::Advancement);
     }
+    if commands.contains(CommandKind::SaveAll) && !server::player_saves_enabled(worlds) {
+        commands = commands.without(CommandKind::SaveAll);
+    }
+    commands
 }
 
 impl Session<'_> {
@@ -692,6 +692,7 @@ impl Player {
                     server::execute(session.world, session.time, &session.slot.roster, action);
                 session.command_reply(reply)
             }
+            Command::SaveAll { flush } => server::save_all(session, flush),
             Command::Admin(request) => admin::player(session, self.pose.pos, *request),
             Command::DataPackList => session.command_reply(datapack::list()),
             Command::Data(request) => data::player(self, session, *request),

@@ -1,10 +1,149 @@
 //! Dedicated-server settings are shared by every level. Only the idle
 //! timeout is a persistent property. Saving starts enabled on each boot.
 use super::{
-    Roster, World,
+    Roster, Session, World,
     team::{Arg, Reply, failure, string, translated},
 };
-use crate::{commands::Command, play::time::Time};
+use crate::{
+    commands::Command,
+    play::{LocalServer, PlayerEntities, SaveAllSink, dimensions::Worlds, time::Time},
+};
+use std::{
+    collections::HashMap,
+    io,
+    sync::{
+        Arc, LazyLock, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+struct PlayerSaveHost {
+    server: Weak<LocalServer>,
+    autosave_pearls: bool,
+    active: Arc<AtomicBool>,
+}
+
+static SAVE_HOSTS: LazyLock<Mutex<HashMap<usize, PlayerSaveHost>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn world_key(worlds: &Worlds) -> usize {
+    std::ptr::from_ref(worlds) as usize
+}
+
+struct SaveHostRegistration(usize);
+
+impl Drop for SaveHostRegistration {
+    fn drop(&mut self) {
+        SAVE_HOSTS.lock().unwrap().remove(&self.0);
+    }
+}
+
+impl LocalServer {
+    /// Expose the host's checkpoint to native player commands while the
+    /// server runs. Return ownership to the host for normal shutdown.
+    pub fn with_player_saves<T>(
+        self,
+        autosave_pearls: bool,
+        run: impl FnOnce(&Self) -> T,
+    ) -> (Self, T) {
+        let server = Arc::new(self);
+        let key = world_key(&server.worlds);
+        SAVE_HOSTS.lock().unwrap().insert(
+            key,
+            PlayerSaveHost {
+                server: Arc::downgrade(&server),
+                autosave_pearls,
+                active: Arc::default(),
+            },
+        );
+        let registration = SaveHostRegistration(key);
+        let result = run(&server);
+        drop(registration);
+        // Command dispatch retains a strong reference only under SAVE_HOSTS.
+        (
+            Arc::into_inner(server).expect("player save host released"),
+            result,
+        )
+    }
+}
+
+pub(super) fn player_saves_enabled(worlds: Option<&Worlds>) -> bool {
+    worlds.is_some_and(|worlds| SAVE_HOSTS.lock().unwrap().contains_key(&world_key(worlds)))
+}
+
+pub(super) fn save_all(session: &mut Session<'_>, flush: bool) -> io::Result<()> {
+    let started = {
+        let hosts = SAVE_HOSTS.lock().unwrap();
+        session
+            .worlds
+            .and_then(|worlds| hosts.get(&world_key(worlds)))
+            .and_then(|host| {
+                let server = host.server.upgrade()?;
+                if host.active.swap(true, Ordering::AcqRel) {
+                    return None;
+                }
+                let sink = PlayerSaveFeedback {
+                    players: session.slot.roster.entities(),
+                    player: session.slot.id,
+                    feedback: session.level_time.rules().send_command_feedback,
+                    reported: false,
+                    active: host.active.clone(),
+                };
+                // The save worker owns its context, and the player loop sends
+                // queued feedback after this command returns.
+                drop(server.save_all_async(flush, host.autosave_pearls, sink));
+                Some(())
+            })
+    };
+    if started.is_some() {
+        session.success("Saving the game (this may take a moment!)")
+    } else {
+        session.command_reply(failure(
+            "A save is already in progress or the server is stopping",
+        ))
+    }
+}
+
+struct PlayerSaveFeedback {
+    players: PlayerEntities,
+    player: i32,
+    feedback: bool,
+    reported: bool,
+    active: Arc<AtomicBool>,
+}
+
+impl PlayerSaveFeedback {
+    fn report(&mut self, message: &str) {
+        if !self.reported {
+            self.reported = true;
+            let _ = self
+                .players
+                .plugin_messages(self.player, vec![message.into()]);
+        }
+    }
+}
+
+impl SaveAllSink for PlayerSaveFeedback {
+    fn message(&mut self, message: &str) {
+        if message == "Saved the game" {
+            if self.feedback {
+                self.report(message);
+            }
+            self.reported = true;
+        }
+    }
+
+    fn failure(&mut self, message: &str, error: &io::Error) {
+        eprintln!("{message}: {error}");
+        self.report(message);
+    }
+}
+
+impl Drop for PlayerSaveFeedback {
+    fn drop(&mut self) {
+        self.active.store(false, Ordering::Release);
+    }
+}
 
 pub(in crate::play) fn execute(
     world: &World,

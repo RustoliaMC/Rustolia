@@ -68,6 +68,7 @@ pub(super) const ROOTS: &[&str] = &[
     "seed",
     "save-on",
     "save-off",
+    "save-all",
     "setidletimeout",
     "version",
     "setblock",
@@ -807,7 +808,7 @@ impl CommandSet {
                 "tell" | "w" | "tm" => REDIRECT,
                 "banlist" | "kill" | "spectate" | "swing" | "clear" | "difficulty" | "seed"
                 | "spawnpoint" | "setworldspawn" => EXEC | RESTRICTED,
-                "save-on" | "save-off" | "version" => EXEC | RESTRICTED,
+                "save-on" | "save-off" | "save-all" | "version" => EXEC | RESTRICTED,
                 "tp" | "xp" => REDIRECT | RESTRICTED,
                 _ => RESTRICTED,
             };
@@ -839,6 +840,9 @@ impl CommandSet {
             }
             let parent = nodes[nodes[index].parent].name;
             match nodes[index].name {
+                "save-all" if nodes[index].parent == 0 => {
+                    add(&mut nodes, index, "flush", EXEC, None);
+                }
                 "setidletimeout" if nodes[index].parent == 0 => {
                     let arg = add(&mut nodes, index, "minutes", EXEC, Some(3));
                     nodes[arg].bounds = Some((0, i32::MAX));

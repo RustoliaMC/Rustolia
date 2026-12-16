@@ -4,7 +4,9 @@ mod host;
 use rustolia::bstats::{BStatsHandle, Snapshot};
 use rustolia::commands::data;
 use rustolia::config::{ConfigReloadReport, ConfigReloader, LiveServerConfig};
+use rustolia::dataconverter_core::versions::MIN_VERSION;
 use rustolia::holder::ChunkStatus;
+use rustolia::level::{Compatibility, LevelMetadata, LevelSave, upgrade_world_save};
 use rustolia::play::{DedicatedWorld, LocalServer, Operators, PlaySettings};
 use rustolia::plugin_host::{SidecarLaunchSpec, preflight_server_plugins};
 use rustolia::properties::ServerProperties;
@@ -15,6 +17,7 @@ use rustolia::scheduler::{ChunkTarget, Scheduler, SchedulerPolicy};
 use rustolia::server::Server;
 use rustolia::tick::{Action, TickRate};
 use std::error::Error;
+use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, BufRead, IsTerminal};
 use std::net::TcpListener;
@@ -312,8 +315,148 @@ fn check_eula(root: &Path, require_file: bool, accepted: bool) -> io::Result<()>
     }
 }
 
+struct ServerArgs<'a> {
+    root: &'a Path,
+    plugins: Option<Vec<PathBuf>>,
+    accept_eula: bool,
+    force_upgrade: bool,
+}
+
+impl<'a> ServerArgs<'a> {
+    fn parse(mut args: &'a [OsString]) -> Result<Self, &'static str> {
+        const USAGE: &str = "Usage: rustolia server [root] [--accept-eula] [--force-upgrade] [--no-plugins | --plugins <path>...]";
+        let mut root = Path::new(".");
+        if let Some((first, rest)) = args.split_first()
+            && !first.to_string_lossy().starts_with('-')
+        {
+            root = Path::new(first);
+            args = rest;
+        }
+        let mut paths = Vec::new();
+        let mut disabled = false;
+        let mut accept_eula = false;
+        let mut force_upgrade = false;
+        while let Some((flag, rest)) = args.split_first() {
+            args = rest;
+            match flag.to_str() {
+                Some("--accept-eula") => accept_eula = true,
+                Some("--force-upgrade") => force_upgrade = true,
+                Some("--no-plugins") => disabled = true,
+                Some("--plugins") => {
+                    let count = rest
+                        .iter()
+                        .take_while(|arg| !arg.to_string_lossy().starts_with('-'))
+                        .count();
+                    if count == 0 {
+                        return Err(USAGE);
+                    }
+                    paths.extend(rest[..count].iter().map(PathBuf::from));
+                    args = &rest[count..];
+                }
+                _ => return Err(USAGE),
+            }
+        }
+        if disabled && !paths.is_empty() {
+            return Err(USAGE);
+        }
+        Ok(Self {
+            root,
+            plugins: (!disabled).then_some(paths),
+            accept_eula,
+            force_upgrade,
+        })
+    }
+}
+
+fn check_startup_worlds(
+    primary: &Path,
+    force_upgrade: bool,
+    output: ConsoleOutput,
+) -> io::Result<()> {
+    let mut upgrades = Vec::new();
+    let mut inspect = |directory: &Path| -> io::Result<()> {
+        if let Some(metadata) = startup_upgrade(directory, force_upgrade)? {
+            upgrades.push((directory.to_owned(), metadata));
+        }
+        Ok(())
+    };
+    inspect(primary)?;
+    for suffix in ["_nether", "_the_end"] {
+        let mut name = primary
+            .file_name()
+            .expect("validated level-name")
+            .to_owned();
+        name.push(suffix);
+        inspect(&primary.with_file_name(name))?;
+    }
+    for (directory, metadata) in upgrades {
+        output.line(
+            "",
+            format_args!(
+                "Upgrading world \"{}\" from DataVersion {} to Minecraft 26.3 (DataVersion {}) with a transactional .upgrade-backup.",
+                directory.display(),
+                metadata.data_version,
+                rustolia::chunk::DATA_VERSION
+            ),
+        );
+        upgrade_world_save(&directory).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("Cannot upgrade world \"{}\": {error}", directory.display()),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn startup_upgrade(directory: &Path, force_upgrade: bool) -> io::Result<Option<LevelMetadata>> {
+    if !directory.join("level.dat").try_exists()?
+        && !directory.join("level.dat_old").try_exists()?
+    {
+        return Ok(None);
+    }
+    let metadata = LevelSave::inspect(directory)
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("Cannot inspect world \"{}\": {error}", directory.display()),
+            )
+        })?
+        .metadata;
+    match metadata.compatibility() {
+        Compatibility::Current => Ok(None),
+        Compatibility::Older if metadata.data_version >= MIN_VERSION => {
+            if force_upgrade {
+                return Ok(Some(metadata));
+            }
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "World \"{}\" is Older (Minecraft {}, DataVersion {}). Restart with --force-upgrade or RUSTOLIA_FORCE_UPGRADE=true, or run rustolia upgrade-world \"{}\".",
+                    directory.display(),
+                    metadata.version_name,
+                    metadata.data_version,
+                    directory.display(),
+                ),
+            ))
+        }
+        _ => metadata.require_current().map(|()| None).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("Cannot start world \"{}\": {error}", directory.display()),
+            )
+        }),
+    }
+}
+
 /// Run the playable server, with status and login sharing one listener.
-pub fn server(root: &Path, plugins: Option<&[PathBuf]>) -> Result<(), Box<dyn Error>> {
+pub fn server(args: &[OsString]) -> Result<(), Box<dyn Error>> {
+    let ServerArgs {
+        root,
+        plugins,
+        accept_eula,
+        force_upgrade,
+    } = ServerArgs::parse(args)?;
     std::fs::create_dir_all(root)?;
     if !root.symlink_metadata()?.is_dir() {
         return Err("expected a local server directory".into());
@@ -333,7 +476,7 @@ pub fn server(root: &Path, plugins: Option<&[PathBuf]>) -> Result<(), Box<dyn Er
     check_eula(
         root,
         io::stdin().is_terminal(),
-        eula_env(|name| std::env::var(name).ok()),
+        accept_eula || eula_env(|name| std::env::var(name).ok()),
     )?;
     let plugin_dir = root.join("plugins");
     std::fs::create_dir_all(&plugin_dir)?;
@@ -341,7 +484,12 @@ pub fn server(root: &Path, plugins: Option<&[PathBuf]>) -> Result<(), Box<dyn Er
     let mut canvas = rustolia::config::CanvasConfig::load(root)?;
     let output = clean_dedicated_logs(root, &canvas)?;
     let properties = server_properties(root, output)?;
-    if let Some(paths) = plugins {
+    let world = DedicatedWorld::resolve(root, &properties)?;
+    let force_upgrade = force_upgrade
+        || std::env::var("RUSTOLIA_FORCE_UPGRADE")
+            .is_ok_and(|value| value.eq_ignore_ascii_case("true"));
+    check_startup_worlds(world.directory(), force_upgrade, output)?;
+    if let Some(paths) = plugins.as_deref() {
         let plugins = if paths.is_empty() { &auto } else { paths };
         let plan = preflight_server_plugins(plugins).map_err(|error| error.to_string())?;
         if let Some(spec) = SidecarLaunchSpec::build(root, &plan)? {
@@ -368,7 +516,6 @@ pub fn server(root: &Path, plugins: Option<&[PathBuf]>) -> Result<(), Box<dyn Er
         }
     }
     let registry = registry()?;
-    let world = DedicatedWorld::resolve(root, &properties)?;
     let directory = world.directory();
     canvas.apply_dimension(directory)?;
     let autosave = canvas.autosave_interval()?;
@@ -388,24 +535,27 @@ pub fn server(root: &Path, plugins: Option<&[PathBuf]>) -> Result<(), Box<dyn Er
     println!("Rustolia 26.3 | {mode} | {policy} | autosave {interval}");
     output.line("Loading world ", format_args!("{}", directory.display()));
     let server = LocalServer::with_properties(world, registry, settings)?;
-    let result = std::thread::scope(|scope| {
-        let metrics = match BStatsHandle::start(scope, root, || Snapshot {
-            players: server.players().len(),
-            online_mode: properties.online_mode,
-            scheduler_policy: server.world_access().scheduler().policy(),
-        }) {
-            Ok(metrics) => metrics,
-            Err(error) => {
-                output.error("Could not start bStats: ", format_args!("{error}"));
-                None
-            }
-        };
-        let result = host::run(&server, autosave, &canvas.server.autosave, output);
-        if let Some(metrics) = metrics {
-            metrics.shutdown();
-        }
-        result
-    });
+    let (server, result) =
+        server.with_player_saves(canvas.server.autosave.autosave_pearls, |server| {
+            std::thread::scope(|scope| {
+                let metrics = match BStatsHandle::start(scope, root, || Snapshot {
+                    players: server.players().len(),
+                    online_mode: properties.online_mode,
+                    scheduler_policy: server.world_access().scheduler().policy(),
+                }) {
+                    Ok(metrics) => metrics,
+                    Err(error) => {
+                        output.error("Could not start bStats: ", format_args!("{error}"));
+                        None
+                    }
+                };
+                let result = host::run(server, autosave, &canvas.server.autosave, output);
+                if let Some(metrics) = metrics {
+                    metrics.shutdown();
+                }
+                result
+            })
+        });
     println!("Stopping server and saving players and world");
     server.shutdown()?;
     result?;
@@ -495,12 +645,13 @@ pub fn play(
             directory.display()
         ),
     );
-    let input = play_console(&server, io::stdin().lock(), config_root.is_some(), output);
+    let (server, input) = server.with_player_saves(true, |server| {
+        play_console(server, io::stdin().lock(), config_root.is_some(), output)
+    });
     Ok(input.and(server.shutdown())?)
 }
 
-// Only the trusted host's stdin reaches this dispatcher. In particular,
-// save-all must never be added to the local player's command tree.
+// Only the trusted host's stdin reaches this dispatcher.
 fn play_console(
     server: &rustolia::play::LocalServer,
     input: impl BufRead,
@@ -758,6 +909,137 @@ fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_flags_preserve_defaults_and_plugin_options() {
+        let defaults = ServerArgs::parse(&[]).unwrap();
+        assert_eq!(defaults.root, Path::new("."));
+        assert_eq!(defaults.plugins, Some(Vec::new()));
+        assert!(!defaults.accept_eula);
+        assert!(!defaults.force_upgrade);
+
+        let args = ["--accept-eula", "--force-upgrade", "--no-plugins"].map(OsString::from);
+        let parsed = ServerArgs::parse(&args).unwrap();
+        assert_eq!(parsed.root, Path::new("."));
+        assert_eq!(parsed.plugins, None);
+        assert!(parsed.accept_eula);
+        assert!(parsed.force_upgrade);
+
+        let args = [
+            "instance",
+            "--plugins",
+            "one.jar",
+            "two.jar",
+            "--force-upgrade",
+        ]
+        .map(OsString::from);
+        let parsed = ServerArgs::parse(&args).unwrap();
+        assert_eq!(parsed.root, Path::new("instance"));
+        assert_eq!(
+            parsed.plugins,
+            Some(vec!["one.jar".into(), "two.jar".into()])
+        );
+        assert!(!parsed.accept_eula);
+        assert!(parsed.force_upgrade);
+    }
+
+    fn write_startup_level(directory: &Path, version: i32, version_name: &str) -> Vec<u8> {
+        use rustolia::{nbt, storage::Compression};
+
+        let data = nbt::snbt::compound(&format!(
+            r#"{{Data:{{
+                version:19133, DataVersion:{version}, Version:{{Id:{version},Name:"{version_name}",Series:"main"}},
+                LevelName:"Startup test", RandomSeed:123L, generatorName:"default",
+                generatorVersion:1, MapFeatures:1b, Time:100L, DayTime:184L,
+                Difficulty:3b, DifficultyLocked:1b, SpawnX:3, SpawnY:65, SpawnZ:-9,
+                GameRules:{{doFireTick:"false"}}
+            }}}}"#,
+        ))
+        .unwrap();
+        let bytes = Compression::Gzip
+            .encode(&nbt::write_file(&data).unwrap())
+            .unwrap();
+        std::fs::create_dir(directory).unwrap();
+        std::fs::write(directory.join("level.dat"), &bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn current_startup_world_is_untouched() {
+        let root = tempfile::tempdir().unwrap();
+        let world = root.path().join("world");
+        let original = write_startup_level(&world, 5023, "26.3");
+        let output = ConsoleOutput::new(false, false);
+        check_startup_worlds(&world, false, output).unwrap();
+        check_startup_worlds(&world, true, output).unwrap();
+        assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&world).unwrap().count(), 1);
+        assert!(!root.path().join("world.upgrade-backup").exists());
+    }
+
+    #[test]
+    fn older_startup_world_requires_an_explicit_upgrade() {
+        let root = tempfile::tempdir().unwrap();
+        let world = root.path().join("world");
+        let original = write_startup_level(&world, 99, "1.8.9");
+        let error = check_startup_worlds(&world, false, ConsoleOutput::new(false, false))
+            .unwrap_err()
+            .to_string();
+        for hint in [
+            "Older",
+            "1.8.9",
+            "DataVersion 99",
+            "--force-upgrade",
+            "RUSTOLIA_FORCE_UPGRADE=true",
+            "rustolia upgrade-world",
+        ] {
+            assert!(error.contains(hint), "{error}");
+        }
+        assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), original);
+        assert!(!root.path().join("world.upgrade-backup").exists());
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn force_upgrade_converts_primary_and_split_worlds_with_backups() {
+        let root = tempfile::tempdir().unwrap();
+        let world = root.path().join("world");
+        let originals = ["world", "world_nether", "world_the_end"].map(|name| {
+            (
+                name,
+                write_startup_level(&root.path().join(name), 99, "1.8.9"),
+            )
+        });
+        check_startup_worlds(&world, true, ConsoleOutput::new(false, false)).unwrap();
+        for (name, original) in originals {
+            let directory = root.path().join(name);
+            let level = LevelSave::inspect(&directory).unwrap();
+            assert_eq!(level.metadata.data_version, 5023);
+            assert_eq!(level.metadata.compatibility(), Compatibility::Current);
+            let backup = root.path().join(format!("{name}.upgrade-backup"));
+            assert_eq!(std::fs::read(backup.join("level.dat")).unwrap(), original);
+            assert!(!directory.join(".upgrade-ready").exists());
+        }
+    }
+
+    #[test]
+    fn force_upgrade_refuses_newer_worlds_before_converting_other_dimensions() {
+        let root = tempfile::tempdir().unwrap();
+        let world = root.path().join("world");
+        let original = write_startup_level(&world, 99, "1.8.9");
+        let end = root.path().join("world_the_end");
+        let newer = write_startup_level(&end, 5024, "Future");
+        let error = check_startup_worlds(&world, true, ConsoleOutput::new(false, false))
+            .unwrap_err()
+            .to_string();
+        for hint in ["world_the_end", "Newer", "DataVersion 5024"] {
+            assert!(error.contains(hint), "{error}");
+        }
+        assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), original);
+        assert_eq!(std::fs::read(end.join("level.dat")).unwrap(), newer);
+        assert!(!root.path().join("world.upgrade-backup").exists());
+        assert!(!root.path().join("world_the_end.upgrade-backup").exists());
+    }
 
     #[test]
     fn first_run_writes_eula_and_exits() {

@@ -142,6 +142,7 @@ pub enum CommandKind {
     IdleTimeout,
     SaveOn,
     SaveOff,
+    SaveAll,
     Version,
     Transfer,
     Particle,
@@ -312,6 +313,9 @@ pub enum Command {
     DefaultGameMode(GameMode),
     IdleTimeout(i32),
     AutoSave(bool),
+    SaveAll {
+        flush: bool,
+    },
     Version,
     GameRule(Rule, Option<Value>),
     Give {
@@ -417,6 +421,15 @@ impl CommandSet {
         Self(self.0 | 1 << kind as u32)
     }
 
+    pub(crate) fn with_save_commands(self, level: Option<u8>) -> Self {
+        use CommandKind::{SaveAll, SaveOff, SaveOn};
+        if level.is_none_or(|level| level >= 4) {
+            self.with(SaveOn).with(SaveOff).with(SaveAll)
+        } else {
+            self
+        }
+    }
+
     #[must_use]
     pub const fn without(self, kind: CommandKind) -> Self {
         Self(self.0 & !(1 << kind as u32))
@@ -490,6 +503,7 @@ impl CommandSet {
             (IdleTimeout, "/setidletimeout <minutes>"),
             (SaveOn, "/save-on"),
             (SaveOff, "/save-off"),
+            (SaveAll, "/save-all [flush]"),
             (Version, "/version"),
             (GameRule, "/gamerule <rule> [value]"),
             (Give, "/give <player|@s> <item> [count]"),
@@ -684,6 +698,9 @@ impl CommandSet {
             CommandKind::SaveOn | CommandKind::SaveOff if args.is_empty() => {
                 Ok(Command::AutoSave(kind == CommandKind::SaveOn))
             }
+            CommandKind::SaveAll if matches!(args, "" | "flush") => Ok(Command::SaveAll {
+                flush: args == "flush",
+            }),
             CommandKind::Version if args.is_empty() => Ok(Command::Version),
             CommandKind::Help if args.is_empty() => Ok(Command::Help),
             CommandKind::List if args.is_empty() => Ok(Command::List),
@@ -901,6 +918,7 @@ impl CommandSet {
             "setidletimeout" => IdleTimeout,
             "save-on" => SaveOn,
             "save-off" => SaveOff,
+            "save-all" => SaveAll,
             "version" => Version,
             "gamerule" => GameRule,
             "give" => Give,
@@ -1170,6 +1188,43 @@ fn position_components(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_all_parses_only_the_optional_flush_literal() {
+        let registry = crate::registry::terrain_registry(&[]);
+        let commands = CommandSet::all();
+        for (input, flush) in [("save-all", false), ("/save-all flush", true)] {
+            assert_eq!(
+                commands.parse(input, [0.0; 3], &registry),
+                Ok(Command::SaveAll { flush })
+            );
+        }
+        for input in ["save-all bogus", "save-all flush extra"] {
+            assert!(commands.parse(input, [0.0; 3], &registry).is_err());
+        }
+    }
+
+    #[test]
+    fn save_all_tree_requires_operator_level_four() {
+        let registry = crate::registry::terrain_registry(&[]);
+        let commands = CommandSet::only(&[CommandKind::Help]);
+        for (level, allowed) in [(3, false), (4, true)] {
+            let commands = commands.with_save_commands(Some(level));
+            let tree = commands.tree();
+            for literal in [b"save-all".as_slice(), b"flush".as_slice()] {
+                assert_eq!(
+                    tree.windows(literal.len()).any(|node| node == literal),
+                    allowed
+                );
+            }
+            assert_eq!(
+                commands
+                    .parse("save-all flush", [0.0; 3], &registry)
+                    .is_ok(),
+                allowed,
+            );
+        }
+    }
 
     #[test]
     fn coordinate_forms_and_centering() {
