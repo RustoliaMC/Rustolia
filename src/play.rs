@@ -1113,6 +1113,15 @@ pub trait SaveAllSink {
 pub struct SaveAllHandle(std::sync::mpsc::Receiver<io::Result<()>>);
 
 impl SaveAllHandle {
+    /// Take the result if the checkpoint has finished, without blocking.
+    pub fn try_wait(&self) -> Option<io::Result<()>> {
+        match self.0.try_recv() {
+            Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(error) => Some(Err(io::Error::other(error))),
+        }
+    }
+
     /// Dropping the handle leaves the checkpoint running.
     pub fn wait(self) -> io::Result<()> {
         if crate::scheduler::TickWorld::is_worker() {
