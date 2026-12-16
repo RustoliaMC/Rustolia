@@ -13534,5 +13534,161 @@
     "kind": "unit",
     "behavior": "CowFSSymlinkException formats its file path and preserves typed io::Error payload.",
     "test": "src/filefix/errors.rs#cow_fs_symlink_exception_uses_the_single_argument_as_file"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/alternate/current/wire/LevelHelper.java",
+    "kind": "unit",
+    "behavior": "Live Alternate Current LevelHelper writes updated wire states, clamps redstone events, and breaks unsupported wires in owned chunks.",
+    "test": "src/play/world/circuit/tests.rs#alternate_current_live_breaks_unsupported_wire_once_and_clamps_events"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/alternate/current/wire/WireHandler.java",
+    "kind": "unit",
+    "behavior": "Live Alternate Current WireHandler drives loops, lines, directional strong power, and UpdateOrder device updates across owned chunks.",
+    "test": "src/play/world/circuit/tests.rs#alternate_current_live_loop_and_line_drive_devices_across_owned_chunks"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/ChunkGenStat.java",
+    "kind": "unit",
+    "behavior": "ChunkGenStat reads duration, chunk position, world position, status, and level.",
+    "test": "src/profiling/jfr/stats.rs#chunk_gen_and_structure_gen_read_the_canvas_fields"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/ChunkIdentification.java",
+    "kind": "unit",
+    "behavior": "ChunkIdentification preserves level, dimension, and distinct chunk coordinates.",
+    "test": "src/profiling/jfr/stats.rs#chunk_identification_uses_level_dimension_and_distinct_coordinates"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/CpuLoadStat.java",
+    "kind": "unit",
+    "behavior": "CpuLoadStat widens JFR float fields into f64 jvm, userJvm, and system values.",
+    "test": "src/profiling/jfr/stats.rs#cpu_load_widens_jfr_float_fields"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/FileIOStat.java",
+    "kind": "unit",
+    "behavior": "FileIOStat summarizes total bytes, rates, and top-ten path contributors with Java zero-second handling.",
+    "test": "src/profiling/jfr/stats.rs#file_io_summary_aggregates_paths_and_ranks_the_top_ten"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/FpsStat.java",
+    "kind": "unit",
+    "behavior": "FpsStat reads Canvas FPS fields.",
+    "test": "src/profiling/jfr/stats.rs#fps_and_tick_time_read_the_canvas_fields"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/GcHeapStat.java",
+    "kind": "unit",
+    "behavior": "GcHeapStat pairs BEFORE[i] with AFTER[i-1] and computes allocation rate over whole seconds.",
+    "test": "src/profiling/jfr/stats.rs#gc_heap_summary_pairs_before_with_previous_after_and_uses_whole_seconds"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/IoSummary.java",
+    "kind": "unit",
+    "behavior": "IoSummary totals every contributor before truncating to top-ten by size then count.",
+    "test": "src/profiling/jfr/stats.rs#io_summary_totals_every_contributor_and_ranks_size_then_count"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/PacketIdentification.java",
+    "kind": "unit",
+    "behavior": "PacketIdentification preserves direction, protocol, and packet ID.",
+    "test": "src/profiling/jfr/stats.rs#packet_identification_uses_direction_protocol_and_packet_id"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/StructureGenStat.java",
+    "kind": "unit",
+    "behavior": "StructureGenStat reads Canvas structure generation fields.",
+    "test": "src/profiling/jfr/stats.rs#chunk_gen_and_structure_gen_read_the_canvas_fields"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/ThreadAllocationStat.java",
+    "kind": "unit",
+    "behavior": "ThreadAllocationStat computes per-thread rates from first and last encounter samples and handles missing names.",
+    "test": "src/profiling/jfr/stats.rs#thread_allocation_uses_first_and_last_samples_per_thread"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/TickTimeStat.java",
+    "kind": "unit",
+    "behavior": "TickTimeStat reads Canvas tick time fields.",
+    "test": "src/profiling/jfr/stats.rs#fps_and_tick_time_read_the_canvas_fields"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/TimedStat.java",
+    "kind": "unit",
+    "behavior": "TimedStat provides duration access for summary aggregation.",
+    "test": "src/profiling/jfr/stats.rs#timed_stat_summary_handles_empty_and_singleton_input"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/TimedStatSummary.java",
+    "kind": "unit",
+    "behavior": "TimedStatSummary preserves stable ties, computes second_slowest, and interpolates Guava percentiles.",
+    "test": "src/profiling/jfr/stats.rs#timed_stat_summary_preserves_ties_and_interpolates_guava_percentiles"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/AbstractCommandExecution.java",
+    "kind": "unit",
+    "behavior": "AbstractCommandExecution aggregates inline, async, and retired targets with serialized updates and panic propagation.",
+    "test": "src/command_exec/execution.rs#abstract_command_execution_aggregates_inline_async_and_retired_targets"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/commands/execution/ChainModifiers.java",
+    "kind": "unit",
+    "behavior": "ChainModifiers preserves independent FORKED/IS_RETURN flags and unknown bits.",
+    "test": "src/command_exec/execution.rs#chain_modifiers_preserve_independent_flags_and_unknown_bits"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/commands/execution/CommandQueueEntry.java",
+    "kind": "unit",
+    "behavior": "CommandQueueEntry forwards its frame to the bound entry action.",
+    "test": "src/command_exec/execution.rs#unbound_entry_action_binds_sources_and_queue_entries_forward_the_frame"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/commands/execution/CustomCommandExecutor.java",
+    "kind": "unit",
+    "behavior": "CustomCommandExecutor runs onError before callback even when forked and allows overriding error hooks.",
+    "test": "src/command_exec/execution.rs#custom_command_executor_runs_on_error_before_callback_even_when_forked"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/commands/execution/CustomModifierExecutor.java",
+    "kind": "unit",
+    "behavior": "CustomModifierExecutor handles forked error reporting and continuation forwarding.",
+    "test": "src/command_exec/execution.rs#custom_modifier_executor_owns_fork_error_reporting_and_continuation"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/commands/execution/EntryAction.java",
+    "kind": "unit",
+    "behavior": "EntryAction executes bound command steps within an ExecutionContext and Frame.",
+    "test": "src/command_exec/execution.rs#unbound_entry_action_binds_sources_and_queue_entries_forward_the_frame"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/commands/execution/ExecutionContext.java",
+    "kind": "unit",
+    "behavior": "ExecutionContext pushes top batches LIFO, enforces quota and fork limits, and discards deeper frames.",
+    "test": "src/command_exec/execution.rs#execution_context_pushes_new_batches_first_and_applies_quota_before_polling"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/commands/execution/ExecutionControl.java",
+    "kind": "unit",
+    "behavior": "ExecutionControl exposes queuing, tracer callbacks, and current frame depth.",
+    "test": "src/command_exec/execution.rs#execution_control_tracer_observes_call_command_return_error_and_close"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/commands/execution/Frame.java",
+    "kind": "unit",
+    "behavior": "Frame delivers return values and discards deeper frames while preserving shallower work.",
+    "test": "src/command_exec/execution.rs#frame_returns_and_discard_preserve_pending_work_and_stop_at_shallower_depth"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/commands/execution/TraceCallbacks.java",
+    "kind": "unit",
+    "behavior": "TraceCallbacks observes call, command, return, error, and explicit close events.",
+    "test": "src/command_exec/execution.rs#execution_control_tracer_observes_call_command_return_error_and_close"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/commands/execution/UnboundEntryAction.java",
+    "kind": "unit",
+    "behavior": "UnboundEntryAction binds execution sources into EntryAction.",
+    "test": "src/command_exec/execution.rs#unbound_entry_action_binds_sources_and_queue_entries_forward_the_frame"
   }
 ]
