@@ -2,6 +2,23 @@ use super::super::lock;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
 use std::thread::{self, ThreadId};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CanonicalReferenceError {
+    AlreadySet,
+    NotSet,
+}
+
+impl std::fmt::Display for CanonicalReferenceError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::AlreadySet => "Value already set",
+            Self::NotSet => "Value not set",
+        })
+    }
+}
+
+impl std::error::Error for CanonicalReferenceError {}
+
 #[derive(Debug)]
 pub struct CanonicalReference<T>(OnceLock<T>);
 
@@ -16,6 +33,26 @@ impl<T> CanonicalReference<T> {
         Self(OnceLock::from(value))
     }
 
+    pub fn from_optional(value: Option<T>) -> Self {
+        match value {
+            Some(value) => Self::new(value),
+            None => Self::default(),
+        }
+    }
+
+    /// A null assignment leaves an empty reference available for a later set.
+    pub fn set_optional(&self, value: Option<T>) -> Result<Option<&T>, CanonicalReferenceError> {
+        if self.is_set() {
+            return Err(CanonicalReferenceError::AlreadySet);
+        }
+        if let Some(value) = value {
+            self.set_value(value)
+                .map_err(|_| CanonicalReferenceError::AlreadySet)?;
+            return Ok(self.value_safe());
+        }
+        Ok(None)
+    }
+
     pub fn set_value(&self, value: T) -> Result<(), T> {
         self.0.set(value)
     }
@@ -24,12 +61,32 @@ impl<T> CanonicalReference<T> {
         self.0.get()
     }
 
+    pub fn value_safe(&self) -> Option<&T> {
+        self.value()
+    }
+
+    pub fn require_value(&self) -> Result<&T, CanonicalReferenceError> {
+        self.value_safe().ok_or(CanonicalReferenceError::NotSet)
+    }
+
+    pub fn get_or_set_optional(
+        &self,
+        init: impl FnOnce() -> Option<T>,
+    ) -> Result<Option<&T>, CanonicalReferenceError> {
+        if let Some(value) = self.value_safe() {
+            return Ok(Some(value));
+        }
+        self.set_optional(init())
+    }
+
     pub fn is_set(&self) -> bool {
         self.value().is_some()
     }
 
     pub fn get_or_set(&self, init: impl FnOnce() -> T) -> &T {
-        self.0.get_or_init(init)
+        self.get_or_set_optional(|| Some(init()))
+            .unwrap_or_else(|error| panic!("{error}"))
+            .expect("initializer supplied a value")
     }
 }
 

@@ -4,12 +4,20 @@ pub mod codecs;
 pub mod map;
 /// Package boundary for world storage migration.
 pub mod migration {}
+mod misc;
 mod references;
 mod tick_guard;
 pub mod version;
 
-pub use references::{CanonicalReference, LockedReference, WeakConcurrentCollection, WeakIter};
-pub use tick_guard::{GuardSeverity, TickGuard, TickGuardError, TickThread};
+pub use misc::{MissingWorld, ServerLocation, SilentLogLevel, SilentLogger};
+pub use references::{
+    CanonicalReference, CanonicalReferenceError, LockedReference, WeakConcurrentCollection,
+    WeakIter,
+};
+pub use tick_guard::{
+    GuardSeverity, TickCheckContext, TickDiagnostic, TickGuard, TickGuardError, TickLogCause,
+    TickLogLevel, TickThread,
+};
 
 use std::cmp::Ordering;
 use std::fmt::{self, Write};
@@ -29,6 +37,33 @@ fn copy_to_array<T>(values: impl IntoIterator<Item = T>, target: &mut Vec<Option
     }
     target.extend(values.map(Some));
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollectingListError {
+    IndexOutOfBounds { index: i32, len: usize },
+    NoSuchElement,
+    NoCurrentElement,
+}
+
+impl fmt::Display for CollectingListError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::IndexOutOfBounds { index, .. } if index < 0 => {
+                write!(out, "Index ({index}) is negative")
+            }
+            Self::IndexOutOfBounds { index, len } => {
+                write!(
+                    out,
+                    "Index ({index}) is greater than or equal to list size ({len})"
+                )
+            }
+            Self::NoSuchElement => out.write_str("No such element"),
+            Self::NoCurrentElement => out.write_str("No element to remove"),
+        }
+    }
+}
+
+impl std::error::Error for CollectingListError {}
 
 #[derive(Clone, Debug)]
 pub struct CollectingList<T>(Vec<T>);
@@ -102,9 +137,43 @@ impl<T> CollectingList<T> {
         self
     }
 
+    pub fn sort_natural(&mut self) -> &mut Self
+    where
+        T: Ord,
+    {
+        self.0.sort();
+        self
+    }
+
     pub fn clear(&mut self) -> &mut Self {
         self.0.clear();
         self
+    }
+
+    pub fn cursor(&mut self) -> CollectingListCursor<'_, T> {
+        CollectingListCursor {
+            list: self,
+            next: 0,
+            last: None,
+        }
+    }
+
+    pub fn get_at(&self, index: i32) -> Result<&T, CollectingListError> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| self.get(index))
+            .ok_or(CollectingListError::IndexOutOfBounds {
+                index,
+                len: self.len(),
+            })
+    }
+
+    pub fn get_first(&self) -> Result<&T, CollectingListError> {
+        self.first().ok_or(CollectingListError::NoSuchElement)
+    }
+
+    pub fn get_last(&self) -> Result<&T, CollectingListError> {
+        self.last().ok_or(CollectingListError::NoSuchElement)
     }
 
     pub fn get(&self, index: usize) -> Option<&T> {
@@ -118,6 +187,46 @@ impl<T> CollectingList<T> {
     }
 }
 
+pub struct CollectingListCursor<'a, T> {
+    list: &'a mut CollectingList<T>,
+    next: usize,
+    last: Option<usize>,
+}
+
+impl<T> CollectingListCursor<'_, T> {
+    pub fn has_next(&self) -> bool {
+        self.next < self.list.len()
+    }
+
+    pub fn next_item(&mut self) -> Result<&T, CollectingListError> {
+        let value = self
+            .list
+            .get(self.next)
+            .ok_or(CollectingListError::NoSuchElement)?;
+        self.last = Some(self.next);
+        self.next += 1;
+        Ok(value)
+    }
+
+    pub fn remove_last(&mut self) -> Result<T, CollectingListError> {
+        let index = self
+            .last
+            .take()
+            .ok_or(CollectingListError::NoCurrentElement)?;
+        self.next = index;
+        Ok(self.list.0.remove(index))
+    }
+}
+
+impl<'a, T> IntoIterator for &'a CollectingList<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 impl<T> IntoIterator for CollectingList<T> {
     type Item = T;
     type IntoIter = std::vec::IntoIter<T>;
@@ -125,53 +234,6 @@ impl<T> IntoIterator for CollectingList<T> {
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ServerLocation<W> {
-    pub level: W,
-    pub position: [f64; 3],
-    pub yaw: f32,
-    pub pitch: f32,
-}
-
-impl<W> ServerLocation<W> {
-    pub fn from_location(
-        world: Option<W>,
-        position: [f64; 3],
-        yaw: f32,
-        pitch: f32,
-    ) -> Option<Self> {
-        world.map(|level| Self {
-            level,
-            position,
-            yaw,
-            pitch,
-        })
-    }
-}
-
-impl<W: AsRef<str>> fmt::Display for ServerLocation<W> {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let [x, y, z] = self.position;
-        write!(
-            out,
-            "ServerLocation=[world={},pos=({x:?}, {y:?}, {z:?}),yaw={:?},pitch={:?}]",
-            Util::world_name(self.level.as_ref()),
-            self.yaw,
-            self.pitch
-        )
-    }
-}
-
-pub struct SilentLogger;
-
-impl SilentLogger {
-    pub const CALLER: &str = "io.canvasmc.canvas.util.SilentLogger";
-    pub fn enabled(&self) -> bool {
-        false
-    }
-    pub fn log(&self, _message: fmt::Arguments<'_>) {}
 }
 
 #[derive(Clone, Debug, Default)]

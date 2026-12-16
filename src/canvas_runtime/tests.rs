@@ -798,3 +798,436 @@ mod utility_parity {
         assert_eq!(collection.to_array(), [live, later]);
     }
 }
+
+mod utility_contracts {
+    use crate::canvas_runtime::util::{
+        CanonicalReference, CanonicalReferenceError, CollectingList, CollectingListError,
+        GuardSeverity, ServerLocation, SilentLogLevel, SilentLogger, TickCheckContext,
+        TickDiagnostic, TickGuard, TickLogCause, TickLogLevel, TickThread,
+    };
+    use std::cell::{Cell, RefCell};
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::panic::catch_unwind;
+
+    #[test]
+    fn canonical_reference_preserves_null_and_reports_both_illegal_states() {
+        let empty = CanonicalReference::<i32>::from_optional(None);
+        assert!(!empty.is_set());
+        assert_eq!(empty.value_safe(), None);
+        assert_eq!(empty.require_value(), Err(CanonicalReferenceError::NotSet));
+        assert_eq!(
+            empty.require_value().unwrap_err().to_string(),
+            "Value not set"
+        );
+        assert_eq!(empty.set_optional(None), Ok(None));
+        assert_eq!(empty.get_or_set_optional(|| None), Ok(None));
+        assert!(!empty.is_set());
+
+        assert_eq!(empty.set_optional(Some(4)), Ok(Some(&4)));
+        assert_eq!(empty.require_value(), Ok(&4));
+        assert_eq!(empty.set_value(5), Err(5));
+        assert_eq!(
+            empty.set_optional(None).unwrap_err().to_string(),
+            "Value already set"
+        );
+        assert_eq!(
+            empty.get_or_set_optional(|| panic!("supplier called")),
+            Ok(Some(&4))
+        );
+        assert!(std::ptr::eq(
+            empty.get_or_set(|| 6),
+            empty.require_value().unwrap()
+        ));
+
+        let populated = CanonicalReference::from_optional(Some(9));
+        assert_eq!(populated.value_safe(), Some(&9));
+    }
+
+    #[test]
+    fn canonical_reference_checks_again_after_running_the_supplier() {
+        let reference = CanonicalReference::default();
+        let result = reference.get_or_set_optional(|| {
+            assert_eq!(reference.set_optional(Some(1)), Ok(Some(&1)));
+            Some(2)
+        });
+        assert_eq!(result, Err(CanonicalReferenceError::AlreadySet));
+        assert_eq!(reference.require_value(), Ok(&1));
+
+        let retry = CanonicalReference::<i32>::default();
+        assert!(catch_unwind(|| retry.get_or_set(|| panic!("supplier failed"))).is_err());
+        assert!(!retry.is_set());
+        assert_eq!(retry.get_or_set(|| 8), &8);
+    }
+
+    #[test]
+    fn collecting_list_preserves_duplicates_order_and_stable_sorting() {
+        let mut list = CollectingList::default();
+        list.add((2, "two"))
+            .add_all([(1, "first"), (1, "second"), (1, "first")])
+            .add_all_not_present([(1, "second"), (3, "three"), (3, "three")])
+            .remove(&(1, "first"))
+            .sort(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            list.copy_of(),
+            [(1, "second"), (1, "first"), (2, "two"), (3, "three")]
+        );
+        let mut copy = list.copy_of();
+        copy.clear();
+        assert!(!list.is_empty());
+        assert_eq!(list.len(), 4);
+        assert_eq!(list.get_first(), Ok(&(1, "second")));
+        assert_eq!(list.get_last(), Ok(&(3, "three")));
+        assert_eq!(list.get_at(2), Ok(&(2, "two")));
+        assert_eq!(
+            list.get_at(-1),
+            Err(CollectingListError::IndexOutOfBounds { index: -1, len: 4 })
+        );
+        assert_eq!(
+            list.get_at(4).unwrap_err().to_string(),
+            "Index (4) is greater than or equal to list size (4)"
+        );
+        assert_eq!(
+            list.sort_natural().iter().copied().collect::<Vec<_>>(),
+            [(1, "first"), (1, "second"), (2, "two"), (3, "three")]
+        );
+        list.clear();
+        assert!(list.is_empty());
+        assert_eq!(list.get_first(), Err(CollectingListError::NoSuchElement));
+        assert_eq!(list.get_last(), Err(CollectingListError::NoSuchElement));
+    }
+
+    #[test]
+    fn collecting_list_cast_stops_on_error_and_cursor_removes_only_current_item() {
+        let mut list = CollectingList::default();
+        list.add_all(["1", "bad", "3"]);
+        let mut visited = Vec::new();
+        let converted = list.cast_all_to(|text| {
+            visited.push(*text);
+            text.parse::<i32>()
+        });
+        assert!(converted.is_err());
+        assert_eq!(visited, ["1", "bad"]);
+        assert_eq!(list.copy_of(), ["1", "bad", "3"]);
+
+        let mut cursor = list.cursor();
+        assert_eq!(
+            cursor.remove_last(),
+            Err(CollectingListError::NoCurrentElement)
+        );
+        assert_eq!(cursor.next_item(), Ok(&"1"));
+        assert_eq!(cursor.next_item(), Ok(&"bad"));
+        assert_eq!(cursor.remove_last(), Ok("bad"));
+        assert!(cursor.has_next());
+        assert_eq!(cursor.next_item(), Ok(&"3"));
+        assert_eq!(cursor.next_item(), Err(CollectingListError::NoSuchElement));
+        assert!(!cursor.has_next());
+        let numbers = list.cast_all_to(|text| text.parse::<i32>()).unwrap();
+        assert_eq!((&numbers).into_iter().copied().collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(numbers.into_iter().collect::<Vec<_>>(), [1, 3]);
+    }
+
+    #[test]
+    fn server_location_formats_java_numbers_world_names_and_missing_world_error() {
+        let location = ServerLocation::from_bukkit(
+            Some("minecraft:world/sub"),
+            [10_000_000.0, -0.0, f64::from_bits(1)],
+            f32::from_bits(1),
+            f32::NEG_INFINITY,
+        )
+        .unwrap();
+        assert_eq!(location.level(), &"minecraft:world/sub");
+        assert_eq!(location.pos(), [10_000_000.0, -0.0, f64::from_bits(1)]);
+        assert_eq!(location.yaw().to_bits(), 1);
+        assert_eq!(location.pitch(), f32::NEG_INFINITY);
+        assert_eq!(
+            location.to_string(),
+            "ServerLocation=[world=world_sub,pos=(1.0E7, -0.0, 4.9E-324),yaw=1.4E-45,pitch=-Infinity]"
+        );
+
+        let other = ServerLocation::from_location(
+            Some("canvas:space/moon"),
+            [0.001, -0.0001, f64::INFINITY],
+            f32::NAN,
+            1.5,
+        )
+        .unwrap();
+        assert_eq!(
+            other.to_string(),
+            "ServerLocation=[world=canvas_space_moon,pos=(0.001, -1.0E-4, Infinity),yaw=NaN,pitch=1.5]"
+        );
+        assert_eq!(
+            ServerLocation::<&str>::from_bukkit(None, [0.0; 3], 0.0, 0.0)
+                .unwrap_err()
+                .to_string(),
+            "Cannot pass location with null world to server location construction"
+        );
+    }
+
+    #[test]
+    fn server_location_equality_and_hash_canonicalize_nan_and_distinguish_signed_zero() {
+        fn hash(value: &impl Hash) -> u64 {
+            let mut state = DefaultHasher::new();
+            value.hash(&mut state);
+            state.finish()
+        }
+
+        let a = ServerLocation::from_location(Some("world"), [f64::NAN, -0.0, 1.0], 0.0, f32::NAN)
+            .unwrap();
+        let mut b = a.clone();
+        b.position[0] = f64::from_bits(0x7ff0_0000_0000_0001);
+        b.pitch = f32::from_bits(0xff80_0001);
+        assert_eq!(a, b);
+        assert_eq!(hash(&a), hash(&b));
+        assert_eq!(a.java_hash(|_| 7), b.java_hash(|_| 7));
+
+        b.yaw = -0.0;
+        assert_ne!(a, b);
+        b.yaw = 0.0;
+        b.position[1] = 0.0;
+        assert_ne!(a, b);
+        let origin = ServerLocation::from_location(Some("world"), [0.0; 3], 0.0, 0.0).unwrap();
+        assert_eq!(origin.java_hash(|_| 7), 208_537);
+    }
+
+    #[test]
+    fn silent_logger_disables_every_level_with_or_without_a_marker() {
+        struct NoFormatting;
+
+        impl std::fmt::Debug for NoFormatting {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                panic!("silent logger formatted an argument");
+            }
+        }
+
+        let logger = SilentLogger;
+        assert_eq!(
+            logger.fully_qualified_caller_name(),
+            "io.canvasmc.canvas.util.SilentLogger"
+        );
+        assert_eq!(logger.name(), None);
+        assert!(!logger.enabled());
+        let cause = std::io::Error::other("unused");
+        for marker in [None, Some("test")] {
+            assert!(!logger.is_trace_enabled(marker));
+            assert!(!logger.is_debug_enabled(marker));
+            assert!(!logger.is_info_enabled(marker));
+            assert!(!logger.is_warn_enabled(marker));
+            assert!(!logger.is_error_enabled(marker));
+            for level in [
+                SilentLogLevel::Trace,
+                SilentLogLevel::Debug,
+                SilentLogLevel::Info,
+                SilentLogLevel::Warn,
+                SilentLogLevel::Error,
+            ] {
+                assert!(!logger.is_enabled(level, marker));
+                logger.handle_normalized_logging_call(
+                    level,
+                    marker,
+                    "{}",
+                    &[&NoFormatting],
+                    Some(&cause),
+                );
+            }
+        }
+        logger.log(format_args!("{NoFormatting:?}"));
+    }
+
+    #[test]
+    fn tick_guard_chunks_check_in_canvas_order_and_log_at_the_right_level() {
+        let diagnostics = RefCell::new(Vec::new());
+        let context = TickCheckContext {
+            is_tick_thread: true,
+            thread_context: "region-thread",
+        };
+        assert!(
+            TickGuard::guard_chunk(
+                GuardSeverity::Silent,
+                context,
+                "overworld",
+                [0, 0],
+                "silent",
+                |_, _| panic!("ownership must be skipped"),
+                |_| panic!("silent logged"),
+            )
+            .is_ok()
+        );
+
+        TickGuard::guard_block(
+            GuardSeverity::Log,
+            context,
+            "overworld",
+            [-1, 100, -17],
+            "block update",
+            |world, chunk| {
+                assert_eq!(world, "overworld");
+                assert_eq!(chunk, [-1, -2]);
+                false
+            },
+            |event| diagnostics.borrow_mut().push(event),
+        )
+        .unwrap();
+        let expect = "Thread failed main thread check: block update, context=region-thread, world=overworld, chunk_pos=[-1, -2]";
+        assert_eq!(
+            *diagnostics.borrow(),
+            [TickDiagnostic {
+                level: TickLogLevel::Warn,
+                message: expect.into(),
+                cause: TickLogCause::Throwable,
+            }]
+        );
+
+        let other = TickCheckContext {
+            is_tick_thread: false,
+            thread_context: "async",
+        };
+        for severity in [GuardSeverity::Silent, GuardSeverity::Log] {
+            let error = TickGuard::guard_chunk(
+                severity,
+                other,
+                "overworld",
+                [1, 2],
+                "chunk check",
+                |_, _| panic!("general thread check must run first"),
+                |event| diagnostics.borrow_mut().push(event),
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "chunk check");
+        }
+        let error = TickGuard::guard_chunk(
+            GuardSeverity::Throw,
+            other,
+            "overworld",
+            [1, 2],
+            "chunk check",
+            |_, _| false,
+            |event| diagnostics.borrow_mut().push(event),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Thread failed main thread check: chunk check, context=async, world=overworld, chunk_pos=[1, 2]"
+        );
+        let diagnostics = diagnostics.into_inner();
+        for event in &diagnostics[1..3] {
+            assert_eq!(event.level, TickLogLevel::Error);
+            assert_eq!(event.cause, TickLogCause::Throwable);
+            assert_eq!(
+                event.message,
+                "Thread failed main thread check: chunk check, context=async"
+            );
+        }
+        assert_eq!(diagnostics[3].cause, TickLogCause::ThreadViolationException);
+        assert_eq!(diagnostics[3].message, error.to_string());
+    }
+
+    #[test]
+    fn tick_guard_entity_and_phase_diagnostics_follow_canvas_rules() {
+        let other = TickCheckContext {
+            is_tick_thread: false,
+            thread_context: "pool-worker",
+        };
+        TickGuard::guard_entity(
+            GuardSeverity::Throw,
+            other,
+            None,
+            "null entity",
+            || panic!("null entity always passes strict ownership"),
+            |_| panic!("no diagnostic"),
+        )
+        .unwrap();
+        let diagnostics = RefCell::new(Vec::new());
+        let error = TickGuard::guard_entity(
+            GuardSeverity::Throw,
+            other,
+            Some("Player[Alex]"),
+            "move",
+            || false,
+            |event| diagnostics.borrow_mut().push(event),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Thread failed main thread check: move, context=pool-worker, entity=Player[Alex]"
+        );
+
+        for started in [false, true] {
+            TickGuard::ensure_global_or_startup_with_log(
+                started,
+                TickThread::Shutdown,
+                "shutdown",
+                "",
+                |_| panic!("shutdown thread owns the server"),
+            )
+            .unwrap();
+        }
+        TickGuard::ensure_global_or_startup(false, TickThread::Startup, "startup").unwrap();
+        TickGuard::ensure_global_or_startup(true, TickThread::Global, "global").unwrap();
+        for started in [false, true] {
+            assert_eq!(
+                TickGuard::ensure_global_or_startup_with_log(
+                    started,
+                    TickThread::Region,
+                    "region",
+                    "load",
+                    |event| {
+                        diagnostics.borrow_mut().push(event);
+                    }
+                )
+                .unwrap_err()
+                .to_string(),
+                "load"
+            );
+        }
+        TickGuard::hard_throw_if_started(false, || panic!("not started"), "off-thread").unwrap();
+        assert_eq!(
+            TickGuard::hard_throw_if_started_with_log(
+                true,
+                || false,
+                "async",
+                "off-thread",
+                |event| {
+                    diagnostics.borrow_mut().push(event);
+                }
+            )
+            .unwrap_err()
+            .to_string(),
+            "off-thread"
+        );
+        let diagnostics = diagnostics.into_inner();
+        assert_eq!(
+            diagnostics[1].message,
+            "Thread failed startup thread check: load, context=region"
+        );
+        assert_eq!(diagnostics[2].message, "load");
+        assert_eq!(
+            diagnostics[3].message,
+            "Thread failed main thread check: off-thread, context=async"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .all(|event| event.level == TickLogLevel::Error)
+        );
+    }
+
+    #[test]
+    fn tick_guard_scope_is_thread_local_and_resets_after_unwinding() {
+        let entered = Cell::new(false);
+        let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = TickGuard::enter().unwrap();
+            entered.set(TickGuard::is_inside_tick());
+            assert!(TickGuard::enter().is_err());
+            assert!(TickGuard::is_inside_tick());
+            assert!(
+                !std::thread::spawn(TickGuard::is_inside_tick)
+                    .join()
+                    .unwrap()
+            );
+            panic!("test unwind");
+        }));
+        assert!(result.is_err());
+        assert!(entered.get());
+        assert!(!TickGuard::is_inside_tick());
+    }
+}

@@ -30,6 +30,31 @@ impl fmt::Display for TickGuardError {
 
 impl std::error::Error for TickGuardError {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TickCheckContext<'a> {
+    pub is_tick_thread: bool,
+    pub thread_context: &'a str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TickLogLevel {
+    Warn,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TickLogCause {
+    Throwable,
+    ThreadViolationException,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TickDiagnostic {
+    pub level: TickLogLevel,
+    pub message: String,
+    pub cause: TickLogCause,
+}
+
 thread_local! {
     static INSIDE_TICK: Cell<bool> = const { Cell::new(false) };
 }
@@ -46,7 +71,11 @@ impl TickGuard {
         Ok(Self(PhantomData))
     }
 
-    /// The ownership check can describe either an entity or a block/chunk.
+    pub fn is_inside_tick() -> bool {
+        INSIDE_TICK.get()
+    }
+
+    /// Checks ownership when the caller already has a predicate for the target.
     pub fn guard(
         severity: GuardSeverity,
         is_tick_thread: bool,
@@ -54,16 +83,116 @@ impl TickGuard {
         reason: &str,
         log: impl FnOnce(&str),
     ) -> Result<(), TickGuardError> {
-        if !is_tick_thread {
-            log(reason);
+        Self::check_target(
+            severity,
+            TickCheckContext {
+                is_tick_thread,
+                thread_context: "",
+            },
+            owns_target,
+            reason,
+            String::new,
+            |_| log(reason),
+        )
+        .map_err(|_| TickGuardError(reason.into()))
+    }
+
+    pub fn guard_block(
+        severity: GuardSeverity,
+        context: TickCheckContext<'_>,
+        world: &str,
+        [x, _, z]: [i32; 3],
+        reason: &str,
+        owns_chunk: impl FnOnce(&str, [i32; 2]) -> bool,
+        log: impl FnOnce(TickDiagnostic),
+    ) -> Result<(), TickGuardError> {
+        Self::guard_chunk(
+            severity,
+            context,
+            world,
+            [x >> 4, z >> 4],
+            reason,
+            owns_chunk,
+            log,
+        )
+    }
+
+    pub fn guard_chunk(
+        severity: GuardSeverity,
+        context: TickCheckContext<'_>,
+        world: &str,
+        [x, z]: [i32; 2],
+        reason: &str,
+        owns_chunk: impl FnOnce(&str, [i32; 2]) -> bool,
+        log: impl FnOnce(TickDiagnostic),
+    ) -> Result<(), TickGuardError> {
+        Self::check_target(
+            severity,
+            context,
+            || owns_chunk(world, [x, z]),
+            reason,
+            || format!(", world={world}, chunk_pos=[{x}, {z}]"),
+            log,
+        )
+    }
+
+    pub fn guard_entity(
+        severity: GuardSeverity,
+        context: TickCheckContext<'_>,
+        entity: Option<&str>,
+        reason: &str,
+        owns_entity: impl FnOnce() -> bool,
+        log: impl FnOnce(TickDiagnostic),
+    ) -> Result<(), TickGuardError> {
+        Self::check_target(
+            severity,
+            context,
+            || entity.is_none() || owns_entity(),
+            reason,
+            || format!(", entity={}", entity.unwrap_or("null")),
+            log,
+        )
+    }
+
+    fn check_target(
+        severity: GuardSeverity,
+        context: TickCheckContext<'_>,
+        owns_target: impl FnOnce() -> bool,
+        reason: &str,
+        describe_target: impl FnOnce() -> String,
+        log: impl FnOnce(TickDiagnostic),
+    ) -> Result<(), TickGuardError> {
+        let main_thread_check = || {
+            format!(
+                "Thread failed main thread check: {reason}, context={}",
+                context.thread_context,
+            )
+        };
+        if severity != GuardSeverity::Throw && !context.is_tick_thread {
+            log(TickDiagnostic {
+                level: TickLogLevel::Error,
+                message: main_thread_check(),
+                cause: TickLogCause::Throwable,
+            });
             return Err(TickGuardError(reason.into()));
         }
-        if severity != GuardSeverity::Silent && !owns_target() {
-            log(reason);
-            if severity == GuardSeverity::Throw {
-                return Err(TickGuardError(reason.into()));
-            }
+        if severity == GuardSeverity::Silent || owns_target() {
+            return Ok(());
         }
+        let message = main_thread_check() + &describe_target();
+        if severity == GuardSeverity::Throw {
+            log(TickDiagnostic {
+                level: TickLogLevel::Error,
+                message: message.clone(),
+                cause: TickLogCause::ThreadViolationException,
+            });
+            return Err(TickGuardError(message));
+        }
+        log(TickDiagnostic {
+            level: TickLogLevel::Warn,
+            message,
+            cause: TickLogCause::Throwable,
+        });
         Ok(())
     }
 
@@ -72,12 +201,32 @@ impl TickGuard {
         thread: TickThread,
         reason: &str,
     ) -> Result<(), TickGuardError> {
+        Self::ensure_global_or_startup_with_log(started, thread, "", reason, |_| {})
+    }
+
+    pub fn ensure_global_or_startup_with_log(
+        started: bool,
+        thread: TickThread,
+        thread_context: &str,
+        reason: &str,
+        log: impl FnOnce(TickDiagnostic),
+    ) -> Result<(), TickGuardError> {
         if thread == TickThread::Shutdown
             || (started && thread == TickThread::Global)
             || (!started && thread == TickThread::Startup)
         {
             return Ok(());
         }
+        let message = if started {
+            reason.into()
+        } else {
+            format!("Thread failed startup thread check: {reason}, context={thread_context}")
+        };
+        log(TickDiagnostic {
+            level: TickLogLevel::Error,
+            message,
+            cause: TickLogCause::Throwable,
+        });
         Err(TickGuardError(reason.into()))
     }
 
@@ -86,7 +235,24 @@ impl TickGuard {
         owns_target: impl FnOnce() -> bool,
         reason: &str,
     ) -> Result<(), TickGuardError> {
+        Self::hard_throw_if_started_with_log(started, owns_target, "", reason, |_| {})
+    }
+
+    pub fn hard_throw_if_started_with_log(
+        started: bool,
+        owns_target: impl FnOnce() -> bool,
+        thread_context: &str,
+        reason: &str,
+        log: impl FnOnce(TickDiagnostic),
+    ) -> Result<(), TickGuardError> {
         if started && !owns_target() {
+            log(TickDiagnostic {
+                level: TickLogLevel::Error,
+                message: format!(
+                    "Thread failed main thread check: {reason}, context={thread_context}"
+                ),
+                cause: TickLogCause::Throwable,
+            });
             return Err(TickGuardError(reason.into()));
         }
         Ok(())
