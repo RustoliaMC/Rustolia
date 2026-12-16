@@ -5,6 +5,7 @@
 
 pub mod blocks;
 pub mod commands;
+pub(crate) mod containers;
 pub(crate) mod effects;
 pub mod entities;
 pub mod events;

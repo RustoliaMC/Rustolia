@@ -1404,6 +1404,73 @@ final class LiveApiProbe {
         }
     }
 
+    private static void verifyBlockContainers(World world, int flags) {
+        boolean configuredSnapshot = (flags & RustApiBridge.TILE_ENTITY_SNAPSHOTS) != 0;
+        for (var material : List.of(Material.CHEST, Material.TRAPPED_CHEST)) {
+            var block = world.getBlockAt(material == Material.CHEST ? 40 : 42, 85, 44);
+            block.setType(material);
+            var live = (org.bukkit.block.Chest) block.getState(false);
+            var captured = (org.bukkit.block.Chest) block.getState(true);
+            var inventory = live.getBlockInventory();
+            if (((org.bukkit.block.Chest) block.getState()).isSnapshot() != configuredSnapshot
+                || live.isSnapshot() || !captured.isSnapshot() || !inventory.isEmpty()
+                || inventory.getSize() != 27 || inventory.getType() != InventoryType.CHEST
+                || inventory.getHolder() != live || !block.getLocation().equals(inventory.getLocation())) {
+                throw new AssertionError("Unexpected chest state or inventory for " + material);
+            }
+            var sword = excalibur();
+            inventory.setItem(0, sword);
+            verifyExcalibur(live.getInventory().getItem(0));
+            verifyExcalibur(((org.bukkit.block.Chest) block.getState(false)).getInventory().getItem(0));
+            verifyExcalibur(captured.getInventory().getItem(0));
+            verifyExcalibur(live.getSnapshotInventory().getItem(0));
+            if (!captured.getSnapshotInventory().isEmpty()) {
+                throw new AssertionError("Chest snapshot changed after a live edit");
+            }
+            CompletableFuture.runAsync(() -> {
+                expectFailureMessage(IllegalStateException.class, "Wrong block owner", inventory::getContents);
+                expectFailureMessage(IllegalStateException.class, "Wrong block owner", () -> inventory.setItem(0, null));
+            }).join();
+            if (!sword.equals(inventory.getContents()[0])) throw new AssertionError("Chest item changed");
+        }
+
+        var block = world.getBlockAt(44, 85, 44);
+        block.setType(Material.BARREL);
+        var live = (org.bukkit.block.Barrel) block.getState(false);
+        var snap = (org.bukkit.block.Barrel) block.getState(true);
+        var inventory = live.getInventory();
+        if (((org.bukkit.block.Barrel) block.getState()).isSnapshot() != configuredSnapshot
+            || live.isSnapshot() || !snap.isSnapshot()
+            || inventory.getSize() != 27 || inventory.getType() != InventoryType.BARREL
+            || inventory.getHolder() != live || !block.getLocation().equals(inventory.getLocation())) {
+            throw new AssertionError("Unexpected barrel state or inventory");
+        }
+        var emeralds = new ItemStack(Material.EMERALD, 7);
+        snap.getSnapshotInventory().setItem(4, emeralds);
+        if (!snap.getInventory().isEmpty() || inventory.getItem(4) != null || !snap.update()
+            || !emeralds.equals(((org.bukkit.block.Barrel) block.getState(false)).getInventory().getItem(4))) {
+            throw new AssertionError("Barrel snapshot did not commit correctly");
+        }
+
+        inventory.setContents(new ItemStack[] { emeralds });
+        if (inventory.getItem(4) != null
+            || !inventory.addItem(new ItemStack(Material.EMERALD, 2)).isEmpty()
+            || inventory.getItem(0).getAmount() != 9) {
+            throw new AssertionError("Barrel bulk edit or stacking failed");
+        }
+        inventory.clear(0);
+        if (!inventory.isEmpty()) throw new AssertionError("Barrel slot did not clear");
+        inventory.setItem(26, emeralds);
+        inventory.clear();
+        if (!inventory.isEmpty()) throw new AssertionError("Barrel inventory did not clear");
+
+        block.setType(Material.STONE, false);
+        if (snap.update(false) || block.getType() != Material.STONE || !snap.update(true, false)
+            || block.getType() != Material.BARREL || !emeralds.equals(inventory.getItem(4))) {
+            throw new AssertionError("Barrel snapshot force update behaved incorrectly");
+        }
+    }
+
     static void verify(LiveHost host, Player player) {
         if (!previewVerified) throw new AssertionError("Missing live block placement preview");
         sendBossBars(player);
@@ -1507,6 +1574,8 @@ final class LiveApiProbe {
             || !captured.isSnapshot() || live.isSnapshot() || captured.getCookTime() != live.getCookTime()) {
             throw new AssertionError("Furnace state did not honor snapshot defaults and overrides");
         }
+
+        verifyBlockContainers(world, flags);
 
         int editX = EDIT.getX(), editY = EDIT.getY(), editZ = EDIT.getZ();
         var editLocation = new Location(world, editX, editY, editZ);

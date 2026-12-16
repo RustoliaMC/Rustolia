@@ -11836,5 +11836,35 @@
     "kind": "integration",
     "behavior": "LiveApiProbe drops component-bearing swords by both live world methods and checks their Bukkit snapshots and the exact item metadata decoded from both tracked entities over TCP.",
     "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlock.java",
+    "kind": "integration",
+    "behavior": "LiveApiProbe places a chest, trapped chest and barrel on the joining player’s owner and checks the default and explicit snapshot settings with Canvas flags 1 and 2.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/block/entity/ChestBlockEntity.java",
+    "kind": "integration",
+    "behavior": "LiveApiProbe writes a named enchanted sword to each single chest type, checks its full item metadata and PDC through a second live block state, and checks that detached copies returned by getSnapshotInventory remain independent of live edits. Off-owner inventory reads and writes fail.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/block/entity/BarrelBlockEntity.java",
+    "kind": "integration",
+    "behavior": "LiveApiProbe checks a detached barrel inventory before and after update, rejects an update after a material change, verifies forced restoration, and exercises live bulk assignment, stacking and clearing.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/block/entity/ChestBlockEntity.java",
+    "kind": "integration",
+    "behavior": "The active Rust ABI fixture rejects invalid slots, malformed stack components, oversized writes and off-owner access. A chest slot written on the owner survives shutdown and Anvil readback.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/block/entity/ChestBlockEntity.java",
+    "kind": "unit",
+    "behavior": "The block container ABIs reject inactive reads and writes and out-of-range slot inputs without invoking any callback.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#container_abis_reject_inactive_calls_and_invalid_slots"
   }
 ]

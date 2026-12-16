@@ -234,6 +234,30 @@ fn stack_write_abis_reject_malformed_and_oversized_payloads() {
 }
 
 #[test]
+fn container_abis_reject_inactive_calls_and_invalid_slots() {
+    use crate::{
+        rustolia_plugin_api_container_read as read, rustolia_plugin_api_container_write as write,
+    };
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    thread_local! {
+        static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    extern "C" fn visit(_: i32, _: i32, _: i64) {
+        CALLS.set(CALLS.get() + 1);
+    }
+    extern "C" fn empty(_: i32) -> i64 {
+        CALLS.set(CALLS.get() + 1);
+        1 << 56
+    }
+    assert_eq!(read(0, 0, 64, 0, 0, Some(visit)), -1);
+    for slot in [0, -2, 27, i32::MAX] {
+        assert_eq!(write(0, 0, 64, 0, 0, slot, -1, 2, Some(empty)), -1);
+    }
+    assert_eq!(CALLS.get(), 0);
+}
+
+#[test]
 fn plugin_stack_patch_survives_player_and_ground_item_nbt() {
     use rustolia::{
         drops::GroundItem,
@@ -706,6 +730,8 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     use crate::rustolia_plugin_api_create_explosion as explode;
     use crate::rustolia_plugin_api_strike_lightning as strike;
     use crate::{
+        rustolia_plugin_api_container_read as container_read,
+        rustolia_plugin_api_container_write as container_write,
         rustolia_plugin_api_drop_stack as drop_stack, rustolia_plugin_api_menu_close as menu_close,
         rustolia_plugin_api_menu_open as menu_open,
         rustolia_plugin_api_player_set_stack as set_stack,
@@ -739,6 +765,8 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     const ITEM: &[u8] = b"diamond";
     const SLOT: i32 = 36;
     const EDIT: [i32; 3] = [42, 63, 40];
+    const CHEST: [i32; 3] = [43, 85, 44];
+    extern "C" fn container_word(_: i32, _: i32, _: i64) {}
     const SHEEP: &[u8] = b"minecraft:sheep";
     const UNSUPPORTED: &[u8] = b"minecraft:player";
     const SPAWN: [f64; 3] = [41.5, 66., 40.5];
@@ -821,6 +849,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         .unwrap();
     let stone = registry.id("minecraft:block", "minecraft:stone").unwrap();
     let furnace = registry.default_block_state("minecraft:furnace").unwrap();
+    let chest = registry.default_block_state("minecraft:chest").unwrap() as i32;
     let diamond = registry.id("minecraft:item", "minecraft:diamond").unwrap();
     let sheep = registry
         .id("minecraft:entity_type", "minecraft:sheep")
@@ -907,6 +936,25 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     drop_stack(0, drop_x, drop_y, drop_z, 0, oversized, Some(stack_word)),
                     -1
                 );
+                let [x, y, z] = CHEST;
+                assert_eq!(block_set(0, x, y, z, chest), 1);
+                let write = |slot, length| {
+                    container_write(0, x, y, z, chest, slot, -1, length, Some(stack_word))
+                };
+                assert_eq!(write(27, length), -1);
+                assert_eq!(write(0, oversized), -1);
+                assert_eq!(write(0, length), -1);
+                assert_eq!(write(-1, i32::MAX), -1);
+                STACK_PAYLOAD.set(vec![0; 54]);
+                assert_eq!(write(-1, 54), -1);
+                let mut body = PacketWriter::new();
+                body.var_int(3).unwrap();
+                body.var_int(diamond as i32).unwrap();
+                body.put(&[0, 0]).unwrap();
+                let body = body.finish();
+                STACK_PAYLOAD.set([&[body.len() as u8][..], &body].concat());
+                assert_eq!(write(0, body.len() as i32 + 1), 1);
+                assert!(container_read(0, x, y, z, chest, Some(container_word)) > 27);
                 STACK_PAYLOAD.with_borrow_mut(Vec::clear);
                 let operations = [
                     rustolia_plugin_api_player_send_message(
@@ -1125,6 +1173,12 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             Ok(client)
         };
         let join = (|| -> std::io::Result<_> {
+            let [x, y, z] = CHEST;
+            assert_eq!(container_read(0, x, y, z, chest, Some(container_word)), -2);
+            assert_eq!(
+                container_write(0, x, y, z, chest, 0, -1, 2, Some(stack_word)),
+                -2
+            );
             let mut client = connect("Bridge")?;
             let outcome = receive
                 .recv_timeout(Duration::from_secs(5))
@@ -1848,6 +1902,10 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 registry.block_id(stored.block(EDIT[0], EDIT[1], EDIT[2]).unwrap()),
                 Some(state)
             );
+            let slots =
+                rustolia::chunk::StorageGrid::SINGLE_CHEST.read(&stored, CHEST, &registry)?;
+            assert_eq!(slots[0], Some(Item::new("minecraft:diamond", 3)?));
+            assert!(slots[1..].iter().all(Option::is_none));
             assert_eq!(
                 BLAST_BLOCKS.map(|[x, y, z]| registry.block_id(stored.block(x, y, z).unwrap())),
                 [

@@ -5,7 +5,9 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.IntBinaryOperator;
@@ -37,6 +39,9 @@ final class RustApiBridge {
     private final MethodHandle playerVelocity, checkPlayerOwner, setPlayerVelocity, swingPlayer;
     private final MethodHandle receiveEffect, decideEffect;
     private final MethodHandle menuOpen, menuClose, menuWord;
+    private final MethodHandle containerRead, containerWrite, receiveContainer;
+    private static final FunctionDescriptor CONTAINER_WORD =
+        FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_LONG);
     private static final FunctionDescriptor MENU_WORD = FunctionDescriptor.of(JAVA_LONG, JAVA_INT);
     private static final FunctionDescriptor RECEIVE_EFFECT = FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_INT);
     private static final FunctionDescriptor DECIDE_EFFECT = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT);
@@ -55,6 +60,11 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         blockSet = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_block_set"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        containerRead = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_container_read"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        containerWrite = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_container_write"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT,
+                JAVA_INT, ADDRESS));
         spawnEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_spawn_entity"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_FLOAT, JAVA_FLOAT,
                 JAVA_INT, ADDRESS));
@@ -117,6 +127,7 @@ final class RustApiBridge {
         var lookup = MethodHandles.lookup();
         menuWord = lookup.findStatic(RustApiBridge.class, "menuWord", MENU_WORD.toMethodType()
             .insertParameterTypes(0, byte[].class));
+        receiveContainer = lookup.findVirtual(ContainerBytes.class, "receive", CONTAINER_WORD.toMethodType());
         readDescriptor = lookup.findVirtual(PreflightCallbacks.class, "read", READ_DESCRIPTOR.toMethodType());
         visit = lookup.findVirtual(PreflightCallbacks.class, "visit", VISIT.toMethodType());
         readKey = lookup.findVirtual(TextReader.class, "read", READ_KEY.toMethodType());
@@ -252,6 +263,45 @@ final class RustApiBridge {
         } catch (Throwable error) {
             throw new IllegalStateException("Rust block write failed", error);
         }
+    }
+
+    private static final class ContainerBytes {
+        ByteBuffer bytes;
+
+        void receive(int length, int offset, long word) {
+            if (offset == 0) bytes = ByteBuffer.allocate((length + 7) & ~7);
+            bytes.putLong(offset, word);
+        }
+    }
+
+    byte[] containerContents(int dimension, int x, int y, int z, int stateId) {
+        var receiver = new ContainerBytes();
+        int length;
+        try (var arena = Arena.ofConfined()) {
+            var visit = linker.upcallStub(receiveContainer.bindTo(receiver), CONTAINER_WORD, arena);
+            length = (int) containerRead.invokeExact(dimension, x, y, z, stateId, visit);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust block inventory read failed", error);
+        }
+        checkContainer(length);
+        return Arrays.copyOf(receiver.bytes.array(), length);
+    }
+
+    boolean writeContainer(int dimension, int x, int y, int z, int stateId, int slot, int update, byte[] payload) {
+        int status;
+        try (var arena = Arena.ofConfined()) {
+            var read = linker.upcallStub(menuWord.bindTo(payload), MENU_WORD, arena);
+            status = (int) containerWrite.invokeExact(dimension, x, y, z, stateId, slot, update, payload.length, read);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust block inventory write failed", error);
+        }
+        checkContainer(status);
+        return status != 0;
+    }
+
+    private static void checkContainer(int status) {
+        if (status == -2) throw new IllegalStateException("Wrong block owner");
+        if (status < 0) throw new IllegalStateException("Unavailable live block inventory");
     }
 
     int spawnEntity(int dimension, String entityId, double x, double y, double z, float yaw, float pitch) {

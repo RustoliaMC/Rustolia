@@ -214,6 +214,7 @@ pub struct WorldAccess {
     spawn: Weak<save::WorldSpawn>,
     compass: Weak<save::Compass>,
     copied: bool,
+    barrel_rows: u8,
     seed: Option<i64>,
     uid: Option<[u8; 16]>,
     dimension: crate::level::BuiltinDimension,
@@ -236,6 +237,12 @@ pub struct WorldAccess {
 pub enum PluginBlockError {
     WrongOwner,
     Unavailable,
+}
+
+struct PluginContainerEdit {
+    slot: Option<usize>,
+    update: Option<bool>,
+    items: Vec<Option<crate::player_data::Item>>,
 }
 
 impl WorldAccess {
@@ -346,19 +353,80 @@ impl WorldAccess {
         Some(published.read().unwrap().clone())
     }
 
+    /// Read the published inventory from the owning tick thread.
+    pub fn plugin_container(
+        &self,
+        pos @ [x, y, z]: [i32; 3],
+        material: &str,
+        registry: &RegistrySnapshot,
+    ) -> Result<Vec<Option<crate::player_data::Item>>, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        let key = ChunkPos::new(x >> 4, z >> 4);
+        if !self.live.owns(key) {
+            return Err(WrongOwner);
+        }
+        let chunk = self.owned_chunk(key).ok_or(Unavailable)?;
+        let state = chunk.block(x, y, z).ok_or(Unavailable)?;
+        let grid = self.plugin_storage_grid(state).ok_or(Unavailable)?;
+        if *state.name() != material {
+            return Err(Unavailable);
+        }
+        grid.read(&chunk, pos, registry).map_err(|_| Unavailable)
+    }
+
+    fn plugin_storage_grid(&self, state: &BlockState) -> Option<StorageGrid> {
+        if *state.name() != "minecraft:chest"
+            && *state.name() != "minecraft:trapped_chest"
+            && *state.name() != "minecraft:barrel"
+        {
+            return None;
+        }
+        StorageGrid::for_block(state, self.barrel_rows)
+            .filter(|grid| !grid.is_half() && grid.capacity() == crate::chunk::CHEST_SLOTS)
+    }
+
     /// Edit a resident column synchronously on its tick owner.
-    pub fn plugin_set_block(
+    pub fn plugin_set_block(&self, pos: [i32; 3], state_id: u32) -> Result<bool, PluginBlockError> {
+        self.plugin_edit_block(pos, state_id, None)
+    }
+
+    /// A slot edit preserves other slots. A bulk edit publishes all 27 slots together.
+    /// A snapshot update also restores its captured block data when allowed.
+    pub fn plugin_write_container(
+        &self,
+        pos: [i32; 3],
+        state_id: u32,
+        slot: Option<usize>,
+        update: Option<bool>,
+        items: Vec<Option<crate::player_data::Item>>,
+    ) -> Result<bool, PluginBlockError> {
+        self.plugin_edit_block(
+            pos,
+            state_id,
+            Some(PluginContainerEdit {
+                slot,
+                update,
+                items,
+            }),
+        )
+    }
+
+    fn plugin_edit_block(
         &self,
         pos @ [x, y, z]: [i32; 3],
         state_id: u32,
+        inventory: Option<PluginContainerEdit>,
     ) -> Result<bool, PluginBlockError> {
         use crate::chunk_wire::ChunkIds;
         use crate::nbt::Tag;
         use PluginBlockError::{Unavailable, WrongOwner};
 
         let key = ChunkPos::new(x >> 4, z >> 4);
-        self.guard_chunk(key, "Cannot set plugin block async")
-            .map_err(|_| WrongOwner)?;
+        if inventory.is_none() {
+            self.guard_chunk(key, "Cannot set plugin block async")
+                .map_err(|_| WrongOwner)?;
+        }
         if !TickWorld::is_worker() || !self.live.owns(key) {
             return Err(WrongOwner);
         }
@@ -389,44 +457,96 @@ impl WorldAccess {
         let current = loaded.chunk.read().unwrap().clone();
         let old = current.block(x, y, z).ok_or(Unavailable)?;
         let old_id = registry.block_id(old).ok_or(Unavailable)?;
-        if registry
-            .block_metadata(state_id)
-            .is_none_or(|m| m.has_block_entity)
-            || registry
-                .block_metadata(old_id)
-                .is_none_or(|m| m.has_block_entity)
-            || current
-                .block_entities()
-                .map_err(|_| Unavailable)?
-                .iter()
-                .any(|entry| {
-                    let Tag::Compound(fields) = entry else {
-                        return true;
-                    };
-                    fields.get("x") == Some(&Tag::Int(x))
-                        && fields.get("y") == Some(&Tag::Int(y))
-                        && fields.get("z") == Some(&Tag::Int(z))
-                })
-        {
-            return Err(Unavailable);
-        }
-        if old_id == state_id {
-            return Ok(false);
-        }
-        let new = state.pairs().fold(
+        let mut new = state.pairs().fold(
             BlockState::new(state.name.as_str()),
             |block, (key, value)| block.with_property(key, value),
         );
+        let old_grid = self.plugin_storage_grid(old);
+        let new_grid = self.plugin_storage_grid(&new);
+        let type_changed = old.name() != new.name();
+        if let Some(edit) = &inventory {
+            if new_grid.is_none() {
+                return Err(Unavailable);
+            }
+            if type_changed && edit.update != Some(true) {
+                return if edit.update.is_some() {
+                    Ok(false)
+                } else {
+                    Err(Unavailable)
+                };
+            }
+            if edit.update.is_none() {
+                new = old.clone();
+            }
+        }
+        if (old_grid.is_none()
+            && (registry
+                .block_metadata(old_id)
+                .is_none_or(|m| m.has_block_entity)
+                || current
+                    .block_entities()
+                    .map_err(|_| Unavailable)?
+                    .iter()
+                    .any(|entry| {
+                        let Tag::Compound(fields) = entry else {
+                            return true;
+                        };
+                        fields.get("x") == Some(&Tag::Int(x))
+                            && fields.get("y") == Some(&Tag::Int(y))
+                            && fields.get("z") == Some(&Tag::Int(z))
+                    })))
+            || (new_grid.is_none()
+                && registry
+                    .block_metadata(state_id)
+                    .is_none_or(|m| m.has_block_entity))
+        {
+            return Err(Unavailable);
+        }
+
         let mut edited = (*current).clone();
-        edited
-            .set_block(x, y, z, new.clone())
-            .map_err(|_| Unavailable)?;
-        let dirty = self.dirty.upgrade().ok_or(Unavailable)?;
-        let _publication = dirty.publication();
-        loaded.replace(Arc::new(edited));
-        dirty.mark(key, loaded);
-        loaded.publish(pos, old, &new);
-        Ok(true)
+        if type_changed && let Some(grid) = old_grid {
+            grid.remove_named(&mut edited, pos, registry)
+                .map_err(|_| Unavailable)?;
+        }
+        let block_changed = old_id != state_id && old != &new;
+        if block_changed {
+            edited
+                .set_block(x, y, z, new.clone())
+                .map_err(|_| Unavailable)?;
+        }
+        if type_changed && let Some(grid) = new_grid {
+            grid.place_named(&mut edited, pos, None, registry)
+                .map_err(|_| Unavailable)?;
+        }
+        let wrote_inventory = inventory.is_some();
+        let slots_changed = if let Some(edit) = inventory {
+            let grid = new_grid.ok_or(Unavailable)?;
+            let items = if let Some(slot) = edit.slot {
+                let mut items = grid.read(&edited, pos, registry).map_err(|_| Unavailable)?;
+                *items.get_mut(slot).ok_or(Unavailable)? =
+                    edit.items.into_iter().next().ok_or(Unavailable)?;
+                items
+            } else {
+                edit.items
+            };
+            grid.write(&mut edited, pos, &items, registry)
+                .map_err(|_| Unavailable)?
+        } else {
+            false
+        };
+        if block_changed || slots_changed {
+            let dirty = self.dirty.upgrade().ok_or(Unavailable)?;
+            let _publication = dirty.publication();
+            loaded.replace(Arc::new(edited));
+            dirty.mark(key, loaded);
+            if block_changed {
+                loaded.publish(pos, old, &new);
+            }
+            if slots_changed {
+                loaded.container_changed(pos);
+            }
+        }
+        Ok(wrote_inventory || block_changed)
     }
 
     /// Publish an entity synchronously in a resident column on its tick owner.
@@ -1658,6 +1778,7 @@ impl World {
             spawn: Arc::downgrade(&self.world_spawn),
             compass: Arc::downgrade(&self.compass),
             copied: self.save.is_copy(),
+            barrel_rows: self.barrel_rows,
             seed: self.seed(),
             uid: self.save.uid(),
             dimension: self.dimension(),

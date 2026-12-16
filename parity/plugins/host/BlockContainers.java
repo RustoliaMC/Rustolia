@@ -1,0 +1,155 @@
+import io.netty.buffer.Unpooled;
+import java.io.ByteArrayOutputStream;
+import java.util.HashMap;
+import java.util.Objects;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.level.block.state.BlockState;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.block.Block;
+import org.bukkit.block.Container;
+import org.bukkit.craftbukkit.CraftRegistry;
+import org.bukkit.craftbukkit.inventory.CraftInventory;
+import org.bukkit.craftbukkit.inventory.CraftItemStack;
+import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.ItemStack;
+
+/** Inventory views for a placed chest, trapped chest or barrel. */
+final class BlockContainers {
+    private static final int SIZE = 27;
+    private static final int ALL_SLOTS = -1;
+    private static final int INVENTORY_EDIT = -1;
+
+    private final RustApiBridge api;
+    private final int dimension, stateId;
+    private final Block block;
+    private final InventoryType type;
+    private final SimpleContainer snapshot;
+
+    BlockContainers(RustApiBridge api, int dimension, Block block, BlockState initial, boolean detached) {
+        this.api = api;
+        this.dimension = dimension;
+        this.block = block;
+        stateId = net.minecraft.world.level.block.Block.getId(initial);
+        type = initial.getBukkitMaterial() == Material.BARREL ? InventoryType.BARREL : InventoryType.CHEST;
+        snapshot = detached ? read() : null;
+    }
+
+    static boolean supports(Material type) {
+        return type == Material.CHEST || type == Material.TRAPPED_CHEST || type == Material.BARREL;
+    }
+
+    Inventory inventory(Container holder, boolean useSnapshot) {
+        if (useSnapshot && snapshot != null) return new View(snapshot, holder, false);
+        return new View(new SimpleContainer(SIZE), holder, true);
+    }
+
+    boolean update(boolean force) {
+        var contents = snapshot == null ? read() : snapshot;
+        return write(ALL_SLOTS, force ? 1 : 0, payload(new CraftInventory(contents).getContents()));
+    }
+
+    private SimpleContainer read() {
+        var bytes = api.containerContents(dimension, block.getX(), block.getY(), block.getZ(), stateId);
+        var buffer = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(bytes), CraftRegistry.getMinecraftRegistry());
+        try {
+            var contents = new SimpleContainer(SIZE);
+            for (int i = 0; i < SIZE; i++) {
+                contents.getContents().set(i, net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer));
+            }
+            if (buffer.isReadable()) throw new IllegalStateException("Extra block inventory bytes");
+            return contents;
+        } finally {
+            buffer.release();
+        }
+    }
+
+    private boolean write(int slot, int update, byte[] payload) {
+        return api.writeContainer(dimension, block.getX(), block.getY(), block.getZ(), stateId, slot, update, payload);
+    }
+
+    private static byte[] stack(ItemStack item) {
+        return PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(item));
+    }
+
+    private static byte[] payload(ItemStack[] items) {
+        Objects.requireNonNull(items, "items");
+        if (items.length > SIZE) throw new IllegalArgumentException("Expected at most " + SIZE + " slots");
+        var bytes = new ByteArrayOutputStream();
+        for (int i = 0; i < SIZE; i++) bytes.writeBytes(stack(i < items.length ? items[i] : null));
+        return bytes.toByteArray();
+    }
+
+    private final class View extends CraftInventory {
+        private final Container holder;
+        private final boolean live;
+
+        View(SimpleContainer contents, Container holder, boolean live) {
+            super(contents);
+            this.holder = holder;
+            this.live = live;
+        }
+
+        @Override
+        public InventoryType getType() {
+            return type;
+        }
+
+        @Override
+        public InventoryHolder getHolder() {
+            return holder;
+        }
+
+        @Override
+        public Location getLocation() {
+            return block.getLocation();
+        }
+
+        @Override
+        public ItemStack getItem(int slot) {
+            Objects.checkIndex(slot, SIZE);
+            return live ? new CraftInventory(read()).getItem(slot) : super.getItem(slot);
+        }
+
+        @Override
+        public void setItem(int slot, ItemStack item) {
+            Objects.checkIndex(slot, SIZE);
+            if (live) write(slot, INVENTORY_EDIT, stack(item));
+            else super.setItem(slot, item);
+        }
+
+        @Override
+        public ItemStack[] getContents() {
+            return live ? new CraftInventory(read()).getContents() : super.getContents();
+        }
+
+        @Override
+        public void setContents(ItemStack[] items) {
+            if (live) write(ALL_SLOTS, INVENTORY_EDIT, payload(items));
+            else super.setContents(items);
+        }
+
+        @Override
+        public HashMap<Integer, ItemStack> addItem(ItemStack... items) {
+            if (!live) return super.addItem(items);
+            var contents = new CraftInventory(read());
+            contents.setMaxStackSize(getMaxStackSize());
+            var leftover = contents.addItem(items);
+            setContents(contents.getContents());
+            return leftover;
+        }
+
+        @Override
+        public void clear() {
+            setContents(new ItemStack[0]);
+        }
+
+        @Override
+        public boolean isEmpty() {
+            return live ? read().isEmpty() : super.isEmpty();
+        }
+    }
+}

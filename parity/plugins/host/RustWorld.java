@@ -108,6 +108,9 @@ final class RustWorld {
         }
     }
 
+    private final RustApiBridge api;
+    private final int dimension;
+
     RustWorld(SymbolLookup symbols, ThreadLocal<Long> clock) {
         this(symbols, clock, null, 0);
     }
@@ -118,6 +121,8 @@ final class RustWorld {
 
     private RustWorld(SymbolLookup symbols, ThreadLocal<Long> clock, RustApiBridge api, int dimension) {
         var linker = Linker.nativeLinker();
+        this.api = api;
+        this.dimension = dimension;
         live = api != null;
         var soundWriter = live ? new ComponentWriter(symbols, "rustolia_live_feedback", 1024 * 1024) : null;
         var viewerChanges = live ? new ViewerChanges(symbols) : null;
@@ -577,6 +582,8 @@ final class RustWorld {
         var pos = new BlockPos(target.getX(), target.getY(), target.getZ());
         var state = new CraftBlockState(null, pos, initial) {};
         var beacon = detached && view == org.bukkit.block.Beacon.class ? BeaconEvents.snapshot(target) : null;
+        var container = view == org.bukkit.block.Chest.class || view == org.bukkit.block.Barrel.class
+            ? new BlockContainers(api, dimension, target, initial, detached) : null;
         return adapter(view, (proxy, method, args) -> switch (method.getName()) {
             case "getX" -> target.getX();
             case "getY" -> target.getY();
@@ -587,6 +594,14 @@ final class RustWorld {
             case "getBlock" -> target;
             case "isPlaced" -> true;
             case "isSnapshot" -> detached;
+            case "getInventory", "getBlockInventory", "getSnapshotInventory" -> {
+                if (container == null) throw new UnsupportedOperationException(method.toString());
+                yield container.inventory((org.bukkit.block.Container) proxy, method.getName().equals("getSnapshotInventory"));
+            }
+            case "update" -> {
+                if (container == null) throw new UnsupportedOperationException(method.toString());
+                yield container.update(args != null && (boolean) args[0]);
+            }
             case "getTier", "getPrimaryEffect", "getSecondaryEffect", "getEffectRange" -> {
                 var current = detached ? beacon : BeaconEvents.snapshot(target);
                 if (current == null) throw new UnsupportedOperationException(method.toString());
@@ -693,6 +708,10 @@ final class RustWorld {
                             () -> LecternEvents.snapshot(target), detach);
                         if (lectern != null) yield lectern;
                     }
+                    if (BlockContainers.supports(state.getBukkitMaterial())) {
+                        yield snapshot(target, state, false, state.is(Blocks.BARREL)
+                            ? org.bukkit.block.Barrel.class : org.bukkit.block.Chest.class, detach, null);
+                    }
                     Class<? extends org.bukkit.block.BlockState> type = switch (state.getBukkitMaterial()) {
                         case BREWING_STAND -> org.bukkit.block.BrewingStand.class;
                         case FURNACE -> org.bukkit.block.Furnace.class;
@@ -731,13 +750,15 @@ final class RustWorld {
                 if (args[0] == null) {
                     throw new IllegalArgumentException("Block state cannot be null");
                 }
-                if (args.length != 2 || (boolean) args[1]) {
-                    throw new UnsupportedOperationException(live ? "Physics outside live FFM block-write scope"
-                        : "Physics outside fixture scope");
-                }
                 var state = args[0] instanceof Material material
                     ? CraftMagicNumbers.getBlock(material).defaultBlockState()
                     : ((CraftBlockData) args[0]).getState();
+                if ((args.length != 2 || (boolean) args[1])
+                    && !(live && (BlockContainers.supports(state.getBukkitMaterial())
+                        || BlockContainers.supports(read(x, y, z).getBukkitMaterial())))) {
+                    throw new UnsupportedOperationException(live ? "Physics outside live FFM block-write scope"
+                        : "Physics outside fixture scope");
+                }
                 int id = net.minecraft.world.level.block.Block.getId(state);
                 int status = (int) set.invokeExact(x, y, z, id);
                 if (live && status == -1) throw new UnsupportedOperationException("Unavailable live block write");

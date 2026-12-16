@@ -10,6 +10,40 @@ mod plugins;
 mod rules;
 mod services;
 
+/// Stream a container's 27 stacks to a synchronous word visitor.
+/// SAFETY: this library owns this symbol and never retains the visitor.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_container_read(
+    dimension: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    state_id: i32,
+    visit: Option<api_bridge::containers::VisitWord>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::containers::read(dimension, [x, y, z], state_id, visit?))
+}
+
+/// Edit one slot, or pass slot -1 for a bulk commit. Update is -1 for an
+/// inventory edit, 0 for a snapshot update, or 1 for a forced snapshot update.
+/// SAFETY: this library owns this symbol and never retains the reader.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_container_write(
+    dimension: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    state_id: i32,
+    slot: i32,
+    update: i32,
+    length: i32,
+    read: Option<api_bridge::menus::ReadWord>,
+) -> i32 {
+    plugins::ffi(|| {
+        api_bridge::containers::write(dimension, [x, y, z], state_id, slot, update, length, read)
+    })
+}
+
 /// Spawn a live lightning bolt on the destination's region owner.
 // SAFETY: this library owns this symbol with this primitive-only C ABI.
 #[unsafe(no_mangle)]
