@@ -58,6 +58,7 @@ pub(super) struct Simulation {
     dirty: Arc<Dirty>,
     time: Option<time::Time>,
     disabled: bool,
+    in_place_java: bool,
     dimension: crate::level::BuiltinDimension,
     redstone_implementation: RwLock<RedstoneImplementation>,
     reload: Arc<super::reload::LiveConfig>,
@@ -169,7 +170,8 @@ impl World {
         limit: i32,
         events: Option<RedstoneEvents>,
     ) {
-        if !self.save.is_copy() {
+        let in_place_java = self.in_place_java();
+        if !self.save.is_copy() || in_place_java {
             self.sign_seams.install(self);
             let simulation = Simulation {
                 registry: self.registry.clone().unwrap(),
@@ -184,6 +186,7 @@ impl World {
                 dirty: self.dirty.clone(),
                 time: self.time.clone(),
                 disabled,
+                in_place_java,
                 dimension: self.dimension(),
                 redstone_implementation: RwLock::default(),
                 reload: self.reload.clone(),
@@ -272,13 +275,15 @@ impl World {
                 return Ok(SwitchUse::Stale);
             }
             let state = power.registry.block_state(id).unwrap();
-            let ground = ground.get().unwrap();
+            let Some(ground) = ground.get() else {
+                return Ok(SwitchUse::Stale);
+            };
             match kind(&state.name) {
                 Kind::Note => {
                     let next = crate::redstone::music::tune(&power.registry, state);
                     power.write(chunks.get_mut(&chunk(pos)).unwrap(), pos, next)?;
                     power.notify(chunks, ground, pos, Some(id))?;
-                    power.note(chunks, pos, Some(player));
+                    power.emit_note(chunks, pos, Some(player));
                 }
                 Kind::Daylight => {
                     if !power.invert_detector(chunks, ground, pos, state, player)? {
@@ -330,6 +335,65 @@ impl World {
 }
 
 impl Simulation {
+    fn allows_chunk(&self, loaded: &Loaded) -> bool {
+        !loaded.copied || self.in_place_java
+    }
+
+    fn emit_note(&self, chunks: &mut Chunks, pos: Pos, player: Option<i32>) {
+        use crate::redstone::{music, offset};
+
+        const RECORDS: u8 = 2;
+        if !self.in_place_java || self.mobs.upgrade().is_some_and(|mobs| mobs.get().is_some()) {
+            self.note(chunks, pos, player);
+            return;
+        }
+        // The mob pass normally drains note events alongside piston events.
+        let Some(state) = self
+            .read(chunks, pos)
+            .and_then(|id| self.registry.block_state(id))
+        else {
+            return;
+        };
+        if state.name != music::NOTE {
+            return;
+        }
+        let instrument = music::instrument(state);
+        let loaded = &chunks[&chunk(pos)];
+        let name = if instrument == music::CUSTOM_HEAD {
+            loaded.chunk.read().unwrap().note_sound(offset(pos, 1))
+        } else {
+            music::sound(instrument)
+        };
+        let Some(sound) = name.and_then(|name| self.registry.id("minecraft:sound_event", &name))
+        else {
+            return;
+        };
+        let pitch = if instrument < music::HEAD {
+            if !self
+                .read(chunks, offset(pos, 1))
+                .and_then(|id| self.registry.block_metadata(id))
+                .is_some_and(|metadata| metadata.is_air)
+            {
+                return;
+            }
+            let note = state
+                .pairs()
+                .find(|(key, _)| *key == "note")
+                .and_then(|(_, value)| value.parse::<u8>().ok())
+                .unwrap_or_default();
+            2f64.powf((f64::from(note) - 12.) / 12.) as f32
+        } else {
+            1.
+        };
+        let center = pos.map(|n| f64::from(n) + 0.5);
+        loaded
+            .effects
+            .sound_at(center, sound, RECORDS, 3., pitch, None);
+        loaded
+            .effects
+            .block_event(&self.registry, pos, music::NOTE, 0, 0);
+    }
+
     pub(super) fn set_redstone_implementation(&self, implementation: RedstoneImplementation) {
         *self.redstone_implementation.write().unwrap() = implementation;
     }
@@ -400,7 +464,7 @@ impl Simulation {
     ) -> io::Result<()> {
         let key = chunk(pos);
         if !chunks.get(&key).is_some_and(|loaded| {
-            loaded.editable && !loaded.copied && loaded.writing.strong_count() == 0
+            loaded.editable && self.allows_chunk(loaded) && loaded.writing.strong_count() == 0
         }) || !self.owner.upgrade().is_some_and(|live| live.owns(key))
         {
             return Ok(());
@@ -425,7 +489,9 @@ impl Simulation {
         if !(-64..320).contains(&y) {
             return self.registry.default_block_state("minecraft:air");
         }
-        let loaded = chunks.get(&chunk([x, y, z])).filter(|c| c.editable)?;
+        let loaded = chunks
+            .get(&chunk([x, y, z]))
+            .filter(|c| c.editable && self.allows_chunk(c))?;
         self.registry
             .block_id(loaded.chunk.read().unwrap().block(x, y, z)?)
     }
@@ -670,7 +736,7 @@ impl Simulation {
             let mut snapshot = loaded.chunk.write().unwrap();
             let data = Arc::make_mut(&mut snapshot);
             if *new.name() == crate::redstone::sulfur::ID {
-                if loaded.copied || data.potent_sulfur(pos).is_err() {
+                if !self.allows_chunk(loaded) || data.potent_sulfur(pos).is_err() {
                     return Ok(());
                 }
                 if new
@@ -685,7 +751,7 @@ impl Simulation {
                 }
             }
             if *new.name() == crate::chunk::CRAFTER {
-                if loaded.copied {
+                if !self.allows_chunk(loaded) {
                     return Ok(());
                 }
                 let Ok(mut crafter) = data.crafter(pos, &self.registry) else {
@@ -798,7 +864,7 @@ impl Simulation {
         };
         if detector(current)
             && !old.is_some_and(detector)
-            && !chunks[&chunk(at)].copied
+            && self.allows_chunk(&chunks[&chunk(at)])
             && let Some(sim) = self.mobs.upgrade()
             && let Some(sim) = sim.get()
         {
@@ -834,7 +900,7 @@ impl Simulation {
     ) -> io::Result<()> {
         let key = chunk(pos);
         if !chunks.get(&key).is_some_and(|loaded| {
-            loaded.editable && !loaded.copied && loaded.writing.strong_count() == 0
+            loaded.editable && self.allows_chunk(loaded) && loaded.writing.strong_count() == 0
         }) || !self
             .read(chunks, pos)
             .and_then(|id| self.registry.block_state(id))
@@ -935,6 +1001,8 @@ impl Simulation {
         // Keep listener invocations behind staged writes. A neighboring
         // transaction can pin the whole chunk, including untouched blocks.
         let alternate = wire_changes.is_some();
+        let no_java_mobs =
+            self.in_place_java && !self.mobs.upgrade().is_some_and(|mobs| mobs.get().is_some());
         let mut blocked = Vec::new();
         let cache = RefCell::new(HashMap::new());
         let read = |p: Pos| {
@@ -982,21 +1050,17 @@ impl Simulation {
                 // Only the owner-side wire handler changes wire current.
                 return false;
             }
-            if loaded.copied
-                && read(p)
-                    .and_then(|id| self.registry.block_state(id))
-                    .is_some_and(|s| {
-                        matches!(
-                            kind(&s.name),
-                            Kind::Rail
-                                | Kind::Tripwire
-                                | Kind::Hook
-                                | Kind::Piston
-                                | Kind::Head
-                                | Kind::Crafter
-                                | Kind::WoodenShelf
-                        )
-                    })
+            if read(p)
+                .and_then(|id| self.registry.block_state(id))
+                .is_some_and(|s| match kind(&s.name) {
+                    Kind::Piston | Kind::Head | Kind::Crafter => {
+                        !self.allows_chunk(loaded) || no_java_mobs
+                    }
+                    Kind::Rail | Kind::Tripwire | Kind::Hook | Kind::WoodenShelf => {
+                        !self.allows_chunk(loaded)
+                    }
+                    _ => false,
+                })
             {
                 return false;
             }
@@ -1126,6 +1190,12 @@ impl Simulation {
                 }
                 Effect::Output(pos, value) => {
                     let loaded = chunks.get_mut(&chunk(pos)).unwrap();
+                    if loaded.writing.strong_count() != 0 {
+                        if !loaded.circuit.deferred.contains(&pos) {
+                            loaded.circuit.deferred.push(pos);
+                        }
+                        continue;
+                    }
                     let mut snapshot = loaded.chunk.write().unwrap();
                     Arc::make_mut(&mut snapshot).set_comparator_output(pos, value)?;
                     drop(snapshot);
@@ -1201,7 +1271,7 @@ impl Simulation {
         }
         for (pos, event, manual) in batch.events {
             if event == crate::redstone::music::PLAY {
-                self.note(chunks, pos, None);
+                self.emit_note(chunks, pos, None);
             } else if manual && let Some((sim, actor)) = contact {
                 self.contact_event(chunks, sim, pos, event, Some(actor));
             } else {
@@ -1323,6 +1393,7 @@ impl Simulation {
                 || !loaded.circuit.shelves.is_empty()
                 || !loaded.circuit.lids.is_empty())
                 && loaded.editable
+                && self.allows_chunk(loaded)
                 && loaded.writing.strong_count() == 0
             {
                 containers.append(&mut loaded.circuit.containers);
@@ -1417,7 +1488,7 @@ impl Simulation {
         let mut fresh = HashSet::new();
         let mut resume = Vec::new();
         for (key, loaded, visible) in chunks.clocks() {
-            if !loaded.editable {
+            if !loaded.editable || !self.allows_chunk(loaded) {
                 continue;
             }
             // A write token protects the published NBT, not the holder's
@@ -1442,7 +1513,7 @@ impl Simulation {
             }
             if !loaded.circuit.observed {
                 fresh.insert(key);
-                if !loaded.copied {
+                if !self.in_place_java || self.mobs.upgrade().is_some_and(|m| m.get().is_some()) {
                     pistons::restore(loaded, &self.registry);
                     loaded.circuit.plates = plates::count(&loaded.chunk.read().unwrap());
                 }
@@ -1655,7 +1726,7 @@ impl Simulation {
             // It stays powered without a second event, sound or edge.
             if let Kind::Button(delay @ 30) = kind(&state.name)
                 && crate::redstone::powered(state)
-                && !chunks[&chunk(pos)].copied
+                && self.allows_chunk(&chunks[&chunk(pos)])
                 && let Some(sim) = self.mobs.upgrade()
                 && let Some(sim) = sim.get()
                 && sim.button_arrow(chunks, pos, id).is_some()
@@ -1668,7 +1739,7 @@ impl Simulation {
             }
             if kind(&state.name) == Kind::Tripwire {
                 if crate::redstone::powered(state)
-                    && !chunks[&chunk(pos)].copied
+                    && self.allows_chunk(&chunks[&chunk(pos)])
                     && let Some(sim) = self.mobs.upgrade()
                     && let Some(sim) = sim.get()
                 {
@@ -1676,7 +1747,7 @@ impl Simulation {
                 }
             } else if state.name == crate::redstone::rail::DETECTOR {
                 if crate::redstone::powered(state)
-                    && !chunks[&chunk(pos)].copied
+                    && self.allows_chunk(&chunks[&chunk(pos)])
                     && let Some(sim) = self.mobs.upgrade()
                     && let Some(sim) = sim.get()
                 {
@@ -1689,7 +1760,7 @@ impl Simulation {
                 }
             } else if let Kind::Plate(plate) = kind(&state.name) {
                 if plate.current(state) > 0
-                    && !chunks[&chunk(pos)].copied
+                    && self.allows_chunk(&chunks[&chunk(pos)])
                     && let Some(sim) = self.mobs.upgrade()
                     && let Some(sim) = sim.get()
                 {
@@ -1766,15 +1837,18 @@ impl Simulation {
 
 impl Loaded {
     // Delivery waits until the owner sees the committed snapshot of
-    // both halves of a double chest, even across a chunk boundary.
+    // both halves of a double chest, even across a chunk boundary. Only
+    // the live circuit pass marks a copied column as observed.
     pub(super) fn container_changed(&mut self, pos: Pos) {
-        if !self.copied && !self.circuit.containers.contains(&pos) {
+        if (!self.copied || self.circuit.observed) && !self.circuit.containers.contains(&pos) {
             self.circuit.containers.push(pos);
         }
     }
 
     pub(super) fn container_shape_changed(&mut self, pos: Pos) {
-        if !self.copied && !self.circuit.shapes.contains(&Shape::Single(pos)) {
+        if (!self.copied || self.circuit.observed)
+            && !self.circuit.shapes.contains(&Shape::Single(pos))
+        {
             self.circuit.shapes.push(Shape::Single(pos));
         }
     }
@@ -1783,7 +1857,7 @@ impl Loaded {
         match positions.as_slice() {
             [] => {}
             [pos] => self.container_shape_changed(*pos),
-            _ if !self.copied => self
+            _ if !self.copied || self.circuit.observed => self
                 .circuit
                 .shapes
                 .push(Shape::Capture(positions.into_boxed_slice())),

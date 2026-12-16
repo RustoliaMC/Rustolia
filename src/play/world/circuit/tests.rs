@@ -109,6 +109,157 @@ fn set_alternate_current(world: &World, order: UpdateOrder) {
         .set_redstone_implementation(RedstoneImplementation::AlternateCurrent(order));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "uses the assembled block registry"]
+fn in_place_java_redstone_preserves_nbt_and_respects_editability_and_writers() -> io::Result<()> {
+    use crate::level::MountedJava;
+    use crate::storage::{Compression, RegionChunk, RegionFile, replace_inline};
+
+    const LEVER: Pos = [-7, 64, 8];
+    const WIRE: Pos = [-6, 64, 8];
+    const LAMP: Pos = [-5, 64, 8];
+    let center = chunk(LEVER);
+    let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
+    let lever = floor("minecraft:lever");
+    let wire = BlockState::new("minecraft:redstone_wire")
+        .with_property("east", "side")
+        .with_property("west", "side")
+        .with_property("north", "none")
+        .with_property("south", "none")
+        .with_property("power", "0");
+    let lamp = BlockState::new("minecraft:redstone_lamp").with_property("lit", "false");
+
+    for (config, implementation) in [
+        ("vanilla", RedstoneImplementation::Vanilla),
+        (
+            "alternate-current",
+            RedstoneImplementation::AlternateCurrent(UpdateOrder::HorizontalFirstOutward),
+        ),
+    ] {
+        let root = tempfile::tempdir()?;
+        let region = super::super::tests::java_world(root.path());
+        std::fs::write(
+            root.path().join("paper-world.yml"),
+            format!(
+                "misc:\n  redstone-implementation: {config}\n  alternate-current-update-order: horizontal_first_outward\n"
+            ),
+        )?;
+        let mut data = RegionFile::open(&region, center.into())?
+            .read_chunk(center)?
+            .unwrap();
+        for ([x, y, z], state) in [
+            ([-7, 63, 8], BlockState::new("minecraft:stone")),
+            (LEVER, lever.clone()),
+            (WIRE, wire.clone()),
+            (LAMP, lamp.clone()),
+            ([-3, 64, 8], BlockState::new("minecraft:ender_chest")),
+        ] {
+            data.set_block(x, y, z, state).map_err(io::Error::other)?;
+        }
+        assert!(data.set_ender_chest(-3, 64, 8)?);
+        let mut fields = data.into_nbt();
+        fields.insert("foreign_chunk", Tag::Long(19));
+        let Some(Tag::List(records)) = fields.get_mut("block_entities") else {
+            panic!("missing block entity list");
+        };
+        let [Tag::Compound(chest)] = records.as_mut_slice() else {
+            panic!("missing ender chest record");
+        };
+        chest.insert("foreign_block_entity", Tag::Int(26));
+        replace_inline(
+            &region,
+            RegionChunk {
+                chunk: center,
+                timestamp: 125,
+                compression: Compression::Gzip,
+                bytes: &crate::nbt::write_file(&fields).map_err(io::Error::other)?,
+            },
+        )?;
+
+        let mount = MountedJava::primary(root.path())?;
+        let (mut world, executor) = World::open_java(mount, &PlaySettings::default())?;
+        assert!(world.in_place_java() && world.copied());
+        world.registry = Some(registry.clone());
+        world.install_circuit(false, 1_000_000, None);
+        assert_eq!(
+            *world
+                .circuit
+                .get()
+                .unwrap()
+                .redstone_implementation
+                .read()
+                .unwrap(),
+            implementation,
+        );
+        let (view, _) = world.watch(center)?;
+
+        assert_eq!(
+            world.use_switch(&view, LEVER, &lever, 1, 0.)?,
+            SwitchUse::Stale
+        );
+        world.install_ground(
+            root.path(),
+            registry.clone(),
+            Default::default(),
+            Default::default(),
+        )?;
+        world.call(center, move |chunks| {
+            chunks.get_mut(&center).unwrap().editable = false;
+        })?;
+        assert_eq!(
+            world.use_switch(&view, LEVER, &lever, 1, 0.)?,
+            SwitchUse::Stale
+        );
+        let token = world.call(center, move |chunks| {
+            let loaded = chunks.get_mut(&center).unwrap();
+            loaded.editable = true;
+            loaded.begin_write()
+        })?;
+        assert_eq!(
+            world.use_switch(&view, LEVER, &lever, 1, 0.)?,
+            SwitchUse::Stale
+        );
+        assert_eq!(view.changes()?.count(), 0);
+        drop(token);
+
+        assert_eq!(
+            world.use_switch(&view, LEVER, &lever, 1, 0.)?,
+            SwitchUse::Consumed
+        );
+        assert_eq!(property(&view, LEVER, "powered"), "true", "{config}");
+        assert_eq!(property(&view, WIRE, "power"), "15", "{config}");
+        assert_eq!(property(&view, LAMP, "lit"), "true", "{config}");
+        world.save_chunks()?;
+        let saved = RegionFile::open(&region, center.into())?
+            .read_chunk(center)?
+            .unwrap();
+        for ([x, y, z], key, expected) in [
+            (LEVER, "powered", "true"),
+            (WIRE, "power", "15"),
+            (LAMP, "lit", "true"),
+        ] {
+            assert_eq!(
+                saved
+                    .block(x, y, z)
+                    .unwrap()
+                    .property(key)
+                    .unwrap()
+                    .to_string_lossy(),
+                expected,
+                "{config}, {key}",
+            );
+        }
+        let saved = saved.into_nbt();
+        assert_eq!(saved.get("foreign_chunk"), fields.get("foreign_chunk"));
+        assert_eq!(saved.get("block_entities"), fields.get("block_entities"));
+
+        drop(view);
+        executor.shutdown().unwrap();
+    }
+    Ok(())
+}
+
 #[test]
 fn alternate_current_resolves_paper_world_settings_at_startup() {
     let dir = tempfile::tempdir().unwrap();

@@ -165,7 +165,7 @@ impl LiveLevel<'_> {
     fn loaded(&self, key: ChunkPos) -> Option<&Loaded> {
         self.chunks.get(&key).filter(|loaded| {
             loaded.editable
-                && !loaded.copied
+                && self.sim.allows_chunk(loaded)
                 && *self
                     .ownership
                     .borrow_mut()

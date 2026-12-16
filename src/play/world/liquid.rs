@@ -261,7 +261,7 @@ impl World {
         slot: &roster::Slot,
         game_time: i64,
     ) -> io::Result<bool> {
-        if self.copied()
+        if (self.copied() && !self.in_place_java())
             || !visible(view.center, chunk(pos))
             || !self.may_extinguish_at(pos, slot, game_time)
         {
@@ -333,7 +333,7 @@ impl World {
         tables: Arc<Fluids>,
         forms: Option<FormEvents>,
     ) {
-        if !self.save.is_copy() {
+        if !self.save.is_copy() || self.in_place_java() {
             let _ = self.liquid.set(Simulation {
                 tables: tables.for_dimension(self.dimension()),
                 post_mode: self.fluid_post_processing,

@@ -224,7 +224,8 @@ impl Simulation {
         let bounds = sim.dimension.build_range();
         let mut due = Vec::new();
         for (&key, loaded) in chunks.iter_mut() {
-            if !loaded.editable || loaded.copied || loaded.writing.strong_count() != 0 {
+            if !loaded.editable || !self.allows_chunk(loaded) || loaded.writing.strong_count() != 0
+            {
                 continue;
             }
             let group = loaded
@@ -329,7 +330,7 @@ impl World {
     ) -> io::Result<Option<(Beacon, bool)>> {
         let center = view.center;
         let key = chunk(pos);
-        if self.save.is_copy() || !visible(center, key) {
+        if (self.save.is_copy() && !self.in_place_java()) || !visible(center, key) {
             return Ok(None);
         }
         let (mobs, circuit, live) = (self.mobs.clone(), self.circuit.clone(), self.live.clone());
@@ -341,7 +342,7 @@ impl World {
             };
             if !live.owns(key)
                 || !loaded.editable
-                || loaded.copied
+                || !power.allows_chunk(loaded)
                 || loaded.writing.strong_count() != 0
                 || sim
                     .players

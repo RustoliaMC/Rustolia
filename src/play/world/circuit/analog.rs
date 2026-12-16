@@ -30,7 +30,7 @@ impl Simulation {
     pub(super) fn playing(&self, chunks: &Chunks, pos: Pos) -> Option<bool> {
         let loaded = chunks
             .get(&chunk(pos))
-            .filter(|l| l.editable && !l.copied)?;
+            .filter(|l| l.editable && self.allows_chunk(l))?;
         let data = loaded.chunk.read().unwrap();
         Some(data.jukebox(pos, &self.registry).ok()?.ticks.is_some())
     }
@@ -60,39 +60,39 @@ impl Simulation {
         let state = data.block(x, y, z)?;
         match state.name().to_string_lossy().as_str() {
             "minecraft:comparator" => data.comparator_output(pos).ok(),
-            crate::chunk::heart::ID if !loaded.copied => Some(loaded.hearts.signal(pos)),
-            crate::chunk::JUKEBOX if !loaded.copied => Some(
+            crate::chunk::heart::ID if self.allows_chunk(loaded) => Some(loaded.hearts.signal(pos)),
+            crate::chunk::JUKEBOX if self.allows_chunk(loaded) => Some(
                 data.jukebox(pos, &self.registry)
                     .ok()?
                     .signal(&self.registry),
             ),
             name @ ("minecraft:sculk_sensor" | "minecraft:calibrated_sculk_sensor")
-                if !loaded.copied =>
+                if self.allows_chunk(loaded) =>
             {
                 data.sensor_frequency(pos, name).ok()
             }
-            crate::redstone::rail::DETECTOR if !loaded.copied => {
+            crate::redstone::rail::DETECTOR if self.allows_chunk(loaded) => {
                 Some(self.mobs.upgrade()?.get()?.rail_signal(pos))
             }
-            crate::chunk::CRAFTER if !loaded.copied => {
+            crate::chunk::CRAFTER if self.allows_chunk(loaded) => {
                 Some(data.crafter(pos, &self.registry).ok()?.signal())
             }
-            name if !loaded.copied && crate::chunk::WoodenShelf::named(name) => {
+            name if self.allows_chunk(loaded) && crate::chunk::WoodenShelf::named(name) => {
                 Some(data.wooden_shelf(pos, &self.registry).ok()?.signal())
             }
-            crate::chunk::LECTERN if !loaded.copied => Some(
+            crate::chunk::LECTERN if self.allows_chunk(loaded) => Some(
                 data.lectern(x, y, z, &self.registry)
                     .ok()?
                     .comparator_output(),
             ),
             // ChiseledBookShelfBlock reads the last interaction even after
             // the book is removed. Occupancy flags cannot supply this value.
-            crate::chunk::SHELF if !loaded.copied => Some(
+            crate::chunk::SHELF if self.allows_chunk(loaded) => Some(
                 data.shelf(x, y, z, &self.registry)
                     .ok()?
                     .comparator_output(),
             ),
-            crate::chunk::pot::ID if !loaded.copied => {
+            crate::chunk::pot::ID if self.allows_chunk(loaded) => {
                 let pot = data.pot(pos, &self.registry).ok()?;
                 if pot.roll.is_none() {
                     comparator::fullness(&self.registry, &[pot.item])
@@ -103,7 +103,7 @@ impl Simulation {
                     })
                 }
             }
-            crate::chunk::hopper::HOPPER if !loaded.copied => comparator::fullness(
+            crate::chunk::hopper::HOPPER if self.allows_chunk(loaded) => comparator::fullness(
                 &self.registry,
                 &data.hopper(x, y, z, &self.registry).ok()?.slots,
             ),
@@ -175,7 +175,7 @@ impl Simulation {
                     comparator::fullness(&self.registry, &slots)
                 } else if (grid.is_barrel()
                     || matches!(grid, StorageGrid::SINGLE_CHEST | StorageGrid::DISPENSER))
-                    && !loaded.copied
+                    && self.allows_chunk(loaded)
                 {
                     let changes = changes?;
                     grid.chest_roll(&data, pos).ok().flatten()?;
