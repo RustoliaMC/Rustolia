@@ -25,7 +25,7 @@ pub const CANVAS_CONFIG_VERSION: u64 = 1;
 pub struct ConfigReloader {
     root: PathBuf,
     worlds: Vec<WorldContext>,
-    registry: Arc<RegistrySnapshot>,
+    registry: Option<Arc<RegistrySnapshot>>,
     properties: ServerProperties,
 }
 
@@ -75,7 +75,17 @@ impl ConfigReloader {
         Self {
             root: root.into(),
             worlds: worlds.into_iter().collect(),
-            registry,
+            registry: Some(registry),
+            properties,
+        }
+    }
+
+    /// The status listener has no mounted worlds or block registry.
+    pub fn status_only(root: impl Into<PathBuf>, properties: ServerProperties) -> Self {
+        Self {
+            root: root.into(),
+            worlds: Vec::new(),
+            registry: None,
             properties,
         }
     }
@@ -102,18 +112,19 @@ impl ConfigReloader {
         config.worlds.validate_dimension()?;
 
         let mut registries = Registries::default();
-        let blocks = self
-            .registry
-            .block_states()
-            .iter()
-            .map(|state| state.name.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
-        let blocks = blocks
-            .into_iter()
-            .map(str::parse::<Identifier>)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(invalid)?;
-        registries.replace(RegistryKind::Block, blocks);
+        if let Some(registry) = &self.registry {
+            let blocks = registry
+                .block_states()
+                .iter()
+                .map(|state| state.name.as_str())
+                .collect::<std::collections::BTreeSet<_>>();
+            let blocks = blocks
+                .into_iter()
+                .map(str::parse::<Identifier>)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(invalid)?;
+            registries.replace(RegistryKind::Block, blocks);
+        }
         config.paper = PaperConfig::from_yaml(
             &read(GLOBAL_CONFIG_FILE)?,
             &read(WORLD_DEFAULTS_FILE)?,
@@ -135,7 +146,11 @@ impl ConfigReloader {
             let paper = config.paper.resolve_world(context)?;
             let anti_xray = super::AntiXraySettings::from_world(&paper.loaded.configuration);
             validate_anti_xray(&anti_xray, &context.directory.join("paper-world.yml"))?;
-            let controller = anti_xray.registry_controller(&self.registry)?.map(Arc::new);
+            let registry = self
+                .registry
+                .as_ref()
+                .expect("mounted worlds have a registry");
+            let controller = anti_xray.registry_controller(registry)?.map(Arc::new);
             let key = context.key.to_string();
             if dimensions
                 .insert(

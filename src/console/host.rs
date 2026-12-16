@@ -13,11 +13,33 @@ enum Event {
     Stop,
 }
 
+pub(super) fn live_command(
+    server: &LocalServer,
+    command: &[&str],
+    output: &mut super::ConsoleOutput,
+) -> bool {
+    match command {
+        ["reload-config"] => match server.reload_config() {
+            Ok(report) => output.config_reloaded(report),
+            Err(error) => output.error("Configuration reload failed: ", format_args!("{error}")),
+        },
+        ["datapack", "list"] | ["datapack", "list", "enabled"] => {
+            output.line("", format_args!("{}", server.datapack_list()));
+        }
+        ["datapack", "reload"] => match server.reload_datapacks() {
+            Ok(summary) => output.line("Reloaded data packs. ", format_args!("{summary}")),
+            Err(error) => output.error("Data pack reload failed: ", format_args!("{error}")),
+        },
+        _ => return false,
+    }
+    true
+}
+
 pub(super) fn run(
     server: &LocalServer,
     interval: Option<Duration>,
     options: &rustolia::config::Autosave,
-    output: super::ConsoleOutput,
+    mut output: super::ConsoleOutput,
 ) -> io::Result<()> {
     // ctrlc invokes this closure on a dedicated thread. Its sender also
     // keeps the service alive when a supervisor supplies no stdin.
@@ -58,7 +80,13 @@ pub(super) fn run(
             Ok(Event::Stop) => return Ok(()),
             Ok(Event::Command(line)) => {
                 let line = line?;
-                if super::dispatch(server, &line, true, Some(options.autosave_pearls), output)? {
+                if super::dispatch(
+                    server,
+                    &line,
+                    true,
+                    Some(options.autosave_pearls),
+                    &mut output,
+                )? {
                     return Ok(());
                 }
             }

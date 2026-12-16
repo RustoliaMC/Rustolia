@@ -2,6 +2,7 @@ mod assets;
 mod host;
 
 use rustolia::commands::data;
+use rustolia::config::{ConfigReloadReport, ConfigReloader, LiveServerConfig};
 use rustolia::holder::ChunkStatus;
 use rustolia::play::{DedicatedWorld, LocalServer, Operators, PlaySettings};
 use rustolia::plugin_host::{SidecarLaunchSpec, preflight_server_plugins};
@@ -50,6 +51,55 @@ impl ConsoleOutput {
     fn error(self, prefix: &str, suffix: fmt::Arguments<'_>) {
         eprintln!("{}", self.format(prefix, suffix));
     }
+
+    fn config_reloaded(&mut self, report: ConfigReloadReport) {
+        *self = Self::new(
+            report.snapshot.config.console_strip_ansi,
+            io::stdout().is_terminal(),
+        );
+        let mut changes = Vec::new();
+        if let Some(change) = report.default_tick_rate {
+            changes.push(format!(
+                "default-tick-rate {} → {}",
+                change.previous, change.current
+            ));
+        }
+        if let Some(change) = report.overloaded_log_millis {
+            changes.push(format!(
+                "overloaded-log-millis {} → {} (restart required)",
+                change.previous, change.current
+            ));
+        }
+        if let Some(change) = report.console_strip_ansi {
+            changes.push(format!(
+                "strip-ansi {} → {}",
+                change.previous, change.current
+            ));
+        }
+        if !report.anti_xray_changed.is_empty() {
+            changes.push(format!(
+                "Anti-Xray updated for {}",
+                report.anti_xray_changed.join(", ")
+            ));
+        }
+        if report.autosave_interval.is_some() {
+            changes.push("autosave-frequency changed (restart required)".into());
+        }
+        if report.watchdog_timeout_seconds.is_some() {
+            changes.push("watchdog timeout changed (restart required)".into());
+        }
+        if changes.is_empty() {
+            self.line(
+                "",
+                format_args!("Reloaded configuration. No operational settings changed."),
+            );
+        } else {
+            self.line(
+                "Reloaded configuration. ",
+                format_args!("{}", changes.join(", ")),
+            );
+        }
+    }
 }
 
 pub fn serve(path: &Path) -> Result<(), Box<dyn Error>> {
@@ -61,8 +111,10 @@ pub fn serve(path: &Path) -> Result<(), Box<dyn Error>> {
     };
     let listener = TcpListener::bind((address, properties.port()?))?;
     let root = path.parent().unwrap_or_else(|| Path::new("."));
-    let config = rustolia::config::CanvasConfig::load(root)?;
-    let output = ConsoleOutput::new(config.console_strip_ansi, io::stdout().is_terminal());
+    let live_config = ConfigReloader::status_only(root, properties.clone()).load()?;
+    let snapshot = live_config.snapshot();
+    let config = &snapshot.config;
+    let mut output = ConsoleOutput::new(config.console_strip_ansi, io::stdout().is_terminal());
     let mut scheduler = Scheduler::default();
     scheduler.set_rate(TickRate::from_config(
         config.server.region_scheduler.default_tick_rate,
@@ -88,7 +140,7 @@ pub fn serve(path: &Path) -> Result<(), Box<dyn Error>> {
         if command == ["stop"] || server.handle().is_stopped() {
             break;
         }
-        if let Err(error) = run(&server, path, &command, output) {
+        if let Err(error) = run(&server, path, &command, &live_config, &mut output) {
             output.error("Command failed: ", format_args!("{error}"));
         }
     }
@@ -104,7 +156,8 @@ fn run(
     server: &Server,
     path: &Path,
     command: &[&str],
-    output: ConsoleOutput,
+    config: &LiveServerConfig,
+    output: &mut ConsoleOutput,
 ) -> Result<(), Box<dyn Error>> {
     let live = server.handle();
     match command {
@@ -113,6 +166,13 @@ fn run(
         ["reload-status"] => {
             server.reload_status(&ServerProperties::load(path)?)?;
             println!("Reloaded server list settings.");
+        }
+        ["reload-config"] => {
+            let report = config.reload()?;
+            if let Some(change) = report.default_tick_rate {
+                live.set_rate(TickRate::new(change.current)?)?;
+            }
+            output.config_reloaded(report);
         }
         ["rate", rate] => live.set_rate(TickRate::new(rate.parse()?)?)?,
         [action @ ("pause" | "play")] => {
@@ -135,7 +195,12 @@ fn run(
                     ChunkTarget::Generation(ChunkStatus::Full),
                     true,
                     Priority::Normal,
-                    move |state| output.line("", format_args!("Chunk {pos:?} reached {state:?}")),
+                    {
+                        let output = *output;
+                        move |state| {
+                            output.line("", format_args!("Chunk {pos:?} reached {state:?}"))
+                        }
+                    },
                 )?,
                 "pause" | "play" => {
                     live.control(pos)
@@ -150,7 +215,7 @@ fn run(
             }
         }
         _ => println!(
-            "stats | rate <tps> | pause | play | reload-status | chunk <load|request|state|pause|play|unload> <x> <z> | stop"
+            "stats | rate <tps> | pause | play | reload-status | reload-config | chunk <load|request|state|pause|play|unload> <x> <z> | stop"
         ),
     }
     Ok(())
@@ -318,10 +383,10 @@ fn play_console(
     server: &rustolia::play::LocalServer,
     input: impl BufRead,
     configured: bool,
-    output: ConsoleOutput,
+    mut output: ConsoleOutput,
 ) -> io::Result<()> {
     for line in input.lines() {
-        if dispatch(server, &line?, configured, None, output)? {
+        if dispatch(server, &line?, configured, None, &mut output)? {
             break;
         }
     }
@@ -333,7 +398,7 @@ fn dispatch(
     line: &str,
     configured: bool,
     autosave_pearls: Option<bool>,
-    output: ConsoleOutput,
+    output: &mut ConsoleOutput,
 ) -> io::Result<bool> {
     let max_players = server.max_players();
     let line = line.trim();
@@ -346,6 +411,9 @@ fn dispatch(
         return Ok(false);
     }
     let command: Vec<_> = line.split_whitespace().collect();
+    if host::live_command(server, &command, output) {
+        return Ok(false);
+    }
     match command.as_slice() {
         ["stop"] => return Ok(true),
         [] => (),
@@ -538,7 +606,7 @@ fn dispatch(
             println!("{}", rustolia::commands::item::USAGE);
             println!("{}", rustolia::commands::loot::USAGE);
             println!("{}", rustolia::commands::attribute::USAGE);
-            println!("datapack list [enabled]");
+            println!("reload-config | datapack list [enabled] | datapack reload");
             println!("recipe <give|take> <player|@a> <recipe|*>");
             println!("playsound <sound> <source> <targets> [x y z] [volume] [pitch] [minVolume]");
             println!("stopsound <targets> [source|*] [sound]");

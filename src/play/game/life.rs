@@ -1590,7 +1590,7 @@ impl Player {
                             && *block.name() == "minecraft:respawn_anchor"
                         {
                             source = RespawnSource::Anchor;
-                            if !config.forced {
+                            if !alive && !config.forced {
                                 consume_anchor = Some(ready.0.anchor_charge(config.pos, block));
                             }
                         } else if dimension == crate::level::BuiltinDimension::Overworld

@@ -3,11 +3,12 @@
 use super::*;
 use crate::chunk::{BlockState, ChunkData, StorageGrid};
 use crate::data::DataKey;
+use crate::datapack::{DataPackLoad, DataPackOverlay};
 use crate::scheduler::{Scheduler, TickWorld};
 use crate::ticket::{ENTITY_TICKING_LEVEL, FullChunkStatus};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Weak, mpsc};
+use std::sync::{RwLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 pub(super) mod anchor;
 mod async_save;
@@ -165,6 +166,42 @@ impl std::ops::Deref for Snapshot {
 type Published = Arc<Snapshot>;
 type Index = Arc<Mutex<HashMap<ChunkPos, Weak<Snapshot>>>>;
 
+#[derive(Default)]
+pub(super) struct LiveAntiXray {
+    enabled: AtomicBool,
+    controller: RwLock<Option<Arc<ChunkPacketBlockControllerAntiXray>>>,
+}
+
+impl LiveAntiXray {
+    fn get(&self) -> Option<Arc<ChunkPacketBlockControllerAntiXray>> {
+        if !self.enabled.load(Ordering::Acquire) {
+            return None;
+        }
+        self.controller.read().unwrap().clone()
+    }
+
+    pub(super) fn replace(&self, controller: Option<Arc<ChunkPacketBlockControllerAntiXray>>) {
+        let enabled = controller.is_some();
+        let mut active = self.controller.write().unwrap();
+        *active = controller;
+        self.enabled.store(enabled, Ordering::Release);
+    }
+}
+
+pub(super) struct DataPacks {
+    overlay: Arc<DataPackOverlay>,
+    summary: String,
+}
+
+impl From<DataPackLoad> for DataPacks {
+    fn from(load: DataPackLoad) -> Self {
+        Self {
+            summary: load.summary(),
+            overlay: Arc::new(load.overlay),
+        }
+    }
+}
+
 /// A scheduler handle and a non-loading view of published chunks. Holding this
 /// handle neither pins chunks nor keeps the save or the executor running.
 #[derive(Clone)]
@@ -177,11 +214,21 @@ pub struct WorldAccess {
     shared_time: bool,
     spawn_limits: Option<Arc<super::limits::WorldLimits>>,
     distances: Option<Arc<distances::Distances>>,
+    anti_xray: Arc<LiveAntiXray>,
+    datapacks: Arc<RwLock<DataPacks>>,
     live: Arc<TickWorld>,
     index: Index,
 }
 
 impl WorldAccess {
+    pub fn anti_xray(&self) -> Option<Arc<ChunkPacketBlockControllerAntiXray>> {
+        self.anti_xray.get()
+    }
+
+    pub fn datapacks(&self) -> Arc<DataPackOverlay> {
+        self.datapacks.read().unwrap().overlay.clone()
+    }
+
     /// Start a writer for a world directory reserved for asynchronous
     /// checkpoints. The host owns its flush and shutdown lifecycle.
     pub fn async_region_saver(
@@ -579,6 +626,8 @@ impl SpawnProtection {
 pub(super) struct World {
     pub lights: super::game::ViewLights,
     pub anti_xray: Option<Arc<super::ChunkPacketBlockControllerAntiXray>>,
+    pub(super) live_anti_xray: Arc<LiveAntiXray>,
+    datapacks: Arc<RwLock<DataPacks>>,
     biome_updates: Arc<fill::BiomeUpdates>,
     stream_worker: Mutex<Option<streaming::Worker>>,
     simulation_loader: simulation::Loader,
@@ -754,6 +803,7 @@ impl World {
         settings: &PlaySettings,
         save: Save,
     ) -> io::Result<(Self, Executor)> {
+        let datapacks = DataPackOverlay::discover(save.root(), &[], &[])?;
         let border = Arc::new(border::Live::open(&save, settings.max_world_size)?);
         let world_spawn = Arc::new(save::WorldSpawn::open(&save)?);
         let forced = forced::Forced::open(&save)?;
@@ -1100,6 +1150,8 @@ impl World {
                 index,
                 lights: Default::default(),
                 anti_xray: None,
+                live_anti_xray: Default::default(),
+                datapacks: Arc::new(RwLock::new(datapacks.into())),
                 biome_updates: Default::default(),
                 stream_worker: Default::default(),
                 simulation_loader: Default::default(),
@@ -1215,9 +1267,40 @@ impl World {
             shared_time: self.shared_time,
             spawn_limits: self.spawn_limits.clone(),
             distances: self.distances.clone(),
+            anti_xray: self.live_anti_xray.clone(),
+            datapacks: self.datapacks.clone(),
             live: self.live.clone(),
             index: self.index.clone(),
         }
+    }
+
+    pub(super) fn current_anti_xray(&self) -> Option<Arc<ChunkPacketBlockControllerAntiXray>> {
+        self.live_anti_xray.get()
+    }
+
+    pub(super) fn terrain_snapshots(&self, center: ChunkPos) -> io::Result<Vec<Arc<ChunkData>>> {
+        let index = self.index.lock().unwrap();
+        grid(center)
+            .map(|pos| {
+                let snapshot = index
+                    .get(&pos)
+                    .and_then(Weak::upgrade)
+                    .ok_or_else(|| invalid("leased terrain snapshot is unavailable"))?;
+                let chunk = snapshot.read().unwrap().clone();
+                Ok(chunk)
+            })
+            .collect()
+    }
+
+    pub(super) fn datapack_list(&self) -> String {
+        self.datapacks.read().unwrap().summary.clone()
+    }
+
+    pub(super) fn replace_datapacks(&self, load: DataPackLoad) -> String {
+        let packs = DataPacks::from(load);
+        let summary = packs.summary.clone();
+        *self.datapacks.write().unwrap() = packs;
+        summary
     }
 
     pub fn spawn(&self) -> super::roster::Pose {

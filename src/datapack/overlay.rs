@@ -109,6 +109,17 @@ impl DataPackOverlay {
         Self::default()
     }
 
+    pub(super) fn summary(&self) -> String {
+        format!(
+            "{} recipes, {} loot tables, {} tags, {} functions, {} predicates",
+            self.custom.recipes.len(),
+            self.custom.loot.len(),
+            self.custom.tags.len(),
+            self.custom.functions.len(),
+            self.custom.predicates.len(),
+        )
+    }
+
     pub(super) fn apply(&mut self, layer: Layer) {
         self.custom.recipes.extend(layer.recipes);
         self.custom.loot.extend(layer.loot);

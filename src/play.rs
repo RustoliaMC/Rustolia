@@ -1065,6 +1065,8 @@ pub struct LocalServer {
     network: StatusService,
     executors: Vec<Executor>,
     worlds: Arc<dimensions::Worlds>,
+    live_config: Mutex<crate::config::LiveServerConfig>,
+    datapack_reload: Mutex<()>,
 }
 
 impl LocalServer {
@@ -1265,8 +1267,35 @@ impl LocalServer {
             &roster,
             dedicated.then_some(properties),
         )?;
+        let config_root = settings
+            .config_root
+            .as_deref()
+            .or(root)
+            .unwrap_or(&directory);
+        let live_config = crate::config::ConfigReloader::new(
+            config_root,
+            worlds.levels.iter().map(|mounted| {
+                crate::paper_config_runtime::configuration::WorldContext {
+                    directory: mounted.directory.clone(),
+                    key: mounted
+                        .world
+                        .dimension()
+                        .id()
+                        .parse()
+                        .expect("built-in dimension"),
+                    spigot: Default::default(),
+                }
+            }),
+            registry.clone(),
+            properties.clone(),
+        )
+        .load()?;
         let service = worlds.primary().clone();
         for mounted in &worlds.levels {
+            mounted
+                .world
+                .live_anti_xray
+                .replace(mounted.world.anti_xray.clone());
             mounted
                 .world
                 .border
@@ -1399,11 +1428,41 @@ impl LocalServer {
             network,
             executors,
             worlds,
+            live_config: Mutex::new(live_config),
+            datapack_reload: Mutex::new(()),
         })
     }
 
     pub fn world_access(&self) -> WorldAccess {
         self.world.access()
+    }
+
+    pub fn reload_config(&self) -> io::Result<crate::config::ConfigReloadReport> {
+        let config = self.live_config.lock().unwrap();
+        self.check_health()?;
+        let report = config.reload()?;
+        let rate = report
+            .default_tick_rate
+            .map(|change| TickRate::new(change.current).expect("validated tick rate"));
+        for mounted in &self.worlds.levels {
+            let world = &mounted.world;
+            if let Some(rate) = rate {
+                world.live.set_rate(rate).map_err(io::Error::other)?;
+            }
+            let next = &report.snapshot.dimensions[world.dimension().id()];
+            world.live_anti_xray.replace(next.anti_xray.clone());
+        }
+        Ok(report)
+    }
+
+    pub fn datapack_list(&self) -> String {
+        self.world.datapack_list()
+    }
+
+    pub fn reload_datapacks(&self) -> io::Result<String> {
+        let _reload = self.datapack_reload.lock().unwrap();
+        let load = crate::datapack::DataPackOverlay::discover(&self.directory, &[], &[])?;
+        Ok(self.world.replace_datapacks(load))
     }
 
     pub fn player_entities(&self) -> PlayerEntities {

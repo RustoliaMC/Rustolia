@@ -21,7 +21,7 @@ pub(super) struct Stream {
     sent: HashMap<ChunkPos, Stamp>,
     waiting: VecDeque<ChunkPos>,
     refresh: VecDeque<ChunkPos>,
-    ready: VecDeque<Column>,
+    ready: VecDeque<(ChunkPos, Column)>,
     job: Option<Job>,
     last_tick: Option<i64>,
     rate: f32,
@@ -127,10 +127,7 @@ impl Stream {
         for stamp in self.sent.values_mut() {
             stamp.release_outside(load);
         }
-        self.ready.retain(|c| outer(c.pos));
-        for column in &mut self.ready {
-            column.stamp.release_outside(load);
-        }
+        self.ready.retain(|(_, column)| outer(column.pos));
         if self.job.as_ref().is_some_and(|job| {
             !load.contains(job.center) || !visible(center, job.center, radius + 2)
         }) {
@@ -143,7 +140,7 @@ impl Stream {
                 let p = ChunkPos::new(x, z);
                 if outer(p)
                     && self.sent.get(&p).is_none_or(|stamp| stamp.changed(p))
-                    && !self.ready.iter().any(|c| c.pos == p)
+                    && !self.ready.iter().any(|(_, column)| column.pos == p)
                 {
                     pending.push(p);
                 }
@@ -211,17 +208,18 @@ impl Stream {
         if let Some(job) = &self.job
             && let Some(columns) = job.poll()?
         {
+            let tile = job.center;
             self.job = None;
             for column in columns {
                 if visible(center, column.pos, radius) && !world::visible(center, column.pos) {
                     self.waiting.retain(|p| *p != column.pos);
-                    self.ready.push_back(column);
+                    self.ready.push_back((tile, column));
                 }
             }
         }
         // A biome packet may have gone out to current viewers while
         // these initial columns were waiting on client batch credit.
-        self.ready.retain(|column| {
+        self.ready.retain(|(_, column)| {
             if !column.stale_biomes() {
                 return true;
             }
@@ -331,10 +329,30 @@ impl Session<'_> {
             !self.world.staged_loading(),
         )?;
         if count > 0 {
-            let bypass = self.anti_xray_bypass()?;
+            let controller = self.world.current_anti_xray();
+            let bypass = self.anti_xray_bypass(controller.as_deref())?;
+            let startup = match (&self.world.anti_xray, &controller) {
+                (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+                (None, None) => true,
+                _ => false,
+            };
+            let load = self.view.load_bounds(radius);
+            let mut snapshots = HashMap::new();
             self.conn.send(12, &[])?;
-            for column in self.stream.ready.drain(..count) {
-                self.conn.send(46, &column.payload(self.world, bypass)?)?;
+            for _ in 0..count {
+                let (center, mut column) = self.stream.ready.pop_front().unwrap();
+                if startup {
+                    self.conn.send(46, &column.payload(self.world, bypass)?)?;
+                } else {
+                    let inputs = match snapshots.entry(center) {
+                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            entry.insert(self.world.terrain_snapshots(center)?)
+                        }
+                    };
+                    self.send_reloaded_column(column.pos, inputs, controller.as_deref(), bypass)?;
+                }
+                column.stamp.release_outside(load);
                 if self.stream.sent.insert(column.pos, column.stamp).is_none() {
                     self.stream.refresh.push_back(column.pos);
                 }

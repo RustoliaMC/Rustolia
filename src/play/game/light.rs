@@ -155,6 +155,40 @@ fn compute_packets(
 }
 
 impl Session<'_> {
+    /// A staged column may have been prepared for the startup controller.
+    /// Reuse the current tile snapshots and the normal light cache to encode
+    /// it with the controller captured for this outgoing batch.
+    pub(super) fn send_reloaded_column(
+        &mut self,
+        pos: ChunkPos,
+        inputs: &[Arc<ChunkData>],
+        controller: Option<&crate::play::ChunkPacketBlockControllerAntiXray>,
+        bypass: bool,
+    ) -> io::Result<()> {
+        let batch = self.world.lights.batch(inputs);
+        let packets = batch
+            .get_or_init(|| compute_packets(inputs, self.registry, self.world))
+            .as_ref()
+            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+        let source = inputs
+            .iter()
+            .find(|chunk| chunk.pos() == pos)
+            .ok_or_else(|| invalid("terrain column not prepared"))?;
+        let context = controller
+            .map(|controller| {
+                ChunkAntiXray::from_snapshots(
+                    controller,
+                    self.world.dimension(),
+                    pos,
+                    inputs,
+                    bypass,
+                )
+            })
+            .transpose()?
+            .flatten();
+        packets[&pos].send_chunk(source, self.registry, self.conn, context)
+    }
+
     /// Send newly visible terrain and correct the light in overlapping
     /// chunks. The initial chunk packet already contains both light layers.
     /// Keep complete masks so removing the last source also clears clients.
@@ -215,13 +249,13 @@ impl Session<'_> {
         let mut count = 0;
         let mut lids = Vec::new();
         let mut changed = Vec::new();
-        let anti_xray = self.world.anti_xray.as_deref();
+        let anti_xray = self.world.current_anti_xray();
         let bypass = if anti_xray.is_some()
             && chunks
                 .iter()
                 .any(|chunk| !self.lights.contains_key(&chunk.pos()))
         {
-            self.anti_xray_bypass()?
+            self.anti_xray_bypass(anti_xray.as_deref())?
         } else {
             false
         };
@@ -238,6 +272,7 @@ impl Session<'_> {
                     self.conn.send(12, &[])?;
                 }
                 let context = anti_xray
+                    .as_deref()
                     .map(|controller| {
                         ChunkAntiXray::from_snapshots(
                             controller,
@@ -269,13 +304,11 @@ impl Session<'_> {
         Ok(())
     }
 
-    pub(super) fn anti_xray_bypass(&self) -> io::Result<bool> {
-        if self
-            .world
-            .anti_xray
-            .as_ref()
-            .is_none_or(|controller| controller.should_modify(true))
-        {
+    pub(super) fn anti_xray_bypass(
+        &self,
+        controller: Option<&crate::play::ChunkPacketBlockControllerAntiXray>,
+    ) -> io::Result<bool> {
+        if controller.is_none_or(|controller| controller.should_modify(true)) {
             return Ok(false);
         }
         let Some(provider) = self.permissions.cloned() else {

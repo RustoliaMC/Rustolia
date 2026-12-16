@@ -51,6 +51,27 @@ pub struct DataPackLoad {
     pub diagnostics: Vec<PackDiagnostic>,
 }
 
+impl DataPackLoad {
+    pub(crate) fn summary(&self) -> String {
+        let mut message = format!(
+            "Enabled data packs ({}): {}\nOverlay: {}",
+            self.enabled.len(),
+            self.enabled.join(", "),
+            self.overlay.summary()
+        );
+        for diagnostic in &self.diagnostics {
+            use std::fmt::Write;
+            let resource = diagnostic.resource.as_deref().unwrap_or("pack");
+            let _ = write!(
+                message,
+                "\nRejected {:?} ({:?}, {resource}): {}",
+                diagnostic.pack_id, diagnostic.kind, diagnostic.error
+            );
+        }
+        message
+    }
+}
+
 impl DataPackOverlay {
     /// Load the built-in pack first, then the selected packs in order. Newly
     /// discovered world packs follow in ID order unless listed as disabled.
