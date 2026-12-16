@@ -1744,3 +1744,89 @@ mod configuration_provider_contracts {
         );
     }
 }
+
+#[test]
+fn field_property_names_follow_java_acronym_and_utf16_case_rules() {
+    for (input, output) in [
+        ("", ""),
+        ("HTTPServer", "http-server"),
+        ("URL", "url"),
+        ("http2URL", "http2-url"),
+        ("foo_URLName", "foo_-url-name"),
+        ("İd", "id"),
+        ("a𐐀Bc", "a𐐀-bc"),
+    ] {
+        assert_eq!(FieldOrderPropertyUtils::to_kebab_case(input), output);
+    }
+    for (input, output) in [
+        ("", ""),
+        ("--foo--bar--", "FooBar"),
+        ("http--server-", "httpServer"),
+        ("unchanged", "unchanged"),
+        ("a-ß", "aß"),
+        ("a-ᾀ", "aᾈ"),
+        ("a-𐐨b", "a𐐨b"),
+    ] {
+        assert_eq!(FieldOrderPropertyUtils::to_camel_case(input), output);
+    }
+}
+
+#[test]
+fn field_properties_use_hierarchy_order_and_retain_alias_metadata() {
+    let mut static_field = Property::field("baseOnly");
+    static_field.is_static = true;
+    let mut final_shadow = Property::field("shadowed");
+    final_shadow.is_final = true;
+    let mut option = Property::field("otherOption");
+    option.undocumented = Some(crate::canvas_runtime::configuration::Undocumented(
+        "self describing",
+    ));
+    let derived = [
+        static_field,
+        option,
+        final_shadow,
+        Property::field("httpURL"),
+    ];
+    let inherited = [
+        Property::field("processor"),
+        Property::field("baseOnly"),
+        Property::field("shadowed"),
+        Property::field("httpUrl"),
+        Property::field("lastField"),
+    ];
+    let ordered = FieldOrderPropertyUtils::ordered_fields(&[&derived, &inherited]);
+    assert_eq!(
+        ordered.iter().map(Property::yaml_name).collect::<Vec<_>>(),
+        ["other-option", "http-url", "base-only", "last-field"]
+    );
+    assert_eq!(ordered[0].undocumented, option.undocumented);
+    assert_eq!(
+        FieldOrderPropertyUtils::get_property(&derived, "other-option"),
+        Some(&option)
+    );
+    assert_eq!(
+        FieldOrderPropertyUtils::get_property(&derived, "base-only"),
+        None
+    );
+    assert_eq!(
+        FieldOrderPropertyUtils::require_property(&derived, "CanvasConfig", "http-url")
+            .unwrap_err(),
+        "Unable to find property 'http-url' on class: CanvasConfig"
+    );
+    assert_eq!(
+        FieldOrderPropertyUtils::require_property(&derived, "CanvasConfig", "httpURL"),
+        Ok(&derived[3])
+    );
+    let unordered = [
+        Property::field("unknownZ"),
+        Property::field("known"),
+        Property::field("unknownA"),
+    ];
+    assert_eq!(
+        FieldOrderPropertyUtils::ordered_properties(&[&["known"]], &unordered)
+            .iter()
+            .map(|property| property.name)
+            .collect::<Vec<_>>(),
+        ["known", "unknownA", "unknownZ"]
+    );
+}

@@ -1,6 +1,7 @@
 //! Configuration field metadata, ordered YAML nodes, comments, and load callbacks.
 
 mod node_diff;
+mod property_utils;
 mod provider;
 mod style;
 pub mod validation;
@@ -8,94 +9,16 @@ mod validator;
 mod yaml_document;
 
 pub use node_diff::{Change, ChangeType, NodeDiff};
+pub use property_utils::FieldOrderPropertyUtils;
 pub use provider::{ConfigurationCodec, ConfigurationProvider, PatchEvent, YamlDocument};
 pub use style::{Comment, EnumDescriptor, Style};
 pub use validator::{FieldKind, PartDescriptor, Validator, ValidatorError};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::{self, Write};
 use std::fs;
 use std::io;
 use std::path::Path;
-
-pub struct FieldOrderPropertyUtils;
-
-impl FieldOrderPropertyUtils {
-    pub fn to_kebab_case(camel: &str) -> String {
-        let mut result = String::new();
-        let mut previous: Option<char> = None;
-        let mut chars = camel.chars().peekable();
-        while let Some(ch) = chars.next() {
-            // Canvas uses Character methods on single UTF-16 code units.
-            if ch.len_utf16() == 1 && ch.is_uppercase() {
-                if previous.is_some_and(|prev| {
-                    prev.len_utf16() != 1
-                        || !prev.is_uppercase()
-                        || chars
-                            .peek()
-                            .is_some_and(|next| next.len_utf16() == 1 && next.is_lowercase())
-                }) {
-                    result.push('-');
-                }
-                result.push(ch.to_lowercase().next().unwrap());
-            } else {
-                result.push(ch);
-            }
-            previous = Some(ch);
-        }
-        result
-    }
-
-    pub fn to_camel_case(kebab: &str) -> String {
-        let mut result = String::new();
-        let mut upper = false;
-        for ch in kebab.chars() {
-            if ch == '-' {
-                upper = true;
-            } else if upper {
-                result.extend(ch.to_uppercase());
-                upper = false;
-            } else {
-                result.push(ch);
-            }
-        }
-        result
-    }
-
-    /// Declarations are supplied subclass first, with each class in field order.
-    pub fn ordered_properties<'a>(
-        hierarchy: &[&[&'a str]],
-        properties: &[Property<'a>],
-    ) -> Vec<Property<'a>> {
-        let mut order = HashMap::new();
-        for (index, &name) in hierarchy.iter().flat_map(|class| class.iter()).enumerate() {
-            order.entry(name).or_insert(index);
-        }
-        let mut ordered: Vec<_> = properties
-            .iter()
-            .copied()
-            .filter(|field| !field.is_static && !field.is_final && !is_part_field(field.name))
-            .collect();
-        ordered.sort_by_key(|field| order.get(field.name).copied().unwrap_or(usize::MAX));
-        let mut seen = HashSet::new();
-        ordered.retain(|field| seen.insert(Self::to_kebab_case(field.name)));
-        ordered
-    }
-
-    pub fn get_property<'a>(
-        properties: &'a [Property<'a>],
-        yaml_name: &str,
-    ) -> Option<&'a Property<'a>> {
-        let name = Self::to_camel_case(yaml_name);
-        properties
-            .iter()
-            .find(|property| !property.is_static && property.name == name)
-    }
-}
-
-fn is_part_field(name: &str) -> bool {
-    matches!(name, "processor" | "definitionOverrides")
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Property<'a> {

@@ -30,3 +30,134 @@ pub const MAP_COLORS: [u32; 248] = [
     0x14B485, 0x0A5F46, 0x464646, 0x565656, 0x646464, 0x343434, 0x987B67, 0xBA967E, 0xD8AF93,
     0x725C4D, 0x597569, 0x6D9081, 0x7FA796, 0x43584F,
 ];
+
+use std::num::NonZeroUsize;
+
+pub struct VectorMapPalette;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OutputTooShort;
+
+impl VectorMapPalette {
+    /// Maps ARGB pixels to Java signed palette bytes. A short output receives
+    /// the writable prefix before the first out-of-bounds write is reported.
+    pub fn match_color_vectorized(
+        input: &[u32],
+        output: &mut [i8],
+        lanes: NonZeroUsize,
+    ) -> Result<(), OutputTooShort> {
+        let end = vector_prefix_len(input.len(), lanes);
+        for (index, &argb) in input.iter().enumerate() {
+            let color = output.get_mut(index).ok_or(OutputTooShort)?;
+            *color = if index < end {
+                Self::nearest(argb, vector_distance)
+            } else {
+                Self::match_color(argb)
+            };
+        }
+        Ok(())
+    }
+
+    pub fn match_color(argb: u32) -> i8 {
+        Self::nearest(argb, scalar_distance)
+    }
+
+    fn nearest<D: PartialOrd>(argb: u32, distance: impl Fn([i32; 3], [i32; 3]) -> D) -> i8 {
+        if argb >> 24 < 128 {
+            return 0;
+        }
+        let pixel = rgb(argb);
+        let mut best = (4, distance(pixel, rgb(MAP_COLORS[4])));
+        for (index, &entry) in MAP_COLORS.iter().enumerate().skip(5) {
+            let candidate = distance(pixel, rgb(entry));
+            if candidate < best.1 {
+                best = (index, candidate);
+            }
+        }
+        best.0 as i8
+    }
+}
+
+fn vector_prefix_len(len: usize, lanes: NonZeroUsize) -> usize {
+    // Canvas's strict '< length - speciesLength' leaves a whole final
+    // block to the scalar matcher when length is a multiple of speciesLength.
+    let lanes = lanes.get();
+    len.saturating_sub(1) / lanes * lanes
+}
+
+fn rgb(pixel: u32) -> [i32; 3] {
+    let [_, red, green, blue] = pixel.to_be_bytes();
+    [red.into(), green.into(), blue.into()]
+}
+
+fn scalar_distance([r, g, b]: [i32; 3], [cr, cg, cb]: [i32; 3]) -> i32 {
+    let sum = r + cr;
+    (1024 + sum) * (r - cr).pow(2) + 2048 * (g - cg).pow(2) + (1534 - sum) * (b - cb).pow(2)
+}
+
+fn vector_distance([r, g, b]: [i32; 3], [cr, cg, cb]: [i32; 3]) -> f32 {
+    let mean = (r + cr) as f32 / 2.0;
+    let [rd, gd, bd] = [(r - cr) as f32, (g - cg) as f32, (b - cb) as f32];
+    (mean / 256.0 + 2.0) * rd * rd + 4.0 * gd * gd + ((255.0 - mean) / 256.0 + 2.0) * bd * bd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vector_blocks_leave_the_final_full_or_partial_block_to_scalar_matching() {
+        let lanes = NonZeroUsize::new(4).unwrap();
+        for (len, prefix) in [
+            (0, 0),
+            (1, 0),
+            (4, 0),
+            (5, 4),
+            (7, 4),
+            (8, 4),
+            (9, 8),
+            (12, 8),
+        ] {
+            assert_eq!(vector_prefix_len(len, lanes), prefix);
+        }
+        assert_eq!(vector_prefix_len(5, NonZeroUsize::MIN), 4);
+        assert_eq!(vector_prefix_len(5, NonZeroUsize::MAX), 0);
+    }
+
+    #[test]
+    fn distance_retains_float_rounding_and_exact_scalar_integer_weights() {
+        let pixel = [255, 254, 253];
+        let color = [0, 1, 2];
+        assert_eq!(scalar_distance(pixel, color), 294_835_686);
+        assert_eq!(vector_distance(pixel, color), 575_850.94_f32);
+        assert_ne!(
+            f64::from(vector_distance(pixel, color)),
+            f64::from(scalar_distance(pixel, color)) / 512.0
+        );
+    }
+
+    #[test]
+    fn palette_writes_signed_indices_and_respects_alpha_and_output_bounds() {
+        let at_128 = 0x8000_0000 | MAP_COLORS[128];
+        let at_247 = 0xff00_0000 | MAP_COLORS[247];
+        let pixels = [0x7fff_0000, at_128, at_247, 0x80ff_0000, 0x00ff_0000];
+        let lanes = NonZeroUsize::new(2).unwrap();
+        let mut output = [7; 6];
+        assert_eq!(
+            VectorMapPalette::match_color_vectorized(&pixels, &mut output, lanes),
+            Ok(())
+        );
+        assert_eq!(output, [0, -128, -9, 18, 0, 7]);
+        let mut short = [7; 3];
+        assert_eq!(
+            VectorMapPalette::match_color_vectorized(&pixels, &mut short, lanes),
+            Err(OutputTooShort)
+        );
+        assert_eq!(short, [0, -128, -9]);
+        assert_eq!(
+            VectorMapPalette::match_color_vectorized(&[], &mut output, lanes),
+            Ok(())
+        );
+        assert_eq!(output[5], 7);
+    }
+}
