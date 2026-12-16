@@ -56,13 +56,26 @@ pub type RegionTask = Box<dyn FnOnce(&dyn RegionWorldView) + Send>;
 
 pub trait RegionWorldView {
     fn snapshot(&self) -> RegionWorldInfo;
+    /// Returns one stable entity type identifier per entity in the chunk.
     fn chunk_entities(&self, x: i32, z: i32) -> Vec<String>;
+
+    fn read_chunk_entities(&self, x: i32, z: i32) -> io::Result<Vec<String>> {
+        Ok(self.chunk_entities(x, z))
+    }
 }
 
 pub trait WorldInfoHost: Send + Sync + 'static {
     fn online_players(&self) -> i32;
     fn worlds(&self) -> Vec<WorldInfo>;
     fn enabled_packs(&self) -> Vec<DataPackInfo>;
+
+    /// Resolves the pinned level's Bukkit name.
+    fn world_name(&self, world: u64) -> Option<String> {
+        self.worlds()
+            .into_iter()
+            .find(|entry| entry.id == world)
+            .map(|entry| entry.name)
+    }
     /// Returns the region id and optional center chunk for the given chunk.
     fn region_at(&self, world: u64, x: i32, z: i32) -> Option<(i64, Option<(i32, i32)>)>;
     /// Queues or executes data collection on the owning tick at blocking priority.
@@ -78,67 +91,106 @@ pub enum ProfilingScope {
 
 pub type EntityCounts = BTreeMap<String, usize>;
 pub type ChunkGroups = BTreeMap<String, Vec<FoliaChunkInfo>>;
+type ChunkCountResult = Result<EntityCounts, (io::ErrorKind, String)>;
 
 pub struct FoliaChunkInfo {
     pub chunk: AbstractFoliaChunkInfo,
-    counts: Pending<EntityCounts>,
+    counts: Pending<ChunkCountResult>,
 }
 
 impl FoliaChunkInfo {
     pub fn entity_counts(&self) -> io::Result<EntityCounts> {
-        self.counts.get()
+        let x = self.chunk.get_x();
+        let z = self.chunk.get_z();
+        let context = |error: io::Error| {
+            let message = if error.kind() == io::ErrorKind::TimedOut {
+                format!("Timed out waiting for statistics for chunk {x}, {z}")
+            } else {
+                format!("Exception reading statistics for chunk {x}, {z}: {error}")
+            };
+            io::Error::new(error.kind(), message)
+        };
+        self.counts
+            .get()
+            .map_err(context)?
+            .map_err(|(kind, message)| {
+                io::Error::new(
+                    kind,
+                    format!("Exception reading statistics for chunk {x}, {z}: {message}"),
+                )
+            })
     }
 
-    pub fn entity_type_name(entity_type: &str) -> &str {
-        entity_type
-    }
-}
-
-#[derive(Clone)]
-enum PollFailure {
-    TimedOut,
-    Disconnected,
-    Schedule(io::ErrorKind, String),
-}
-
-impl PollFailure {
-    fn error(&self) -> io::Error {
-        match self {
-            Self::TimedOut => io::Error::new(
-                io::ErrorKind::TimedOut,
-                "timed out waiting for localized world data",
-            ),
-            Self::Disconnected => io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "region task ended without returning world data",
-            ),
-            Self::Schedule(kind, message) => io::Error::new(*kind, message.clone()),
-        }
+    pub fn entity_type_name<'a>(registered_name: impl Into<Option<&'a str>>) -> Option<&'a str> {
+        registered_name.into()
     }
 }
 
 enum PollState<T> {
     Waiting(Receiver<T>),
-    Ready(Result<T, PollFailure>),
+    Ready(Option<T>),
 }
 
 struct Pending<T>(std::sync::Mutex<PollState<T>>);
 
+const POLL_TIMEOUT: Duration = Duration::from_secs(5);
+
+impl<T> Pending<T> {
+    fn receive(self) -> io::Result<T> {
+        match self
+            .0
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            PollState::Waiting(receiver) => Self::wait(&receiver, POLL_TIMEOUT),
+            PollState::Ready(_) => unreachable!("localized results are consumed once"),
+        }
+    }
+
+    fn wait(receiver: &Receiver<T>, timeout: Duration) -> io::Result<T> {
+        receiver.recv_timeout(timeout).map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => {
+                io::Error::new(io::ErrorKind::TimedOut, "region task is still pending")
+            }
+            mpsc::RecvTimeoutError::Disconnected => io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "region task ended without returning world data",
+            ),
+        })
+    }
+}
+
 impl<T: Clone> Pending<T> {
     fn get(&self) -> io::Result<T> {
+        self.get_with_timeout(POLL_TIMEOUT)
+    }
+
+    fn get_with_timeout(&self, timeout: Duration) -> io::Result<T> {
         let mut state = super::super::super::lock(&self.0);
         if let PollState::Waiting(receiver) = &*state {
-            let answered = receiver.recv_timeout(Duration::from_secs(5));
-            if matches!(answered, Err(mpsc::RecvTimeoutError::Timeout)) {
-                return Err(PollFailure::TimedOut.error());
-            }
-            *state = PollState::Ready(answered.map_err(|_| PollFailure::Disconnected));
+            *state = match Self::wait(receiver, timeout) {
+                Ok(value) => PollState::Ready(Some(value)),
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => return Err(error),
+                Err(_) => PollState::Ready(None),
+            };
         }
         match &*state {
-            PollState::Ready(result) => result.clone().map_err(|error| error.error()),
+            PollState::Ready(value) => value.clone().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "region task ended without returning world data",
+                )
+            }),
             PollState::Waiting(_) => unreachable!("receiver result consumed"),
         }
     }
+}
+
+fn localized_error(error: io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("Couldn't fetch localized world data: {error}"),
+    )
 }
 
 pub struct FoliaWorldInfoProvider {
@@ -172,8 +224,9 @@ impl FoliaWorldInfoProvider {
                         .into_iter()
                         .fold(0, i32::wrapping_add);
                     world.counts
-                })
-                .get(),
+                })?
+                .receive()
+                .map_err(localized_error),
         }
     }
 
@@ -182,25 +235,26 @@ impl FoliaWorldInfoProvider {
         match scope {
             ProfilingScope::GlobalTick => {}
             ProfilingScope::Region(pinner) => {
-                let world = self
-                    .host
-                    .worlds()
-                    .into_iter()
-                    .find(|world| world.id == pinner.world)
-                    .ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::NotFound, "profiling world is unavailable")
-                    })?;
+                let world = pinner.world;
+                let host = Arc::clone(&self.host);
                 let chunks = self
-                    .regional(pinner.world, pinner.center(), |view| {
-                        view.snapshot().chunk_positions
-                    })
-                    .get()?;
-                let mut centers = HashMap::new();
-                let chunks = chunks
-                    .into_iter()
-                    .map(|(x, z)| self.chunk(pinner.world, x, z, &mut centers))
-                    .collect();
-                groups.insert(world.name, chunks);
+                    .regional(world, pinner.center(), move |view| {
+                        view.snapshot()
+                            .chunk_positions
+                            .into_iter()
+                            .map(|(x, z)| {
+                                // The regional constructor resolves each center with a fresh cache.
+                                Self::chunk(&*host, world, x, z, &mut HashMap::new())
+                            })
+                            .collect::<io::Result<Vec<_>>>()
+                    })?
+                    .receive()
+                    .map_err(localized_error)?
+                    .map_err(localized_error)?;
+                let name = self.host.world_name(world).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::NotFound, "profiling world is unavailable")
+                })?;
+                groups.insert(name, chunks);
             }
             ProfilingScope::Server => {
                 for world in self.host.worlds() {
@@ -208,22 +262,25 @@ impl FoliaWorldInfoProvider {
                     let mut centers = HashMap::new();
                     let mut by_region: BTreeMap<i64, Vec<_>> = BTreeMap::new();
                     for (x, z) in world.loaded_chunks {
-                        let info = self.chunk(world.id, x, z, &mut centers);
+                        let info = Self::chunk(&*self.host, world.id, x, z, &mut centers)?;
                         by_region
                             .entry(info.chunk.folia_region_id())
                             .or_default()
                             .push(info);
                     }
                     for (id, chunks) in by_region {
-                        let key = centers.get(&id).map_or_else(
-                            || format!("{name} [region=unknown]"),
-                            |center| {
-                                format!(
-                                    "{name} region at {}, {}",
-                                    center.center_block_x, center.center_block_z
-                                )
-                            },
-                        );
+                        let center = centers
+                            .get(&id)
+                            .copied()
+                            .unwrap_or(ChunkRegionCenter::UNKNOWN);
+                        let key = if center.id == -1 {
+                            format!("{name} [region=unknown]")
+                        } else {
+                            format!(
+                                "{name} region at {}, {}",
+                                center.center_block_x, center.center_block_z
+                            )
+                        };
                         groups.insert(key, chunks);
                     }
                 }
@@ -254,6 +311,8 @@ impl FoliaWorldInfoProvider {
             .enabled_packs()
             .into_iter()
             .map(|mut pack| {
+                // The Java text builder appends the description as a child. Its own content is empty.
+                pack.description.clear();
                 pack.source = pack.source.to_lowercase().replace('_', "");
                 pack
             })
@@ -265,34 +324,37 @@ impl FoliaWorldInfoProvider {
         world: u64,
         position: (i32, i32),
         read: impl FnOnce(&dyn RegionWorldView) -> T + Send + 'static,
-    ) -> Pending<T> {
+    ) -> io::Result<Pending<T>> {
+        Self::queue(&*self.host, world, position, read)
+    }
+
+    fn queue<T: Send + 'static>(
+        host: &dyn WorldInfoHost,
+        world: u64,
+        position: (i32, i32),
+        read: impl FnOnce(&dyn RegionWorldView) -> T + Send + 'static,
+    ) -> io::Result<Pending<T>> {
         let (sender, receiver) = mpsc::sync_channel(1);
-        let submitted = self.host.queue_region_task(
+        host.queue_region_task(
             world,
             position.0,
             position.1,
             Box::new(move |view| {
                 let _ = sender.send(read(view));
             }),
-        );
-        let state = match submitted {
-            Ok(()) => PollState::Waiting(receiver),
-            Err(error) => {
-                PollState::Ready(Err(PollFailure::Schedule(error.kind(), error.to_string())))
-            }
-        };
-        Pending(std::sync::Mutex::new(state))
+        )?;
+        Ok(Pending(std::sync::Mutex::new(PollState::Waiting(receiver))))
     }
 
     fn chunk(
-        &self,
+        host: &dyn WorldInfoHost,
         world: u64,
         x: i32,
         z: i32,
         centers: &mut HashMap<i64, ChunkRegionCenter>,
-    ) -> FoliaChunkInfo {
+    ) -> io::Result<FoliaChunkInfo> {
         let mut center = ChunkRegionCenter::UNKNOWN;
-        if let Some((id, chunk)) = self.host.region_at(world, x, z) {
+        if let Some((id, chunk)) = host.region_at(world, x, z) {
             if let Some(existing) = centers.get(&id) {
                 center = *existing;
             } else if let Some((center_x, center_z)) = chunk {
@@ -300,17 +362,20 @@ impl FoliaWorldInfoProvider {
                 centers.insert(id, center);
             }
         }
-        let counts = self.regional(world, (x, z), move |view| {
+        let counts = Self::queue(host, world, (x, z), move |view| {
             let mut counts = BTreeMap::new();
-            for kind in view.chunk_entities(x, z) {
+            let entities = view
+                .read_chunk_entities(x, z)
+                .map_err(|error| (error.kind(), error.to_string()))?;
+            for kind in entities {
                 *counts.entry(kind).or_default() += 1;
             }
-            counts
-        });
-        FoliaChunkInfo {
+            Ok(counts)
+        })?;
+        Ok(FoliaChunkInfo {
             chunk: AbstractFoliaChunkInfo::new(x, z, center),
             counts,
-        }
+        })
     }
 }
 
@@ -318,107 +383,17 @@ impl FoliaWorldInfoProvider {
 mod tests {
     use super::*;
 
-    struct TestWorld;
-
-    impl RegionWorldView for TestWorld {
-        fn snapshot(&self) -> RegionWorldInfo {
-            RegionWorldInfo {
-                counts: Counts {
-                    players: 2,
-                    entities: 4,
-                    tile_entities: 0,
-                    chunks: 2,
-                },
-                chunk_positions: vec![(0, 0), (1, 0)],
-                ticking_chunk_block_entities: vec![1, 6],
-            }
-        }
-
-        fn chunk_entities(&self, _: i32, _: i32) -> Vec<String> {
-            vec!["pig".into(), "pig".into(), "cow".into()]
-        }
-    }
-
-    impl WorldInfoHost for TestWorld {
-        fn online_players(&self) -> i32 {
-            5
-        }
-
-        fn worlds(&self) -> Vec<WorldInfo> {
-            vec![WorldInfo {
-                id: 1,
-                name: "the-world".into(),
-                dimension: "minecraft:overworld".into(),
-                entities: 10,
-                chunks: 2,
-                loaded_chunks: vec![(0, 0), (1, 0)],
-                game_rules: vec![GameRule {
-                    name: "doWeatherCycle".into(),
-                    default: "true".into(),
-                    value: "false".into(),
-                }],
-            }]
-        }
-
-        fn enabled_packs(&self) -> Vec<DataPackInfo> {
-            vec![DataPackInfo {
-                name: "pack".into(),
-                description: "test".into(),
-                source: "WORLD_DIR".into(),
-            }]
-        }
-
-        fn region_at(&self, _: u64, x: i32, _: i32) -> Option<(i64, Option<(i32, i32)>)> {
-            (x == 0).then_some((3, Some((0, 0))))
-        }
-
-        fn queue_region_task(&self, _: u64, _: i32, _: i32, task: RegionTask) -> io::Result<()> {
-            task(self);
-            Ok(())
-        }
-    }
-
     #[test]
-    fn spark_world_polling_switches_between_server_region_and_global_tick() {
-        let provider = FoliaWorldInfoProvider::new(Arc::new(TestWorld));
-        let scope = ProfilingScope::Region(RegionPinner {
-            from: (0, 0),
-            to: (0, 0),
-            world: 1,
-        });
+    fn chunk_result_times_out_without_discarding_later_completion() {
+        assert_eq!(POLL_TIMEOUT, Duration::from_secs(5));
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let pending = Pending(std::sync::Mutex::new(PollState::Waiting(receiver)));
         assert_eq!(
-            provider.poll_counts(ProfilingScope::GlobalTick).unwrap(),
-            Counts::default()
+            pending.get_with_timeout(Duration::ZERO).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
         );
-        assert_eq!(
-            provider
-                .poll_counts(ProfilingScope::Server)
-                .unwrap()
-                .tile_entities,
-            0
-        );
-        assert_eq!(provider.poll_counts(scope).unwrap().tile_entities, 7);
-        let chunks = provider.poll_chunks(ProfilingScope::Server).unwrap();
-        assert_eq!(
-            chunks["Overworld region at 8, 8"][0]
-                .chunk
-                .folia_region_id(),
-            3
-        );
-        assert_eq!(
-            chunks["Overworld [region=unknown]"][0]
-                .chunk
-                .folia_region_id(),
-            -1
-        );
-        let local = provider.poll_chunks(scope).unwrap();
-        assert_eq!(local["the-world"].len(), 2);
-        assert_eq!(local["the-world"][0].entity_counts().unwrap()["pig"], 2);
-        assert_eq!(local["the-world"][0].entity_counts().unwrap()["cow"], 1);
-        assert_eq!(
-            provider.poll_game_rules().defaults["doWeatherCycle"],
-            "true"
-        );
-        assert_eq!(provider.poll_data_packs()[0].source, "worlddir");
+        sender.send(42).unwrap();
+        assert_eq!(pending.get().unwrap(), 42);
+        assert_eq!(pending.get().unwrap(), 42);
     }
 }

@@ -12021,7 +12021,7 @@
     "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/AbstractFoliaChunkInfo.java",
     "kind": "unit",
     "behavior": "The concrete world provider counts entity types collected on the owning region and retains known or unknown region IDs.",
-    "test": "src/canvas_runtime/spark/provider/world_info.rs#spark_world_polling_switches_between_server_region_and_global_tick"
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#world_region_builds_chunks_on_owner_with_an_independent_center_lookup_per_chunk"
   },
   {
     "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/FoliaTickHook.java",
@@ -12178,5 +12178,137 @@
     "kind": "integration",
     "behavior": "LiveApiProbe verifies the exact Folia region-threading refusal for both Bukkit unloadWorld overloads.",
     "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaClassSourceLookup.java",
+    "kind": "unit",
+    "behavior": "Loader lookup checks Bukkit before Paper and walks from the defining loader to its parents.",
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#class_source_walks_parents_and_checks_bukkit_before_paper"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaClassSourceLookup.java",
+    "kind": "unit",
+    "behavior": "Missing classes and unknown loaders produce no attribution, recognized loaders with missing plugins or reflective failures surface errors, and separate JAR attribution uses the archive basename.",
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#class_source_distinguishes_unknown_classes_unloaded_plugins_and_jar_sources"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaPlayerPingProvider.java",
+    "kind": "unit",
+    "behavior": "Polling copies exact case-sensitive names and signed ping values in host order, handles an empty snapshot and rejects duplicate names.",
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#player_pings_preserve_names_values_and_online_iteration_order"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaServerConfigProvider.java",
+    "kind": "unit",
+    "behavior": "Config registration selects Canvas file parsers and accepts comma-separated extra files and hidden paths without trimming.",
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#config_registers_exact_files_and_adds_untrimmed_system_property_paths"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaServerConfigProvider.java",
+    "kind": "unit",
+    "behavior": "Registering a file already in the built-in table is rejected.",
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#config_rejects_duplicate_file_registration"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaServerConfigProvider.java",
+    "kind": "unit",
+    "behavior": "Exact built-in property and YAML redactions remove dotted credentials, proxy secrets and world seeds while preserving unrelated paths.",
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#config_redacts_all_canvas_hidden_paths_and_keeps_unmatched_values"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaServerConfigProvider.java",
+    "kind": "unit",
+    "behavior": "Redaction supports literal dots, prefix wildcards, and empty paths and traverses objects only.",
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#config_filter_matches_escaped_dot_prefix_and_empty_path_without_descending_lists"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaServerConfigProvider.java",
+    "kind": "unit",
+    "behavior": "Properties parse escapes, continuations, duplicate keys, overflow and case-sensitive boolean and integer coercion.",
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#config_properties_use_java_escapes_continuations_and_scalar_coercion"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaServerConfigProvider.java",
+    "kind": "unit",
+    "behavior": "Canvas and Paper resolve global, default and per-world files and filter each independently. Duplicate group keys replace paths before reading.",
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#config_split_layout_uses_actual_world_folders_and_replaces_duplicate_keys_before_reading"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaServerConfigProvider.java",
+    "kind": "unit",
+    "behavior": "Read failures omit a file or its split group while malformed YAML contributes an empty configuration and independent files still load.",
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#config_skips_failed_files_and_entire_failed_groups_but_keeps_invalid_yaml_as_empty"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaWorldInfoProvider.java",
+    "kind": "unit",
+    "behavior": "Global profiling returns empty results, server totals omit block entities, and regional totals add block entities from ticking chunks only.",
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#world_counts_match_server_global_tick_and_region_scopes"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaWorldInfoProvider.java",
+    "kind": "unit",
+    "behavior": "Server chunk polling caches known centers per world, formats signed center block coordinates and groups unknown chunks.",
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#world_server_chunks_cache_known_centers_per_world_and_group_unknown_chunks"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaWorldInfoProvider.java",
+    "kind": "unit",
+    "behavior": "Regional enumeration resolves centers and queues entity counts inside the owning task, then groups by Bukkit world name.",
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#world_region_builds_chunks_on_owner_with_an_independent_center_lookup_per_chunk"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaWorldInfoProvider.java",
+    "kind": "unit",
+    "behavior": "Deferred entity count results can be read repeatedly without requeueing the owning-region task.",
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#world_chunk_counts_wait_for_region_tasks_and_cache_results"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaWorldInfoProvider.java",
+    "kind": "unit",
+    "behavior": "Queue rejection and dropped region tasks surface failures with poll and chunk context.",
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#world_reports_scheduler_rejection_and_dropped_region_tasks"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaWorldInfoProvider.java",
+    "kind": "unit",
+    "behavior": "Gamerule defaults come from the first world and datapacks preserve order, normalize sources and expose the text builder content.",
+    "test": "src/canvas_runtime/spark/provider/provider_tests.rs#world_rules_take_defaults_only_from_first_world_and_packs_use_builder_content"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/provider/FoliaWorldInfoProvider.java",
+    "kind": "unit",
+    "behavior": "The five-second wait can time out without discarding a result that arrives later.",
+    "test": "src/canvas_runtime/spark/provider/world_info.rs#chunk_result_times_out_without_discarding_later_completion"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/block/SleepUntilTimeBlockEntityTickInvoker.java",
+    "kind": "unit",
+    "behavior": "At equality the timed invoker restores and runs its delegate. Earlier ticks are suppressed and metadata comes from the sleeping entity.",
+    "test": "src/canvas_runtime/world/block.rs#timed_ticker_rebinds_and_ticks_at_exclusive_boundary"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/block/SleepUntilTimeBlockEntityTickInvoker.java",
+    "kind": "unit",
+    "behavior": "A timed invoker still ticks its delegate when its wrapper is unavailable at wake time.",
+    "test": "src/canvas_runtime/world/block.rs#timed_invoker_ticks_delegate_even_when_rebinding_has_no_wrapper"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/block/SleepingBlockEntity.java",
+    "kind": "unit",
+    "behavior": "The sleeping ticker is a no-op, exposes its entity and position for region operations and restores its saved delegate on wake.",
+    "test": "src/canvas_runtime/world/block.rs#sleep_preserves_region_position_and_restores_saved_ticker"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/block/SleepingBlockEntity.java",
+    "kind": "unit",
+    "behavior": "Wake rebinds the saved timed delegate over the replacement wrapper and preserves its deadline.",
+    "test": "src/canvas_runtime/world/block.rs#wake_restores_saved_timed_delegate_over_replacement_wrapper"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/world/block/SleepingBlockEntity.java",
+    "kind": "unit",
+    "behavior": "Missing wrappers ignore rebind attempts and waking still clears the saved ticker.",
+    "test": "src/canvas_runtime/world/block.rs#missing_wrapper_ignores_rebinds_and_wake_still_clears_saved_ticker"
   }
 ]
