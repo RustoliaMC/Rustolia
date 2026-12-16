@@ -3,7 +3,8 @@ name: Rustolia parity
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'agent/**']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,8 +15,8 @@ concurrency:
 
 jobs:
   parity:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    runs-on: [self-hosted, linux, x64, tinydc]
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -34,3 +35,6 @@ jobs:
           GIT_COMMITTER_NAME: GitHub Actions
           GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
         run: scripts/check-rustolia.sh --java
+      - name: Stop Gradle daemons
+        if: always()
+        run: ./gradlew --stop || true
