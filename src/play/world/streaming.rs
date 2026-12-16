@@ -91,6 +91,16 @@ enum Work {
     Plugin(PluginChunkWork),
 }
 
+pub(super) fn terrain_workers() -> usize {
+    static WORKERS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *WORKERS
+        .get_or_init(|| thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 8)))
+}
+
+pub(super) fn terrain_batch_size() -> usize {
+    terrain_workers() * 2
+}
+
 pub(super) struct Worker {
     input: mpsc::SyncSender<Work>,
     joins: Vec<JoinHandle<()>>,
@@ -100,10 +110,8 @@ pub(super) struct Worker {
 
 impl Worker {
     fn start(level: Weak<World>) -> io::Result<Self> {
-        let count = thread::available_parallelism()
-            .map(|n| (n.get() / 4).clamp(2, 4))
-            .unwrap_or(2);
-        let (input, queue) = mpsc::sync_channel::<Work>(64);
+        let count = terrain_workers();
+        let (input, queue) = mpsc::sync_channel::<Work>(256);
         let queue = Arc::new(Mutex::new(queue));
         let mut pool = Self {
             input,

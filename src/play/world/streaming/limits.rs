@@ -7,9 +7,14 @@ use std::cell::Cell;
 use std::sync::Mutex;
 use std::time::Instant;
 
+// A new level subscription gets one allowance for loading and generation.
+// Per-poll concurrency and the connection's send limits still apply.
+const INITIAL_CHUNKS: usize = 128;
+
 pub(in crate::play) struct Limiter {
     updated: Instant,
     buckets: [(f64, f64); 4],
+    initial: usize,
 }
 
 impl Default for Limiter {
@@ -17,23 +22,28 @@ impl Default for Limiter {
         Self {
             updated: Instant::now(),
             buckets: [(0., 0.); 4],
+            initial: 0,
         }
     }
 }
 
 impl Limiter {
-    // StaggeredRateLimiter takes the minimum allocation over the four
-    // intervals. Only a limiting bucket moves fractions into carry.
     pub(in crate::play) fn take(&mut self, maximum: usize, rate: f64) -> usize {
+        self.take_at(maximum, rate, Instant::now())
+    }
+
+    fn take_at(&mut self, maximum: usize, rate: f64, now: Instant) -> usize {
+        let initial = maximum.min(self.initial);
+        self.initial -= initial;
         let rate = if rate <= 0. {
             10_000.
         } else {
             rate.clamp(1., 10_000.)
         };
-        let now = Instant::now();
         let dt = now.duration_since(self.updated).as_secs_f64();
         self.updated = now;
-        let mut take = maximum;
+        // StaggeredRateLimiter takes the minimum allocation over the four intervals.
+        let mut take = maximum - initial;
         for ((allocation, carry), (interval, factor)) in
             self.buckets
                 .iter_mut()
@@ -53,17 +63,26 @@ impl Limiter {
                 *carry = 0.;
             }
         }
-        take
+        take + initial
     }
 }
 
-#[derive(Default)]
 struct Allocation {
     limiter: Limiter,
     reserved: usize,
 }
 
 impl Allocation {
+    fn initial() -> Self {
+        Self {
+            limiter: Limiter {
+                initial: INITIAL_CHUNKS,
+                ..Limiter::default()
+            },
+            reserved: 0,
+        }
+    }
+
     // A tile cannot be installed in pieces. Save each small allocation
     // for the head request until it covers the actual missing columns.
     fn reserve(&mut self, n: usize, concurrent: usize, rate: f64) -> bool {
@@ -74,7 +93,6 @@ impl Allocation {
     }
 }
 
-#[derive(Default)]
 struct Balance {
     loads: Allocation,
     generates: Allocation,
@@ -90,7 +108,11 @@ impl Budget {
     pub(in crate::play) fn new(settings: ChunkDelivery) -> Self {
         Self {
             settings,
-            balance: Mutex::default(),
+            balance: Mutex::new(Balance {
+                loads: Allocation::initial(),
+                generates: Allocation::initial(),
+                waiting: None,
+            }),
         }
     }
 
@@ -120,7 +142,7 @@ pub(in crate::play::world) struct Permit<'a> {
 
 impl Permit<'_> {
     pub(in crate::play::world) fn batch(&self) -> usize {
-        self.generates.min(3)
+        self.generates.min(super::terrain_batch_size())
     }
 
     pub(in crate::play::world) fn load(&self, count: usize, generate: bool) -> bool {
@@ -156,5 +178,55 @@ impl Permit<'_> {
         b.loads.reserved -= loads;
         b.generates.reserved -= generates;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn initial_credit_is_bounded_and_never_refills() {
+        let mut limiter = Allocation::initial().limiter;
+        let joined = limiter.updated;
+        assert_eq!(limiter.take_at(0, 10., joined), 0);
+        for _ in 0..16 {
+            assert_eq!(limiter.take_at(8, 10., joined), 8);
+        }
+        assert_eq!(limiter.take_at(8, 10., joined), 0);
+
+        let later = joined + Duration::from_secs(3);
+        assert_eq!(limiter.take_at(128, 10., later), 4);
+        assert_eq!(limiter.take_at(128, 10., later), 0);
+    }
+
+    #[test]
+    fn a_new_send_limiter_uses_steady_state_credit() {
+        let mut limiter = Limiter::default();
+        assert_eq!(limiter.take_at(128, 10., limiter.updated), 0);
+    }
+
+    #[test]
+    fn initial_tile_credit_spans_tiles_and_keeps_steady_concurrency_limits() {
+        let budget = Budget::new(ChunkDelivery {
+            load_rate: 1.,
+            generate_rate: 1.,
+            concurrent_loads: 8,
+            concurrent_generates: 8,
+            ..ChunkDelivery::default()
+        });
+        for tile in 0..16 {
+            let permit = budget.permit(ChunkPos::new(tile * 3, 0), 6);
+            assert_eq!(permit.batch(), 8.min(super::super::terrain_batch_size()));
+            assert!(permit.load(8, true));
+            assert!(permit.admit(8, 8));
+        }
+        let permit = budget.permit(ChunkPos::new(48, 0), 6);
+        assert!(!permit.load(8, true));
+        assert!(permit.limited.get());
+        let balance = budget.balance.lock().unwrap();
+        assert_eq!(balance.loads.limiter.initial, 0);
+        assert_eq!(balance.generates.limiter.initial, 0);
     }
 }

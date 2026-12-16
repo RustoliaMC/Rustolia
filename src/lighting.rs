@@ -26,7 +26,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, message.into())
 }
 
-trait Optics {
+trait Optics: Sync {
     fn cell(&self, state: &BlockState) -> Option<Cell>;
     fn blocked(&self, from: u32, to: u32, face: u8) -> bool;
 }
@@ -171,8 +171,15 @@ fn calculate<'a>(
         check_chunk(chunk, bottom, count)?;
     }
     let grid = Grid::new(&chunks, registry, bottom, count)?;
-    let block = grid.block_light(registry);
-    let sky = skylight.then(|| grid.sky_light(registry));
+    let (block, sky) = if skylight {
+        std::thread::scope(|scope| {
+            let block = scope.spawn(|| grid.block_light(registry));
+            let sky = grid.sky_light(registry);
+            (block.join().unwrap(), Some(sky))
+        })
+    } else {
+        (grid.block_light(registry), None)
+    };
     let mut results = Vec::with_capacity(chunks.len());
     for (index, chunk) in chunks.iter().enumerate() {
         let mut layers = Vec::with_capacity(count + 2);

@@ -3,11 +3,48 @@
 use super::*;
 use std::sync::MutexGuard;
 
+#[cfg(test)]
+thread_local! {
+    static REVALIDATED_COLUMNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(in crate::play::world) struct Reserved<'a> {
     pub(in crate::play::world) prepared: Vec<Prepared>,
     _files: Vec<MutexGuard<'a, ()>>,
     _tiles: Vec<Arc<simulation::Tile>>,
     _windows: Vec<Arc<Window>>,
+}
+
+fn region_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match path.symlink_metadata() {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn same_region(before: Option<&fs::Metadata>, after: Option<&fs::Metadata>) -> bool {
+    match (before, after) {
+        (None, None) => true,
+        #[cfg(unix)]
+        (Some(before), Some(after)) => {
+            use std::os::unix::fs::MetadataExt;
+            let stamp = |m: &fs::Metadata| {
+                (
+                    m.dev(),
+                    m.ino(),
+                    m.len(),
+                    m.mtime(),
+                    m.mtime_nsec(),
+                    m.ctime(),
+                    m.ctime_nsec(),
+                )
+            };
+            // Anvil checkpoints publish replacements by rename.
+            stamp(before) == stamp(after)
+        }
+        _ => false,
+    }
 }
 
 impl World {
@@ -98,22 +135,26 @@ impl World {
             return Ok(None);
         }
         if !missing.is_empty() {
+            let mut regions = Vec::new();
+            for region in wanted.iter().copied().map(RegionPos::from) {
+                if !regions.iter().any(|(key, _, _)| *key == region) {
+                    let path = self.save.directory.join(region.name());
+                    let before = region_metadata(&path)?;
+                    regions.push((region, path, before));
+                }
+            }
             drop(guards);
-            let mut generated: Vec<_> = prepared
-                .into_iter()
-                .filter(|entry| entry.generated)
-                .collect();
-            let budget = if matches!(activation, Activation::View { .. }) {
-                &self.save.foreground
-            } else {
-                &self.save.background
-            };
-            let batch = permit.map_or(3, |p| p.batch());
+            let batch = permit.map_or_else(streaming::terrain_batch_size, |p| p.batch());
+            let foreground = matches!(activation, Activation::View { .. });
             for group in missing.chunks(batch) {
                 if cancelled() || self.live.is_stopped() {
                     return Ok(None);
                 }
-                self.save.generate_cached(budget, &mut generated, group)?;
+                self.save
+                    .generate_cached(&mut prepared, group, foreground)?;
+            }
+            if cancelled() || self.live.is_stopped() {
+                return Ok(None);
             }
 
             // A writer or overlapping window could have published while
@@ -123,17 +164,39 @@ impl World {
             if cancelled() || self.live.is_stopped() {
                 return Ok(None);
             }
-            let (mut current, uncached) = self.save.read_columns(wanted.into_iter(), portal)?;
-            for pos in uncached {
-                // Other concurrent windows can evict this generation from
-                // the shared cache. Keep the local result until installation.
-                let index = generated
-                    .iter()
-                    .position(|entry| entry.data.pos() == pos)
-                    .ok_or_else(|| invalid("column disappeared during terrain generation"))?;
-                current.push(generated.swap_remove(index));
+            self.save.journal.check()?;
+            self.save.check_dimension()?;
+            let mut changed = Vec::new();
+            for (region, path, before) in regions {
+                if !same_region(before.as_ref(), region_metadata(&path)?.as_ref()) {
+                    changed.push(region);
+                }
             }
-            prepared = current;
+            if !changed.is_empty() {
+                let changed_columns = wanted
+                    .into_iter()
+                    .filter(|&pos| changed.contains(&RegionPos::from(pos)));
+                #[cfg(test)]
+                REVALIDATED_COLUMNS.set(changed_columns.clone().count());
+                let (current, uncached) = self.save.read_columns(changed_columns, portal)?;
+                for pos in uncached {
+                    if !prepared
+                        .iter()
+                        .any(|entry| entry.generated && entry.data.pos() == pos)
+                    {
+                        return Err(invalid("column disappeared during terrain generation"));
+                    }
+                }
+                for entry in current {
+                    let previous = prepared
+                        .iter_mut()
+                        .find(|old| old.data.pos() == entry.data.pos())
+                        .ok_or_else(|| invalid("unexpected column during terrain revalidation"))?;
+                    if !entry.generated || !previous.generated {
+                        *previous = entry;
+                    }
+                }
+            }
         }
         Ok(Some(Reserved {
             prepared,
@@ -141,5 +204,95 @@ impl World {
             _tiles: tiles,
             _windows: windows,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the terrain and registry snapshots"]
+    fn activation_reuses_generated_columns_and_revalidates_a_concurrent_save() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let generator = Generator::load(registry, crate::climate::BiomePreset::Overworld, 0)?;
+        let (world, executor) =
+            World::terrain(directory.path(), &PlaySettings::default(), generator)?;
+        let activation = Activation::View { generate: true };
+        let center = ChunkPos::new(31, 12);
+        let positions = |z| (29..=33).map(move |x| ChunkPos::new(x, z));
+        #[cfg(unix)]
+        {
+            let mut saved = Vec::new();
+            world
+                .save
+                .generate_cached(&mut saved, &[ChunkPos::new(33, 13)], true)?;
+            world.save.write(&saved[0].data)?;
+        }
+        REVALIDATED_COLUMNS.set(0);
+        let first = world
+            .reserve_columns(center, positions(11), None, activation, None, || false)?
+            .unwrap();
+        assert_eq!(first.prepared.len(), 5);
+        assert!(first.prepared.iter().all(|entry| {
+            entry.generated
+                && Arc::ptr_eq(
+                    &entry.data,
+                    &world.save.pristine.ready(entry.data.pos()).unwrap(),
+                )
+        }));
+        assert_eq!(REVALIDATED_COLUMNS.get(), 0);
+        drop(first);
+
+        let pos = ChunkPos::new(33, 12);
+        let wrote = std::cell::Cell::new(false);
+        let reserved = world
+            .reserve_columns(center, positions(12), None, activation, None, || {
+                if !wrote.get() && positions(12).all(|p| world.save.pristine.ready(p).is_some()) {
+                    let _stripe = world.files[stripe(pos)].try_lock().unwrap();
+                    let mut chunk = world.save.pristine.ready(pos).unwrap();
+                    Arc::make_mut(&mut chunk)
+                        .set_block(
+                            pos.x * 16,
+                            100,
+                            pos.z * 16,
+                            crate::chunk::BlockState::new("minecraft:gold_block"),
+                        )
+                        .unwrap();
+                    world.save.write(&chunk).unwrap();
+                    wrote.set(true);
+                }
+                false
+            })?
+            .unwrap();
+        assert!(wrote.get());
+        assert_eq!(REVALIDATED_COLUMNS.get(), 2);
+        assert_eq!(reserved.prepared.len(), 5);
+        let saved = reserved
+            .prepared
+            .iter()
+            .find(|entry| entry.data.pos() == pos)
+            .unwrap();
+        assert!(!saved.generated);
+        assert_eq!(
+            *saved
+                .data
+                .block(pos.x * 16, 100, pos.z * 16)
+                .unwrap()
+                .name(),
+            "minecraft:gold_block",
+        );
+        assert_eq!(
+            reserved
+                .prepared
+                .iter()
+                .filter(|entry| entry.generated)
+                .count(),
+            4
+        );
+        drop(reserved);
+        executor.shutdown().unwrap();
+        Ok(())
     }
 }

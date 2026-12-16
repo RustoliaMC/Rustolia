@@ -41,6 +41,57 @@ fn light(chunks: &mut [ChunkData], sky: bool) -> Vec<bool> {
 }
 
 #[test]
+fn parallel_passes_pack_identically_to_sequential_passes() {
+    let mut chunks = [empty(-1, 0), empty(0, 0)];
+    for (index, x, material) in [(0, -1, "lamp"), (1, 0, "slab"), (1, 1, "water")] {
+        chunks[index]
+            .set_block(x, 0, 3, BlockState::new(material))
+            .unwrap();
+    }
+    let parallel = calculate(&chunks, &Materials, 2, true).unwrap();
+    assert_sequential_light(&chunks, &Materials, parallel);
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn compute_matches_sequential_passes_with_vanilla_registry() {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT).unwrap();
+    let mut chunks = [empty(-1, 0), empty(0, 0)];
+    chunks[0]
+        .set_block(-1, 0, 3, BlockState::new("minecraft:glowstone"))
+        .unwrap();
+    chunks[1]
+        .set_block(0, 0, 3, BlockState::new("minecraft:stone"))
+        .unwrap();
+    let parallel = compute(&chunks, &registry, 2, true).unwrap();
+    assert_sequential_light(&chunks, &registry, parallel);
+}
+
+fn assert_sequential_light(
+    chunks: &[ChunkData],
+    registry: &impl Optics,
+    parallel: Vec<ChunkLight>,
+) {
+    let grid = Grid::new(&chunks.iter().collect::<Vec<_>>(), registry, -1, 2).unwrap();
+    let block = grid.block_light(registry);
+    let sky = grid.sky_light(registry);
+    assert_eq!(parallel.len(), chunks.len());
+    for (index, result) in parallel.iter().enumerate() {
+        assert_eq!(result.pos(), chunks[index].pos());
+        for (layer, actual) in result.layers().enumerate() {
+            let start = (index * 4 + layer) * VOLUME;
+            assert_eq!(
+                actual,
+                (
+                    Some(pack(&sky[start..start + VOLUME]).as_slice()),
+                    Some(pack(&block[start..start + VOLUME]).as_slice()),
+                ),
+            );
+        }
+    }
+}
+
+#[test]
 fn brightest_emitter_wins_despite_input_order_and_removal() {
     let mut chunks = [empty(0, 0), empty(-1, 0)];
     chunks[0]

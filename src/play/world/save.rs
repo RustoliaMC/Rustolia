@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::Condvar;
 use std::sync::atomic::AtomicU8;
 use std::time::{SystemTime, UNIX_EPOCH};
 mod activation;
@@ -154,6 +155,121 @@ impl Prepared {
     }
 }
 
+#[derive(Default)]
+struct GenerationActivity {
+    workers: usize,
+    foreground_waiters: usize,
+}
+
+#[derive(Default)]
+struct GenerationBudget {
+    active: Mutex<GenerationActivity>,
+    foreground: Condvar,
+}
+
+struct GenerationSlots<'a> {
+    budget: &'a GenerationBudget,
+    background: &'a Condvar,
+    workers: usize,
+}
+
+impl GenerationBudget {
+    fn admit<'a>(
+        &'a self,
+        requested: usize,
+        background: &'a Condvar,
+        foreground: bool,
+    ) -> GenerationSlots<'a> {
+        let limit = streaming::terrain_workers();
+        let mut active = self.active.lock().unwrap();
+        let available = if foreground {
+            active.foreground_waiters += 1;
+            &self.foreground
+        } else {
+            background
+        };
+        let mut active = available
+            .wait_while(active, |active| {
+                active.workers == limit || (!foreground && active.foreground_waiters != 0)
+            })
+            .unwrap();
+        if foreground {
+            active.foreground_waiters -= 1;
+        }
+        let workers = requested.min(limit - active.workers);
+        active.workers += workers;
+        if foreground && active.foreground_waiters == 0 && active.workers < limit {
+            background.notify_all();
+        }
+        GenerationSlots {
+            budget: self,
+            background,
+            workers,
+        }
+    }
+
+    fn generate(
+        &self,
+        chunks: &mut Vec<Prepared>,
+        mut missing: &[ChunkPos],
+        background: &Condvar,
+        foreground: bool,
+        build: impl Fn(ChunkPos) -> io::Result<Arc<ChunkData>> + Sync,
+    ) -> io::Result<()> {
+        let generate = |batch: &[ChunkPos]| {
+            batch
+                .iter()
+                .map(|&pos| {
+                    Ok(Prepared {
+                        data: build(pos)?,
+                        editable: true,
+                        generated: true,
+                        copy: None,
+                    })
+                })
+                .collect::<io::Result<Vec<_>>>()
+        };
+        while !missing.is_empty() {
+            let slots = self.admit(missing.len(), background, foreground);
+            // Revisit admission after at most two columns per worker.
+            // Capacity can become available while another caller builds.
+            let (batch, remaining) = missing.split_at(missing.len().min(slots.workers * 2));
+            missing = remaining;
+            if slots.workers == 1 {
+                chunks.extend(generate(batch)?);
+                continue;
+            }
+            std::thread::scope(|scope| -> io::Result<()> {
+                let workers = (0..slots.workers)
+                    .map(|i| {
+                        let start = i * batch.len() / slots.workers;
+                        let end = (i + 1) * batch.len() / slots.workers;
+                        let generate = &generate;
+                        scope.spawn(move || generate(&batch[start..end]))
+                    })
+                    .collect::<Vec<_>>();
+                for worker in workers {
+                    chunks.extend(
+                        worker
+                            .join()
+                            .map_err(|_| io::Error::other("terrain generation failed"))??,
+                    );
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for GenerationSlots<'_> {
+    fn drop(&mut self) {
+        self.budget.active.lock().unwrap().workers -= self.workers;
+        self.budget.foreground.notify_all();
+        self.background.notify_all();
+    }
+}
+
 pub(super) struct Save {
     directory: PathBuf,
     marker: PathBuf,
@@ -168,10 +284,10 @@ pub(super) struct Save {
     // On-disk terrain and live publications always take precedence.
     poi: poi::Index,
     pristine: terrain::Pristine,
-    // Bound terrain work per level. Movement can progress independently
-    // of long queues of forced, simulated or send-only terrain.
-    foreground: Mutex<()>,
-    background: Mutex<()>,
+    // Share the worker cap across both queues while giving views the next
+    // available slots when background work has filled the level's budget.
+    foreground: GenerationBudget,
+    background: Condvar,
     pub(super) spawn: Pose,
     pub(super) border: level::WorldBorder,
     pub(super) weather: SavedWeather,
@@ -690,7 +806,7 @@ impl Save {
         portal: Option<&PortalSnapshot>,
     ) -> io::Result<Vec<Prepared>> {
         let (mut chunks, missing) = self.read_columns(columns, portal)?;
-        self.generate_missing(&mut chunks, &missing)?;
+        self.generate_missing(&mut chunks, &missing, true)?;
         Ok(chunks)
     }
 
@@ -815,71 +931,42 @@ impl Save {
         chunks: &mut Vec<Prepared>,
         missing: &[ChunkPos],
     ) -> io::Result<()> {
-        self.generate_cached(&self.background, chunks, missing)
+        self.generate_cached(chunks, missing, false)
     }
 
     fn generate_cached(
         &self,
-        budget: &Mutex<()>,
         chunks: &mut Vec<Prepared>,
         missing: &[ChunkPos],
+        foreground: bool,
     ) -> io::Result<()> {
-        for batch in missing.chunks(3) {
-            let _budget = budget.lock().unwrap();
-            // The other loader may have finished the same request while
-            // we waited. Never hold the cache lock during generation.
-            let mut absent = Vec::new();
-            for &pos in batch {
-                if let Some(data) = self.pristine.ready(pos) {
-                    chunks.push(Prepared {
-                        data,
-                        generated: true,
-                        editable: true,
-                        copy: None,
-                    });
-                } else {
-                    absent.push(pos);
-                }
+        let mut absent = Vec::new();
+        for &pos in missing {
+            if let Some(data) = self.pristine.ready(pos) {
+                chunks.push(Prepared {
+                    data,
+                    generated: true,
+                    editable: true,
+                    copy: None,
+                });
+            } else {
+                absent.push(pos);
             }
-            self.generate_missing(chunks, &absent)?;
         }
-        Ok(())
+        self.generate_missing(chunks, &absent, foreground)
     }
 
-    fn generate_missing(&self, chunks: &mut Vec<Prepared>, missing: &[ChunkPos]) -> io::Result<()> {
-        if let Some(generator) = self.generator.as_deref()
-            && !missing.is_empty()
-        {
-            // Limit the number of workers per request. Region owners
-            // continue ticking while we build and validate immutable snapshots.
-            std::thread::scope(|scope| -> io::Result<()> {
-                let workers = missing
-                    .chunks(missing.len().div_ceil(3))
-                    .map(|batch| {
-                        scope.spawn(move || {
-                            batch
-                                .iter()
-                                .map(|&pos| {
-                                    Ok(Prepared {
-                                        data: self.pristine.generate(generator, pos)?,
-                                        editable: true,
-                                        generated: true,
-                                        copy: None,
-                                    })
-                                })
-                                .collect::<io::Result<Vec<_>>>()
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                for worker in workers {
-                    chunks.extend(
-                        worker
-                            .join()
-                            .map_err(|_| io::Error::other("terrain generation failed"))??,
-                    );
-                }
-                Ok(())
-            })?;
+    fn generate_missing(
+        &self,
+        chunks: &mut Vec<Prepared>,
+        missing: &[ChunkPos],
+        foreground: bool,
+    ) -> io::Result<()> {
+        if let Some(generator) = self.generator.as_deref() {
+            self.foreground
+                .generate(chunks, missing, &self.background, foreground, |pos| {
+                    self.pristine.generate(generator, pos)
+                })?;
         }
         Ok(())
     }
@@ -1053,6 +1140,35 @@ impl Save {
 mod tests {
     use super::*;
     use crate::chunk::BlockState;
+
+    #[test]
+    fn terrain_admission_releases_the_mutex_before_multiple_workers_build() {
+        let budget = GenerationBudget::default();
+        let workers = streaming::terrain_workers();
+        let missing: Vec<_> = (0..(workers * 2) as i32)
+            .map(|x| ChunkPos::new(x, 0))
+            .collect();
+        let threads = Mutex::new(std::collections::HashSet::new());
+        let mut chunks = Vec::new();
+        budget
+            .generate(&mut chunks, &missing, &Condvar::new(), true, |pos| {
+                if pos.x == 0 {
+                    assert_eq!(budget.active.try_lock().unwrap().workers, workers);
+                }
+                threads.lock().unwrap().insert(std::thread::current().id());
+                Ok(Arc::new(storage::flat_chunk(pos)))
+            })
+            .unwrap();
+        assert_eq!(threads.into_inner().unwrap().len(), workers);
+        assert_eq!(
+            chunks
+                .iter()
+                .map(|entry| entry.data.pos())
+                .collect::<Vec<_>>(),
+            missing
+        );
+        assert_eq!(budget.active.lock().unwrap().workers, 0);
+    }
 
     #[test]
     #[ignore = "requires the dedicated terrain and registry snapshots"]
