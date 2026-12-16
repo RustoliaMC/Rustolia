@@ -10720,5 +10720,389 @@
     "kind": "integration",
     "behavior": "Persist the anchor respawn point and the Nether dimension after a connected player's death and respawn.",
     "test": "tests/live_operations_integration.rs#charged_nether_anchor_binds_spawn_and_debits_after_death"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundPunchPacket.java",
+    "kind": "integration",
+    "behavior": "An empty punch triggers a main-hand swing for tracking observers. The actor receives no duplicate and the observer receives no swing while hidden or out of tracking range.",
+    "test": "tests/player_animations_integration.rs#punches_and_offhand_interactions_reach_only_tracking_observers"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundPunchPacket.java",
+    "kind": "integration",
+    "behavior": "Reject a punch with trailing payload bytes without broadcasting an animation.",
+    "test": "tests/player_animations_integration.rs#punch_rejects_payload_bytes_without_broadcasting"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSwingAnimationPacket.java",
+    "kind": "integration",
+    "behavior": "Observers receive the hand, animation and duration for punches and offhand interactions. The trace checks pairing, unpairing, item-selected animation, and a command that also sends the swing to the actor.",
+    "test": "tests/player_animations_integration.rs#punches_and_offhand_interactions_reach_only_tracking_observers"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/entity/AgeableMob.java",
+    "kind": "unit",
+    "behavior": "Encode Protocol 777 subtype metadata after the AgeableMob age-locked slot for rabbit, happy ghast, polar bear, ocelot, armadillo, goat, fox and panda.",
+    "test": "src/play/game/mobs.rs#ageable_subclass_metadata_follows_age_locked"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java",
+    "kind": "integration",
+    "behavior": "Receive complete, nonduplicated chunk batches over TCP at the configured view distance, then shut down the server.",
+    "test": "tests/chunk_streaming_and_metadata.rs#viewer_receives_complete_unique_chunk_batches_and_server_shuts_down"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java",
+    "kind": "integration",
+    "behavior": "Retain intersecting outer-column work across view changes and deliver each eligible column once.",
+    "test": "src/play/game/streaming/tests.rs#pipeline_retains_intersecting_jobs_and_delivers_each_outer_column_once"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java",
+    "kind": "integration",
+    "behavior": "A terrain request outside a blocked Anvil read progresses through another worker.",
+    "test": "src/play/world/streaming/tests.rs#disjoint_terrain_progresses_while_another_worker_waits_for_anvil"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/io/papermc/paper/threadedregions/TickRegionScheduler.java",
+    "kind": "integration",
+    "behavior": "Wake sleeping executor workers on shutdown and release queued callbacks that capture the live executor.",
+    "test": "tests/executor.rs#capacity_is_independent_and_shutdown_wakes_sleepers_and_drops_captures"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/portal/PortalForcer.java",
+    "kind": "integration",
+    "behavior": "Release search snapshot chunk data before acquiring the portal creation snapshot while retaining search tickets through the handoff.",
+    "test": "src/play/world/tests/portal.rs#portal_search_pins_empty_columns_and_captures_stable_owner_blocks"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/AffinitySchedulerThreadPool.java",
+    "kind": "integration",
+    "behavior": "Report the assigned CPU per Affinity worker and reject a worker count above the configured CPU plan.",
+    "test": "src/scheduler/workers/executor.rs#affinity_executor_records_worker_cpu_and_rejects_insufficient_cores"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/scheduler/AffinitySchedulerThreadPool.java",
+    "kind": "unit",
+    "behavior": "Recheck the intermediate task buffer before running another callback near a tick deadline.",
+    "test": "src/scheduler/workers/executor.rs#affinity_buffer_is_rechecked_between_intermediate_callbacks"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/SchedulerRegistry.java",
+    "kind": "unit",
+    "behavior": "Honor the configured delay before an idle Affinity worker steals another lane’s expired region.",
+    "test": "src/scheduler/workers/policy.rs#affinity_waits_for_the_foreign_lane_threshold"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/SchedulerRegistry.java",
+    "kind": "unit",
+    "behavior": "Convert fractional task buffer milliseconds and retain configured CPU IDs in scheduler tuning.",
+    "test": "src/scheduler/workers/policy.rs#affinity_tuning_uses_fractional_milliseconds_and_retains_cpu_ids"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/GlobalConfiguration.java",
+    "kind": "integration",
+    "behavior": "Clean old logs on dedicated server startup. Serve and play leave the logs in place, and reloading the cutoff does not rerun cleanup.",
+    "test": "tests/live_operations_integration.rs#live_console_reloads_overload_threshold_and_resizes_configured_schedulers"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/GlobalConfiguration.java",
+    "kind": "unit",
+    "behavior": "Apply strict day and week age cutoffs, preserve latest.log case-insensitively, and skip special filesystem entries.",
+    "test": "src/config/log_cleaner.rs#startup_cleaner_uses_strict_day_and_week_cutoffs_and_skips_special_entries"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/TickGuard.java",
+    "kind": "unit",
+    "behavior": "Require a tick worker at every severity. A wrong owner is allowed under Silent, warned under Log and rejected under Throw.",
+    "test": "src/scheduler/workers/guard.rs#guard_severity_requires_a_tick_thread_and_controls_wrong_owner_outcomes"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/util/TickGuard.java",
+    "kind": "integration",
+    "behavior": "Reload the live chunk guard from Throw to Log and retain Log after rejecting a later configuration.",
+    "test": "tests/live_operations_integration.rs#local_reload_publishes_mode_one_and_rejects_an_invalid_generation"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/world/entities/EntityMoveOutOfRegionException.java",
+    "kind": "unit",
+    "behavior": "Check the 30-block movement threshold and padded ownership decision that triggers the native movement reset path.",
+    "test": "src/play/world/mobs/move_guard.rs#canvas_0108_move_guard_checks_threshold_and_padded_ownership"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/entity/Entity.java",
+    "kind": "unit",
+    "behavior": "A 29-block move bypasses the guard, while the threshold move depends on ownership of the padded destination.",
+    "test": "src/play/world/mobs/move_guard.rs#canvas_0108_move_guard_checks_threshold_and_padded_ownership"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/entity/projectile/Projectile.java",
+    "kind": "unit",
+    "behavior": "Deflect a breeze charge using the shooter region setting, update motion and owner on success, and respect grace and repeat deflection limits.",
+    "test": "src/play/world/mobs/thrown/wind.rs#canvas_0108_projectile_redirect_respects_shooter_region_and_grace"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/entity/projectile/ShulkerBullet.java",
+    "kind": "unit",
+    "behavior": "Construct the MC-221257 bubble requests using the bullet’s moved position and velocity.",
+    "test": "src/play/world/mobs/bullets/contact.rs#canvas_0108_bullet_bubbles_use_the_moved_position_and_velocity"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/entity/projectile/ShulkerBullet.java",
+    "kind": "integration",
+    "behavior": "The underwater shulker bullet motion path requests bubbles when MC-221257 is enabled. Disabled and dry cases emit no requests.",
+    "test": "src/play/world/mobs/bullets/motion.rs#canvas_0108_underwater_bullet_tick_requests_bubbles"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/AcquirePoi.java",
+    "kind": "unit",
+    "behavior": "The villager POI scan requests missing chunk coordinates only with asynchronous loads enabled.",
+    "test": "src/play/world/mobs/village/acquire.rs#canvas_0108_poi_scan_queues_missing_chunks_only_when_enabled"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundConfigurationAcknowledgedPacket.java",
+    "kind": "unit",
+    "behavior": "Empty body round-trip in a Protocol 777 body. Reject any truncated body or trailing payload byte.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_require_complete_bodies"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundConfigurationAcknowledgedPacket.java",
+    "kind": "integration",
+    "behavior": "Reject a syntactically valid acknowledgment received during play outside reconfiguration.",
+    "test": "src/play/game/operator_packets/tests.rs#operator_packet_owner_permissions_and_persistence"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundDebugSubscriptionRequestPacket.java",
+    "kind": "unit",
+    "behavior": "Subscription list round-trip in a Protocol 777 body. Reject any truncated body or trailing payload byte.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_require_complete_bodies"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundDebugSubscriptionRequestPacket.java",
+    "kind": "integration",
+    "behavior": "Reject a non-operator subscription and retain a request from an operator in the player’s subscription list.",
+    "test": "src/play/game/operator_packets/tests.rs#operator_packet_owner_permissions_and_persistence"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundDebugSubscriptionRequestPacket.java",
+    "kind": "unit",
+    "behavior": "Bound the subscription count, reject an invalid ID and deduplicate repeated subscriptions.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_validate_semantic_bounds"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundJigsawGeneratePacket.java",
+    "kind": "unit",
+    "behavior": "Position, depth and keep-jigsaws flag round-trip in a Protocol 777 body. Reject any truncated body or trailing payload byte.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_require_complete_bodies"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundJigsawGeneratePacket.java",
+    "kind": "unit",
+    "behavior": "Reject an overflowing VarInt in the requested generation depth.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_validate_semantic_bounds"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ServerboundPongPacket.java",
+    "kind": "unit",
+    "behavior": "Signed 32-bit ID round-trip in a Protocol 777 body. Reject any truncated body or trailing payload byte.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_require_complete_bodies"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetCommandBlockPacket.java",
+    "kind": "unit",
+    "behavior": "Position, command, mode and flags round-trip in a Protocol 777 body. Reject any truncated body or trailing payload byte.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_require_complete_bodies"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetCommandBlockPacket.java",
+    "kind": "integration",
+    "behavior": "Gate command block edits on a ready creative operator, save command text and update mode and conditional state.",
+    "test": "src/play/game/operator_packets/tests.rs#operator_packet_owner_permissions_and_persistence"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetCommandBlockPacket.java",
+    "kind": "unit",
+    "behavior": "Reject an out-of-range command block mode.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_validate_semantic_bounds"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetCommandMinecartPacket.java",
+    "kind": "unit",
+    "behavior": "Entity ID, command and track-output flag round-trip in a Protocol 777 body. Reject any truncated body or trailing payload byte.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_require_complete_bodies"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetCommandMinecartPacket.java",
+    "kind": "unit",
+    "behavior": "Reject invalid UTF-8 in the minecart command.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_validate_semantic_bounds"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetJigsawBlockPacket.java",
+    "kind": "unit",
+    "behavior": "Position, identifiers, final state, joint and priorities round-trip in a Protocol 777 body. Reject any truncated body or trailing payload byte.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_require_complete_bodies"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetJigsawBlockPacket.java",
+    "kind": "integration",
+    "behavior": "Gate jigsaw edits on a ready creative operator, publish the resulting block entity update and reopen the persisted fields.",
+    "test": "src/play/game/operator_packets/tests.rs#operator_packet_owner_permissions_and_persistence"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetJigsawBlockPacket.java",
+    "kind": "unit",
+    "behavior": "Reject an invalid identifier character in the jigsaw fields.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_validate_semantic_bounds"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetStructureBlockPacket.java",
+    "kind": "unit",
+    "behavior": "Position, action, mode and editor fields round-trip in a Protocol 777 body. Reject any truncated body or trailing payload byte.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_require_complete_bodies"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetStructureBlockPacket.java",
+    "kind": "integration",
+    "behavior": "Gate structure edits on a ready creative operator, persist the fields and derive offsets and sizes from loaded corner blocks.",
+    "test": "src/play/game/operator_packets/tests.rs#operator_packet_owner_permissions_and_persistence"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetStructureBlockPacket.java",
+    "kind": "unit",
+    "behavior": "Reject invalid editor ordinals and oversized metadata.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_validate_semantic_bounds"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetTestBlockPacket.java",
+    "kind": "unit",
+    "behavior": "Position, mode and message round-trip in a Protocol 777 body. Reject any truncated body or trailing payload byte.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_require_complete_bodies"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetTestBlockPacket.java",
+    "kind": "integration",
+    "behavior": "Gate test block edits on a ready creative operator, update the block mode and reopen the persisted message.",
+    "test": "src/play/game/operator_packets/tests.rs#operator_packet_owner_permissions_and_persistence"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundSetTestBlockPacket.java",
+    "kind": "unit",
+    "behavior": "Reject an out-of-range test block mode.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_validate_semantic_bounds"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundTestInstanceBlockActionPacket.java",
+    "kind": "unit",
+    "behavior": "Position, action and test configuration round-trip in a Protocol 777 body. Reject any truncated body or trailing payload byte.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_require_complete_bodies"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ServerboundTestInstanceBlockActionPacket.java",
+    "kind": "unit",
+    "behavior": "Reject invalid action and configuration ordinals and an invalid optional-presence value.",
+    "test": "src/protocol_game/tests.rs#operator_packet_codecs_validate_semantic_bounds"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/GlobalConfiguration.java",
+    "kind": "integration",
+    "behavior": "Read the entity-type-cache and tile-entity-snapshot setting flags through the active ABI. The Java LiveApiProbe.verify fixture checks repeated Bukkit entity conversion and the default and explicit furnace snapshot choices.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntityType.java",
+    "kind": "integration",
+    "behavior": "Read the live cache setting through the ABI. The Java LiveApiProbe.verify fixture checks that two Cow conversions use one native-to-Bukkit lookup with caching enabled and two with it disabled.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftBlock.java",
+    "kind": "integration",
+    "behavior": "A live owner can write a supported plain block, observe the block update and reopen the saved state. Off-owner, invalid and block-entity writes are rejected. The Java LiveApiProbe.verify fixture exercises setType and setBlockData without physics.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "Spawn a sheep on the current owner, receive its entity ID on the wire, and reject off-owner and invalid spawning. The Java LiveApiProbe.verify fixture also checks the bounded nearby-player queries, dimension filtering and unsupported overloads.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryPlayer.java",
+    "kind": "integration",
+    "behavior": "Set and clear a player slot through the owner ABI, with slot updates sent to the connected client. The Java LiveApiProbe.verify fixture checks the offhand setter and rejects off-thread writes and item metadata.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
+    "kind": "integration",
+    "behavior": "Apply a game-mode change on the live player owner and observe the protocol notification. The Java LiveApiProbe.verify fixture also checks the setGameMode null and off-thread error paths.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/com/destroystokyo/paper/Metrics.java",
+    "kind": "unit",
+    "behavior": "Create plugins/bStats/config.yml with a server UUID and reuse that UUID on a subsequent load.",
+    "test": "src/bstats.rs#creates_config_and_reuses_uuid"
+  },
+  {
+    "source": "paper-server/src/main/java/com/destroystokyo/paper/Metrics.java",
+    "kind": "unit",
+    "behavior": "Skip both config creation and the reporting thread with the environment opt-out enabled.",
+    "test": "src/bstats.rs#environment_opt_out_skips_config_and_thread"
+  },
+  {
+    "source": "paper-server/src/main/java/com/destroystokyo/paper/Metrics.java",
+    "kind": "unit",
+    "behavior": "Encode service ID 36076 with the expected version, player count, online mode and scheduler charts.",
+    "test": "src/bstats.rs#serializes_v2_payload"
+  },
+  {
+    "source": "paper-server/src/main/java/com/destroystokyo/paper/Metrics.java",
+    "kind": "unit",
+    "behavior": "Omit the player-count chart when the server is empty and encode the active scheduler policy.",
+    "test": "src/bstats.rs#omits_players_chart_when_empty"
+  },
+  {
+    "source": "paper-server/src/main/java/com/destroystokyo/paper/Metrics.java",
+    "kind": "integration",
+    "behavior": "Submit a gzipped bStats v2 report to a loopback receiver with the expected HTTP headers and JSON payload.",
+    "test": "src/bstats.rs#posts_gzipped_payload_with_bstats_headers"
+  },
+  {
+    "source": "paper-server/src/main/java/com/destroystokyo/paper/Metrics.java",
+    "kind": "unit",
+    "behavior": "Wake and join the telemetry thread at shutdown or drop before its first scheduled report.",
+    "test": "src/bstats.rs#shutdown_and_drop_join_before_initial_submission"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/GlobalConfiguration.java",
+    "kind": "unit",
+    "behavior": "Configured login advertises Rustolia for the default server-mod-name and case-insensitive Canvas or CanvasMC names.",
+    "test": "src/play.rs#configured_login_selects_rustolia_brand_for_canvas_defaults"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/GlobalConfiguration.java",
+    "kind": "unit",
+    "behavior": "Preserve a custom server-mod-name in the configured login brand.",
+    "test": "src/play.rs#configured_login_selects_verification_compression_brand_tick_rate_and_keepalive"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/ping/ServerboundPingRequestPacket.java",
+    "kind": "differential",
+    "behavior": "The assembled Canvas client writes a signed-long ping using its status codec and reads Rust’s matching pong.",
+    "test": "tests/status_parity.rs#canvas_codecs_read_rust_status_and_pong"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/ping/ServerboundPingRequestPacket.java",
+    "kind": "integration",
+    "behavior": "Use play ping and pong on the same connected clients as an ordering barrier around swing delivery.",
+    "test": "tests/player_animations_integration.rs#punches_and_offhand_interactions_reach_only_tracking_observers"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/common/ServerboundKeepAlivePacket.java",
+    "kind": "differential",
+    "behavior": "Compare reply acceptance, latency windows, timeout and alternate-mode handling against the Canvas trace.",
+    "test": "tests/keepalive_parity.rs#keepalive_windows_timeouts_and_replies_match_both_canvas_paths"
   }
 ]
