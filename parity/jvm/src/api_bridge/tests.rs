@@ -961,6 +961,329 @@ fn connect_live_fixture(
     Ok(client)
 }
 
+fn player_request(
+    submit: extern "C" fn(i32, i32, i32, i64, i32) -> i32,
+    id: i32,
+    mode: i32,
+    bytes: &[u8],
+) -> i32 {
+    for (index, chunk) in bytes.chunks(8).enumerate() {
+        let mut word = [0; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        assert_eq!(
+            submit(
+                id,
+                mode,
+                (index * 8) as i32,
+                i64::from_be_bytes(word),
+                chunk.len() as i32
+            ),
+            1
+        );
+    }
+    submit(id, mode, bytes.len() as i32, 0, 0)
+}
+
+fn player_words(words: &[i32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_be_bytes()).collect()
+}
+
+#[test]
+fn private_player_abi_validates_inputs_and_inactive_sentinels() {
+    use crate::live::{
+        feedback::{rustolia_live_compass as compass, rustolia_live_feedback as feedback},
+        inventory::{rustolia_live_edit_experience as edit, rustolia_live_player_status as status},
+        viewer::rustolia_live_view_change as view,
+    };
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    assert_eq!(crate::rustolia_plugin_api_player_ping(1), -1);
+    assert_eq!(compass(1), i64::MIN);
+    assert_eq!(status(1).selected, -1);
+    for progress in [-0.1f32, 1.1, f32::NAN, f32::INFINITY] {
+        assert_eq!(edit(1, 0, progress.to_bits() as i32), -3);
+    }
+    for field in 1..=3 {
+        assert_eq!(edit(1, field, -1), -3);
+        assert_eq!(edit(1, field, 0), -1);
+    }
+    for progress in [0.0f32, 1.0] {
+        assert_eq!(edit(1, 0, progress.to_bits() as i32), -1);
+    }
+    assert_eq!(edit(1, 7, 0), -1);
+    assert_eq!(
+        player_request(feedback, 1, 6, &player_words(&[0, 1, 80, 3, 0, 0])),
+        -1
+    );
+    assert_eq!(
+        player_request(view, 1, 29, &player_words(&[0, 1, 80, 3, 0])),
+        -1
+    );
+
+    // Transfer offsets cannot skip a word or commit a partial record.
+    assert_eq!(view(1, 29, 0, 0, 8), 1);
+    assert_eq!(view(1, 29, 16, 0, 8), -1);
+    assert_eq!(view(1, 29, 8, 0, 0), -1);
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn private_player_packets_latency_and_experience_survive_live_tcp() -> std::io::Result<()> {
+    use crate::{
+        live::{
+            feedback::{rustolia_live_compass as compass, rustolia_live_feedback as feedback},
+            inventory::{
+                rustolia_live_edit_experience as edit, rustolia_live_player_status as status,
+            },
+            viewer::rustolia_live_view_change as view,
+        },
+        plugins::rustolia_plugin_api_block_at as block_at,
+        rustolia_plugin_api_player_ping as ping,
+    };
+    use rustolia::{
+        experience::{Experience, SET_EXPERIENCE},
+        network_core::PacketReader,
+        play::{LocalServer, PlaySettings, PlayerEventKind},
+        player_data::PlayerStore,
+    };
+    use std::{fs, io, thread, time::Instant};
+
+    const POS: [i32; 3] = [40, 80, 40];
+    const TARGET: [i32; 3] = [-23, 78, 114];
+    const PROGRESS: f32 = ((0.5f32 + 15. / 17.) - 1.) * 17. / 19.;
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    let snapshot = std::env::var_os("RUSTOLIA_PLUGIN_REGISTRY")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(rustolia::registry::VANILLA_SNAPSHOT)
+        });
+    let registry = Arc::new(RegistrySnapshot::load(snapshot)?);
+    let gold = registry
+        .default_block_state("minecraft:gold_block")
+        .unwrap() as i32;
+    let air = registry.default_block_state("minecraft:air").unwrap() as i32;
+    let root =
+        std::env::temp_dir().join(format!("rustolia-player-feedback-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let result = (|| -> io::Result<()> {
+        let (tx, rx) = mpsc::channel();
+        let server = LocalServer::with_settings(
+            &root,
+            0,
+            registry.clone(),
+            PlaySettings {
+                threshold: -1,
+                player_details: true,
+                player_events: Some(Arc::new(move |event| {
+                    if event.kind != PlayerEventKind::Join {
+                        return;
+                    }
+                    let id = event.id;
+                    if event.name == "Private" {
+                        let [x, y, z] = POS;
+                        let viewer =
+                            |words: &[i32]| player_request(view, id, 29, &player_words(words));
+                        let states = || [x, x + 1, x + 2].map(|x| block_at(0, x, y, z));
+                        assert_eq!(states(), [air; 3]);
+                        assert_eq!(viewer(&[0, x, y, z, gold]), 1);
+                        assert_eq!(viewer(&[0, x + 1, y, z, gold, x + 2, y, z, gold]), 1);
+                        assert_eq!(viewer(&[1, x + 3, y, z, gold]), 0);
+                        assert_eq!(viewer(&[0, x, 2048, z, gold]), 0);
+                        assert_eq!(viewer(&[0, x, y, z, i32::MAX]), 0);
+                        assert_eq!(viewer(&[0, x, y, z]), -1);
+                        assert_eq!(viewer(&[3, x, y, z, gold]), -1);
+                        let mut oversized = vec![0; 1 + 4 * 4097];
+                        oversized[4] = gold;
+                        assert_eq!(viewer(&oversized), -1);
+                        assert_eq!(states(), [air; 3]);
+
+                        assert_eq!(compass(id), i64::MIN);
+                        let [x, y, z] = TARGET;
+                        let request = |y, yaw: f32| {
+                            player_request(
+                                feedback,
+                                id,
+                                6,
+                                &player_words(&[
+                                    0,
+                                    x,
+                                    y,
+                                    z,
+                                    yaw.to_bits() as i32,
+                                    (-10.0f32).to_bits() as i32,
+                                ]),
+                            )
+                        };
+                        let prior = compass(id);
+                        assert_eq!(request(2048, 35.), 0);
+                        assert_eq!(request(y, f32::NAN), 0);
+                        assert_eq!(compass(id), prior);
+                        assert_eq!(request(y, 395.), 1);
+                        assert_ne!(compass(id), prior);
+
+                        assert_eq!(edit(id, 0, (-0.1f32).to_bits() as i32), -3);
+                        assert_eq!(edit(id, 0, (1.1f32).to_bits() as i32), -3);
+                        for (kind, value) in [
+                            (0, 1.0f32.to_bits() as i32),
+                            (0, 0),
+                            (1, 5),
+                            (0, 0.5f32.to_bits() as i32),
+                            (4, 15),
+                            (5, 2),
+                            (2, 301),
+                        ] {
+                            assert_eq!(edit(id, kind, value), 1);
+                        }
+                        let xp = status(id);
+                        assert_eq!(
+                            (xp.level, xp.total, xp.needed, xp.progress),
+                            (8, 301, 23, PROGRESS)
+                        );
+                    }
+                    tx.send((id, event.uuid)).unwrap();
+                })),
+                ..PlaySettings::default()
+            },
+        )?;
+        extern "C" fn visit(_: i64, _: i64) {}
+        let registration = crate::live::register_server(
+            &server,
+            registry,
+            visit,
+            (&rustolia::config::ServerConfig::default()).into(),
+            None,
+        )
+        .unwrap();
+        let session = (|| -> io::Result<_> {
+            let receive_login = || {
+                rx.recv_timeout(Duration::from_secs(5))
+                    .map_err(io::Error::other)
+            };
+            let mut observer = connect_live_fixture(server.address(), "Observer")?;
+            let (observer_id, _) = receive_login()?;
+            let spawn = server.world_access().world_spawn();
+            let mut client = connect_live_fixture(server.address(), "Private")?;
+            let (id, uuid) = receive_login()?;
+            assert_eq!(edit(id, 5, 1), -2);
+            assert_eq!(status(id).level, 8);
+            assert_eq!(server.world_access().world_spawn(), spawn);
+
+            let unpack = |bytes: &[u8]| {
+                let packed = i64::from_be_bytes(bytes[..8].try_into().unwrap());
+                [
+                    (packed >> 38) as i32,
+                    (packed << 52 >> 52) as i32,
+                    (packed << 26 >> 38) as i32,
+                ]
+            };
+            assert_eq!(unpack(&compass(id).to_be_bytes()), TARGET);
+            let expected = Experience {
+                level: 8,
+                total: 301,
+                progress: PROGRESS,
+                ..Default::default()
+            }
+            .packet();
+            let mut fake = Vec::new();
+            let mut compass_received = false;
+            let mut xp_received = false;
+            let mut replied = false;
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !(fake.len() == 3 && compass_received && xp_received && replied) {
+                assert!(
+                    Instant::now() < deadline,
+                    "missing private packets or keepalive"
+                );
+                let packet = client.receive()?;
+                let bytes = packet.payload.as_slice();
+                match packet.id {
+                    8 => {
+                        let pos = unpack(bytes);
+                        if pos[1..] == POS[1..] && (POS[0]..=POS[0] + 3).contains(&pos[0]) {
+                            let mut state = PacketReader::new(&bytes[8..]);
+                            assert_eq!(state.read_var_i32().map_err(io::Error::other)?, gold);
+                            assert_eq!(state.remaining(), 0);
+                            fake.push(pos[0]);
+                        }
+                    }
+                    99 => {
+                        let mut spawn = PacketReader::new(bytes);
+                        assert_eq!(
+                            spawn.read_utf(32).map_err(io::Error::other)?,
+                            "minecraft:overworld"
+                        );
+                        let bytes = spawn.unread_bytes();
+                        if unpack(bytes) == TARGET {
+                            assert_eq!(
+                                &bytes[8..],
+                                &[35.0f32.to_be_bytes(), (-10.0f32).to_be_bytes()].concat()
+                            );
+                            compass_received = true;
+                        }
+                    }
+                    SET_EXPERIENCE => xp_received |= bytes == expected,
+                    45 if !replied => {
+                        thread::sleep(Duration::from_millis(80));
+                        client.send(28, bytes)?;
+                        replied = true;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(fake, [40, 41, 42]);
+            while ping(id) == 0 && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                ping(id) > 0,
+                "delayed keepalive should update measured latency"
+            );
+
+            // A marker in the same outbox bounds the observer's packet trace.
+            let marker =
+                rustolia::nbt::write_network(&rustolia::nbt::Tag::String("private test".into()))
+                    .map_err(io::Error::other)?;
+            assert_eq!(player_request(view, observer_id, 20, &marker), 1);
+            loop {
+                assert!(Instant::now() < deadline, "missing observer marker");
+                let packet = observer.receive()?;
+                let bytes = packet.payload.as_slice();
+                match packet.id {
+                    8 => {
+                        let pos = unpack(bytes);
+                        assert!(pos[1..] != POS[1..] || !(POS[0]..=POS[0] + 3).contains(&pos[0]));
+                    }
+                    99 => {
+                        let mut spawn = PacketReader::new(bytes);
+                        spawn.read_utf(32).map_err(io::Error::other)?;
+                        assert_ne!(unpack(spawn.unread_bytes()), TARGET);
+                    }
+                    SET_EXPERIENCE => assert_ne!(bytes, expected),
+                    45 => observer.send(28, bytes)?,
+                    124 if bytes.strip_suffix(&[0]) == Some(marker.as_slice()) => break,
+                    _ => {}
+                }
+            }
+            Ok(uuid)
+        })();
+        let shutdown = server.shutdown();
+        drop(registration);
+        let uuid = session?;
+        shutdown?;
+        let saved = PlayerStore::open_disposable(&root)?
+            .load(uuid)?
+            .unwrap()
+            .experience()?;
+        assert_eq!(
+            (saved.level, saved.total, saved.progress),
+            (8, 301, PROGRESS)
+        );
+        Ok(())
+    })();
+    result.and(fs::remove_dir_all(root))
+}
+
 #[test]
 fn persistent_data_abi_rejects_invalid_holders_and_nbt() {
     use super::persistent_data::{LIMIT, payload};

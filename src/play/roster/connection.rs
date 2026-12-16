@@ -91,6 +91,13 @@ impl PlayerEntities {
             .cloned()
     }
 
+    pub fn ping(&self, id: i32) -> Option<i32> {
+        let peers = self.peers.upgrade()?;
+        let peers = peers.lock().ok()?;
+        let peer = self.peer(&peers, id)?;
+        Some(peer.connection.as_ref()?.latency)
+    }
+
     pub fn transfer_server(&self, id: i32, host: &str, port: u16) -> bool {
         let Some(payload) = transfer_payload(host, port) else {
             return false;

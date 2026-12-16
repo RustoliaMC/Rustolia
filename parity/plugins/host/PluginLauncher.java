@@ -172,9 +172,7 @@ public final class PluginLauncher extends LiveHost {
         var tasks = scheduler.entity(id);
         when(player.getEntityId()).thenReturn(id);
         when(player.getName()).thenReturn(name);
-        when(player.displayName()).thenReturn(net.kyori.adventure.text.Component.text(name));
         when(handle.getDisplayName()).thenAnswer(call -> io.papermc.paper.adventure.PaperAdventure.asVanilla(player.displayName()));
-        when(player.getDisplayName()).thenReturn(name);
         when(player.getPlayer()).thenReturn(player);
         visibility.attach(player, id);
         when(player.getFacing()).thenAnswer(call -> org.bukkit.craftbukkit.block.CraftBlock.notchToBlockFace(

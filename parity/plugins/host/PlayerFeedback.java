@@ -67,13 +67,14 @@ final class PlayerFeedback {
         new PlayerSounds(writer, id).attach(player);
         when(player.getCompassTarget()).thenAnswer(c -> {
             long packed = (long) compass.invokeExact(id);
-            if (packed == Long.MIN_VALUE) return null;
+            if (packed == Long.MIN_VALUE) return player.getWorld().getSpawnLocation();
             var block = BlockPos.of(packed);
             return new Location(player.getWorld(), block.getX(), block.getY(), block.getZ());
         });
         doAnswer(c -> {
             var location = c.getArgument(0, Location.class);
             if (location == null) throw new IllegalArgumentException("Location cannot be null");
+            if (location.getWorld() == null) throw new IllegalArgumentException("Location must have a world");
             int dimension = host.worlds.index(location.getWorld());
             writer.sendBytes(id, 6, ByteBuffer.allocate(24).putInt(dimension)
                 .putInt(location.getBlockX()).putInt(location.getBlockY()).putInt(location.getBlockZ())

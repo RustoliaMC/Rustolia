@@ -12874,5 +12874,35 @@
     "kind": "integration",
     "behavior": "The connected native client receives both sign entity types with their updated text, color, glow and wax fields. The packet omits PublicBukkitValues. LiveApiProbe.tileSignPacket decodes the sign packet from the Java host probe.",
     "test": "parity/jvm/src/api_bridge/tests.rs#placed_tile_data_and_sign_packet_survive_tcp_session_and_anvil_reopen"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
+    "kind": "unit",
+    "behavior": "The live player ABI validates XP bounds and sentinels for missing status, compass and latency, and rejects discontinuous viewer transfers.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#private_player_abi_validates_inputs_and_inactive_sentinels"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
+    "kind": "integration",
+    "behavior": "LiveApiProbe.verifyPrivatePlayerState checks Bukkit fake blocks and cross-world filtering, compass isolation, ping, Adventure and legacy display name resets, and immediate XP reads and owner checks. The native fixture verifies an accepted delayed keepalive produces a positive ping.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#private_player_packets_latency_and_experience_survive_live_tcp"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundBlockUpdatePacket.java",
+    "kind": "integration",
+    "behavior": "Native and Java TCP fixtures receive private single-block packets for the single and collection APIs, including the deprecated collection overload in Java. The native fixture tests foreign-world filtering, malformed batches and unchanged storage. Canvas groups collection updates into section packets.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#private_player_packets_latency_and_experience_survive_live_tcp"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetDefaultSpawnPositionPacket.java",
+    "kind": "integration",
+    "behavior": "The owner receives the private dimension, block coordinates and rotation while the world spawn stays fixed and the observer receives no matching update.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#private_player_packets_latency_and_experience_survive_live_tcp"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetExperiencePacket.java",
+    "kind": "integration",
+    "behavior": "Validated owner edits project level, progress and earned total to getters, send the final values over the TCP connection, and survive native player save and readback.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#private_player_packets_latency_and_experience_survive_live_tcp"
   }
 ]

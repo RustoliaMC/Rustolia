@@ -13,6 +13,10 @@ pub fn velocity(id: i32, visit: VisitVelocity) -> Option<i32> {
     Some(1)
 }
 
+pub fn ping(id: i32) -> Option<i32> {
+    crate::plugins::live_access()?.players.ping(id)
+}
+
 fn owner_action(run: impl FnOnce(&PlayerEntities) -> Result<(), PluginBlockError>) -> Option<i32> {
     let live = crate::plugins::live_access()?;
     match run(&live.players) {

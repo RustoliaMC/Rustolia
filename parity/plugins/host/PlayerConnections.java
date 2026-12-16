@@ -131,7 +131,7 @@ final class PlayerConnections {
         when(player.getVirtualHost()).thenAnswer(c -> connection(id).virtualHost());
         when(player.getProtocolVersion()).thenAnswer(c -> connection(id).protocol());
         when(player.isTransferred()).thenAnswer(c -> connection(id).transferred());
-        when(player.getPing()).thenAnswer(c -> connection(id).latency());
+        when(player.getPing()).thenAnswer(c -> host.api.playerPing(id));
         when(player.getMainHand()).thenAnswer(c -> connection(id).hand());
         when(player.getLocale()).thenAnswer(c -> connection(id).language());
         when(player.locale()).thenAnswer(c -> Objects.requireNonNullElse(Translator.parseLocale(connection(id).language()), Locale.US));

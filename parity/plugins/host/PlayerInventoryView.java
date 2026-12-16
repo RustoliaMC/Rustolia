@@ -262,9 +262,10 @@ final class PlayerInventoryView {
 
     private Void experience(int id, int kind, int value) throws Throwable {
         if (kind >= 1 && kind <= 3 && value < 0) throw new IllegalArgumentException("Negative experience");
-        if ((int) edit.invokeExact(id, kind, value) != 1) {
-            throw new IllegalStateException("Cannot edit experience outside the live player owner");
-        }
+        int status = (int) edit.invokeExact(id, kind, value);
+        if (status == -2) throw new IllegalStateException("Not on player owner");
+        if (status == -3) throw new IllegalArgumentException("Invalid experience");
+        if (status != 1) throw new IllegalStateException("Experience edit is unavailable");
         return null;
     }
 

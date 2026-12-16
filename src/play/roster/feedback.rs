@@ -3,7 +3,7 @@
 use super::{BuiltinDimension, PlayerEntities, Slot};
 use crate::experience::{Experience, SET_EXPERIENCE};
 use crate::nbt::{Tag, read_network};
-use crate::protocol::{Packet, pack_position, put_string, put_varint, sound};
+use crate::protocol::{Packet, pack_position, put_string, put_varint, sound, unpack_position};
 
 pub enum ClientFeedback {
     Compass {
@@ -55,8 +55,12 @@ pub(in crate::play) fn compass_packet(
 }
 
 impl Slot {
-    pub(in crate::play) fn reset_compass(&self, pos: [f64; 3]) {
-        self.channels.lock().unwrap().compass = Some(pos.map(|v| v.floor() as i32));
+    pub(in crate::play) fn reset_compass(&self) {
+        let mut channels = self.channels.lock().unwrap();
+        // The connection sends its default spawn before draining private feedback.
+        if !channels.compass_pending {
+            channels.compass = None;
+        }
     }
 }
 
@@ -72,12 +76,26 @@ fn component(bytes: Vec<u8>) -> Option<Vec<u8>> {
 
 impl ClientFeedback {
     fn packet(self) -> Option<Packet> {
+        use crate::entity_ai_core::control::wrap_degrees;
         let (id, payload) = match self {
             Self::Compass {
                 dimension,
                 pos,
                 rotation,
-            } => (99, compass_packet(dimension, pos, rotation)),
+            } => {
+                let packed = pack_position(pos);
+                if packed == i64::MIN
+                    || unpack_position(packed) != pos
+                    || !rotation.into_iter().all(f32::is_finite)
+                {
+                    return None;
+                }
+                let [yaw, pitch] = rotation;
+                (
+                    99,
+                    compass_packet(dimension, pos, [wrap_degrees(yaw), pitch.clamp(-90., 90.)]),
+                )
+            }
             Self::Experience {
                 progress,
                 level,
@@ -171,6 +189,7 @@ impl PlayerEntities {
         // Rotation and the packet's explicit dimension do not enter the getter.
         if let Some(pos) = compass {
             queue.compass = Some(pos);
+            queue.compass_pending = true;
         }
         true
     }

@@ -4,25 +4,45 @@ use std::collections::HashMap;
 
 type ResourcePackPush = ([u8; 16], String, String, bool, Option<Vec<u8>>);
 
+enum Delivery {
+    Packet(Packet),
+    Blocks(BuiltinDimension, Vec<Packet>),
+}
+
 #[derive(Default)]
 pub(in crate::play) struct Channels {
     brand: Option<String>,
     pub(super) compass: Option<[i32; 3]>,
+    pub(super) compass_pending: bool,
     pack_status: Option<u8>,
     cookies: HashMap<String, usize>,
     queries: Vec<TagQuery>,
     pending: usize,
-    outbox: Vec<Packet>,
+    outbox: Vec<Delivery>,
     bytes: usize,
 }
 
 impl Channels {
     pub(super) fn enqueue(&mut self, packet: Packet) -> bool {
-        if self.outbox.len() >= 256 || self.bytes + packet.payload.len() > 4 * 1024 * 1024 {
+        let bytes = packet.payload.len();
+        self.push(Delivery::Packet(packet), bytes)
+    }
+
+    pub(super) fn enqueue_blocks(
+        &mut self,
+        dimension: BuiltinDimension,
+        packets: Vec<Packet>,
+    ) -> bool {
+        let bytes = packets.iter().map(|packet| packet.payload.len()).sum();
+        self.push(Delivery::Blocks(dimension, packets), bytes)
+    }
+
+    fn push(&mut self, delivery: Delivery, bytes: usize) -> bool {
+        if self.outbox.len() >= 256 || self.bytes + bytes > 4 * 1024 * 1024 {
             return false;
         }
-        self.bytes += packet.payload.len();
-        self.outbox.push(packet);
+        self.bytes += bytes;
+        self.outbox.push(delivery);
         true
     }
 }
@@ -95,10 +115,22 @@ impl Slot {
         true
     }
     pub(in crate::play) fn take_channel_packets(&self) -> Vec<Packet> {
-        let mut channels = self.channels.lock().unwrap();
-        channels.bytes = 0;
-        channels.outbox.retain(|packet| packet.id != u32::MAX);
-        std::mem::take(&mut channels.outbox)
+        let dimension = self.dimension();
+        let outbox = {
+            let mut channels = self.channels.lock().unwrap();
+            channels.bytes = 0;
+            channels.compass_pending = false;
+            std::mem::take(&mut channels.outbox)
+        };
+        let mut packets = Vec::new();
+        for delivery in outbox {
+            match delivery {
+                Delivery::Packet(packet) if packet.id != u32::MAX => packets.push(packet),
+                Delivery::Blocks(world, batch) if world == dimension => packets.extend(batch),
+                _ => {}
+            }
+        }
+        packets
     }
 }
 
@@ -166,7 +198,9 @@ impl PlayerEntities {
             return false;
         }
         channels.bytes += bytes;
-        channels.outbox.extend(packets);
+        channels
+            .outbox
+            .extend(packets.into_iter().map(Delivery::Packet));
         true
     }
 
@@ -264,7 +298,11 @@ impl Slot {
         // messages remain queued until this login enters the game.
         let mut channels = self.channels.lock().unwrap();
         let mut ready = Vec::new();
-        for mut packet in std::mem::take(&mut channels.outbox) {
+        for delivery in std::mem::take(&mut channels.outbox) {
+            let Delivery::Packet(mut packet) = delivery else {
+                channels.outbox.push(delivery);
+                continue;
+            };
             packet.id = match packet.id {
                 21 => 0,
                 24 => 1,
@@ -277,7 +315,7 @@ impl Slot {
                 139 => 16,
                 140 => 17,
                 _ => {
-                    channels.outbox.push(packet);
+                    channels.outbox.push(Delivery::Packet(packet));
                     continue;
                 }
             };

@@ -117,7 +117,7 @@ impl Session<'_> {
         // A live spawn update only reaches peers in the source dimension.
         // Bed and command respawn points remain personal to their owner.
         for pose in self.world.poll_spawn(&mut self.spawn_revision) {
-            self.slot.reset_compass(pose.pos);
+            self.slot.reset_compass();
             self.conn
                 .send(99, &default_spawn((self.world.dimension(), pose)))?;
         }
@@ -126,7 +126,7 @@ impl Session<'_> {
 
     pub(super) fn send_pre_add(&mut self, xp: Experience) -> io::Result<()> {
         let spawn = self.world.initial_spawn(&mut self.spawn_revision);
-        self.slot.reset_compass(spawn.1.pos);
+        self.slot.reset_compass();
         for packet in pre_add(spawn, self.difficulty, xp) {
             self.conn.send(packet.id, &packet.payload)?;
         }
@@ -156,7 +156,7 @@ impl Session<'_> {
         // PlayerList sends the actual destination border even while
         // world-wide border broadcasts are suppressed for this player.
         let spawn = self.world.initial_spawn(&mut self.spawn_revision);
-        self.slot.reset_compass(spawn.1.pos);
+        self.slot.reset_compass();
         for mut packet in level_packets(
             spawn,
             self.world

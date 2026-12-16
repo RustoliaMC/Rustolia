@@ -11,12 +11,12 @@ pub struct Status {
     saturation: f32,
     exhaustion: f32,
     fall_distance: f32,
-    progress: f32,
-    level: i32,
-    total: i32,
-    needed: i32,
+    pub(crate) progress: f32,
+    pub(crate) level: i32,
+    pub(crate) total: i32,
+    pub(crate) needed: i32,
     seed: i32,
-    selected: i32,
+    pub(crate) selected: i32,
     max_health: f32,
     xp_delay: i32,
 }
@@ -50,7 +50,14 @@ pub extern "C" fn rustolia_live_edit_experience(id: i32, kind: i32, value: i32) 
     use rustolia::play::ExperienceEdit;
     ffi(|| {
         let edit = match kind {
-            0 => ExperienceEdit::Progress(f32::from_bits(value as u32)),
+            0 => {
+                let progress = f32::from_bits(value as u32);
+                if !(0.0..=1.0).contains(&progress) {
+                    return Some(-3);
+                }
+                ExperienceEdit::Progress(progress)
+            }
+            1..=3 if value < 0 => return Some(-3),
             1 => ExperienceEdit::Level(value),
             2 => ExperienceEdit::Total(value),
             3 => ExperienceEdit::Points(value),
@@ -59,7 +66,12 @@ pub extern "C" fn rustolia_live_edit_experience(id: i32, kind: i32, value: i32) 
             6 => ExperienceEdit::Cooldown(value),
             _ => return None,
         };
-        Some(i32::from(live_access()?.players.edit_experience(id, edit)))
+        let players = &live_access()?.players;
+        players.dimension(id)?;
+        if !players.owns_entity(id) {
+            return Some(-2);
+        }
+        Some(i32::from(players.edit_experience(id, edit)))
     })
 }
 

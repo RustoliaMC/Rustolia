@@ -1,6 +1,7 @@
 //! Typed, bounded viewer requests. Packet ids and framing are native.
 use super::{ffi, live_access};
 use crate::components::Transfer;
+use rustolia::level::BuiltinDimension;
 use rustolia::play::ViewerChange;
 
 thread_local! {
@@ -15,6 +16,37 @@ fn take<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
 
 fn integer(bytes: &mut &[u8]) -> Option<i32> {
     Some(i32::from_be_bytes(take(bytes)?))
+}
+
+fn block_changes(mut bytes: &[u8]) -> Option<ViewerChange> {
+    let dimension = match integer(&mut bytes)? {
+        0 => BuiltinDimension::Overworld,
+        1 => BuiltinDimension::Nether,
+        2 => BuiltinDimension::End,
+        _ => return None,
+    };
+    let records = bytes.as_chunks::<16>();
+    if !records.1.is_empty() || !(1..=4096).contains(&records.0.len()) {
+        return None;
+    }
+    let changes = records
+        .0
+        .iter()
+        .map(|record| {
+            let [x, y, z, state] = record.as_chunks::<4>().0 else {
+                unreachable!("a block record has four words")
+            };
+            (
+                [
+                    i32::from_be_bytes(*x),
+                    i32::from_be_bytes(*y),
+                    i32::from_be_bytes(*z),
+                ],
+                u32::from_be_bytes(*state),
+            )
+        })
+        .collect();
+    Some(ViewerChange::Blocks { dimension, changes })
 }
 
 fn decode(mode: i32, mut bytes: &[u8]) -> Option<ViewerChange> {
@@ -96,6 +128,7 @@ fn decode(mode: i32, mut bytes: &[u8]) -> Option<ViewerChange> {
         }
         23 => return ViewerChange::boss_event(bytes),
         24..=28 => return ViewerChange::scoreboard(mode, bytes),
+        29 => return block_changes(bytes),
         _ => {}
     }
     if mode == 4 {

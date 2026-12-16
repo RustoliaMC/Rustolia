@@ -60,7 +60,7 @@ final class RustApiBridge {
     private final MethodHandle preflight, blockState, blockAt, blockSet, spawnEntity, registry, health;
     private final MethodHandle playerState, editPlayerState, playerEffects, editPlayerEffect;
     private final MethodHandle projectedPlayerHealth, damagePlayer, checkMobOwner, setMobHealth, damageMob;
-    private final MethodHandle playerVelocity, checkPlayerOwner, setPlayerVelocity, swingPlayer;
+    private final MethodHandle playerVelocity, playerPing, checkPlayerOwner, setPlayerVelocity, swingPlayer;
     private final MethodHandle receiveEffect, decideEffect;
     private final MethodHandle menuOpen, menuClose, menuWord;
     enum PersistentHolder { PLAYER, ENTITY, CHUNK, WORLD }
@@ -179,6 +179,8 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         playerVelocity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_velocity"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS));
+        playerPing = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_ping"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT));
         checkPlayerOwner = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_check_owner"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT));
         setPlayerVelocity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_set_velocity"),
@@ -794,6 +796,17 @@ final class RustApiBridge {
         } catch (Throwable error) {
             throw new IllegalStateException("Rust player velocity lookup failed", error);
         }
+    }
+
+    int playerPing(int id) {
+        int latency;
+        try {
+            latency = (int) playerPing.invokeExact(id);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player ping lookup failed", error);
+        }
+        if (latency < 0) throw new UnsupportedOperationException("Player connection is unavailable");
+        return latency;
     }
 
     void checkPlayerOwner(int id) {

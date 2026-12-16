@@ -312,6 +312,13 @@ pub extern "C" fn rustolia_plugin_api_player_velocity(
     plugins::ffi(|| api_bridge::players::velocity(id, visit?))
 }
 
+/// Read the last measured keepalive latency in milliseconds for one login.
+// SAFETY: this library owns this symbol with this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_ping(id: i32) -> i32 {
+    plugins::ffi(|| api_bridge::players::ping(id))
+}
+
 /// Validate ownership before dispatching a Java player event.
 // SAFETY: this library owns this symbol with this primitive-only C ABI.
 #[unsafe(no_mangle)]

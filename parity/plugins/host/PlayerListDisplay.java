@@ -4,6 +4,7 @@ import net.kyori.adventure.text.ComponentLike;
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.md_5.bungee.api.chat.BaseComponent;
+import org.bukkit.ChatColor;
 import org.bukkit.craftbukkit.util.CraftChatMessage;
 import org.bukkit.entity.Player;
 
@@ -16,6 +17,8 @@ final class PlayerListDisplay {
     private final int id;
     private final PlayerVisibility visibility;
     private final ComponentWriter writer;
+    private record DisplayName(Component component, String legacy) {}
+    private volatile DisplayName displayName;
     private volatile Component name;
     private volatile Component header;
     private volatile Component footer;
@@ -28,6 +31,26 @@ final class PlayerListDisplay {
     }
 
     void attach(Player player) {
+        var original = Component.text(player.getName());
+        displayName = new DisplayName(original, null);
+        var legacy = LegacyComponentSerializer.legacySection();
+        when(player.displayName()).thenAnswer(c -> displayName.component());
+        when(player.getDisplayName()).thenAnswer(c -> {
+            var current = displayName;
+            return legacy.serialize(current.component())
+                + (current.legacy() == null ? "" : ChatColor.getLastColors(current.legacy()));
+        });
+        doAnswer(c -> {
+            Component value = c.getArgument(0);
+            displayName = new DisplayName(value == null ? original : value, null);
+            return null;
+        }).when(player).displayName(nullable(Component.class));
+        doAnswer(c -> {
+            String value = c.getArgument(0);
+            displayName = new DisplayName(value == null ? original : legacy.deserialize(value), value);
+            return null;
+        }).when(player).setDisplayName(nullable(String.class));
+
         when(player.getPlayerListOrder()).thenAnswer(c -> order);
         doAnswer(c -> {
             int value = c.getArgument(0);

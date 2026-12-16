@@ -1,8 +1,8 @@
 //! Client-only changes never enter a chunk, player inventory or tracker baseline.
-use super::PlayerEntities;
+use super::{BuiltinDimension, PlayerEntities};
 use crate::nbt::{Tag, read_network, read_network_prefix};
 use crate::protocol::boss::{BOSS_EVENT, Color, Overlay, is_region_bar_id};
-use crate::protocol::{Packet, pack_position, put_varint, read_string, varint};
+use crate::protocol::{Packet, pack_position, put_varint, read_string, unpack_position, varint};
 use crate::protocol_game::{CLIENTBOUND_TEMPLATE, game_packet_types};
 use crate::registry::RegistrySnapshot;
 
@@ -12,6 +12,10 @@ pub enum ViewerChange {
     Block {
         pos: [i32; 3],
         state: u32,
+    },
+    Blocks {
+        dimension: BuiltinDimension,
+        changes: Vec<([i32; 3], u32)>,
     },
     Section {
         section: [i32; 3],
@@ -347,9 +351,14 @@ impl ViewerChange {
                     randomization,
                 ));
             }
+            Self::Blocks { .. } => return None,
             Self::Block { pos, state } => {
+                let packed = pack_position(pos);
+                if unpack_position(packed) != pos {
+                    return None;
+                }
                 registry.block_state(state)?;
-                payload.extend(pack_position(pos).to_be_bytes());
+                payload.extend(packed.to_be_bytes());
                 put_varint(&mut payload, state as usize);
                 8
             }
@@ -445,6 +454,21 @@ impl PlayerEntities {
         registry: &RegistrySnapshot,
         change: ViewerChange,
     ) -> bool {
+        if let ViewerChange::Blocks { dimension, changes } = change {
+            if changes.is_empty() || changes.len() > 4096 || self.dimension(id) != Some(dimension) {
+                return false;
+            }
+            let Some(packets) = changes
+                .into_iter()
+                .map(|(pos, state)| ViewerChange::Block { pos, state }.packet(registry))
+                .collect()
+            else {
+                return false;
+            };
+            return self.channels(id).is_some_and(|channels| {
+                channels.lock().unwrap().enqueue_blocks(dimension, packets)
+            });
+        }
         let (Some(channels), Some(packet)) = (self.channels(id), change.packet(registry)) else {
             return false;
         };

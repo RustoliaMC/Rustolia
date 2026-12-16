@@ -1,3 +1,4 @@
+import com.google.common.base.Preconditions;
 import io.netty.buffer.Unpooled;
 import java.lang.foreign.SymbolLookup;
 import java.nio.ByteBuffer;
@@ -29,13 +30,13 @@ import net.minecraft.world.level.block.entity.SignTextSlot;
 import org.bukkit.DyeColor;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.World;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.TileState;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.craftbukkit.CraftEquipmentSlot;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.block.CraftBlockEntityState;
-import org.bukkit.craftbukkit.block.CraftBlockState;
 import org.bukkit.craftbukkit.block.CraftSign;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
@@ -69,48 +70,63 @@ final class ViewerChanges {
         return null;
     }
 
-    private static final class Section {
-        final LinkedHashMap<Short, Integer> blocks = new LinkedHashMap<>();
-        final ArrayList<Integer> states = new ArrayList<>();
+    private static void putBlock(ByteBuffer request, Location at, BlockData data) {
+        request.putInt(at.getBlockX()).putInt(at.getBlockY()).putInt(at.getBlockZ())
+            .putInt(Block.getId(((CraftBlockData) data).getState()));
     }
 
-    private Void sections(int id, Map<SectionPos, Section> sections) {
+    private Void blocks(LiveHost host, Player player, int id, Location at, BlockData data) {
+        Preconditions.checkArgument(at != null, "Location cannot be null");
+        Preconditions.checkArgument(data != null, "BlockData cannot be null");
+        World world = player.getWorld();
+        if (at.getWorld() != world) return null;
+        var request = ByteBuffer.allocate(20).putInt(host.worlds.index(world));
+        putBlock(request, at, data);
+        writer.sendBytes(id, 29, request);
+        return null;
+    }
+
+    private Void blocks(LiveHost host, Player player, int id, Collection<BlockState> changes) {
+        Preconditions.checkArgument(changes != null, "blocks must not be null");
+        if (changes.isEmpty()) return null;
+        var world = player.getWorld();
+        int dimension = host.worlds.index(world);
+        // Validate the collection before submitting any of its changes.
+        var matching = new ArrayList<BlockState>();
+        for (var state : changes) {
+            Preconditions.checkArgument(state != null, "BlockState cannot be null");
+            if (state.isPlaced() && state.getWorld() == world) matching.add(state);
+        }
+        for (int start = 0; start < matching.size();) {
+            int count = Math.min(4096, matching.size() - start);
+            var request = ByteBuffer.allocate(4 + 16 * count).putInt(dimension);
+            for (var state : matching.subList(start, start + count)) {
+                putBlock(request, state.getLocation(), state.getBlockData());
+            }
+            if (!writer.sendBytes(id, 29, request)) break;
+            start += count;
+        }
+        return null;
+    }
+
+    private Void sections(int id, Map<SectionPos, LinkedHashMap<Short, Integer>> sections) {
         for (var entry : sections.entrySet()) {
             var section = entry.getKey();
             var cells = entry.getValue();
-            var request = ByteBuffer.allocate(12 + 6 * cells.blocks.size())
+            var request = ByteBuffer.allocate(12 + 6 * cells.size())
                 .putInt(section.x()).putInt(section.y()).putInt(section.z());
-            int index = 0;
-            for (var cell : cells.blocks.entrySet()) {
-                int state = cells.states.isEmpty() ? cell.getValue() : cells.states.get(index++);
-                request.putShort(cell.getKey()).putInt(state);
-            }
+            for (var cell : cells.entrySet()) request.putShort(cell.getKey()).putInt(cell.getValue());
             if (!writer.sendBytes(id, 1, request)) break;
         }
         return null;
     }
 
-    private Void blocks(int id, Collection<BlockState> changes) {
-        if (changes == null) throw new IllegalArgumentException("blocks must not be null");
-        var sections = new HashMap<SectionPos, Section>();
-        for (var state : changes) {
-            var snapshot = (CraftBlockState) state;
-            var pos = snapshot.getPosition();
-            var section = sections.computeIfAbsent(SectionPos.of(pos), ignored -> new Section());
-            // The collection overload keeps a position set and an independent
-            // state list, even if two snapshots describe the same position.
-            section.blocks.put(SectionPos.sectionRelativePos(pos), 0);
-            if (section.states.size() < 4096) section.states.add(Block.getId(snapshot.getHandle()));
-        }
-        return sections(id, sections);
-    }
-
     private Void blocks(int id, Map<? extends io.papermc.paper.math.Position, BlockData> changes) {
-        var sections = new HashMap<SectionPos, Section>();
+        var sections = new HashMap<SectionPos, LinkedHashMap<Short, Integer>>();
         for (var entry : changes.entrySet()) {
             var pos = io.papermc.paper.util.MCUtil.toBlockPos(entry.getKey());
-            var section = sections.computeIfAbsent(SectionPos.of(pos), ignored -> new Section());
-            section.blocks.put(SectionPos.sectionRelativePos(pos), Block.getId(((CraftBlockData) entry.getValue()).getState()));
+            var section = sections.computeIfAbsent(SectionPos.of(pos), ignored -> new LinkedHashMap<>());
+            section.put(SectionPos.sectionRelativePos(pos), Block.getId(((CraftBlockData) entry.getValue()).getState()));
         }
         return sections(id, sections);
     }
@@ -217,9 +233,10 @@ final class ViewerChanges {
         doAnswer(c -> block(id, c.getArgument(0), CraftMagicNumbers.getBlock(
             c.getArgument(1, Material.class), (byte) c.getArgument(2))))
             .when(player).sendBlockChange(nullable(Location.class), nullable(Material.class), anyByte());
-        doAnswer(c -> block(id, c.getArgument(0), ((CraftBlockData) c.getArgument(1)).getState()))
+        doAnswer(c -> blocks(host, player, id, c.getArgument(0), c.getArgument(1)))
             .when(player).sendBlockChange(nullable(Location.class), nullable(BlockData.class));
-        doAnswer(c -> blocks(id, c.getArgument(0, Collection.class))).when(player).sendBlockChanges(nullable(Collection.class));
+        doAnswer(c -> blocks(host, player, id, c.getArgument(0, Collection.class)))
+            .when(player).sendBlockChanges(nullable(Collection.class));
         doAnswer(c -> blocks(id, c.getArgument(0, Map.class))).when(player).sendMultiBlockChange(nullable(Map.class));
         doCallRealMethod().when(player).sendBlockChanges(nullable(Collection.class), anyBoolean());
         doCallRealMethod().when(player).sendMultiBlockChange(nullable(Map.class), anyBoolean());

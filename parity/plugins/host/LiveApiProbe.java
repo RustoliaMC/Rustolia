@@ -14,6 +14,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
@@ -44,6 +45,7 @@ import net.minecraft.network.protocol.game.ClientboundRemoveMobEffectPacket;
 import net.minecraft.network.protocol.game.ClientboundResetScorePacket;
 import net.minecraft.network.protocol.game.ClientboundSetDefaultSpawnPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetDisplayObjectivePacket;
+import net.minecraft.network.protocol.game.ClientboundSetExperiencePacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetHealthPacket;
@@ -493,6 +495,145 @@ final class LiveApiProbe {
                     throw new AssertionError("Missing world effects, received sounds " + sounds + " and particles " + particles);
                 }
                 complete = true;
+            }
+        }
+    }
+
+    private static final BlockPos FAKE_SINGLE = new BlockPos(40, 80, 40);
+    private static final BlockPos FAKE_COLLECTION = FAKE_SINGLE.east();
+    private static final BlockPos FAKE_DEPRECATED = FAKE_COLLECTION.east();
+    private static final BlockPos FAKE_FOREIGN = FAKE_DEPRECATED.east();
+    private static final BlockPos COMPASS_TARGET = new BlockPos(-23, 78, 114);
+    private static final String PRESENTATION_END = "private player presentation complete";
+    private static final float XP_PROGRESS = ((0.5f + 15f / 17f) - 1f) * 17f / 19f;
+
+    @SuppressWarnings({"deprecation", "removal"})
+    private static void verifyPrivatePlayerState(Player player) {
+        var world = player.getWorld();
+        var spawn = world.getSpawnLocation();
+        var compass = player.getCompassTarget();
+        if (!spawn.equals(compass) || player.getPing() < 0) {
+            throw new AssertionError("Unexpected initial compass target or latency");
+        }
+
+        var single = new Location(world, FAKE_SINGLE.getX(), FAKE_SINGLE.getY(), FAKE_SINGLE.getZ());
+        var gold = Blocks.GOLD_BLOCK.defaultBlockState().asBlockData();
+        var collection = world.getBlockAt(FAKE_COLLECTION.getX(), FAKE_COLLECTION.getY(), FAKE_COLLECTION.getZ());
+        var deprecated = world.getBlockAt(FAKE_DEPRECATED.getX(), FAKE_DEPRECATED.getY(), FAKE_DEPRECATED.getZ());
+        var otherWorld = org.mockito.Mockito.mock(World.class);
+        var foreign = org.mockito.Mockito.mock(org.bukkit.block.BlockState.class);
+        org.mockito.Mockito.when(foreign.isPlaced()).thenReturn(true);
+        org.mockito.Mockito.when(foreign.getWorld()).thenReturn(otherWorld);
+        expectFailure(IllegalArgumentException.class, () -> player.sendBlockChange(null, gold));
+        expectFailure(IllegalArgumentException.class, () -> player.sendBlockChange(single, null));
+        expectFailure(IllegalArgumentException.class, () -> player.sendBlockChanges(null));
+        expectFailure(IllegalArgumentException.class, () -> player.sendBlockChanges(Arrays.asList(foreign, null)));
+        var collectionState = collection.getState();
+        var deprecatedState = deprecated.getState();
+        CompletableFuture.runAsync(() -> {
+            player.sendBlockChange(single, gold);
+            player.sendBlockChange(new Location(otherWorld, FAKE_FOREIGN.getX(), FAKE_FOREIGN.getY(), FAKE_FOREIGN.getZ()), gold);
+            player.sendBlockChanges(List.of(foreign, collectionState));
+            player.sendBlockChanges(List.of(deprecatedState), true);
+        }).join();
+        if (!world.getBlockAt(single).getType().isAir() || !collection.getType().isAir()
+            || !deprecated.getType().isAir()) {
+            throw new AssertionError("Fake block update modified the world");
+        }
+
+        expectFailure(IllegalArgumentException.class, () -> player.setCompassTarget(null));
+        player.setCompassTarget(new Location(world, COMPASS_TARGET.getX() + 0.5, COMPASS_TARGET.getY(),
+            COMPASS_TARGET.getZ(), 35f, -10f));
+        if (!player.getCompassTarget().equals(new Location(world, COMPASS_TARGET.getX(), COMPASS_TARGET.getY(),
+            COMPASS_TARGET.getZ())) || !spawn.equals(world.getSpawnLocation())) {
+            throw new AssertionError("Private compass change lost its target or changed the world spawn");
+        }
+
+        var name = Component.text(player.getName());
+        if (!player.displayName().equals(name) || !player.getDisplayName().equals(player.getName())) {
+            throw new AssertionError("Display name did not default to the account name");
+        }
+        var hero = Component.text("Hero");
+        player.displayName(hero);
+        if (!hero.equals(player.displayName()) || !"Hero".equals(player.getDisplayName())) {
+            throw new AssertionError("Adventure display name did not round-trip");
+        }
+        var serializer = LegacyComponentSerializer.legacySection();
+        String legacyName = ChatColor.GOLD + "Champion" + ChatColor.RED;
+        var legacyComponent = serializer.deserialize(legacyName);
+        player.setDisplayName(legacyName);
+        if (!legacyComponent.equals(player.displayName())
+            || !(serializer.serialize(legacyComponent) + ChatColor.getLastColors(legacyName)).equals(player.getDisplayName())) {
+            throw new AssertionError("Legacy display name lost its trailing color");
+        }
+        player.displayName(null);
+        if (!name.equals(player.displayName())) throw new AssertionError("Adventure display name did not reset");
+        player.displayName(hero);
+        player.setDisplayName(null);
+        if (!name.equals(player.displayName()) || !player.getName().equals(player.getDisplayName())) {
+            throw new AssertionError("Legacy display name did not reset");
+        }
+
+        CompletableFuture.runAsync(() -> {
+            for (Runnable write : List.<Runnable>of(() -> player.setLevel(5), () -> player.setExp(0.5f),
+                () -> player.giveExp(15), () -> player.giveExpLevels(2), () -> player.setTotalExperience(301))) {
+                expectFailureMessage(IllegalStateException.class, "Not on player owner", write);
+            }
+        }).join();
+        expectFailure(IllegalArgumentException.class, () -> player.setExp(-0.1f));
+        expectFailure(IllegalArgumentException.class, () -> player.setExp(1.1f));
+        expectFailure(IllegalArgumentException.class, () -> player.setExp(Float.NaN));
+        expectFailure(IllegalArgumentException.class, () -> player.setLevel(-1));
+        expectFailure(IllegalArgumentException.class, () -> player.setTotalExperience(-1));
+        player.setLevel(5);
+        player.setExp(0.5f);
+        if (player.getLevel() != 5 || player.getExp() != 0.5f || player.getExpToLevel() != 17) {
+            throw new AssertionError("XP level and progress edits were not visible on the owner");
+        }
+        player.giveExp(15);
+        if (player.getLevel() != 6 || player.getExp() != XP_PROGRESS || player.getTotalExperience() != 15) {
+            throw new AssertionError("XP point grant did not cross the level boundary");
+        }
+        player.giveExpLevels(2);
+        player.setTotalExperience(301);
+        if (player.getLevel() != 8 || player.getExpToLevel() != 23 || player.getExp() != XP_PROGRESS
+            || player.getTotalExperience() != 301) {
+            throw new AssertionError("XP level grant and earned total were not independent");
+        }
+        var marker = Component.text(PRESENTATION_END);
+        player.sendMessage(marker);
+        Objects.requireNonNull(Bukkit.getPlayerExact("BridgeObserver")).sendMessage(marker);
+    }
+
+    private static void verifyPrivatePlayerPackets(LocalClient client, boolean recipient) throws Exception {
+        var blocks = new HashSet<BlockPos>();
+        boolean compass = false, xp = false, done = false;
+        while (!done || recipient && (blocks.size() != 3 || !compass || !xp)) {
+            var packet = client.receivePlayPacket();
+            if (packet instanceof ClientboundBlockUpdatePacket block) {
+                var pos = block.getPos();
+                if (pos.equals(FAKE_FOREIGN)) throw new AssertionError("Received a foreign world's fake block");
+                if (Set.of(FAKE_SINGLE, FAKE_COLLECTION, FAKE_DEPRECATED).contains(pos)) {
+                    var expected = pos.equals(FAKE_SINGLE) ? Blocks.GOLD_BLOCK : Blocks.AIR;
+                    if (!recipient || !block.getBlockState().is(expected) || !blocks.add(pos)) {
+                        throw new AssertionError("Unexpected fake block update " + pos);
+                    }
+                }
+            } else if (packet instanceof ClientboundSetDefaultSpawnPositionPacket change
+                && change.respawnData().pos().equals(COMPASS_TARGET)) {
+                var data = change.respawnData();
+                if (!recipient || compass || !data.dimension().equals(Level.OVERWORLD)
+                    || data.yaw() != 35f || data.pitch() != -10f) {
+                    throw new AssertionError("Unexpected private compass packet " + data);
+                }
+                compass = true;
+            } else if (packet instanceof ClientboundSetExperiencePacket change && change.getTotalExperience() == 301) {
+                if (!recipient || xp || change.getExperienceProgress() != XP_PROGRESS || change.getExperienceLevel() != 8) {
+                    throw new AssertionError("Unexpected private experience packet");
+                }
+                xp = true;
+            } else if (packet instanceof ClientboundSystemChatPacket chat && chat.content().getString().equals(PRESENTATION_END)) {
+                done = true;
             }
         }
     }
@@ -3281,6 +3422,10 @@ final class LiveApiProbe {
                     verifyVelocityAndSwing(host, plugin, player);
                     return true;
                 }
+                if (args.length == 1 && args[0].equals("privateplayer")) {
+                    verifyPrivatePlayerState(player);
+                    return true;
+                }
                 verifyCommandDispatch(host, plugin, player);
                 verifyMotionAndVisualMutators(player);
                 verifyPotionEffects(host, plugin, player);
@@ -3682,6 +3827,9 @@ final class LiveApiProbe {
                 throw new AssertionError("Unexpected ability flags " + flight);
             }
             if (explosionPackets != 2) throw new AssertionError("Expected two approved explosion packets, got " + explosionPackets);
+            client.command(PLAYER_STATE_COMMAND + " privateplayer");
+            verifyPrivatePlayerPackets(client, true);
+            verifyPrivatePlayerPackets(observer, false);
             client.command(PLAYER_STATE_COMMAND + " velocityswing");
             verifyVelocityAndSwingPackets(client, playerId);
             verifyVelocityAndSwingPackets(observer, playerId);
