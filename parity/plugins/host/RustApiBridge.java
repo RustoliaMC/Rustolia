@@ -172,7 +172,7 @@ final class RustApiBridge {
         configFlags = configFlagsHandle(symbols);
 
         menuOpen = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_menu_open"),
-            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
         menuClose = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_menu_close"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
         var lookup = MethodHandles.lookup();
@@ -285,10 +285,10 @@ final class RustApiBridge {
         return rows.rows;
     }
 
-    int openMenu(int id, int token, int size, byte[] payload, MemorySegment dispatch) {
+    int openMenu(int id, int token, int kind, int size, byte[] payload, MemorySegment dispatch) {
         try (var arena = Arena.ofConfined()) {
             var read = linker.upcallStub(menuWord.bindTo(payload), MENU_WORD, arena);
-            return (int) menuOpen.invokeExact(id, token, size, payload.length, read, dispatch);
+            return (int) menuOpen.invokeExact(id, token, kind, size, payload.length, read, dispatch);
         } catch (Throwable failure) {
             throw new IllegalStateException(failure);
         }

@@ -12472,5 +12472,47 @@
     "kind": "unit",
     "behavior": "Validator traverses nested parts and sequences before parent callbacks and skips final or null arrays.",
     "test": "src/canvas_runtime/tests.rs#validator_traverses_nested_parts_and_sequences_before_parent_callbacks"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHumanEntity.java",
+    "kind": "unit",
+    "behavior": "The custom menu ABI validates chest row sizes and distinguishes five-slot hopper and nine-slot grid shapes. The drag exchange checks missing, denied, oversized and invalid reply writes.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#custom_menu_kind_and_drag_callback_bounds"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftServer.java",
+    "kind": "integration",
+    "behavior": "The Java host probe in parity/jvm/test.sh exercises the default, String and Adventure component InventoryType factories for hopper, dispenser and dropper. It checks live view types and custom titles. The Rust TCP fixture verifies hopper screen ID 16 and generic_3x3 ID 6, exact top plus player slot counts, pickup and close.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/event/inventory/InventoryDragEvent.java",
+    "kind": "integration",
+    "behavior": "The Java host probe in parity/jvm/test.sh checks an EVEN veto and approved SINGLE drag across top and bottom slots, including the raw and converted slot sets, old and proposed cursors, a capped destination, exclusion of a different stack, and a listener cursor replacement. The probe also verifies one-slot pickup and creative middle-drag behavior.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/inventory/AbstractContainerMenu.java",
+    "kind": "integration",
+    "behavior": "The Rust TCP fixture sends mode-5 start, add and end packets and checks the staged raw slots and cursor stacks received by the native callback. It verifies authoritative full resync after denial and after accepting a cursor override.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftHopper.java",
+    "kind": "integration",
+    "behavior": "The Java host probe in parity/jvm/test.sh checks the 5-slot placed and detached inventories, default snapshot configuration, forced update and owner rejection. The Rust fixture checks slot and bulk payload bounds and reads the component-bearing last slot from the Anvil chunk after shutdown.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftDispenser.java",
+    "kind": "integration",
+    "behavior": "The Java host probe in parity/jvm/test.sh checks the 9-slot placed and detached inventories, default snapshot configuration, forced update and owner rejection. The Rust fixture checks slot and bulk payload bounds and reads the component-bearing last slot from the Anvil chunk after shutdown.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/block/CraftDropper.java",
+    "kind": "integration",
+    "behavior": "The Java host probe in parity/jvm/test.sh checks the 9-slot placed and detached inventories, default snapshot configuration, forced update and owner rejection. The Rust fixture checks slot and bulk payload bounds and reads the component-bearing last slot from the Anvil chunk after shutdown.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
   }
 ]

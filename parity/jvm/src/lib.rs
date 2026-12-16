@@ -367,19 +367,20 @@ pub extern "C" fn rustolia_run_demo(visit: Option<Visit>) -> i32 {
     if result.is_ok() { 0 } else { -1 }
 }
 
-/// Open a plugin chest with a synchronous payload reader. The dispatch
+/// Open a plugin menu with a synchronous payload reader. The dispatch
 /// callback must remain valid until the live session shuts down.
 // SAFETY: this library owns this symbol with this C ABI.
 #[unsafe(no_mangle)]
 pub extern "C" fn rustolia_plugin_api_menu_open(
     id: i32,
     token: i32,
+    kind: i32,
     size: i32,
     length: i32,
     read: Option<api_bridge::menus::ReadWord>,
     dispatch: Option<commands::Dispatch>,
 ) -> i32 {
-    api_bridge::menus::open(id, token, size, length, read, dispatch)
+    api_bridge::menus::open(id, token, kind, size, length, read, dispatch)
 }
 
 // SAFETY: this library owns this symbol with this C ABI.

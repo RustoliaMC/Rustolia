@@ -425,14 +425,23 @@ impl WorldAccess {
     }
 
     fn plugin_storage_grid(&self, state: &BlockState) -> Option<StorageGrid> {
-        if *state.name() != "minecraft:chest"
-            && *state.name() != "minecraft:trapped_chest"
-            && *state.name() != "minecraft:barrel"
-        {
-            return None;
+        let capacity = self.plugin_container_size(&state.name().to_string_lossy())?;
+        if *state.name() == crate::chunk::HOPPER {
+            return Some(StorageGrid::PLUGIN_HOPPER);
         }
         StorageGrid::for_block(state, self.barrel_rows)
-            .filter(|grid| !grid.is_half() && grid.capacity() == crate::chunk::CHEST_SLOTS)
+            .filter(|grid| !grid.is_half() && grid.capacity() == capacity)
+    }
+
+    pub fn plugin_container_size(&self, material: &str) -> Option<usize> {
+        match material {
+            "minecraft:chest" | "minecraft:trapped_chest" => Some(crate::chunk::CHEST_SLOTS),
+            "minecraft:barrel" if self.barrel_rows == 3 => Some(crate::chunk::CHEST_SLOTS),
+            crate::chunk::HOPPER => Some(StorageGrid::PLUGIN_HOPPER.capacity()),
+            "minecraft:dispenser" => Some(StorageGrid::DISPENSER.capacity()),
+            "minecraft:dropper" => Some(StorageGrid::DROPPER.capacity()),
+            _ => None,
+        }
     }
 
     /// Edit a resident column synchronously on its tick owner.
@@ -440,7 +449,7 @@ impl WorldAccess {
         self.plugin_edit_block(pos, state_id, None)
     }
 
-    /// A slot edit preserves other slots. A bulk edit publishes all 27 slots together.
+    /// A slot edit preserves other slots. A bulk edit publishes all slots together.
     /// A snapshot update also restores its captured block data when allowed.
     pub fn plugin_write_container(
         &self,

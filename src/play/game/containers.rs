@@ -1455,13 +1455,20 @@ impl Player {
         session: &mut Session<'_>,
         data: &[u8],
     ) -> io::Result<()> {
-        let click = Click::decode(data, session.registry)?;
+        let mut click = Click::decode(data, session.registry)?;
         self.poll_menu(session)?;
         if self.menus.active.id() != click.container_id {
             return Ok(());
         }
-        if self.menus.plugin.is_some() && !self.allow_plugin_click(session, &click)? {
-            return self.resync_click(session, &click);
+        let creative = self.abilities.mode == GameMode::Creative;
+        if self.menus.plugin.is_some() {
+            if let Some(pickup) = self.menus.active.single_drag_click(&click, creative) {
+                self.menus.active.reset_drag();
+                click = pickup;
+            }
+            if !self.allow_plugin_click(session, &click)? {
+                return self.resync_click(session, &click);
+            }
         }
         if self.menus.active.is_lectern()
             || self.abilities.mode == GameMode::Spectator && self.menus.plugin.is_none()
@@ -1476,7 +1483,6 @@ impl Player {
         {
             active.set_bookshelves(Self::bookshelves(session, pos));
         }
-        let creative = self.abilities.mode == GameMode::Creative;
         let mut xp = self.experience;
         let mut changes = if active.is_anvil() {
             active.click_anvil(&mut inventory, &click, creative, session.registry, &mut xp)?
@@ -1491,6 +1497,19 @@ impl Player {
         };
         if changes.ignored {
             return Ok(());
+        }
+
+        if self.menus.plugin.is_some()
+            && let Some(drag) = &changes.drag
+        {
+            // End the sequence even when a listener rejects the staged changes.
+            self.menus.active.reset_drag();
+            let Some(cursor) = self.plugin_drag_cursor(session, &active, &inventory, drag)? else {
+                self.poll_plugin_menu(session)?;
+                return self.resync_click(session, &click);
+            };
+            active.set_plugin_cursor(cursor);
+            changes.resync = true;
         }
 
         // Keep a reversible inventory snapshot for disconnect and autosave.

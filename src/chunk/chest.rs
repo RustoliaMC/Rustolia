@@ -160,6 +160,14 @@ impl StorageGrid {
         rows: 1,
     };
 
+    // Hopper simulates its own block entity. Use the same plugin storage
+    // transaction as the other inventories while preserving its cooldown.
+    pub(crate) const PLUGIN_HOPPER: Self = Self {
+        kind: super::HOPPER,
+        paired: false,
+        rows: 0,
+    };
+
     pub const DROPPER: Self = Self {
         kind: DROPPER,
         ..Self::DISPENSER
@@ -221,6 +229,9 @@ impl StorageGrid {
         self.rows
     }
     pub fn capacity(self) -> usize {
+        if self == Self::PLUGIN_HOPPER {
+            return 5;
+        }
         usize::from(self.rows) * 9
     }
     pub fn is_half(self) -> bool {
@@ -264,6 +275,10 @@ impl StorageGrid {
         pos: [i32; 3],
         registry: &RegistrySnapshot,
     ) -> io::Result<Vec<Option<Item>>> {
+        if self == Self::PLUGIN_HOPPER {
+            let [x, y, z] = pos;
+            return Ok(chunk.hopper(x, y, z, registry)?.slots.into());
+        }
         let (_, entity) = self.locate(chunk, pos)?.ok_or_else(missing)?;
         read_contents(entity, self.capacity(), registry, self.is_shulker())
     }
@@ -418,6 +433,19 @@ impl StorageGrid {
         slots: &[Option<Item>],
         registry: &RegistrySnapshot,
     ) -> io::Result<bool> {
+        if self == Self::PLUGIN_HOPPER {
+            let [x, y, z] = pos;
+            let mut hopper = chunk.hopper(x, y, z, registry)?;
+            if hopper.slots == slots {
+                return Ok(false);
+            }
+            let slots: &[_; 5] = slots
+                .try_into()
+                .map_err(|_| invalid("expected five hopper slots"))?;
+            hopper.slots.clone_from(slots);
+            chunk.update_hopper(pos, &hopper, registry)?;
+            return Ok(true);
+        }
         if let Some((index, entity)) = self.locate(chunk, pos)? {
             if read_contents(entity, self.capacity(), registry, self.is_shulker())? == slots {
                 return Ok(false);
@@ -500,6 +528,13 @@ impl StorageGrid {
         held: Option<&Item>,
         registry: &RegistrySnapshot,
     ) -> io::Result<()> {
+        if self == Self::PLUGIN_HOPPER {
+            if held.is_some() || chunk.find_block_entity_id(pos, super::HOPPER)?.is_some() {
+                return Err(invalid("unexpected or occupied hopper"));
+            }
+            let [x, y, z] = pos;
+            return chunk.set_hopper(x, y, z, &super::Hopper::default(), registry);
+        }
         if (self.kind != CHEST
             && !self.is_trapped()
             && !self.is_dispenser_menu()
@@ -539,6 +574,10 @@ impl StorageGrid {
         pos: [i32; 3],
         registry: &RegistrySnapshot,
     ) -> io::Result<(Vec<Option<Item>>, Option<String>)> {
+        if self == Self::PLUGIN_HOPPER {
+            let [x, y, z] = pos;
+            return Ok((chunk.remove_hopper(x, y, z, registry)?.slots.into(), None));
+        }
         if self.kind != CHEST
             && !self.is_trapped()
             && !self.is_dispenser_menu()

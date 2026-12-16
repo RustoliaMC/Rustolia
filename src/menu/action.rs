@@ -144,7 +144,7 @@ pub(super) fn apply(
         registry,
     };
     if click.input == ContainerInput::QuickCraft {
-        action.drag(click, creative);
+        action.drag(click, creative, changes);
         return;
     }
     if action.menu.drag.take().is_some() {
@@ -287,6 +287,11 @@ impl Action<'_> {
         }
         if self.menu.id == 0 && (5..=8).contains(&slot) {
             return u8::from(meta.equipment_slot == Some(10 - slot as u8));
+        }
+        if slot < self.menu.top.len() {
+            return meta
+                .max_stack_size
+                .min(self.menu.plugin_stack_limit.unwrap_or(u8::MAX));
         }
         meta.max_stack_size
     }
@@ -686,7 +691,7 @@ impl Action<'_> {
             && self.get(slot).as_ref().is_none_or(|held| same(held, item))
     }
 
-    fn drag(&mut self, click: &Click, creative: bool) {
+    fn drag(&mut self, click: &Click, creative: bool, changes: &mut Changes) {
         let previous = self.menu.drag.take();
         if previous
             .as_ref()
@@ -725,29 +730,32 @@ impl Action<'_> {
                     return;
                 }
                 let source = item.clone();
-                let mut remaining = item.count;
+                let mut remaining = i32::from(item.count);
                 let amount = match drag.mode {
                     0 => item.count / drag.slots.len() as u8,
                     1 => 1,
                     _ => meta.max_stack_size,
                 };
+                let enough = drag.mode == 2 || usize::from(item.count) >= drag.slots.len();
+                let mut slots = Vec::new();
                 for slot in drag.slots {
-                    if !self.can_drag(slot, &source, meta) {
+                    if !enough || !self.can_drag(slot, &source, meta) {
                         continue;
                     }
                     let held = self.get(slot).as_ref().map_or(0, |s| s.count);
-                    let transfer = amount.min(self.limit(slot, &source, meta).saturating_sub(held));
-                    if transfer == 0 {
-                        continue;
-                    }
                     let mut result = source.clone();
-                    result.count = held + transfer;
-                    remaining = remaining.saturating_sub(transfer);
+                    result.count = (held + amount).min(self.limit(slot, &source, meta));
+                    remaining -= i32::from(result.count) - i32::from(held);
+                    slots.push(slot);
                     *self.get_mut(slot) = Some(result);
                 }
                 let mut cursor = source;
-                cursor.count = remaining;
-                self.menu.cursor = (remaining != 0).then_some(cursor);
+                cursor.count = remaining.clamp(0, i32::from(u8::MAX)) as u8;
+                self.menu.cursor = (cursor.count != 0).then_some(cursor);
+                changes.drag = Some(super::DragChanges {
+                    right: drag.mode == 1,
+                    slots,
+                });
             }
             _ => {}
         }

@@ -1013,7 +1013,9 @@ final class LiveApiProbe {
         private final InventoryView crafting;
         private final List<Reason> closes = new ArrayList<>();
         private boolean cancelOpen = true, cancelClick = true, disconnect;
-        private int opens, clicks;
+        private int opens, clicks, drags, singleSlotDrags;
+        private Inventory small;
+        private Reason smallClose;
 
         MenuProbe(LiveHost host, Plugin plugin, Player player) {
             super(COMMAND);
@@ -1035,6 +1037,14 @@ final class LiveApiProbe {
                     throw new AssertionError("Unexpected custom chest overload result");
                 }
             }
+            for (var type : List.of(InventoryType.HOPPER, InventoryType.DISPENSER, InventoryType.DROPPER)) {
+                for (var custom : List.of(Bukkit.createInventory(null, type),
+                    Bukkit.createInventory(player, type, "Legacy"), Bukkit.createInventory(player, type, TITLE))) {
+                    if (custom.getType() != type || custom.getSize() != type.getDefaultSize()) {
+                        throw new AssertionError("Unexpected inventory factory layout for " + type);
+                    }
+                }
+            }
             inventory = Bukkit.createInventory(null, 27, TITLE);
             inventory.setItem(0, new ItemStack(Material.DIAMOND, 3));
             inventory.setItem(1, excalibur());
@@ -1047,7 +1057,7 @@ final class LiveApiProbe {
             }).join();
             host.manager.registerEvent(InventoryOpenEvent.class, this, EventPriority.NORMAL, (ignored, raw) -> {
                 var event = (InventoryOpenEvent) raw;
-                if (event.getPlayer() != player) return;
+                if (event.getPlayer() != player || small != null) return;
                 var view = event.getView();
                 if (!host.ownsEntity(player) || view.getTopInventory() != inventory
                     || view.getBottomInventory() != player.getInventory() || !view.title().equals(TITLE)) {
@@ -1059,6 +1069,13 @@ final class LiveApiProbe {
             host.manager.registerEvent(InventoryClickEvent.class, this, EventPriority.NORMAL, (ignored, raw) -> {
                 var event = (InventoryClickEvent) raw;
                 if (event.getWhoClicked() != player) return;
+                if (small != null) {
+                    if (event.getRawSlot() == 3 && event.getClick() == ClickType.RIGHT
+                        && event.getAction() == InventoryAction.PLACE_ONE && event.getView().getTopInventory() == small) {
+                        singleSlotDrags++;
+                    }
+                    return;
+                }
                 boolean bottom = clicks == 2;
                 if (!host.ownsEntity(player) || event.getView() != player.getOpenInventory()
                     || event.getInventory() != inventory || event.getRawSlot() != (bottom ? 56 : 0)
@@ -1072,9 +1089,57 @@ final class LiveApiProbe {
                 clicks++;
                 event.setCancelled(cancelClick);
             }, plugin);
+            host.manager.registerEvent(org.bukkit.event.inventory.InventoryDragEvent.class, this, EventPriority.NORMAL, (ignored, raw) -> {
+                var event = (org.bukkit.event.inventory.InventoryDragEvent) raw;
+                if (event.getWhoClicked() != player) return;
+                if (drags == 2) {
+                    int bottom = small.getSize() + 23;
+                    if (!host.ownsEntity(player) || event.getView() != player.getOpenInventory()
+                        || event.getType() != org.bukkit.event.inventory.DragType.EVEN
+                        || !event.getRawSlots().equals(java.util.Set.of(3, bottom))
+                        || !stack(event.getOldCursor(), Material.EMERALD, 1)
+                        || !stack(event.getNewItems().get(3), Material.EMERALD, 2)
+                        || !stack(event.getNewItems().get(bottom), Material.EMERALD, 64)
+                        || event.getCursor() == null || !event.getCursor().isEmpty()) {
+                        throw new AssertionError("Unexpected creative drag event");
+                    }
+                    drags++;
+                    return;
+                }
+                boolean right = drags == 1;
+                int bottom = small.getSize() + 25;
+                if (!host.ownsEntity(player) || event.getView() != player.getOpenInventory()
+                    || event.getInventory() != small
+                    || event.getType() != (right ? org.bukkit.event.inventory.DragType.SINGLE : org.bukkit.event.inventory.DragType.EVEN)
+                    || !event.getRawSlots().equals(java.util.Set.of(1, bottom))
+                    || !event.getInventorySlots().equals(java.util.Set.of(1, 34))
+                    || !event.getNewItems().keySet().equals(event.getRawSlots())
+                    || !stack(event.getNewItems().get(1), Material.DIAMOND, 2)
+                    || !stack(event.getNewItems().get(bottom), Material.DIAMOND, right ? 1 : 3)
+                    || !stack(event.getOldCursor(), Material.DIAMOND, 6)
+                    || !stack(event.getCursor(), Material.DIAMOND, right ? 4 : 2)
+                    || !stack(player.getItemOnCursor(), Material.DIAMOND, right ? 4 : 2)
+                    || !stack(small.getItem(1), Material.DIAMOND, 1) || event.getView().getItem(bottom) != null) {
+                    throw new AssertionError("Unexpected drag event " + event.getNewItems());
+                }
+                drags++;
+                if (right) {
+                    event.setCursor(new ItemStack(Material.EMERALD, 2));
+                } else {
+                    event.setCursor(new ItemStack(Material.GOLD_INGOT));
+                    event.setCancelled(true);
+                }
+            }, plugin);
             host.manager.registerEvent(InventoryCloseEvent.class, this, EventPriority.NORMAL, (ignored, raw) -> {
                 var event = (InventoryCloseEvent) raw;
                 if (event.getPlayer() != player) return;
+                if (small != null) {
+                    if (!host.ownsEntity(player) || event.getView().getTopInventory() != small) {
+                        throw new AssertionError("Unexpected small menu close");
+                    }
+                    smallClose = event.getReason();
+                    return;
+                }
                 if (!host.ownsEntity(player) || event.getView() != player.getOpenInventory()
                     || event.getView().getTopInventory() != inventory) {
                     throw new AssertionError("Unexpected close event view or owner");
@@ -1100,8 +1165,37 @@ final class LiveApiProbe {
 
         @Override public Plugin getPlugin() { return plugin; }
 
+        private static boolean stack(ItemStack item, Material material, int count) {
+            return item != null && item.getType() == material && item.getAmount() == count;
+        }
+
         private static boolean diamonds(ItemStack item) {
-            return item != null && item.getType() == Material.DIAMOND && item.getAmount() == 3;
+            return stack(item, Material.DIAMOND, 3);
+        }
+
+        private void openSmall(InventoryType type) {
+            small = switch (type) {
+                case HOPPER -> Bukkit.createInventory(player, type, TITLE);
+                case DISPENSER -> Bukkit.createInventory(null, type, "Legacy");
+                case DROPPER -> Bukkit.createInventory(null, type);
+                default -> throw new AssertionError(type);
+            };
+            smallClose = null;
+            if (type == InventoryType.HOPPER) {
+                small.setItem(0, new ItemStack(Material.DIAMOND, 6));
+                small.setItem(1, new ItemStack(Material.DIAMOND));
+                small.setItem(2, excalibur());
+                small.setMaxStackSize(2);
+            } else {
+                small.setItem(0, new ItemStack(Material.DIAMOND, 3));
+            }
+            var menu = type == InventoryType.HOPPER ? org.bukkit.inventory.MenuType.HOPPER
+                : org.bukkit.inventory.MenuType.GENERIC_3X3;
+            var view = player.openInventory(small);
+            if (view == null || player.getOpenInventory() != view || view.getTopInventory() != small
+                || view.getType() != type || view.getMenuType() != menu) {
+                throw new AssertionError("Unexpected small menu view");
+            }
         }
 
         private void open(int count) {
@@ -1146,6 +1240,44 @@ final class LiveApiProbe {
                         throw new AssertionError("Client close did not restore the crafting view");
                     }
                 }
+                case "HOPPER", "DISPENSER", "DROPPER" -> openSmall(InventoryType.valueOf(args[0]));
+                case "drag-veto" -> {
+                    if (drags != 1 || !stack(small.getItem(1), Material.DIAMOND, 1)
+                        || player.getInventory().getItem(34) != null
+                        || !stack(player.getItemOnCursor(), Material.DIAMOND, 6)) {
+                        throw new AssertionError("Cancelled drag changed authoritative Bukkit state");
+                    }
+                }
+                case "drag-commit" -> {
+                    if (drags != 2 || !stack(small.getItem(1), Material.DIAMOND, 2)
+                        || !stack(player.getInventory().getItem(34), Material.DIAMOND, 1)
+                        || !stack(player.getItemOnCursor(), Material.EMERALD, 2)) {
+                        throw new AssertionError("Allowed drag did not commit both inventories and the event cursor");
+                    }
+                    verifyExcalibur(small.getItem(2));
+                }
+                case "drag-pickup" -> {
+                    if (drags != 2 || singleSlotDrags != 1
+                        || !stack(small.getItem(3), Material.EMERALD, 1)
+                        || !stack(player.getItemOnCursor(), Material.EMERALD, 1)) {
+                        throw new AssertionError("One-slot Quick Craft did not use the normal click event");
+                    }
+                }
+                case "drag-creative" -> player.setGameMode(GameMode.CREATIVE);
+                case "drag-clone-report" -> {
+                    if (drags != 3 || !stack(small.getItem(3), Material.EMERALD, 2)
+                        || !stack(player.getInventory().getItem(32), Material.EMERALD, 64)
+                        || !player.getItemOnCursor().isEmpty()) {
+                        throw new AssertionError("Creative drag did not synchronize both inventories");
+                    }
+                    player.setGameMode(GameMode.ADVENTURE);
+                }
+                case "small-close" -> {
+                    if (smallClose != Reason.PLAYER || player.getOpenInventory() != crafting) {
+                        throw new AssertionError("Client close did not restore the crafting view");
+                    }
+                    small = null;
+                }
                 case "disconnect" -> {
                     open(4);
                     disconnect = true;
@@ -1182,7 +1314,7 @@ final class LiveApiProbe {
         private static ClientboundContainerSetContentPacket content(LocalClient client, int id) throws Exception {
             while (true) {
                 var contents = next(client, ClientboundContainerSetContentPacket.class);
-                if (contents.containerId() == id && contents.items().size() == 63) return contents;
+                if (contents.containerId() == id) return contents;
             }
         }
 
@@ -1226,7 +1358,98 @@ final class LiveApiProbe {
             }
             client.send(client.server, new ServerboundContainerClosePacket(reopened.containerId()));
             phase(client, "player-close", true);
+            verifySmallPackets(client);
             openPacket(client, "disconnect");
+        }
+
+        private static void verifySmallPackets(LocalClient client) throws Exception {
+            for (var type : List.of(InventoryType.HOPPER, InventoryType.DISPENSER, InventoryType.DROPPER)) {
+                boolean hopper = type == InventoryType.HOPPER;
+                int size = type.getDefaultSize();
+                client.command(COMMAND + " " + type.name());
+                var screen = next(client, ClientboundOpenScreenPacket.class);
+                var menu = hopper ? net.minecraft.world.inventory.MenuType.HOPPER
+                    : net.minecraft.world.inventory.MenuType.GENERIC_3x3;
+                if (screen.getType() != menu
+                    || hopper && (!screen.getTitle().getString().equals("Plugin Shop") || !screen.getTitle().getStyle().isBold())
+                    || type == InventoryType.DISPENSER && !screen.getTitle().getString().equals("Legacy")) {
+                    throw new AssertionError("Unexpected small menu screen " + screen.getType() + " " + screen.getTitle());
+                }
+                int id = screen.getContainerId();
+                var initial = content(client, id);
+                if (initial.items().size() != size + 36 || !initial.items().getFirst().is(Items.DIAMOND)) {
+                    throw new AssertionError("Unexpected small menu contents");
+                }
+                client.click(id, 32767, 0, 0, ContainerInput.PICKUP);
+                var picked = content(client, id);
+                if (!picked.items().getFirst().isEmpty() || !picked.carriedItem().is(Items.DIAMOND)
+                    || picked.carriedItem().getCount() != (hopper ? 6 : 3)) {
+                    throw new AssertionError("Small menu pickup did not reach the cursor");
+                }
+                if (hopper) {
+                    int bottom = size + 25;
+                    drag(client, id, picked.stateId(), 0, bottom);
+                    var denied = content(client, id);
+                    if (denied.items().get(1).getCount() != 1 || !denied.items().get(bottom).isEmpty()
+                        || !denied.carriedItem().is(Items.DIAMOND) || denied.carriedItem().getCount() != 6) {
+                        throw new AssertionError("Drag veto did not resynchronize the authoritative stacks");
+                    }
+                    phase(client, "drag-veto", true);
+                    drag(client, id, denied.stateId(), 4, bottom);
+                    var allowed = content(client, id);
+                    if (!allowed.items().get(1).is(Items.DIAMOND) || allowed.items().get(1).getCount() != 2
+                        || !allowed.items().get(bottom).is(Items.DIAMOND) || allowed.items().get(bottom).getCount() != 1
+                        || !allowed.carriedItem().is(Items.EMERALD) || allowed.carriedItem().getCount() != 2) {
+                        throw new AssertionError("Allowed drag did not sync slots and cursor override");
+                    }
+                    phase(client, "drag-commit", true);
+                    client.click(id, allowed.stateId(), -999, 4, ContainerInput.QUICK_CRAFT);
+                    client.click(id, allowed.stateId(), 3, 5, ContainerInput.QUICK_CRAFT);
+                    client.click(id, 32767, -999, 6, ContainerInput.QUICK_CRAFT);
+                    var single = content(client, id);
+                    if (!single.items().get(3).is(Items.EMERALD) || single.items().get(3).getCount() != 1
+                        || !single.carriedItem().is(Items.EMERALD) || single.carriedItem().getCount() != 1) {
+                        throw new AssertionError("One-slot drag did not place one emerald");
+                    }
+                    phase(client, "drag-pickup", true);
+                    client.command(COMMAND + " drag-creative");
+                    ClientboundGameEventPacket gameMode;
+                    do {
+                        gameMode = next(client, ClientboundGameEventPacket.class);
+                    } while (gameMode.getEvent() != ClientboundGameEventPacket.CHANGE_GAME_MODE || gameMode.getParam() != 1);
+                    int creativeBottom = size + 23;
+                    client.click(id, single.stateId(), -999, 8, ContainerInput.QUICK_CRAFT);
+                    client.click(id, single.stateId(), 3, 9, ContainerInput.QUICK_CRAFT);
+                    client.click(id, single.stateId(), creativeBottom, 9, ContainerInput.QUICK_CRAFT);
+                    client.click(id, single.stateId(), -999, 10, ContainerInput.QUICK_CRAFT);
+                    var cloned = content(client, id);
+                    if (!cloned.items().get(3).is(Items.EMERALD) || cloned.items().get(3).getCount() != 2
+                        || !cloned.items().get(creativeBottom).is(Items.EMERALD)
+                        || cloned.items().get(creativeBottom).getCount() != 64 || !cloned.carriedItem().isEmpty()) {
+                        throw new AssertionError("Unexpected creative drag packet state");
+                    }
+                    phase(client, "drag-clone-report", true);
+                } else {
+                    int bottom = size + 24;
+                    client.click(id, 32767, bottom, 0, ContainerInput.PICKUP);
+                    var placed = content(client, id);
+                    if (!placed.items().get(bottom).is(Items.DIAMOND) || !placed.carriedItem().isEmpty()) {
+                        throw new AssertionError("Grid menu placement missed the bottom inventory");
+                    }
+                    // Free the same bottom slot for the next grid menu.
+                    client.click(id, placed.stateId(), bottom, 0, ContainerInput.PICKUP);
+                }
+                client.send(client.server, new ServerboundContainerClosePacket(id));
+                phase(client, "small-close", true);
+            }
+        }
+
+        private static void drag(LocalClient client, int id, int state, int mode, int bottom) throws Exception {
+            client.click(id, state, -999, mode, ContainerInput.QUICK_CRAFT);
+            for (int slot : new int[] {1, 2, bottom, bottom}) {
+                client.click(id, state, slot, mode + 1, ContainerInput.QUICK_CRAFT);
+            }
+            client.click(id, state, -999, mode + 2, ContainerInput.QUICK_CRAFT);
         }
 
         private static <T extends net.minecraft.network.protocol.Packet<?>> T next(LocalClient client, Class<T> type)
@@ -1534,6 +1757,48 @@ final class LiveApiProbe {
         if (snap.update(false) || block.getType() != Material.STONE || !snap.update(true, false)
             || block.getType() != Material.BARREL || !emeralds.equals(inventory.getItem(4))) {
             throw new AssertionError("Barrel snapshot force update behaved incorrectly");
+        }
+    }
+
+    private static void verifySmallBlockContainers(World world, int flags) {
+        boolean configuredSnapshot = (flags & RustApiBridge.TILE_ENTITY_SNAPSHOTS) != 0;
+        int x = 40;
+        for (var material : List.of(Material.HOPPER, Material.DISPENSER, Material.DROPPER)) {
+            var block = world.getBlockAt(x++, 88, 44);
+            block.setType(material, false);
+            var type = BlockContainers.stateType(material);
+            var live = type.cast(block.getState(false));
+            var snapshot = type.cast(block.getState(true));
+            var inventory = live.getInventory();
+            int size = material == Material.HOPPER ? 5 : 9;
+            if (type.cast(block.getState()).isSnapshot() != configuredSnapshot || live.isSnapshot()
+                || !snapshot.isSnapshot() || inventory.getSize() != size
+                || snapshot.getSnapshotInventory().getSize() != size
+                || !inventory.getType().name().equals(material.name()) || inventory.getHolder() != live) {
+                throw new AssertionError("Unexpected " + material + " state or inventory");
+            }
+            var sword = excalibur();
+            inventory.setItem(size - 1, sword);
+            verifyExcalibur(live.getSnapshotInventory().getItem(size - 1));
+            verifyExcalibur(snapshot.getInventory().getItem(size - 1));
+            if (!snapshot.getSnapshotInventory().isEmpty()) {
+                throw new AssertionError("Live inventory leaked into the captured " + material);
+            }
+            snapshot.getSnapshotInventory().setItem(size - 1, sword);
+            inventory.clear(size - 1);
+            if (!inventory.isEmpty() || !snapshot.update()) {
+                throw new AssertionError("Snapshot update failed for " + material);
+            }
+            verifyExcalibur(type.cast(block.getState(false)).getInventory().getItem(size - 1));
+            CompletableFuture.runAsync(() -> {
+                expectFailureMessage(IllegalStateException.class, "Wrong block owner", inventory::getContents);
+                expectFailureMessage(IllegalStateException.class, "Wrong block owner", () -> inventory.setItem(0, null));
+            }).join();
+            block.setType(Material.STONE, false);
+            if (snapshot.update(false) || !snapshot.update(true) || block.getType() != material) {
+                throw new AssertionError("Force update failed for " + material);
+            }
+            verifyExcalibur(type.cast(block.getState(false)).getInventory().getItem(size - 1));
         }
     }
 
@@ -2307,6 +2572,7 @@ final class LiveApiProbe {
         }
 
         verifyBlockContainers(world, flags);
+        verifySmallBlockContainers(world, flags);
 
         int editX = EDIT.getX(), editY = EDIT.getY(), editZ = EDIT.getZ();
         var editLocation = new Location(world, editX, editY, editZ);

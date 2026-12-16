@@ -694,6 +694,7 @@ fn menu_abi_rejects_invalid_arguments_and_inactive_sessions() {
             open(
                 id,
                 token,
+                0,
                 size,
                 length,
                 Some(menu_word),
@@ -702,11 +703,45 @@ fn menu_abi_rejects_invalid_arguments_and_inactive_sessions() {
             -1
         );
     }
-    assert_eq!(open(1, 1, 9, length, None, Some(menu_dispatch)), -1);
-    assert_eq!(open(1, 1, 9, length, Some(menu_word), None), -1);
+    assert_eq!(open(1, 1, 0, 9, length, None, Some(menu_dispatch)), -1);
+    assert_eq!(open(1, 1, 0, 9, length, Some(menu_word), None), -1);
     assert_eq!(close(0, 1), -1);
     assert_eq!(close(1, 0), -1);
     assert_eq!(close(1, 1), -1);
+}
+
+#[test]
+fn custom_menu_kind_and_drag_callback_bounds() {
+    use super::menus::{LIMIT, decode_kind};
+    use crate::commands::{menu_exchange, rustolia_command_write};
+    use rustolia::menu::PluginMenuKind::{Chest, Grid, Hopper};
+
+    for rows in 1..=6 {
+        assert_eq!(decode_kind(0, usize::from(rows) * 9), Some(Chest(rows)));
+    }
+    assert_eq!(decode_kind(1, 5), Some(Hopper));
+    assert_eq!(decode_kind(2, 9), Some(Grid));
+    for (kind, size) in [(0, 5), (0, 10), (1, 9), (2, 5), (2, 27), (3, 9)] {
+        assert_eq!(decode_kind(kind, size), None);
+    }
+
+    extern "C" fn reject(_: i32, _: i32, _: i32) -> i32 {
+        0
+    }
+    extern "C" fn deny(_: i32, action: i32, length: i32) -> i32 {
+        if action == 3004 && length == 8 && rustolia_command_write(0, 1) == 0 {
+            return 1;
+        }
+        0
+    }
+    extern "C" fn invalid_write(_: i32, _: i32, _: i32) -> i32 {
+        i32::from(rustolia_command_write(0, 9) == 0)
+    }
+
+    assert_eq!(menu_exchange(reject, 1, 3004, vec![0; 8]), None);
+    assert_eq!(menu_exchange(deny, 1, 3004, vec![0; 8]), Some(vec![0]));
+    assert_eq!(menu_exchange(deny, 1, 3004, vec![0; LIMIT + 1]), None);
+    assert_eq!(menu_exchange(invalid_write, 1, 3004, vec![0; 8]), None);
 }
 
 #[test]
@@ -868,6 +903,11 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     const SLOT: i32 = 36;
     const EDIT: [i32; 3] = [42, 63, 40];
     const CHEST: [i32; 3] = [43, 85, 44];
+    const SMALL_CONTAINERS: [(&str, i32, [i32; 3]); 3] = [
+        ("minecraft:hopper", 5, [43, 87, 44]),
+        ("minecraft:dispenser", 9, [45, 87, 44]),
+        ("minecraft:dropper", 9, [47, 87, 44]),
+    ];
     extern "C" fn container_word(_: i32, _: i32, _: i64) {}
     const SHEEP: &[u8] = b"minecraft:sheep";
     const UNSUPPORTED: &[u8] = b"minecraft:player";
@@ -952,7 +992,37 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     let stone = registry.id("minecraft:block", "minecraft:stone").unwrap();
     let furnace = registry.default_block_state("minecraft:furnace").unwrap();
     let chest = registry.default_block_state("minecraft:chest").unwrap() as i32;
+    let small_containers = SMALL_CONTAINERS.map(|(name, size, pos)| {
+        (
+            registry.default_block_state(name).unwrap() as i32,
+            size,
+            pos,
+        )
+    });
     let diamond = registry.id("minecraft:item", "minecraft:diamond").unwrap();
+    let mut stored_component = rustolia::nbt::Compound::new();
+    stored_component.insert("wave", rustolia::nbt::Tag::Int(87));
+    let stored_component =
+        rustolia::nbt::write_network(&rustolia::nbt::Tag::Compound(stored_component)).unwrap();
+    let mut body = PacketWriter::new();
+    body.var_int(2).unwrap();
+    body.var_int(diamond as i32).unwrap();
+    body.put(&[1, 0]).unwrap();
+    body.var_int(
+        registry
+            .id("minecraft:data_component_type", "minecraft:custom_data")
+            .unwrap() as i32,
+    )
+    .unwrap();
+    body.var_int(stored_component.len() as i32).unwrap();
+    body.put(&stored_component).unwrap();
+    let body = body.finish();
+    let small_payload = [&[body.len() as u8][..], &body].concat();
+    let component_stack = menu::read_plugin_stacks(&small_payload, 1, &registry)
+        .unwrap()
+        .pop()
+        .unwrap()
+        .unwrap();
     let sheep = registry
         .id("minecraft:entity_type", "minecraft:sheep")
         .unwrap();
@@ -1057,6 +1127,26 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 STACK_PAYLOAD.set([&[body.len() as u8][..], &body].concat());
                 assert_eq!(write(0, body.len() as i32 + 1), 1);
                 assert!(container_read(0, x, y, z, chest, Some(container_word)) > 27);
+                for (state, size, [x, y, z]) in small_containers {
+                    assert_eq!(block_set(0, x, y, z, state), 1);
+                    assert_eq!(
+                        container_read(0, x, y, z, state, Some(container_word)),
+                        size
+                    );
+                    let write = |slot, length| {
+                        container_write(0, x, y, z, state, slot, -1, length, Some(stack_word))
+                    };
+                    STACK_PAYLOAD.set(vec![0; 54]);
+                    assert_eq!(write(-1, 2 * size - 2), -1);
+                    assert_eq!(write(-1, 2 * size), -1);
+                    STACK_PAYLOAD.set([1, 0].repeat(size as usize));
+                    assert_eq!(write(-1, 2 * size), 1);
+                    STACK_PAYLOAD.set(small_payload.clone());
+                    let len = small_payload.len() as i32;
+                    assert_eq!(write(size, len), -1);
+                    assert_eq!(write(size - 1, len), 1);
+                    assert!(container_read(0, x, y, z, state, Some(container_word)) > size);
+                }
                 STACK_PAYLOAD.with_borrow_mut(Vec::clear);
                 let operations = [
                     rustolia_plugin_api_player_send_message(
@@ -1233,12 +1323,12 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     strike(0, x, y + 14., z, 0),
                 ];
                 assert_eq!(
-                    menu_open(id, 1, 5, 22, Some(menu_word), Some(menu_dispatch)),
+                    menu_open(id, 1, 0, 5, 22, Some(menu_word), Some(menu_dispatch)),
                     -1
                 );
-                assert_eq!(menu_open(id, 1, 9, 22, Some(menu_word), None), -1);
+                assert_eq!(menu_open(id, 1, 0, 9, 22, Some(menu_word), None), -1);
                 assert_eq!(
-                    menu_open(id, 1, 9, 22, Some(menu_word), Some(menu_dispatch)),
+                    menu_open(id, 1, 0, 9, 22, Some(menu_word), Some(menu_dispatch)),
                     1
                 );
                 assert_eq!(menu_close(id, 1), 1);
@@ -1315,6 +1405,13 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 container_write(0, x, y, z, chest, 0, -1, 2, Some(stack_word)),
                 -2
             );
+            for (state, size, [x, y, z]) in small_containers {
+                assert_eq!(container_read(0, x, y, z, state, Some(container_word)), -2);
+                assert_eq!(
+                    container_write(0, x, y, z, state, size - 1, -1, 2, Some(stack_word)),
+                    -2
+                );
+            }
             let mut client = connect("Bridge")?;
             let outcome = receive
                 .recv_timeout(Duration::from_secs(5))
@@ -1327,7 +1424,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 assert_eq!(edit_state(i32::MAX, field, 0), -1);
             }
             assert_eq!(
-                menu_open(outcome.0, 1, 9, 22, Some(menu_word), Some(menu_dispatch)),
+                menu_open(outcome.0, 1, 0, 9, 22, Some(menu_word), Some(menu_dispatch)),
                 -2
             );
             assert_eq!(menu_close(outcome.0, 1), -2);
@@ -1580,6 +1677,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             assert!(player_state(outcome.0, 2) <= 0);
             assert_eq!(player_state(outcome.0, 3), 410);
             assert!(capped_saturation && capped_by_food);
+            verify_non_chest_menu_packets(&live, &mut client, outcome.0, CHEST)?;
             verify_spawned_entity_abi_packets(&live.world, &registry, &mut client, spawned, SPAWN)?;
             let (send_blast, receive_blast) = mpsc::channel();
             live.world
@@ -2055,6 +2153,19 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 rustolia::chunk::StorageGrid::SINGLE_CHEST.read(&stored, CHEST, &registry)?;
             assert_eq!(slots[0], Some(Item::new("minecraft:diamond", 3)?));
             assert!(slots[1..].iter().all(Option::is_none));
+            for (index, (_, size, pos)) in small_containers.into_iter().enumerate() {
+                let slots: Vec<_> = match index {
+                    0 => stored
+                        .hopper(pos[0], pos[1], pos[2], &registry)?
+                        .slots
+                        .into(),
+                    1 => rustolia::chunk::StorageGrid::DISPENSER.read(&stored, pos, &registry)?,
+                    _ => rustolia::chunk::StorageGrid::DROPPER.read(&stored, pos, &registry)?,
+                };
+                assert_eq!(slots.len(), size as usize);
+                assert!(slots[..slots.len() - 1].iter().all(Option::is_none));
+                assert_eq!(slots.last(), Some(&Some(component_stack.clone())));
+            }
             assert_eq!(
                 BLAST_BLOCKS.map(|[x, y, z]| registry.block_id(stored.block(x, y, z).unwrap())),
                 [
@@ -2085,6 +2196,218 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     assert!(rustolia_plugin_api_player_health(id).is_nan());
     assert_eq!(player_state(id, 4), i64::MIN);
     assert_eq!(edit_state(id, 2, 0), -1);
+}
+
+fn verify_non_chest_menu_packets(
+    live: &crate::live::LiveAccess,
+    client: &mut rustolia::protocol::Connection<std::net::TcpStream>,
+    player: i32,
+    [x, _, z]: [i32; 3],
+) -> std::io::Result<()> {
+    use crate::{
+        commands::{rustolia_command_read, rustolia_command_write},
+        rustolia_plugin_api_menu_close as close, rustolia_plugin_api_menu_open as open,
+    };
+    use rustolia::{
+        menu,
+        protocol_game::{ItemStack, PacketReader, PacketWriter, WireCodec},
+    };
+    use std::{io, sync::mpsc, time::Duration};
+
+    static DRAGS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+    extern "C" fn dispatch(_: i32, action: i32, length: i32) -> i32 {
+        match action {
+            3000 | 3003 => 1,
+            3001 | 3002 => i32::from(rustolia_command_write(1 << 56, 1) == 0),
+            3004 => {
+                let mut bytes = Vec::new();
+                for offset in (0..length).step_by(8) {
+                    let word = rustolia_command_read(offset).to_be_bytes();
+                    bytes.extend_from_slice(&word[..(length - offset).min(8) as usize]);
+                }
+                let mut drags = DRAGS.lock().unwrap();
+                drags.push(bytes);
+                // Veto the first drag. Approve the second with an empty cursor.
+                if drags.len() == 1 {
+                    i32::from(rustolia_command_write(0, 1) == 0)
+                } else {
+                    i32::from(
+                        rustolia_command_write(i64::from_be_bytes([1, 1, 0, 0, 0, 0, 0, 0]), 3)
+                            == 0,
+                    )
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    fn content(
+        client: &mut rustolia::protocol::Connection<std::net::TcpStream>,
+        id: i32,
+        size: i32,
+    ) -> io::Result<(i32, Vec<ItemStack>, ItemStack)> {
+        loop {
+            let packet = client.receive()?;
+            if packet.id != menu::SET_CONTENT {
+                continue;
+            }
+            let mut reader = PacketReader::new(&packet.payload, None)?;
+            if reader.var_int()? != id {
+                continue;
+            }
+            let state = reader.var_int()?;
+            assert_eq!(reader.var_int()?, size + 36);
+            let items = (0..size + 36)
+                .map(|_| ItemStack::read(&mut reader))
+                .collect::<io::Result<Vec<_>>>()?;
+            let cursor = ItemStack::read(&mut reader)?;
+            reader.finish()?;
+            return Ok((state, items, cursor));
+        }
+    }
+
+    let schedule = |action: fn(i32) -> i32| -> io::Result<()> {
+        let (send, receive) = mpsc::channel();
+        live.world
+            .scheduler()
+            .schedule(ChunkPos::new(x >> 4, z >> 4), 1, None, move |_, _| {
+                let _ = send.send(action(player));
+            })
+            .map_err(io::Error::other)?;
+        assert_eq!(
+            receive
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(io::Error::other)?,
+            1
+        );
+        Ok(())
+    };
+    let diamond = live
+        .registry
+        .id("minecraft:item", "minecraft:diamond")
+        .unwrap();
+    let counts = |stack: &ItemStack| match stack {
+        ItemStack::Empty => 0,
+        ItemStack::Present(value) => {
+            assert_eq!(value.item_id, diamond);
+            value.count
+        }
+    };
+    let click =
+        |client: &mut rustolia::protocol::Connection<_>, id, state, slot: i16, button, mode| {
+            let mut body = PacketWriter::new();
+            body.var_int(id)?;
+            body.var_int(state)?;
+            body.put(&slot.to_be_bytes())?;
+            body.put(&[button, mode, 0, 0])?;
+            client.send(menu::CONTAINER_CLICK, &body.finish())
+        };
+    fn open_fixture(player: i32, kind: i32, size: i32) -> i32 {
+        open(
+            player,
+            kind + 1,
+            kind,
+            size,
+            STACK_PAYLOAD.with_borrow(|payload| payload.len() as i32),
+            Some(stack_word),
+            Some(dispatch),
+        )
+    }
+    for (kind, size, type_id) in [(1, 5, 16), (2, 9, 6)] {
+        let mut payload = rustolia::nbt::write_network(&rustolia::nbt::Tag::String("Small".into()))
+            .map_err(io::Error::other)?;
+        let mut stack = vec![];
+        menu::write_stack(&mut stack, &live.registry, Some(&Item::new("diamond", 3)?))?;
+        payload.push(stack.len() as u8);
+        payload.extend(stack);
+        payload.extend([1, 0].repeat(size as usize - 1));
+
+        let (send, receive) = mpsc::channel();
+        live.world
+            .scheduler()
+            .schedule(ChunkPos::new(x >> 4, z >> 4), 1, None, move |_, _| {
+                STACK_PAYLOAD.set(std::mem::take(&mut payload));
+                let result = open_fixture(player, kind, size);
+                STACK_PAYLOAD.with_borrow_mut(Vec::clear);
+                let _ = send.send(result);
+            })
+            .map_err(io::Error::other)?;
+        assert_eq!(
+            receive
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(io::Error::other)?,
+            1
+        );
+        let id = loop {
+            let packet = client.receive()?;
+            if packet.id == menu::OPEN_SCREEN {
+                let mut reader = PacketReader::new(&packet.payload, None)?;
+                let id = reader.var_int()?;
+                assert_eq!(reader.var_int()?, type_id);
+                break id;
+            }
+        };
+        let (_, slots, cursor) = content(client, id, size)?;
+        assert_eq!((counts(&slots[0]), counts(&cursor)), (3, 0));
+        click(client, id, 32767, 0, 0, 0)?;
+        let (state, slots, cursor) = content(client, id, size)?;
+        assert_eq!((counts(&slots[0]), counts(&cursor)), (0, 3));
+        if kind == 1 {
+            let bottom = size as usize + 25;
+            DRAGS.lock().unwrap().clear();
+            let mut state = state;
+            for mode in [0, 4] {
+                click(client, id, state, -999, mode, 5)?;
+                click(client, id, state, 1, mode + 1, 5)?;
+                click(client, id, state, bottom as i16, mode + 1, 5)?;
+                click(client, id, state, -999, mode + 2, 5)?;
+                let (next, slots, cursor) = content(client, id, size)?;
+                state = next;
+                let expected = if mode == 0 { (0, 0, 3) } else { (1, 1, 0) };
+                assert_eq!(
+                    (counts(&slots[1]), counts(&slots[bottom]), counts(&cursor)),
+                    expected
+                );
+            }
+            let records = std::mem::take(&mut *DRAGS.lock().unwrap());
+            assert_eq!(records.len(), 2);
+            for (mode, bytes) in records.into_iter().enumerate() {
+                let mut expected = (kind + 1).to_be_bytes().to_vec();
+                expected.push(mode as u8);
+                for count in [3, 1] {
+                    menu::write_stack(
+                        &mut expected,
+                        &live.registry,
+                        Some(&Item::new("diamond", count)?),
+                    )?;
+                }
+                expected.push(2);
+                for slot in [1, bottom] {
+                    expected.push(slot as u8);
+                    menu::write_stack(
+                        &mut expected,
+                        &live.registry,
+                        Some(&Item::new("diamond", 1)?),
+                    )?;
+                }
+                assert_eq!(bytes, expected);
+            }
+            schedule(|id| close(id, 2))?;
+        } else {
+            click(client, id, 32767, 0, 0, 0)?;
+            let (_, slots, cursor) = content(client, id, size)?;
+            assert_eq!((counts(&slots[0]), counts(&cursor)), (3, 0));
+            schedule(|id| close(id, 3))?;
+        }
+        loop {
+            let packet = client.receive()?;
+            if packet.id == menu::CLOSE_SCREEN {
+                assert_eq!(packet.payload, [id as u8]);
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn verify_spawned_entity_abi_packets(

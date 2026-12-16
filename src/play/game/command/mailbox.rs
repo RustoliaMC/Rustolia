@@ -67,6 +67,7 @@ pub(in crate::play) enum Request {
     },
     PluginOpenMenu {
         token: i32,
+        kind: crate::menu::PluginMenuKind,
         title: crate::nbt::Tag,
         contents: Vec<Option<crate::player_data::Item>>,
         callback: crate::play::roster::PluginMenuCallback,
@@ -777,11 +778,12 @@ impl Player {
                 }
                 Request::PluginOpenMenu {
                     token,
+                    kind,
                     title,
                     contents,
                     callback,
                 } => {
-                    self.open_plugin_menu(session, token, title, contents, callback)?;
+                    self.open_plugin_menu(session, token, kind, title, contents, callback)?;
                 }
                 Request::PluginCloseMenu(token) => self.close_plugin_menu(session, token)?,
                 Request::Whisper(packet) => super::message::receive(session, &packet)?,

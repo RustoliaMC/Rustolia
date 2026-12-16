@@ -40,6 +40,38 @@ use std::io;
 pub type Inventory = [Option<Item>; 41];
 pub const OUTSIDE: i16 = -999;
 
+/// The custom menu shape is independent of its slot count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginMenuKind {
+    Chest(u8),
+    Hopper,
+    Grid,
+}
+
+impl PluginMenuKind {
+    pub fn slots(self) -> usize {
+        match self {
+            Self::Chest(rows) => usize::from(rows) * 9,
+            Self::Hopper => 5,
+            Self::Grid => 9,
+        }
+    }
+
+    pub(crate) fn create(self, id: u8, contents: Vec<Option<Item>>) -> io::Result<Menu> {
+        match self {
+            Self::Chest(rows) => Menu::chest(id, rows, contents),
+            Self::Hopper => Menu::hopper(id, contents),
+            Self::Grid => Menu::chest(id, 1, contents),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct DragChanges {
+    pub right: bool,
+    pub slots: Vec<usize>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ContainerInput {
@@ -90,6 +122,7 @@ pub struct Changes {
     /// All player inventory changes, including offhand swaps in a chest.
     pub player_slots: Vec<usize>,
     pub cursor_changed: bool,
+    pub(crate) drag: Option<DragChanges>,
     pub dropped: Vec<Item>,
     /// Full synchronization is needed after applying a stale-state click.
     pub resync: bool,
@@ -161,6 +194,7 @@ pub struct Menu {
     id: u8,
     rows: u8,
     hopper: bool,
+    plugin_stack_limit: Option<u8>,
     horse: Option<crate::mobs::Kind>,
     shulker: bool,
     lectern: bool,
@@ -234,6 +268,7 @@ impl Menu {
             id: 0,
             rows: 0,
             hopper: false,
+            plugin_stack_limit: None,
             horse: None,
             shulker: false,
             lectern: false,
@@ -273,6 +308,7 @@ impl Menu {
             id,
             rows,
             hopper: false,
+            plugin_stack_limit: None,
             horse: None,
             shulker: false,
             lectern: false,
@@ -375,6 +411,37 @@ impl Menu {
             self.top.len() + 36
         }
     }
+    pub(crate) fn set_plugin_cursor(&mut self, cursor: Option<Item>) {
+        self.cursor = cursor;
+    }
+
+    pub(crate) fn set_plugin_stack_limit(&mut self, limit: u8) {
+        self.plugin_stack_limit = Some(limit);
+    }
+
+    pub(crate) fn reset_drag(&mut self) {
+        self.drag = None;
+    }
+
+    pub(crate) fn single_drag_click(&self, click: &Click, creative: bool) -> Option<Click> {
+        let drag = self.drag.as_ref()?;
+        if click.input != ContainerInput::QuickCraft
+            || click.button & 3 != 2
+            || click.slot >= self.slot_count() as i16
+            || click.slot < -1 && click.slot != OUTSIDE
+            || drag.slots.len() != 1
+            || self.cursor.is_none()
+            || drag.mode == 2 && !creative
+        {
+            return None;
+        }
+        let mut pickup = click.clone();
+        pickup.slot = drag.slots[0] as i16;
+        pickup.button = drag.mode as i8;
+        pickup.input = ContainerInput::Pickup;
+        Some(pickup)
+    }
+
     pub fn cursor(&self) -> Option<&Item> {
         self.cursor.as_ref()
     }

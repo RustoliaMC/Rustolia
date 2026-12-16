@@ -1,4 +1,4 @@
-//! Owner-local access to 27-slot block inventories.
+//! Owner-local access to placed block inventories.
 
 use super::{entities::read_stack_payload, menus};
 use crate::plugins::live_access;
@@ -59,11 +59,16 @@ pub(crate) fn write(
     }
 
     let state_id = u32::try_from(state_id).ok()?;
+    let state = live.registry.block_state(state_id)?;
+    let size = world.plugin_container_size(&state.name)?;
+    if slot.is_some_and(|slot| slot >= size) {
+        return None;
+    }
     let items = if slot.is_some() {
         vec![read_stack_payload(&live.registry, length, read)?]
     } else {
         let length = usize::try_from(length).ok()?;
-        if !(2 * CHEST_SLOTS..=LIMIT).contains(&length) {
+        if !(2 * size..=size * menus::LIMIT).contains(&length) {
             return None;
         }
         let read = read?;
@@ -72,7 +77,7 @@ pub(crate) fn write(
             let word = read(offset as i32).to_be_bytes();
             bytes.extend_from_slice(&word[..(length - offset).min(8)]);
         }
-        menu::read_plugin_stacks(&bytes, CHEST_SLOTS, &live.registry).ok()?
+        menu::read_plugin_stacks(&bytes, size, &live.registry).ok()?
     };
     match world.plugin_write_container(pos, state_id, slot, update, items) {
         Ok(success) => Some(i32::from(success)),

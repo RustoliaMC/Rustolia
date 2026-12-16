@@ -3,6 +3,7 @@ import io.netty.buffer.Unpooled;
 import io.papermc.paper.adventure.PaperAdventure;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -23,6 +24,7 @@ import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent.Reason;
+import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.Inventory;
@@ -30,6 +32,7 @@ import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.MenuType;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.inventory.CraftAbstractInventoryView;
+import org.bukkit.craftbukkit.inventory.CraftInventory;
 import org.bukkit.craftbukkit.inventory.CraftInventoryCustom;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
 
@@ -37,10 +40,10 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
 
-/** Couples a Bukkit custom chest and its view to a connection's native menu token. */
+/** Couples a Bukkit custom inventory and its view to a connection's native menu token. */
 final class PluginMenus {
     static final int LIMIT = 256 * 1024;
-    private static final int PULL = 3000, CLICK = 3001, COMMIT = 3002, CLOSE = 3003;
+    private static final int PULL = 3000, CLICK = 3001, COMMIT = 3002, CLOSE = 3003, DRAG = 3004;
     private static final byte[] EMPTY = {}, ALLOW = {1}, DENY = {0};
     private final LiveHost host;
     private final MemorySegment callback;
@@ -53,7 +56,7 @@ final class PluginMenus {
     }
 
     static boolean isCallback(int action) {
-        return action >= PULL && action <= CLOSE;
+        return action >= PULL && action <= DRAG;
     }
 
     private static final class View extends CraftAbstractInventoryView {
@@ -81,6 +84,8 @@ final class PluginMenus {
         @Override public String getOriginalTitle() { return getTitle(); }
         @Override public MenuType getMenuType() {
             if (token == 0) return null;
+            if (getType() == InventoryType.HOPPER) return MenuType.HOPPER;
+            if (getType() == InventoryType.DISPENSER || getType() == InventoryType.DROPPER) return MenuType.GENERIC_3X3;
             return switch (top.getSize() / 9) {
                 case 1 -> MenuType.GENERIC_9X1;
                 case 2 -> MenuType.GENERIC_9X2;
@@ -126,12 +131,21 @@ final class PluginMenus {
         Preconditions.checkArgument(inventory != null, "Inventory cannot be null");
         requireOwner(player);
         int size = inventory.getSize();
-        if (inventory.getType() != InventoryType.CHEST || size < 9 || size > 54 || size % 9 != 0) {
-            throw new UnsupportedOperationException("Live custom menus require a chest with 9 to 54 slots");
-        }
+        int kind = switch (inventory.getType()) {
+            case CHEST -> size >= 9 && size <= 54 && size % 9 == 0 ? 0 : -1;
+            case HOPPER -> size == 5 ? 1 : -1;
+            case DISPENSER, DROPPER -> size == 9 ? 2 : -1;
+            default -> -1;
+        };
+        if (kind < 0) throw new UnsupportedOperationException("Unsupported live custom inventory layout");
         int id = player.getEntityId();
         var previous = active.get(id);
-        var title = inventory instanceof CraftInventoryCustom custom ? custom.title() : inventory.getType().defaultTitle();
+        var title = inventory.getType().defaultTitle();
+        if (inventory instanceof CraftInventoryCustom custom) {
+            title = custom.title();
+        } else if (inventory instanceof CraftInventory craft && craft.getInventory() instanceof net.minecraft.world.Nameable named) {
+            title = PaperAdventure.asAdventure(named.getDisplayName());
+        }
         int token = tokens.updateAndGet(value -> value == Integer.MAX_VALUE ? 1 : value + 1);
         var view = new View(token, player, inventory, title);
         var event = new InventoryOpenEvent(view);
@@ -144,7 +158,7 @@ final class PluginMenus {
             ComponentSerialization.TRUSTED_STREAM_CODEC.encode(output, PaperAdventure.asVanilla(windowTitle));
             view.published = contents(inventory);
             output.writeBytes(view.published);
-            if (host.api.openMenu(id, token, size, bytes(output), callback) != 1) {
+            if (host.api.openMenu(id, token, kind, size, bytes(output), callback) != 1) {
                 throw new IllegalStateException("Live custom menu open was rejected");
             }
         } finally {
@@ -242,11 +256,16 @@ final class PluginMenus {
             return switch (action) {
                 case PULL -> {
                     var contents = contents(view.top);
-                    if (Arrays.equals(view.published, contents)) yield EMPTY;
+                    byte limit = (byte) Math.clamp(view.top.getMaxStackSize(), 0, 99);
+                    if (contents.length >= LIMIT || Arrays.equals(view.published, contents)) yield new byte[] {limit};
                     view.published = contents;
-                    yield contents;
+                    byte[] reply = new byte[contents.length + 1];
+                    reply[0] = limit;
+                    System.arraycopy(contents, 0, reply, 1, contents.length);
+                    yield reply;
                 }
                 case CLICK -> click(view, input);
+                case DRAG -> drag(view, input);
                 case COMMIT -> commit(view, input);
                 case CLOSE -> {
                     var reason = switch (input.readUnsignedByte()) {
@@ -280,6 +299,38 @@ final class PluginMenus {
         event.setCancelled(view.player.getGameMode() == GameMode.SPECTATOR);
         host.manager.callEvent(event);
         return !event.isCancelled() && active.get(view.player.getEntityId()) == view ? ALLOW : DENY;
+    }
+
+    private byte[] drag(View view, RegistryFriendlyByteBuf input) {
+        int mode = input.readUnsignedByte();
+        if (mode > 1) return DENY;
+        var oldCursor = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
+        var cursor = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
+        int size = input.readUnsignedByte();
+        int bound = view.top.getSize() + 36;
+        if (oldCursor.isEmpty() || size > bound) return DENY;
+        var items = new HashMap<Integer, org.bukkit.inventory.ItemStack>();
+        for (int i = 0; i < size; i++) {
+            int slot = input.readUnsignedByte();
+            if (slot >= bound || items.containsKey(slot)) return DENY;
+            items.put(slot, CraftItemStack.asBukkitCopy(ItemStack.OPTIONAL_STREAM_CODEC.decode(input)));
+        }
+        if (input.isReadable()) return DENY;
+        var event = new InventoryDragEvent(view, CraftItemStack.asBukkitCopy(cursor),
+            CraftItemStack.asBukkitCopy(oldCursor), mode == 1, items);
+        // CraftBukkit exposes the proposed carried stack through the view during dispatch.
+        view.cursor = cursor;
+        try {
+            host.manager.callEvent(event);
+            if (event.isCancelled() || active.get(view.player.getEntityId()) != view) return DENY;
+            var stack = PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(event.getCursor()));
+            var reply = new byte[stack.length + 1];
+            reply[0] = 1;
+            System.arraycopy(stack, 0, reply, 1, stack.length);
+            return reply;
+        } finally {
+            view.cursor = oldCursor;
+        }
     }
 
     private record SlotChange(int slot, ItemStack before, ItemStack after) {}

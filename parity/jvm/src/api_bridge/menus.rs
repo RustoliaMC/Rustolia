@@ -1,4 +1,4 @@
-//! Custom chest requests use the live player's mailbox. Menu callbacks
+//! Custom menu requests use the live player's mailbox. Menu callbacks
 //! retain the host's session-scoped command stub until the connection ends.
 
 use super::super::commands::{Dispatch, menu_exchange};
@@ -9,10 +9,22 @@ use std::sync::Arc;
 pub(crate) const LIMIT: usize = 256 * 1024;
 pub(crate) type ReadWord = extern "C" fn(i32) -> i64;
 
+pub(crate) fn decode_kind(kind: i32, size: usize) -> Option<menu::PluginMenuKind> {
+    use menu::PluginMenuKind::{Chest, Grid, Hopper};
+
+    match (kind, size) {
+        (0, 9..=54) if size.is_multiple_of(9) => Some(Chest((size / 9) as u8)),
+        (1, 5) => Some(Hopper),
+        (2, 9) => Some(Grid),
+        _ => None,
+    }
+}
+
 /// The payload is a network NBT title followed by size-delimited stacks.
 pub(crate) fn open(
     id: i32,
     token: i32,
+    kind: i32,
     size: i32,
     length: i32,
     read: Option<ReadWord>,
@@ -20,13 +32,9 @@ pub(crate) fn open(
 ) -> i32 {
     ffi(|| {
         let size = usize::try_from(size).ok()?;
+        let kind = decode_kind(kind, size)?;
         let length = usize::try_from(length).ok()?;
-        if id <= 0
-            || token <= 0
-            || !(9..=54).contains(&size)
-            || !size.is_multiple_of(9)
-            || !(size * 2 + 1..=LIMIT).contains(&length)
-        {
+        if id <= 0 || token <= 0 || !(size * 2 + 1..=LIMIT).contains(&length) {
             return None;
         }
         let (read, dispatch) = (read?, dispatch?);
@@ -43,7 +51,7 @@ pub(crate) fn open(
         let items = menu::read_plugin_stacks(&payload[offset..], size, &live.registry).ok()?;
         let callback = Arc::new(move |action, input| menu_exchange(dispatch, id, action, input));
         live.players
-            .plugin_open_menu(id, token, title, items, callback)
+            .plugin_open_menu(id, token, kind, title, items, callback)
             .map(i32::from)
     })
 }

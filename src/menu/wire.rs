@@ -798,6 +798,18 @@ impl Menu {
         self.open_with_title(Tag::Compound(title), registry)
     }
 
+    pub(crate) fn open_type_for_plugin(
+        &self,
+        kind: super::PluginMenuKind,
+        title: Tag,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Vec<u8>> {
+        if kind == super::PluginMenuKind::Grid {
+            return self.open_type("minecraft:generic_3x3", title, registry);
+        }
+        self.open_with_title(title, registry)
+    }
+
     pub(crate) fn open_with_title(
         &self,
         title: Tag,

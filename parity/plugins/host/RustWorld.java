@@ -960,7 +960,7 @@ final class RustWorld {
         var pos = new BlockPos(target.getX(), target.getY(), target.getZ());
         var state = new CraftBlockState(null, pos, initial) {};
         var beacon = detached && view == org.bukkit.block.Beacon.class ? BeaconEvents.snapshot(target) : null;
-        var container = view == org.bukkit.block.Chest.class || view == org.bukkit.block.Barrel.class
+        var container = BlockContainers.supports(initial.getBukkitMaterial())
             ? new BlockContainers(api, dimension, target, initial, detached) : null;
         return adapter(view, (proxy, method, args) -> switch (method.getName()) {
             case "getX" -> target.getX();
@@ -1086,9 +1086,9 @@ final class RustWorld {
                             () -> LecternEvents.snapshot(target), detach);
                         if (lectern != null) yield lectern;
                     }
-                    if (BlockContainers.supports(state.getBukkitMaterial())) {
-                        yield snapshot(target, state, false, state.is(Blocks.BARREL)
-                            ? org.bukkit.block.Barrel.class : org.bukkit.block.Chest.class, detach, null);
+                    var storage = BlockContainers.stateType(state.getBukkitMaterial());
+                    if (storage != null) {
+                        yield snapshot(target, state, false, storage, detach, null);
                     }
                     Class<? extends org.bukkit.block.BlockState> type = switch (state.getBukkitMaterial()) {
                         case BREWING_STAND -> org.bukkit.block.BrewingStand.class;

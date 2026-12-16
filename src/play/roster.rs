@@ -751,22 +751,27 @@ impl PlayerEntities {
         self.plugin_command(id, mailbox::Request::PluginSetItem { slot, item })
     }
 
-    /// Queue a validated plugin chest on its player's connection.
+    /// Queue a validated plugin menu on its player's connection.
     pub fn plugin_open_menu(
         &self,
         id: i32,
         token: i32,
+        kind: crate::menu::PluginMenuKind,
         title: crate::nbt::Tag,
         contents: Vec<Option<crate::player_data::Item>>,
         callback: PluginMenuCallback,
     ) -> Option<bool> {
-        if token <= 0 || !(9..=54).contains(&contents.len()) || !contents.len().is_multiple_of(9) {
+        if token <= 0
+            || kind.slots() != contents.len()
+            || matches!(kind, crate::menu::PluginMenuKind::Chest(rows) if !(1..=6).contains(&rows))
+        {
             return None;
         }
         self.plugin_command(
             id,
             mailbox::Request::PluginOpenMenu {
                 token,
+                kind,
                 title,
                 contents,
                 callback,
