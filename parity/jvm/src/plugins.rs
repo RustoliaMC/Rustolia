@@ -620,6 +620,26 @@ pub extern "C" fn rustolia_plugin_api_block_at(dimension: i32, x: i32, y: i32, z
     })
 }
 
+/// Write a live block state on the current region.
+/// SAFETY: this library owns this symbol and uses primitive parameters.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_block_set(
+    dimension: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    state_id: i32,
+) -> i32 {
+    use rustolia::play::PluginBlockError;
+    ffi(
+        || match api_blocks::set_live_block(dimension, [x, y, z], state_id as u32) {
+            Ok(changed) => Some(i32::from(changed)),
+            Err(PluginBlockError::WrongOwner) => Some(blocks::WRONG_OWNER),
+            Err(PluginBlockError::Unavailable) => None,
+        },
+    )
+}
+
 /// Resolve a Paper registry key and entry key to the live native ID.
 /// SAFETY: this library owns this symbol and never retains the reader.
 #[unsafe(no_mangle)]
@@ -693,6 +713,29 @@ pub extern "C" fn rustolia_plugin_api_player_has_permission(
 #[unsafe(no_mangle)]
 pub extern "C" fn rustolia_plugin_api_player_set_gamemode(id: i32, mode: i32) -> i32 {
     ffi(|| api_entities::set_gamemode(id, mode).map(i32::from))
+}
+
+/// Queue a player inventory write with a synchronous UTF-8 item ID reader.
+/// SAFETY: this library owns this symbol and never retains the reader.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_set_item(
+    id: i32,
+    slot: i32,
+    count: i32,
+    length: i32,
+    read: Option<extern "C" fn(i32) -> i32>,
+) -> i32 {
+    ffi(|| {
+        if count == 0 && length == 0 {
+            return api_entities::set_item(id, slot, "", 0).map(i32::from);
+        }
+        if count <= 0 || length <= 0 || !(0..=40).contains(&slot) {
+            return None;
+        }
+        let read = read?;
+        let item_id = bridge_text(length, 256, |offset| read(offset))?;
+        api_entities::set_item(id, slot, &item_id, count).map(i32::from)
+    })
 }
 
 /// Report the active Canvas host configuration.

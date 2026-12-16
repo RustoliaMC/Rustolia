@@ -222,6 +222,14 @@ pub struct WorldAccess {
     live: Arc<TickWorld>,
     guard_severity: Arc<RwLock<GuardSeverity>>,
     index: Index,
+    chunk_stores: ChunkStores,
+    dirty: Weak<Dirty>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PluginBlockError {
+    WrongOwner,
+    Unavailable,
 }
 
 impl WorldAccess {
@@ -331,6 +339,89 @@ impl WorldAccess {
         let published = self.index.lock().unwrap().get(&pos)?.upgrade()?;
         Some(published.read().unwrap().clone())
     }
+
+    /// Edit a resident column synchronously on its tick owner.
+    pub fn plugin_set_block(
+        &self,
+        pos @ [x, y, z]: [i32; 3],
+        state_id: u32,
+    ) -> Result<bool, PluginBlockError> {
+        use crate::chunk_wire::ChunkIds;
+        use crate::nbt::Tag;
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        let key = ChunkPos::new(x >> 4, z >> 4);
+        self.guard_chunk(key, "Cannot set plugin block async")
+            .map_err(|_| WrongOwner)?;
+        if !TickWorld::is_worker() || !self.live.owns(key) {
+            return Err(WrongOwner);
+        }
+        if !self.dimension.build_range().contains(&y)
+            || !(-30_000_000..30_000_000).contains(&x)
+            || !(-30_000_000..30_000_000).contains(&z)
+            || !self.live.owns_full_columns(std::iter::once(key))
+        {
+            return Err(Unavailable);
+        }
+
+        let owner = self.live.local_data_owner().ok_or(Unavailable)?;
+        let store = self
+            .chunk_stores
+            .lock()
+            .unwrap()
+            .get(&owner)
+            .and_then(Weak::upgrade)
+            .ok_or(Unavailable)?;
+        // Callbacks inside a terrain transaction cannot re-enter its store.
+        let mut chunks = store.try_lock().map_err(|_| Unavailable)?;
+        let loaded = chunks
+            .get_mut(&key)
+            .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+            .ok_or(Unavailable)?;
+        let registry = loaded.registry.as_deref().ok_or(Unavailable)?;
+        let state = registry.block_state(state_id).ok_or(Unavailable)?;
+        let current = loaded.chunk.read().unwrap().clone();
+        let old = current.block(x, y, z).ok_or(Unavailable)?;
+        let old_id = registry.block_id(old).ok_or(Unavailable)?;
+        if registry
+            .block_metadata(state_id)
+            .is_none_or(|m| m.has_block_entity)
+            || registry
+                .block_metadata(old_id)
+                .is_none_or(|m| m.has_block_entity)
+            || current
+                .block_entities()
+                .map_err(|_| Unavailable)?
+                .iter()
+                .any(|entry| {
+                    let Tag::Compound(fields) = entry else {
+                        return true;
+                    };
+                    fields.get("x") == Some(&Tag::Int(x))
+                        && fields.get("y") == Some(&Tag::Int(y))
+                        && fields.get("z") == Some(&Tag::Int(z))
+                })
+        {
+            return Err(Unavailable);
+        }
+        if old_id == state_id {
+            return Ok(false);
+        }
+        let new = state.pairs().fold(
+            BlockState::new(state.name.as_str()),
+            |block, (key, value)| block.with_property(key, value),
+        );
+        let mut edited = (*current).clone();
+        edited
+            .set_block(x, y, z, new.clone())
+            .map_err(|_| Unavailable)?;
+        let dirty = self.dirty.upgrade().ok_or(Unavailable)?;
+        let _publication = dirty.publication();
+        loaded.replace(Arc::new(edited));
+        dirty.mark(key, loaded);
+        loaded.publish(pos, old, &new);
+        Ok(true)
+    }
 }
 
 struct Loaded {
@@ -413,7 +504,7 @@ impl Loaded {
     }
 }
 
-use level_ticks::Chunks;
+use level_ticks::{ChunkStores, Chunks, RegionChunks};
 type ContainerUpdate = (Arc<ChunkData>, crate::furnace::ResultAwards);
 
 pub(super) const SHRIEKER: &str = "minecraft:sculk_shrieker";
@@ -702,7 +793,8 @@ pub(super) struct World {
     pub enchanting: Option<Arc<crate::enchanting::Enchanting>>,
     pub full_chiseled_bookshelves: bool,
     requests: Arc<Mutex<VecDeque<Request>>>,
-    data_key: DataKey<Chunks>,
+    data_key: DataKey<RegionChunks>,
+    chunk_stores: ChunkStores,
     pub live: Arc<TickWorld>,
     index: Index,
     ground: Arc<std::sync::OnceLock<ground::Ground>>,
@@ -826,7 +918,8 @@ impl World {
         let rate = settings.rate;
         scheduler.set_rate(rate);
         scheduler.set_overloaded_log_millis(settings.overloaded_log_millis)?;
-        let key = Chunks::key();
+        let chunk_stores = ChunkStores::default();
+        let key = Chunks::key(chunk_stores.clone());
         let data_key = key.clone();
         // Folia keeps the fast random stream on RegionizedWorldData. A new
         // child receives its own stream and the merge destination keeps its own.
@@ -881,7 +974,8 @@ impl World {
                 let mut farm_random = data.get_or_create(&farm_key).take();
                 let mut tick_index = std::mem::take(data.get_or_create(&tick_key));
                 let mut fluid_index = std::mem::take(data.get_or_create(&fluid_key));
-                let chunks = data.get_or_create(&key);
+                let mut storage = data.get_or_create(&key).lock();
+                let chunks = &mut *storage;
                 let _publication = pending_chunks.publication();
                 let readiness = if tick.runs_game_elements {
                     live.tick_columns(tick.region, chunks.keys().copied())
@@ -1153,6 +1247,7 @@ impl World {
                     eprintln!("Block scheduling failed with {error}");
                     live.request_stop();
                 }
+                drop(storage);
                 *data.get_or_create(&tick_key) = tick_index;
                 *data.get_or_create(&fluid_key) = fluid_index;
                 *data.get_or_create(&farm_key) = farm_random;
@@ -1245,6 +1340,7 @@ impl World {
                 full_chiseled_bookshelves: false,
                 requests,
                 data_key,
+                chunk_stores,
                 players: Arc::new(players),
                 treasure,
                 levels: Arc::from([save.dimension()]),
@@ -1287,6 +1383,8 @@ impl World {
             live: self.live.clone(),
             guard_severity: self.guard_severity.clone(),
             index: self.index.clone(),
+            chunk_stores: self.chunk_stores.clone(),
+            dirty: Arc::downgrade(&self.dirty),
         }
     }
 
@@ -1482,7 +1580,7 @@ impl World {
                     };
                     if Instant::now() < job.expires {
                         let _publication = dirty.publication();
-                        (job.run)(data.get_or_create(&key));
+                        (job.run)(&mut data.get_or_create(&key).lock());
                     }
                 },
             );

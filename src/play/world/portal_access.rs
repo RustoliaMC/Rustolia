@@ -212,17 +212,18 @@ impl World {
                             let _ = out.send(None);
                             return;
                         }
-                        let chunks = data.get(&key);
+                        let chunks = data.get(&key).map(RegionChunks::lock);
                         let mut snapshots = HashMap::new();
                         for &(pos, _) in area.iter() {
-                            let published = match chunks.and_then(|chunks| chunks.get(&pos)) {
-                                Some(loaded) if loaded.editable => loaded.chunk.clone(),
-                                Some(_) => continue,
-                                None => match dirty.pending(pos) {
-                                    Some(value) => value,
-                                    None => continue,
-                                },
-                            };
+                            let published =
+                                match chunks.as_ref().and_then(|chunks| chunks.get(&pos)) {
+                                    Some(loaded) if loaded.editable => loaded.chunk.clone(),
+                                    Some(_) => continue,
+                                    None => match dirty.pending(pos) {
+                                        Some(value) => value,
+                                        None => continue,
+                                    },
+                                };
                             snapshots.insert(pos, published.read().unwrap().clone());
                         }
                         let _ = out.send(Some(snapshots));

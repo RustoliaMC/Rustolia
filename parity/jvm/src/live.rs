@@ -352,6 +352,10 @@ thread_local! {
     static FRAME: RefCell<Option<Frame>> = const { RefCell::new(None) };
 }
 
+pub(crate) fn in_event_frame() -> bool {
+    FRAME.with_borrow(Option::is_some)
+}
+
 struct ScopedFrame;
 
 impl Drop for ScopedFrame {

@@ -161,20 +161,52 @@ fn player_abi_rejects_calls_without_a_live_session() {
 static LIVE_API_TEST: Mutex<()> = Mutex::new(());
 
 #[test]
+fn mutator_abi_rejects_invalid_arguments_and_inactive_sessions() {
+    use crate::plugins::{
+        rustolia_plugin_api_block_set as block_set, rustolia_plugin_api_player_set_item as set_item,
+    };
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    extern "C" fn invalid_utf8(_: i32) -> i32 {
+        0xff
+    }
+    assert_eq!(block_set(-1, 40, 63, 40, 0), -1);
+    assert_eq!(block_set(0, 40, 63, 40, 0), -1);
+    for (slot, count, length) in [
+        (-1, 0, 0),
+        (41, 0, 0),
+        (0, -1, 1),
+        (0, 0, 1),
+        (0, 1, 0),
+        (0, 1, -1),
+        (0, 1, 257),
+        (0, 1, 1),
+    ] {
+        assert_eq!(set_item(1, slot, count, length, Some(invalid_utf8)), -1);
+    }
+    assert_eq!(set_item(1, 0, 1, 1, None), -1);
+    assert_eq!(set_item(1, 0, 0, 0, None), -1);
+}
+
+#[test]
 #[ignore = "requires the Canvas registry snapshot"]
 fn active_plugin_abi_queries_read_the_joining_players_owner() {
     let _serial = LIVE_API_TEST.lock().unwrap();
     use crate::plugins::{
-        rustolia_plugin_api_block_at, rustolia_plugin_api_block_state,
-        rustolia_plugin_api_config_flags, rustolia_plugin_api_player_has_permission,
-        rustolia_plugin_api_player_health, rustolia_plugin_api_player_send_message,
-        rustolia_plugin_api_player_set_gamemode, rustolia_plugin_api_registry_id,
+        rustolia_plugin_api_block_at, rustolia_plugin_api_block_set as block_set,
+        rustolia_plugin_api_block_state, rustolia_plugin_api_config_flags,
+        rustolia_plugin_api_player_has_permission, rustolia_plugin_api_player_health,
+        rustolia_plugin_api_player_send_message, rustolia_plugin_api_player_set_gamemode,
+        rustolia_plugin_api_player_set_item as set_item, rustolia_plugin_api_registry_id,
     };
     use rustolia::{
+        chunk_wire::ChunkIds,
         play::{
             ControlReply, GameModeCause, LocalServer, PlaySettings, PlayerControl, PlayerEventKind,
         },
         protocol::Connection,
+        protocol_game::{ClientboundGamePacket, ItemStack},
+        storage::RegionFile,
     };
     use std::{fs, net::TcpStream};
 
@@ -183,6 +215,9 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     const ENTRY: &[u8] = b"minecraft:stone";
     const MESSAGE: &str = "Bridge says héllo";
     const ALLOWED: &str = "bridge.allow";
+    const ITEM: &[u8] = b"diamond";
+    const SLOT: i32 = 36;
+    const EDIT: [i32; 3] = [42, 63, 40];
     extern "C" fn visit(_: i64, _: i64) {}
     extern "C" fn state_byte(offset: i32) -> i32 {
         i32::from(STATE[offset as usize])
@@ -198,6 +233,9 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     }
     extern "C" fn invalid_utf8(_: i32) -> i32 {
         0xff
+    }
+    extern "C" fn item_byte(offset: i32) -> i32 {
+        i32::from(ITEM[offset as usize])
     }
 
     let snapshot = std::env::var_os("RUSTOLIA_PLUGIN_REGISTRY")
@@ -220,6 +258,8 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         .default_block_state("minecraft:grass_block")
         .unwrap();
     let stone = registry.id("minecraft:block", "minecraft:stone").unwrap();
+    let furnace = registry.default_block_state("minecraft:furnace").unwrap();
+    let diamond = registry.id("minecraft:item", "minecraft:diamond").unwrap();
 
     let (send, receive) = mpsc::channel();
     let (send_cause, receive_cause) = mpsc::channel();
@@ -273,7 +313,24 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     rustolia_plugin_api_player_has_permission(id, 1, Some(invalid_utf8)),
                     rustolia_plugin_api_player_set_gamemode(id, 4),
                 ];
-                let _ = send.send((id, queries, operations));
+                let [x, y, z] = EDIT;
+                let writes = [
+                    block_set(-1, x, y, z, state as i32),
+                    block_set(0, x + 50_000, y, z, state as i32),
+                    block_set(0, x, 320, z, state as i32),
+                    block_set(0, x, y, z, i32::MAX),
+                    block_set(0, x, y, z, furnace as i32),
+                    block_set(0, x, y, z, state as i32),
+                    block_set(0, x, y, z, state as i32),
+                    rustolia_plugin_api_block_at(0, x, y, z),
+                    set_item(id, SLOT, 1, 1, Some(invalid_utf8)),
+                    set_item(id, SLOT, 1, 1, Some(item_byte)),
+                    set_item(id, SLOT, 65, ITEM.len() as i32, Some(item_byte)),
+                    set_item(i32::MAX, SLOT, 3, ITEM.len() as i32, Some(item_byte)),
+                    set_item(id, SLOT, 3, ITEM.len() as i32, Some(item_byte)),
+                    set_item(id, SLOT, 0, 0, None),
+                ];
+                let _ = send.send((id, queries, operations, writes));
             }
         })),
         ..PlaySettings::default()
@@ -289,7 +346,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         };
         let registration = crate::live::register_server(
             &server,
-            registry,
+            registry.clone(),
             visit,
             (&config).into(),
             Some(permissions),
@@ -330,21 +387,55 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 rustolia::nbt::write_network(&rustolia::nbt::Tag::String(MESSAGE.into()))
                     .map_err(std::io::Error::other)?;
             message.push(0);
-            let (mut delivered, mut changed_mode) = (false, false);
-            while !delivered || !changed_mode {
+            let [x, y, z] = EDIT;
+            assert_eq!(block_set(0, x, y, z, state as i32), -2);
+            let (mut delivered, mut changed_mode, mut changed_block) = (false, false, false);
+            let (mut set, mut cleared) = (false, false);
+            while !delivered || !changed_mode || !changed_block || !cleared {
                 let packet = client.receive()?;
                 delivered |= packet.id == 124 && packet.payload == message;
                 changed_mode |= packet.id == 39 && packet.payload == [3, 64, 0, 0, 0];
+                if matches!(packet.id, 8 | 110) {
+                    match ClientboundGamePacket::decode(packet.id as i32, &packet.payload)? {
+                        ClientboundGamePacket::BlockUpdate(update) if update.pos == EDIT => {
+                            assert_eq!(update.state_id, state);
+                            changed_block = true;
+                        }
+                        ClientboundGamePacket::SetPlayerInventory(update)
+                            if update.slot == SLOT =>
+                        {
+                            match update.contents {
+                                ItemStack::Present(stack) if !set => {
+                                    assert_eq!((stack.item_id, stack.count), (diamond, 3));
+                                    set = true;
+                                }
+                                ItemStack::Empty if set => cleared = true,
+                                stack => panic!("unexpected inventory packet {stack:?}"),
+                            }
+                        }
+                        _ => {}
+                    }
+                }
             }
             Ok(outcome)
         })();
         let shutdown = server.shutdown();
         drop(registration);
         shutdown?;
+        if join.is_ok() {
+            let pos = ChunkPos::new(EDIT[0] >> 4, EDIT[2] >> 4);
+            let stored = RegionFile::open(&world, pos.into())?
+                .read_chunk(pos)?
+                .unwrap();
+            assert_eq!(
+                registry.block_id(stored.block(EDIT[0], EDIT[1], EDIT[2]).unwrap()),
+                Some(state)
+            );
+        }
         join
     })();
     fs::remove_dir_all(&world).unwrap();
-    let (id, queries, operations) = result.unwrap();
+    let (id, queries, operations, writes) = result.unwrap();
     assert_eq!(
         queries,
         (Some(id), state as i32, ground as i32, stone as i32, 20.0)
@@ -352,6 +443,10 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     assert_eq!(
         operations,
         [1, 1, 0, 1, 2, 0, -1, 0, -1, -1, -1, -1, -1, -1]
+    );
+    assert_eq!(
+        writes,
+        [-1, -2, -1, -1, -1, 1, 0, state as i32, -1, -1, -1, 0, 1, 1]
     );
     assert_eq!(receive_cause.try_recv().unwrap(), GameModeCause::Plugin);
     assert!(rustolia_plugin_api_player_health(id).is_nan());

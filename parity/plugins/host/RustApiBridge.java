@@ -26,8 +26,8 @@ final class RustApiBridge {
     private static final FunctionDescriptor READ_KEY = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT);
 
     private final Linker linker = Linker.nativeLinker();
-    private final MethodHandle preflight, blockState, blockAt, registry, health;
-    private final MethodHandle sendMessage, hasPermission, setGameMode, configFlags;
+    private final MethodHandle preflight, blockState, blockAt, blockSet, registry, health;
+    private final MethodHandle sendMessage, hasPermission, setGameMode, setItem, configFlags;
     private final MethodHandle readDescriptor, visit, readKey;
 
     RustApiBridge(SymbolLookup symbols) throws ReflectiveOperationException {
@@ -37,6 +37,8 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS));
         blockAt = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_block_at"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        blockSet = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_block_set"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         registry = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_registry_id"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         health = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_health"),
@@ -46,6 +48,8 @@ final class RustApiBridge {
         hasPermission = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_has_permission"), playerText);
         setGameMode = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_set_gamemode"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
+        setItem = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_set_item"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         configFlags = configFlagsHandle(symbols);
 
         var lookup = MethodHandles.lookup();
@@ -150,6 +154,14 @@ final class RustApiBridge {
         }
     }
 
+    int blockSet(int dimension, int x, int y, int z, int stateId) {
+        try {
+            return (int) blockSet.invokeExact(dimension, x, y, z, stateId);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust block write failed", error);
+        }
+    }
+
     int registryId(String registry, String entry) {
         var reader = new TextReader(registry, entry);
         try (var arena = Arena.ofConfined()) {
@@ -195,6 +207,18 @@ final class RustApiBridge {
             return (int) setGameMode.invokeExact(id, mode);
         } catch (Throwable error) {
             throw new IllegalStateException("Rust player game mode request failed", error);
+        }
+    }
+
+    int playerSetItem(int id, int slot, String itemId, int count) {
+        var reader = new TextReader(itemId, null);
+        try (var arena = Arena.ofConfined()) {
+            var read = linker.upcallStub(MethodHandles.insertArguments(readKey.bindTo(reader), 0, 0), READ_BYTE, arena);
+            int status = (int) setItem.invokeExact(id, slot, count, reader.first.length, read);
+            if (reader.failure != null) throw reader.failure;
+            return status;
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player inventory request failed", error);
         }
     }
 

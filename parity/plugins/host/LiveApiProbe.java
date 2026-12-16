@@ -1,9 +1,12 @@
 import java.net.Socket;
+import java.util.concurrent.CompletableFuture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket;
+import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
+import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
 import net.minecraft.world.InteractionHand;
@@ -19,9 +22,25 @@ import org.bukkit.entity.Player;
 
 final class LiveApiProbe {
     private static final BlockPos FURNACE = new BlockPos(41, 64, 40);
+    private static final BlockPos EDIT = new BlockPos(42, 63, 40);
+    private static final int SLOT = 40;
     private static final String MESSAGE = "Rust bridge says héllo";
+    private static volatile boolean previewVerified;
+
+    static void verifyPreview(LiveHost host, Player player, BlockPos pos, int proposed) {
+        if (!pos.equals(FURNACE)) return;
+        var api = host.api;
+        int dimension = host.worlds.index(player.getWorld());
+        int stone = api.blockStateId("stone");
+        if (stone < 0 || api.blockStateAt(dimension, pos.getX(), pos.getY(), pos.getZ()) != proposed
+            || api.blockSet(dimension, EDIT.getX(), EDIT.getY(), EDIT.getZ(), stone) != -1) {
+            throw new AssertionError("Live block placement preview must be read-only");
+        }
+        previewVerified = true;
+    }
 
     static void verify(LiveHost host, Player player) {
+        if (!previewVerified) throw new AssertionError("Missing live block placement preview");
         var api = host.api;
         var worlds = host.worlds;
         var location = player.getLocation();
@@ -58,6 +77,16 @@ final class LiveApiProbe {
             throw new AssertionError("Furnace state did not honor snapshot defaults and overrides");
         }
 
+        int editX = EDIT.getX(), editY = EDIT.getY(), editZ = EDIT.getZ();
+        int offOwner = CompletableFuture.supplyAsync(() -> api.blockSet(dimension, editX, editY, editZ, state)).join();
+        if (offOwner != -2
+            || api.blockSet(dimension, FURNACE.getX(), FURNACE.getY(), FURNACE.getZ(), state) != -1
+            || api.blockSet(dimension, editX, editY, editZ, state) != 1
+            || api.blockSet(dimension, editX, editY, editZ, state) != 0
+            || api.blockStateAt(dimension, editX, editY, editZ) != state) {
+            throw new AssertionError("Unexpected live block write status");
+        }
+
         int id = player.getEntityId();
         if (api.playerHasPermission(id, "bridge.paper") != 1
             || api.playerHasPermission(id, "bridge.missing") != 0
@@ -68,7 +97,11 @@ final class LiveApiProbe {
             || api.playerSendMessage(id, MESSAGE) != 1
             || api.playerSetGameMode(Integer.MAX_VALUE, 0) != 0
             || api.playerSetGameMode(id, 4) >= 0
-            || api.playerSetGameMode(id, 2) != 1) {
+            || api.playerSetGameMode(id, 2) != 1
+            || api.playerSetItem(Integer.MAX_VALUE, SLOT, "minecraft:diamond", 3) != 0
+            || api.playerSetItem(id, SLOT, "minecraft:diamond", 65) != -1
+            || api.playerSetItem(id, SLOT, "minecraft:diamond", 3) != 1
+            || api.playerSetItem(id, SLOT, "", 0) != 1) {
             throw new AssertionError("Unexpected live player API status");
         }
         net.minecraft.server.Bootstrap.realStdoutPrintln("RUSTOLIA LIVE API VERIFIED");
@@ -91,8 +124,8 @@ final class LiveApiProbe {
                     if (client.receivePlayPacket() instanceof ClientboundBlockChangedAckPacket ack && ack.sequence() == 1) return;
                 }
             }
-            boolean delivered = false, changedMode = false;
-            while (!delivered || !changedMode) {
+            boolean delivered = false, changedMode = false, changedBlock = false, set = false, cleared = false;
+            while (!delivered || !changedMode || !changedBlock || !cleared) {
                 var packet = client.receivePlayPacket();
                 if (packet instanceof ClientboundSystemChatPacket chat && !chat.overlay()) {
                     delivered |= chat.content().getString().equals(MESSAGE);
@@ -101,6 +134,18 @@ final class LiveApiProbe {
                     && event.getEvent() == ClientboundGameEventPacket.CHANGE_GAME_MODE) {
                     if (event.getParam() != 2) throw new AssertionError("Unexpected game mode " + event.getParam());
                     changedMode = true;
+                }
+                if (packet instanceof ClientboundBlockUpdatePacket update && update.getPos().equals(EDIT)) {
+                    if (!update.getBlockState().equals(Blocks.OAK_LOG.defaultBlockState())) {
+                        throw new AssertionError("Unexpected live block update " + update.getBlockState());
+                    }
+                    changedBlock = true;
+                }
+                if (packet instanceof ClientboundSetPlayerInventoryPacket slot && slot.slot() == SLOT) {
+                    var stack = slot.contents();
+                    if (!set && stack.is(Items.DIAMOND) && stack.getCount() == 3) set = true;
+                    else if (set && stack.isEmpty()) cleared = true;
+                    else throw new AssertionError("Unexpected live slot update " + stack);
                 }
             }
         }

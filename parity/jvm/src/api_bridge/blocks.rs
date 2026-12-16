@@ -8,6 +8,8 @@ use rustolia::{
     bukkit_api_blocks::block::{BlockData, BlockType},
     craftbukkit_block_data::{self as craft, CraftBlockData, PropertyKind, PropertyValue},
     paper_destroystokyo_blocks::block::{CraftBlock, CraftBlockData as PaperBlockData},
+    play::PluginBlockError,
+    region::ChunkPos,
     registry::{BlockState, RegistrySnapshot},
 };
 
@@ -137,4 +139,19 @@ pub fn live_block(block: CraftBlock) -> Option<BlockProjection> {
     ))
     .ok()?;
     describe_state(id, live.registry.block_state(id)?)
+}
+
+pub fn set_live_block(
+    dimension: i32,
+    pos @ [x, _, z]: [i32; 3],
+    state_id: u32,
+) -> Result<bool, PluginBlockError> {
+    let live = crate::plugins::live_access().ok_or(PluginBlockError::Unavailable)?;
+    let world = live
+        .dimension(dimension)
+        .ok_or(PluginBlockError::Unavailable)?;
+    if crate::live::in_event_frame() && world.scheduler().owns(ChunkPos::new(x >> 4, z >> 4)) {
+        return Err(PluginBlockError::Unavailable);
+    }
+    world.plugin_set_block(pos, state_id)
 }

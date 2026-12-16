@@ -60,6 +60,24 @@ pub fn set_gamemode(id: i32, mode: i32) -> Option<bool> {
         .plugin_game_mode(id, mode)
 }
 
+pub fn set_item(id: i32, slot: i32, item_id: &str, count: i32) -> Option<bool> {
+    let slot = usize::try_from(slot).ok().filter(|&slot| slot <= 40)?;
+    let live = crate::plugins::live_access()?;
+    let item = if item_id.is_empty() && count == 0 {
+        None
+    } else {
+        let count = u8::try_from(count).ok()?;
+        let item = Item::new(item_id, count).ok()?;
+        let id = live.registry.id("minecraft:item", &item.id)?;
+        let metadata = live.registry.item_metadata(id)?;
+        if !metadata.enabled || count > metadata.max_stack_size {
+            return None;
+        }
+        Some(item)
+    };
+    live.players.plugin_set_item(id, slot, item)
+}
+
 pub fn player(handle: PlayerHandle) -> Option<PlayerProjection> {
     let live = crate::plugins::bridge_access(handle.session)?;
     if !live.players.owns_entity(handle.id) {

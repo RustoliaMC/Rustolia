@@ -169,7 +169,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use world::World;
 pub use world::border::{BorderEdit, BorderEvent, BorderEvents};
-pub use world::{ArrowSource, FireballHit, WorldAccess, import_player, migrate_ground};
+pub use world::{
+    ArrowSource, FireballHit, PluginBlockError, WorldAccess, import_player, migrate_ground,
+};
 
 pub const MAX_PLAYERS: usize = 4;
 #[cfg(test)]

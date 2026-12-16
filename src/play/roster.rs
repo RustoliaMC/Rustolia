@@ -690,6 +690,23 @@ impl PlayerEntities {
     /// Queue a cancellable mode change on the login's current owner. False
     /// means the login is absent. An unavailable mailbox yields None.
     pub fn plugin_game_mode(&self, id: i32, mode: GameMode) -> Option<bool> {
+        self.plugin_command(id, mailbox::Request::PluginMode(mode))
+    }
+
+    /// Queue a validated stack or clear operation for this login's inventory.
+    pub fn plugin_set_item(
+        &self,
+        id: i32,
+        slot: usize,
+        item: Option<crate::player_data::Item>,
+    ) -> Option<bool> {
+        if slot > 40 {
+            return None;
+        }
+        self.plugin_command(id, mailbox::Request::PluginSetItem { slot, item })
+    }
+
+    fn plugin_command(&self, id: i32, request: mailbox::Request) -> Option<bool> {
         let players = self.peers.upgrade()?;
         let sender = {
             let peers = players.lock().ok()?;
@@ -701,7 +718,7 @@ impl PlayerEntities {
             };
             peer.command_send.clone()
         };
-        sender.try_send(mailbox::Request::PluginMode(mode)).ok()?;
+        sender.try_send(request).ok()?;
         Some(true)
     }
 

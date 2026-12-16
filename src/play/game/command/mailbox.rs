@@ -52,6 +52,10 @@ pub(in crate::play) enum Request {
     Equip(Box<crate::play::world::farming::Wear>),
     EnforceMode(crate::commands::GameMode),
     PluginMode(crate::commands::GameMode),
+    PluginSetItem {
+        slot: usize,
+        item: Option<crate::player_data::Item>,
+    },
     TransferServer(Arc<[u8]>),
     Target(Action, Receipt),
     Teleport(Teleport),
@@ -670,6 +674,18 @@ impl Player {
                 }
                 Request::PluginMode(mode) => {
                     self.apply_game_mode(mode, session, GameModeCause::Plugin)?;
+                }
+                Request::PluginSetItem { slot, item } => {
+                    if slot >= 36 {
+                        let mut inventory = self.inventory.clone();
+                        inventory[slot] = item;
+                        self.menus.queue_equipment(&self.inventory, &inventory);
+                        self.inventory = inventory;
+                    } else {
+                        self.inventory[slot] = item;
+                    }
+                    session.publish(self);
+                    self.send_slot(session.conn, session.registry, slot)?;
                 }
                 Request::Whisper(packet) => super::message::receive(session, &packet)?,
                 Request::Teleport(request) => request.apply(self, session)?,

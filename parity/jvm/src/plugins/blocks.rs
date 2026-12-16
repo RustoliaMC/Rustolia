@@ -11,7 +11,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-const WRONG_OWNER: i32 = -2;
+pub(super) const WRONG_OWNER: i32 = -2;
 const BREAK: i32 = -1;
 
 #[derive(Clone, Copy)]

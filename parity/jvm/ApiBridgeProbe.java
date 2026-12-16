@@ -83,7 +83,7 @@ final class ApiBridgeProbe {
         if (bridge.blockStateId("minecraft:oak_log[axis=y]") != -1) {
             throw new AssertionError("Block state ID resolved without an active session");
         }
-        if (bridge.blockStateAt(0, 1, 64, -1) != -1) {
+        if (bridge.blockStateAt(0, 1, 64, -1) != -1 || bridge.blockSet(0, 1, 64, -1, 0) != -1) {
             throw new AssertionError("Block position resolved without an active session");
         }
         if (bridge.registryId("minecraft:block", "minecraft:stone") != -1) {
@@ -93,7 +93,8 @@ final class ApiBridgeProbe {
             throw new AssertionError("Player health resolved without an active session");
         }
         if (bridge.playerSendMessage(1, "héllo") != -1 || bridge.playerHasPermission(1, "probe.use") != -1
-            || bridge.playerSetGameMode(1, 0) != -1 || bridge.configFlags() != -1) {
+            || bridge.playerSetGameMode(1, 0) != -1 || bridge.playerSetItem(1, 40, "", 0) != -1
+            || bridge.configFlags() != -1) {
             throw new AssertionError("Live player or configuration API resolved without an active session");
         }
         System.out.println("Rust plugin API preflight and inactive-session sentinels passed.");

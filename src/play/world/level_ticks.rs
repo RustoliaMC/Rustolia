@@ -2,6 +2,27 @@
 //! one chunk the deadline comes first. Only priority and sub-tick order
 //! compete across chunks whose heads are already due.
 use super::*;
+use crate::region::RegionId;
+
+pub(super) type ChunkStores = Arc<Mutex<HashMap<RegionId, Weak<Mutex<Chunks>>>>>;
+
+pub(super) struct RegionChunks {
+    owner: RegionId,
+    stores: ChunkStores,
+    chunks: Arc<Mutex<Chunks>>,
+}
+
+impl RegionChunks {
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, Chunks> {
+        self.chunks.lock().unwrap()
+    }
+}
+
+impl Drop for RegionChunks {
+    fn drop(&mut self) {
+        self.stores.lock().unwrap().remove(&self.owner);
+    }
+}
 
 // A view can end while another player's ticket still keeps the holder
 // resident. Keep live queues in the owner, without exposing unwatched
@@ -88,10 +109,24 @@ impl<'a> IntoIterator for &'a mut Chunks {
 }
 
 impl Chunks {
-    pub(super) fn key() -> DataKey<Self> {
+    pub(super) fn key(stores: ChunkStores) -> DataKey<RegionChunks> {
         DataKey::new(
-            |_| Self::default(),
+            move |owner| {
+                let chunks = Arc::new(Mutex::new(Self::default()));
+                stores
+                    .lock()
+                    .unwrap()
+                    .insert(owner, Arc::downgrade(&chunks));
+                RegionChunks {
+                    owner,
+                    stores: stores.clone(),
+                    chunks,
+                }
+            },
             |from, to, _| {
+                // Topology changes wait for both owners to release their claims.
+                let from = std::mem::take(&mut *from.lock());
+                let mut to = to.lock();
                 to.visible.extend(from.visible);
                 to.dormant.extend(from.dormant);
                 to.lightning.extend(from.lightning);
@@ -99,8 +134,10 @@ impl Chunks {
                 to.cat_spawn_delay = to.cat_spawn_delay.max(from.cat_spawn_delay);
             },
             |from, children| {
+                let from = std::mem::take(&mut *from.lock());
                 for (pos, value) in from.visible {
                     if let Some(child) = children.at(pos) {
+                        let mut child = child.lock();
                         child.patrol_spawn_delay = from.patrol_spawn_delay;
                         child.cat_spawn_delay = from.cat_spawn_delay;
                         child.visible.insert(pos, value);
@@ -108,11 +145,12 @@ impl Chunks {
                 }
                 for (pos, delay) in from.lightning {
                     if let Some(child) = children.at(pos) {
-                        child.lightning.insert(pos, delay);
+                        child.lock().lightning.insert(pos, delay);
                     }
                 }
                 for (pos, value) in from.dormant {
                     if let Some(child) = children.at(pos) {
+                        let mut child = child.lock();
                         child.patrol_spawn_delay = from.patrol_spawn_delay;
                         child.cat_spawn_delay = from.cat_spawn_delay;
                         child.dormant.insert(pos, value);

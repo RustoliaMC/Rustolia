@@ -288,9 +288,13 @@ public final class PluginLauncher extends LiveHost {
             if (event.isCancelled()) return 1;
             return (int) breakRewards.invokeExact(event.isDropItems() ? 1 : 0, event.getExpToDrop());
         }
+        var pos = new BlockPos(x, y, z);
+        if (probeApi && actor.player.getName().equals("BridgeSetup")) {
+            LiveApiProbe.verifyPreview(this, actor.player, pos, next);
+        }
         var held = placementStack(item, count, next);
         var slot = hand == 1 ? EquipmentSlot.OFF_HAND : EquipmentSlot.HAND;
-        return BlockEvents.dispatch(manager, actor.player.getWorld(), actor.player, new BlockPos(x, y, z),
+        return BlockEvents.dispatch(manager, actor.player.getWorld(), actor.player, pos,
             Block.stateById(old), new BlockPos(ax, ay, az), held, slot);
     }
 

@@ -312,7 +312,8 @@ impl World {
                         && actor.attached_chunk().is_some_and(|p| live.owns(p))
                         && !actor.is_retired()
                     {
-                        let chunks = data.get_or_create(&key);
+                        let mut storage = data.get_or_create(&key).lock();
+                        let chunks = &mut *storage;
                         let mut current = None;
                         for (pos, kind) in cells {
                             let p = cell(pos);
