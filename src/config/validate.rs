@@ -1,4 +1,7 @@
-use super::{CanvasConfig, ServerConfig, TimeSpan, WorldConfig, invalid};
+use super::{
+    CanvasConfig, NumberComparison, ServerConfig, StringType, StringValidation, TimeSpan, Type,
+    WorldConfig, invalid,
+};
 use std::io;
 use std::time::Duration;
 
@@ -20,49 +23,41 @@ impl CanvasConfig {
 
 impl ServerConfig {
     pub(super) fn validate(&self) -> io::Result<()> {
-        // StringValidation.SINGLE_WORD uses Character.isWhitespace, whose
-        // Unicode definition excludes non-breaking spaces and includes the
-        // ASCII file, group, record and unit separators.
-        let java_whitespace = |c: char| {
-            (c.is_whitespace() && !matches!(c, '\u{85}' | '\u{a0}' | '\u{2007}' | '\u{202f}'))
-                || ('\u{1c}'..='\u{1f}').contains(&c)
-        };
-        if self.server_mod_name.is_empty() || self.server_mod_name.contains(java_whitespace) {
-            return Err(invalid("server-mod-name must be one nonempty word"));
-        }
+        StringValidation::new(StringType::SingleWord)
+            .validate(Some(&self.server_mod_name))
+            .map_err(|error| invalid(format!("server-mod-name: {error}")))?;
         let scheduler = &self.region_scheduler;
         let affinity = &scheduler.affinity_scheduler;
-        if scheduler.overloaded_log_millis <= 0 {
-            return Err(invalid(
-                "region-scheduler.overloaded-log-millis must be positive",
-            ));
-        }
-        if scheduler.default_tick_rate <= 0.0 || !scheduler.default_tick_rate.is_finite() {
+        let positive = NumberComparison::new(Type::GreaterThan, &[0.0]);
+        let nonnegative = NumberComparison::new(Type::GreaterThanOrEqualTo, &[0.0]);
+        positive
+            .validate(Some(scheduler.overloaded_log_millis as f32))
+            .map_err(|error| invalid(format!("region-scheduler.overloaded-log-millis: {error}")))?;
+        if !scheduler.default_tick_rate.is_finite() {
             return Err(invalid(
                 "region-scheduler.default-tick-rate must be positive and finite",
             ));
         }
-        if affinity.steal_threshold_millis < 0 {
-            return Err(invalid("steal-threshold-millis must not be negative"));
-        }
-        if (affinity.run_tasks_buffer_millis as f32) < 0.0 {
-            return Err(invalid("run-tasks-buffer-millis must not be negative"));
-        }
+        positive
+            .validate(Some(scheduler.default_tick_rate))
+            .map_err(|error| invalid(format!("region-scheduler.default-tick-rate: {error}")))?;
+        nonnegative
+            .validate(Some(affinity.steal_threshold_millis as f32))
+            .map_err(|error| invalid(format!("steal-threshold-millis: {error}")))?;
+        nonnegative
+            .validate(Some(affinity.run_tasks_buffer_millis as f32))
+            .map_err(|error| invalid(format!("run-tasks-buffer-millis: {error}")))?;
         if affinity.tick_region_affinity.iter().any(|core| *core < 0) {
             return Err(invalid(
                 "tick-region-affinity contains a negative CPU index",
             ));
         }
-        if self.networking.player_info_send_interval <= 0 {
-            return Err(invalid(
-                "networking.player-info-send-interval must be positive",
-            ));
-        }
-        if !(1..=6).contains(&self.purpur_containers.barrel_rows) {
-            return Err(invalid(
-                "purpur-containers.barrel-rows must be between 1 and 6",
-            ));
-        }
+        positive
+            .validate(Some(self.networking.player_info_send_interval as f32))
+            .map_err(|error| invalid(format!("networking.player-info-send-interval: {error}")))?;
+        NumberComparison::new(Type::Between, &[1.0, 6.0])
+            .validate(Some(self.purpur_containers.barrel_rows as f32))
+            .map_err(|error| invalid(format!("purpur-containers.barrel-rows: {error}")))?;
         TimeSpan::parse(self.autosave.autosave_frequency.as_str())
             .and_then(|span| span.verify_isnt_large_unit().map(|_| ()))
             .map_err(|_| invalid("invalid autosave.autosave-frequency"))?;
@@ -78,17 +73,14 @@ impl ServerConfig {
 
 impl WorldConfig {
     pub(super) fn validate(&self) -> io::Result<()> {
-        // NumberComparison in Canvas converts every value to Java float.
-        if (self
-            .entities
-            .item_entities
-            .item_entity_velocity_on_death_factor as f32)
-            < 0.0
-        {
-            return Err(invalid(
-                "item-entity-velocity-on-death-factor must not be negative",
-            ));
-        }
+        let nonnegative = NumberComparison::new(Type::GreaterThanOrEqualTo, &[0.0]);
+        nonnegative
+            .validate(Some(
+                self.entities
+                    .item_entities
+                    .item_entity_velocity_on_death_factor as f32,
+            ))
+            .map_err(|error| invalid(format!("item-entity-velocity-on-death-factor: {error}")))?;
         let spawner = &self.blocks.spawner;
         for (key, value) in [
             ("min-spawn-delay", spawner.min_spawn_delay),
@@ -98,11 +90,9 @@ impl WorldConfig {
             ("required-player-range", spawner.required_player_range),
             ("spawn-range", spawner.spawn_range),
         ] {
-            if value < 0 {
-                return Err(invalid(format!(
-                    "blocks.spawner.{key} must not be negative"
-                )));
-            }
+            nonnegative
+                .validate(Some(value as f32))
+                .map_err(|error| invalid(format!("blocks.spawner.{key}: {error}")))?;
         }
         if !self.combat.critical_hit_multiplier.is_finite() {
             return Err(invalid("combat.critical-hit-multiplier must be finite"));
@@ -113,15 +103,13 @@ impl WorldConfig {
     pub(super) fn validate_dimension(&self) -> io::Result<()> {
         self.validate()?;
         for id in &self.entities.projectiles.load_chunks {
-            let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
-            let valid = |c: u8| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-' | b'.')
-            };
-            if !namespace.bytes().all(valid) || !path.bytes().all(|c| c == b'/' || valid(c)) {
-                return Err(invalid(format!(
-                    "invalid identifier in entities.projectiles.load-chunks: {id}"
-                )));
-            }
+            StringValidation::new(StringType::Identifier)
+                .validate(Some(id))
+                .map_err(|error| {
+                    invalid(format!(
+                        "invalid identifier in entities.projectiles.load-chunks: {error}"
+                    ))
+                })?;
         }
         if self.blocks.spawner.min_spawn_delay > self.blocks.spawner.max_spawn_delay {
             return Err(invalid(

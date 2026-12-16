@@ -267,3 +267,217 @@ fn reads_server_root_and_dimension_directories_without_writes() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn number_comparison_matches_java_float_rules() {
+    use rustolia::config::{NumberComparison, Type};
+
+    for (kind, bounds, good, bad, message) in [
+        (
+            Type::GreaterThan,
+            &[1.0][..],
+            2.0,
+            1.0,
+            "Expected value > 1.0, got 1.0",
+        ),
+        (
+            Type::GreaterThanOrEqualTo,
+            &[1.0],
+            1.0,
+            0.0,
+            "Expected value >= 1.0, got 0.0",
+        ),
+        (
+            Type::Between,
+            &[1.0, 2.0],
+            2.0,
+            3.0,
+            "Expected value between 1.0 and 2.0, got 3.0",
+        ),
+        (
+            Type::Equal,
+            &[0.0],
+            -0.0,
+            1.0,
+            "Expected value == 0.0, got 1.0",
+        ),
+        (
+            Type::LessThan,
+            &[1.0],
+            0.0,
+            1.0,
+            "Expected value < 1.0, got 1.0",
+        ),
+        (
+            Type::LessThanOrEqualTo,
+            &[1.0],
+            1.0,
+            2.0,
+            "Expected value <= 1.0, got 2.0",
+        ),
+    ] {
+        let validator = NumberComparison::new(kind, bounds);
+        assert_eq!(
+            validator.validate(None).unwrap_err(),
+            "Value must not be null"
+        );
+        assert!(validator.validate(Some(good)).is_ok());
+        assert_eq!(validator.validate(Some(bad)).unwrap_err(), message);
+        assert_eq!(
+            validator.validate(Some(f32::NAN)).is_err(),
+            kind == Type::Equal
+        );
+        assert_eq!(
+            NumberComparison::new(kind, &[f32::NAN, f32::NAN])
+                .validate(Some(good))
+                .is_err(),
+            kind == Type::Equal
+        );
+    }
+
+    for bounds in [&[][..], &[1.0][..]] {
+        let range = NumberComparison::new(Type::Between, bounds);
+        assert_eq!(range.validate(None).unwrap_err(), "Value must not be null");
+        assert_eq!(
+            range.validate(Some(f32::NAN)).unwrap_err(),
+            "BETWEEN requires two bounds, only one was provided"
+        );
+    }
+    let range = NumberComparison::new(Type::Between, &[1.0, 2.0, 3.0]);
+    assert!(range.validate(Some(1.0)).is_ok());
+    assert!(range.validate(Some(0.0)).is_err());
+    assert!(range.validate(Some(3.0)).is_err());
+
+    for (bound, value, message) in [
+        (-0.0, f32::NAN, "Expected value == -0.0, got NaN"),
+        (
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            "Expected value == Infinity, got -Infinity",
+        ),
+        (0.001, 0.0001, "Expected value == 0.001, got 1.0E-4"),
+        (
+            10_000_000.0,
+            f32::from_bits(1),
+            "Expected value == 1.0E7, got 1.4E-45",
+        ),
+    ] {
+        let bounds = [bound];
+        let equality = NumberComparison::new(Type::Equal, &bounds);
+        assert_eq!(equality.validate(Some(value)).unwrap_err(), message);
+    }
+}
+
+#[test]
+fn string_validation_matches_java_whitespace_and_identifier_rules() {
+    use rustolia::config::{StringType, StringValidation};
+
+    for (kind, examples) in [
+        (
+            StringType::SingleWord,
+            &["word", "words_with_underscores"][..],
+        ),
+        (
+            StringType::GreedyPhrase,
+            &["word", "words with spaces", "\"and symbols\""],
+        ),
+        (
+            StringType::Identifier,
+            &["minecraft:test", "just_the_key", "canvas:example"],
+        ),
+    ] {
+        let validator = StringValidation::new(kind);
+        assert_eq!(kind.examples(), examples);
+        assert_eq!(
+            validator.validate(None).unwrap_err(),
+            "String cannot be null"
+        );
+        for example in examples {
+            assert!(validator.validate(Some(example)).is_ok());
+        }
+    }
+    let word = StringValidation::new(StringType::SingleWord);
+    assert_eq!(
+        word.validate(Some("")).unwrap_err(),
+        "Single word must not be empty"
+    );
+    for c in [
+        ' ', '\t', '\u{1c}', '\u{1d}', '\u{1e}', '\u{1f}', '\u{1680}', '\u{2000}', '\u{2028}',
+        '\u{3000}',
+    ] {
+        let value = format!("a{c}b");
+        assert_eq!(
+            word.validate(Some(&value)).unwrap_err(),
+            format!("Single word must not contain whitespace, got: \"{value}\"")
+        );
+    }
+    for value in ["a\u{85}b", "a\u{a0}b", "a\u{2007}b", "a\u{202f}b", "😀"] {
+        assert!(word.validate(Some(value)).is_ok());
+    }
+    let phrase = StringValidation::new(StringType::GreedyPhrase);
+    assert!(phrase.validate(Some("")).is_ok());
+    assert!(phrase.validate(Some(" \n\t:😀 ")).is_ok());
+
+    let identifier = StringValidation::new(StringType::Identifier);
+    for value in ["a0_b.c-d:path/to_0.x-y", "path/to_0.x-y"] {
+        assert!(identifier.validate(Some(value)).is_ok());
+    }
+    for (value, message) in [
+        ("", "Insufficient bounds"),
+        ("a:b:", "Too many colons"),
+        ("::", "Too many colons"),
+        (
+            ":a",
+            "Non [a-z0-9_.-] character in namespace of identifier: ",
+        ),
+        (
+            "A:b",
+            "Non [a-z0-9_.-] character in namespace of identifier: A",
+        ),
+        ("a:", "Non [a-z0-9/._-] character in path of location: "),
+        (
+            "a: bad\t\n path\u{a0} ",
+            "Non [a-z0-9/._-] character in path of location: bad path",
+        ),
+    ] {
+        assert_eq!(identifier.validate(Some(value)).unwrap_err(), message);
+    }
+    assert!(identifier.validate(Some(&"a".repeat(32767))).is_ok());
+    assert_eq!(
+        identifier
+            .validate(Some(&format!("{}😀", "a".repeat(32766))))
+            .unwrap_err(),
+        "Insufficient bounds"
+    );
+    let at_limit = format!("{}😀", "a".repeat(32765));
+    assert!(
+        identifier
+            .validate(Some(&at_limit))
+            .unwrap_err()
+            .starts_with("Non [a-z0-9/._-] character in path of location: ")
+    );
+}
+
+#[test]
+fn live_config_checks_use_canvas_validators() {
+    let server = CanvasConfig::from_yaml("server-mod-name: 'two words'", "").unwrap_err();
+    assert!(
+        server
+            .to_string()
+            .contains("Single word must not contain whitespace")
+    );
+    let world = CanvasConfig::from_yaml("", "blocks: {spawner: {spawn-count: -1}}").unwrap_err();
+    assert!(
+        world
+            .to_string()
+            .contains("blocks.spawner.spawn-count: Expected value >= 0.0, got -1.0")
+    );
+    let patch = CanvasConfig::default()
+        .with_patch("entities: {projectiles: {load-chunks: ['minecraft:']}}")
+        .unwrap_err();
+    assert!(
+        patch
+            .to_string()
+            .contains("Non [a-z0-9/._-] character in path of location: ")
+    );
+}
