@@ -14,10 +14,14 @@ fn portal_search_pins_empty_columns_and_captures_stable_owner_blocks() -> io::Re
         world.border_at(0),
         29_999_984,
     );
-    let first = world.portal_snapshot(&search)?;
+    let mut first = world.portal_snapshot(&search)?;
     assert_eq!(world.live.ticket_level(CENTER), MAX_TICKET_LEVEL);
     assert_eq!(first.find(&search), Ok(None));
     assert!(first.chunk(ChunkPos::new(-1, -1)).is_none());
+    assert!(first.chunk(CENTER).is_some());
+    first.release_data();
+    assert!(first.chunk(CENTER).is_none());
+    assert_eq!(world.live.ticket_level(CENTER), MAX_TICKET_LEVEL);
     let ready = world.portal_creation_snapshot(&search)?;
     drop(first);
     assert_eq!(world.live.ticket_level(CENTER), FULL_CHUNK_LEVEL);

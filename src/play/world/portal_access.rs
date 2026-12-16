@@ -40,6 +40,17 @@ impl PortalSnapshot {
     pub(in crate::play) fn find(&self, search: &Search) -> Result<Option<Frame>, Unavailable> {
         search.find_in(|pos| self.chunk(pos), |pos| self.empty.contains(&pos))
     }
+
+    /// Release decoded chunk snapshots while keeping the column tickets
+    /// pinned until a replacement snapshot installs its own coverage.
+    pub(in crate::play) fn release_data(&mut self) {
+        self.data.clear();
+        self.data.shrink_to_fit();
+        self.empty.clear();
+        self.empty.shrink_to_fit();
+        self.fresh.clear();
+        self.fresh.shrink_to_fit();
+    }
 }
 
 impl World {

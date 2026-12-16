@@ -176,16 +176,19 @@ impl World {
         if !(0..=Search::MAX_SEARCH_RADIUS).contains(&search.radius) {
             return Ok(None);
         }
-        let first = destination.portal_snapshot(&search)?;
+        let mut first = destination.portal_snapshot(&search)?;
         let (snapshot, frame, creation) = match first.find(&search) {
             Err(_) => return Ok(None),
             Ok(Some(frame)) => (first, frame, None),
             Ok(None) => {
-                // Keep the first tickets until the second scan has coverage.
+                // Keep the first tickets until the second scan has coverage,
+                // but drop decoded chunk snapshots before loading/generating
+                // the creation footprint to avoid holding two search areas.
                 // A different traveler may already have made a portal here.
                 if !(0..=Search::MAX_CREATE_RADIUS).contains(&settings.create_radius) {
                     return Ok(None);
                 }
+                first.release_data();
                 let ready = destination.portal_creation_snapshot(&search)?;
                 drop(first);
                 match ready.find(&search) {
