@@ -10,6 +10,7 @@ pub mod keepalive;
 mod login;
 mod outgoing;
 pub(crate) mod particle;
+pub mod proxy;
 pub mod sign;
 pub(crate) mod sound;
 pub mod waypoint;
