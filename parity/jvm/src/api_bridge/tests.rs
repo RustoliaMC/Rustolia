@@ -315,6 +315,23 @@ fn remove_abi_rejects_invalid_arguments_and_inactive_sessions() {
 }
 
 #[test]
+fn player_state_abi_rejects_invalid_and_inactive_calls() {
+    use crate::{
+        rustolia_plugin_api_player_edit_state as edit_state,
+        rustolia_plugin_api_player_state as player_state,
+    };
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    for field in 0..=4 {
+        assert_eq!(player_state(1, field), i64::MIN);
+        assert_eq!(edit_state(1, field, 0), -1);
+    }
+    assert_eq!(edit_state(0, 0, 1), -1);
+    assert_eq!(edit_state(1, -1, 0), -1);
+    assert_eq!(edit_state(1, 1, 2), -1);
+}
+
+#[test]
 #[ignore = "requires the Canvas registry snapshot"]
 fn active_plugin_abi_queries_read_the_joining_players_owner() {
     let _serial = LIVE_API_TEST.lock().unwrap();
@@ -332,6 +349,10 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     };
     use crate::rustolia_plugin_api_create_explosion as explode;
     use crate::rustolia_plugin_api_strike_lightning as strike;
+    use crate::{
+        rustolia_plugin_api_player_edit_state as edit_state,
+        rustolia_plugin_api_player_state as player_state,
+    };
     use rustolia::{
         chunk_wire::ChunkIds,
         play::{
@@ -448,6 +469,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     let veto_explosion = std::sync::atomic::AtomicBool::new(true);
     let settings = PlaySettings {
         threshold: -1,
+        default_mode: rustolia::commands::GameMode::Survival,
         loot: Some(Arc::new(loot)),
         player_details: true,
         player_permissions: Some(permissions.clone()),
@@ -472,7 +494,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             }
         })),
         player_events: Some(Arc::new(move |event| {
-            if event.kind == PlayerEventKind::Join {
+            if event.kind == PlayerEventKind::Join && event.name == "Bridge" {
                 let handle = entities::player_handle(event.uuid);
                 let queries = (
                     handle.map(|handle| handle.id),
@@ -542,6 +564,28 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     set_vitals(id, 2, 3.5),
                     set_vitals(id, 3, 1.25),
                 ];
+                assert_eq!(player_state(id, 0), 0);
+                assert_eq!(player_state(id, 1), 0);
+                assert_eq!(player_state(id, 4), 300);
+                assert_eq!(player_state(id, 5), i64::MIN);
+                assert_eq!(edit_state(id, 4, 0), -1);
+                assert_eq!(edit_state(id, 0, -1), -1);
+                assert_eq!(edit_state(id, 1, 2), -1);
+                assert_eq!(edit_state(id, 1, 1), -3);
+                assert_eq!(edit_state(id, 0, 1), 1);
+                assert_eq!(player_state(id, 0), 1);
+                assert_eq!(edit_state(id, 1, 1), 1);
+                assert_eq!(player_state(id, 1), 1);
+                assert_eq!(edit_state(id, 0, 0), 1);
+                assert_eq!(player_state(id, 0), 0);
+                assert_eq!(player_state(id, 1), 0);
+                assert_eq!(edit_state(id, 1, 1), -3);
+                assert_eq!(edit_state(id, 2, -2), 1);
+                assert_eq!(player_state(id, 2), -2);
+                assert_eq!(edit_state(id, 3, i32::MIN), 1);
+                assert_eq!(player_state(id, 3), i64::from(i32::MIN));
+                assert_eq!(edit_state(id, 3, 410), 1);
+                assert_eq!(player_state(id, 3), 410);
                 let [x, y, z] = SPAWN;
                 let spawn_failures = [
                     spawn(
@@ -630,7 +674,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             Some(permissions),
         )
         .unwrap();
-        let join = (|| -> std::io::Result<_> {
+        let connect = |name: &str| -> std::io::Result<_> {
             let socket = TcpStream::connect(server.address())?;
             socket.set_read_timeout(Some(Duration::from_secs(5)))?;
             let mut client = Connection::new(socket);
@@ -638,7 +682,8 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             handshake.extend(server.address().port().to_be_bytes());
             handshake.push(2);
             client.send(0, &handshake)?;
-            let mut hello = b"\x06Bridge".to_vec();
+            let mut hello = vec![name.len() as u8];
+            hello.extend(name.as_bytes());
             hello.extend([0; 16]);
             client.send(0, &hello)?;
             assert_eq!(client.receive()?.id, 2);
@@ -659,9 +704,17 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             let rotation = &velocity_and_rotation[3 * 8..3 * 8 + 2 * 4];
             client.send(0, &[id_and_position, rotation].concat())?;
             client.send(44, &[])?; // ServerboundPlayerLoadedPacket
+            Ok(client)
+        };
+        let join = (|| -> std::io::Result<_> {
+            let mut client = connect("Bridge")?;
             let outcome = receive
                 .recv_timeout(Duration::from_secs(5))
                 .map_err(std::io::Error::other)?;
+            for field in 0..4 {
+                assert_eq!(edit_state(outcome.0, field, 0), -2);
+                assert_eq!(edit_state(i32::MAX, field, 0), -1);
+            }
             let mut message =
                 rustolia::nbt::write_network(&rustolia::nbt::Tag::String(MESSAGE.into()))
                     .map_err(std::io::Error::other)?;
@@ -722,6 +775,8 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             let (mut saw_effect, mut saw_strike) = (false, false);
             let (mut saw_diamond, mut matched_vitals) = (false, 0);
             let (mut capped_saturation, mut capped_by_food) = (false, false);
+            let mut flight_flags = Vec::new();
+            let (mut saw_negative_air, mut saw_over_max_air) = (false, false);
             while !delivered
                 || !changed_mode
                 || !changed_block
@@ -733,11 +788,17 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 || !saw_diamond
                 || !changed_difficulty
                 || matched_vitals < 2
+                || flight_flags.len() < 3
+                || !saw_negative_air
+                || !saw_over_max_air
             {
                 let packet = client.receive()?;
                 delivered |= packet.id == 124 && packet.payload == message;
                 changed_mode |= packet.id == 39 && packet.payload == [3, 64, 0, 0, 0];
                 changed_difficulty |= packet.id == 10 && packet.payload == [3, 0];
+                if packet.id == 65 && (packet.payload[0] & 6 != 0 || !flight_flags.is_empty()) {
+                    flight_flags.push(packet.payload[0]);
+                }
                 if packet.id == 1 {
                     let mut add = PacketReader::new(&packet.payload, None)?;
                     let id = add.var_int()?;
@@ -759,7 +820,13 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 }
                 if packet.id == rustolia::drops::SET_ENTITY_DATA {
                     let mut data = PacketReader::new(&packet.payload, None)?;
-                    if data.var_int()? == dropped {
+                    let id = data.var_int()?;
+                    if id == outcome.0 && data.take(2)? == [1, 1] {
+                        let air = data.var_int()?;
+                        saw_negative_air |= air == i32::MIN;
+                        saw_over_max_air |= air == 410;
+                    }
+                    if id == dropped {
                         assert_eq!(data.take(2)?, [8, 7]); // DATA_ITEM, ITEM_STACK
                         assert_eq!(data.var_int()?, 1);
                         assert_eq!(data.var_int()? as u32, diamond);
@@ -799,6 +866,11 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     }
                 }
             }
+            assert_eq!(flight_flags, [4, 6, 0]);
+            assert_eq!(player_state(outcome.0, 0), 0);
+            assert_eq!(player_state(outcome.0, 1), 0);
+            assert!(player_state(outcome.0, 2) <= 0);
+            assert_eq!(player_state(outcome.0, 3), 410);
             assert!(capped_saturation && capped_by_food);
             let live = crate::plugins::live_access().unwrap();
             let (send_blast, receive_blast) = mpsc::channel();
@@ -915,6 +987,47 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     }
                 }
             }
+            let mut viewer = connect("Viewer")?;
+            loop {
+                let packet = viewer.receive()?;
+                if packet.id == 1
+                    && PacketReader::new(&packet.payload, None)?.var_int()? == outcome.0
+                {
+                    break;
+                }
+            }
+            let id = outcome.0;
+            let edit_on_owner = |value| -> std::io::Result<()> {
+                let (send, receive) = mpsc::channel();
+                live.world
+                    .scheduler()
+                    .schedule(
+                        ChunkPos::new(SPAWN[0] as i32 >> 4, SPAWN[2] as i32 >> 4),
+                        1,
+                        None,
+                        move |_, _| {
+                            let _ = send.send(edit_state(id, 2, value));
+                        },
+                    )
+                    .map_err(std::io::Error::other)?;
+                assert_eq!(receive.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+                Ok(())
+            };
+            for (ticks, burning) in [(119, true), (0, false)] {
+                edit_on_owner(ticks)?;
+                loop {
+                    let packet = viewer.receive()?;
+                    if packet.id == rustolia::drops::SET_ENTITY_DATA {
+                        let mut data = PacketReader::new(&packet.payload, None)?;
+                        if data.var_int()? == id
+                            && data.take(2)? == [0, 0]
+                            && (data.take(1)?[0] & 1 != 0) == burning
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
             Ok(outcome)
         })();
         let shutdown = server.shutdown();
@@ -957,6 +1070,8 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     );
     assert_eq!(receive_cause.try_recv().unwrap(), GameModeCause::Plugin);
     assert!(rustolia_plugin_api_player_health(id).is_nan());
+    assert_eq!(player_state(id, 4), i64::MIN);
+    assert_eq!(edit_state(id, 2, 0), -1);
 }
 
 #[test]

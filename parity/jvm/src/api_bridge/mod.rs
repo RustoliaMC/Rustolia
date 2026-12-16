@@ -8,6 +8,7 @@ pub mod commands;
 pub mod entities;
 pub mod events;
 pub mod lifecycle;
+pub(super) mod players;
 pub mod scheduling;
 pub mod services;
 pub(crate) mod world;

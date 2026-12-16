@@ -11428,5 +11428,41 @@
     "kind": "unit",
     "behavior": "Support bulk operations retaining duplicates, typed array terminators, non-pinning weak snapshots, and prefetch iterator remove-first-equal.",
     "test": "src/canvas_runtime/tests.rs#weak_collection_bulk_operations_keep_duplicates_and_typed_array_terminator"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/entity/Player.java",
+    "kind": "integration",
+    "behavior": "In parity/plugins/host/LiveApiProbe.java#verifyFlightAndExposure with Canvas flags 1 and 2, exercise all four public Bukkit methods, reject off-owner setters, verify Canvas's exact IllegalArgumentException message for disallowed flight and clear flying when permission is revoked. Decode the abilities packets on the connected client.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
+    "kind": "integration",
+    "behavior": "Project accepted flight edits in submission order, reject disallowed flight and malformed or off-owner mutations, and emit allow-flight, flying and cleared ability flag transitions.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/entity/Entity.java",
+    "kind": "integration",
+    "behavior": "In parity/plugins/host/LiveApiProbe.java#verifyFlightAndExposure with Canvas flags 1 and 2, round-trip positive and negative player fire ticks through Bukkit, reject an off-owner edit, and verify ignition and extinguishing flags on the client.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java",
+    "kind": "integration",
+    "behavior": "Round-trip a signed player fire duration through the active owner, reject off-owner and inactive edits, and verify that a second client tracking the player receives burning and cleared metadata.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/entity/Entity.java",
+    "kind": "integration",
+    "behavior": "Read the live maximum and round-trip signed air, including the minimum int and an amount above the maximum. The player receives both values in entity data packets and an off-owner write is rejected. The Java probe parity/plugins/host/LiveApiProbe.java#verifyFlightAndExposure also checks the public Bukkit air methods under Canvas flags 1 and 2.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
+    "kind": "unit",
+    "behavior": "Inactive player state reads and writes return failure. Invalid field indices, IDs and flight encodings are rejected.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#player_state_abi_rejects_invalid_and_inactive_calls"
   }
 ]

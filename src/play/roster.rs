@@ -28,6 +28,7 @@ pub(super) use ender::EnderChest;
 pub use ender::EnderSnapshot;
 pub(super) use handoff::BoardMember;
 mod player_list;
+pub(super) mod player_state;
 pub(super) mod presentation;
 mod snow;
 mod splash;
@@ -45,7 +46,7 @@ use crate::scheduler::TickWorld;
 use crate::status::{ListedPlayer, StatusPlayers};
 pub(super) use snow::{SnowLift, snow_top};
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Weak, mpsc};
 use std::time::Duration;
 
@@ -1904,6 +1905,8 @@ struct Staged {
     mode: GameMode,
     metadata: Metadata,
     details: Option<Box<PlayerDetails>>,
+    plugin_state: Option<player_state::State>,
+    plugin_state_edits: VecDeque<player_state::Edit>,
     xp_edits: Vec<ExperienceEdit>,
     mends: Vec<xp::Mend>,
 }
@@ -2152,7 +2155,7 @@ impl Slot {
 
     #[cfg(test)]
     pub fn stage(&self, pose: Pose, equipment: Equipment, mode: GameMode, metadata: Metadata) {
-        self.publish(pose, equipment, mode, metadata, None);
+        self.publish(pose, equipment, mode, metadata, None, None);
     }
 
     pub fn publish(
@@ -2162,6 +2165,7 @@ impl Slot {
         mode: GameMode,
         metadata: Metadata,
         source: Option<DetailSource<'_>>,
+        plugin_state: Option<player_state::State>,
     ) {
         self.set_loading_mode(mode);
         let mut staged = self.staged.lock().unwrap();
@@ -2181,6 +2185,10 @@ impl Slot {
             .as_mut()
             .map(|s| std::mem::take(&mut s.xp_edits))
             .unwrap_or_default();
+        let plugin_state_edits = staged
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.plugin_state_edits))
+            .unwrap_or_default();
         let details = source.map(|input| {
             let mut current = input.snapshot(staged.as_mut().and_then(|s| s.details.take()));
             xp::project(&xp_edits, &mends, &mut current);
@@ -2194,6 +2202,8 @@ impl Slot {
             mode,
             metadata,
             details,
+            plugin_state,
+            plugin_state_edits,
             xp_edits,
             mends,
         });

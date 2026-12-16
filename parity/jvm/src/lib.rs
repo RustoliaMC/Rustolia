@@ -40,6 +40,23 @@ pub extern "C" fn rustolia_plugin_api_create_explosion(
     })
 }
 
+/// Read a signed player-state value. Widening leaves room for a failure sentinel.
+// SAFETY: this library owns this symbol with this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_state(id: i32, field: i32) -> i64 {
+    catch_unwind(|| api_bridge::players::state(id, field))
+        .ok()
+        .flatten()
+        .map_or(i64::MIN, i64::from)
+}
+
+/// Queue a player-state edit on the current owner.
+// SAFETY: this library owns this symbol with this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_edit_state(id: i32, field: i32, value: i32) -> i32 {
+    plugins::ffi(|| api_bridge::players::edit_state(id, field, value))
+}
+
 use rustolia::region::{ChunkPos, RegionId};
 use rustolia::scheduler::Scheduler;
 use rustolia::tick::{Action, TickRate, TickSender};

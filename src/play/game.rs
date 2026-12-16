@@ -473,6 +473,7 @@ impl<'a> Session<'a> {
             player.abilities.mode,
             player.metadata(&self.world.visual_settings()),
             self.player_details.then(|| player.details()),
+            self.player_details.then(|| player.plugin_state()),
         );
     }
 
@@ -532,6 +533,7 @@ struct Player {
     stats: statistics::Statistics,
     random: crate::random::XoroshiroRandomSource,
     abilities: PlayerAbilities,
+    flight_override: Option<(GameMode, bool)>,
     mining: Option<mining::Dig>,
     attack: attack::AttackState,
     life: life::Life,
@@ -574,6 +576,7 @@ impl Default for Player {
             stats: Default::default(),
             random: crate::random::XoroshiroRandomSource::new(0),
             abilities: PlayerAbilities::new(GameMode::Creative),
+            flight_override: None,
             mining: None,
             attack: Default::default(),
             life: Default::default(),
@@ -930,15 +933,14 @@ impl Player {
                 let [flags] = read(&mut data)?;
                 end(data)?;
                 let flying = flags & 2 != 0;
-                if !self.waiting && self.abilities.mode.may_fly() && self.abilities.flying != flying
-                {
+                if !self.waiting && self.allows_flight() && self.abilities.flying != flying {
                     if session
                         .control(PlayerControl::ToggleFlight(flying))?
                         .cancelled
                     {
-                        session.conn.send(65, &self.abilities.packet())?;
+                        self.send_plugin_abilities(session)?;
                     } else {
-                        self.abilities.set_flying(flying);
+                        self.abilities.flying = flying;
                     }
                 }
             }
@@ -1190,7 +1192,9 @@ pub(super) fn run(
         let mut paintings = tracking::paintings::Tracker::default();
         let mut stands = tracking::stands::Tracker::default();
         let mut bullets = tracking::bullets::Tracker::default();
+        let mut last_teleport = player.teleport;
         loop {
+            player.refresh_plugin_flight(&mut session, &mut last_teleport)?;
             if !std::ptr::eq(world, session.world) {
                 if !player.arriving_ride(session.world) {
                     player.release_ride(world);
@@ -1256,7 +1260,7 @@ pub(super) fn run(
             checkpoints.poll(|| {
                 slot.receive_spawnpoint(&mut player.life.respawn, false);
                 player.save_vehicle(world, &mut data)?;
-                player.save(&world.players, &mut data, registry)?;
+                player.save_plugin_profile(&world.players, &mut data, registry)?;
                 slot.notify_saved(false);
                 last_save = Instant::now();
                 Ok(())
@@ -1264,7 +1268,7 @@ pub(super) fn run(
             if settings.autosave_players && last_save.elapsed() >= Duration::from_secs(30) {
                 slot.receive_spawnpoint(&mut player.life.respawn, false);
                 player.save_vehicle(world, &mut data)?;
-                player.save(&world.players, &mut data, registry)?;
+                player.save_plugin_profile(&world.players, &mut data, registry)?;
                 slot.notify_saved(false);
                 world.save_chunks()?;
                 last_save = Instant::now();
@@ -1387,6 +1391,7 @@ pub(super) fn run(
                 // absence of any client packets.
                 if session.player_details && !player.waiting {
                     slot.refresh_details(player.details());
+                    slot.refresh_plugin_state(player.plugin_state());
                 }
                 session.flush()?;
                 if !player.waiting && player.client_load.ready() {
@@ -1611,7 +1616,7 @@ pub(super) fn run(
     player.stats.seal();
     slot.receive_spawnpoint(&mut player.life.respawn, true);
     player.save_vehicle(world, &mut data)?;
-    player.save(&world.players, &mut data, registry)?;
+    player.save_plugin_profile(&world.players, &mut data, registry)?;
     slot.notify_saved(false);
     player.park_ride(world, &data)?;
     slot.notify_saved(true);

@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use team::{Reply, argument_error, failure};
 pub(in crate::play) mod harm;
 pub(in crate::play) mod mode;
+mod player_state;
 mod teleport;
 pub(in crate::play) mod view;
 pub(in crate::play) use teleport::Teleport;
@@ -56,6 +57,7 @@ pub(in crate::play) enum Request {
     EnforceMode(crate::commands::GameMode),
     PluginMode(crate::commands::GameMode),
     PluginSetVital(PluginVital),
+    PluginState(crate::play::roster::player_state::Edit),
     PluginSetItem {
         slot: usize,
         item: Option<crate::player_data::Item>,
@@ -710,6 +712,7 @@ impl Player {
                     self.apply_game_mode(mode, session, GameModeCause::Plugin)?;
                 }
                 Request::PluginSetVital(vital) => self.apply_plugin_vital(session, vital)?,
+                Request::PluginState(edit) => self.apply_plugin_state(session, edit)?,
                 Request::PluginSetItem { slot, item } => {
                     if slot >= 36 {
                         let mut inventory = self.inventory.clone();

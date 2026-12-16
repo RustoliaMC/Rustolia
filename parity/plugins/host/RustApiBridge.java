@@ -13,6 +13,7 @@ import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_DOUBLE;
 import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 /** Synchronous Java bindings for the Rust plugin API. */
 final class RustApiBridge {
@@ -30,6 +31,7 @@ final class RustApiBridge {
 
     private final Linker linker = Linker.nativeLinker();
     private final MethodHandle preflight, blockState, blockAt, blockSet, spawnEntity, registry, health;
+    private final MethodHandle playerState, editPlayerState;
     private final MethodHandle sendMessage, hasPermission, setGameMode, setItem, setVitals, removeEntity, configFlags;
     private final MethodHandle dropItem, itemPosition, strikeLightning, createExplosion, highestBlockY, setDifficulty;
     private final MethodHandle readDescriptor, visit, readKey, receivePosition;
@@ -66,6 +68,10 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
         registry = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_registry_id"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        playerState = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_state"),
+            FunctionDescriptor.of(JAVA_LONG, JAVA_INT, JAVA_INT));
+        editPlayerState = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_edit_state"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         health = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_health"),
             FunctionDescriptor.of(JAVA_DOUBLE, JAVA_INT));
         var playerText = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS);
@@ -285,6 +291,39 @@ final class RustApiBridge {
             return id;
         } catch (Throwable error) {
             throw new IllegalStateException("Rust registry lookup failed", error);
+        }
+    }
+
+    enum PlayerState {
+        ALLOW_FLIGHT(0), FLYING(1), FIRE_TICKS(2), REMAINING_AIR(3), MAXIMUM_AIR(4);
+
+        private final int field;
+        PlayerState(int field) { this.field = field; }
+    }
+
+    int playerState(int id, PlayerState field) {
+        long result;
+        try {
+            result = (long) playerState.invokeExact(id, field.field);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player state lookup failed", error);
+        }
+        if (result == Long.MIN_VALUE) throw new IllegalStateException("Player state is unavailable");
+        return (int) result;
+    }
+
+    Void editPlayerState(int id, PlayerState field, int value) {
+        int status;
+        try {
+            status = (int) editPlayerState.invokeExact(id, field.field, value);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player state edit failed", error);
+        }
+        switch (status) {
+            case 1: return null;
+            case -2: throw new IllegalStateException("Not on player owner");
+            case -3: throw new IllegalArgumentException("Player is not allowed to fly (check #getAllowFlight())");
+            default: throw new IllegalStateException("Player state edit is unavailable");
         }
     }
 

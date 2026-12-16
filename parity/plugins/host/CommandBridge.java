@@ -151,11 +151,19 @@ final class CommandBridge {
         when(player.isSleeping()).thenAnswer(call -> ((state(id) >>> 24) & 255) == 2);
         when(player.getSleepTicks()).thenAnswer(call -> Math.toIntExact((long) sleepTicks.invokeExact(id)));
         when(player.getCurrentInput()).thenAnswer(call -> movement((int) (state(id) >>> 16) & 127));
-        when(player.isFlying()).thenAnswer(call -> (state(id) & (128L << 16)) != 0);
-        when(player.getAllowFlight()).thenAnswer(call -> switch (player.getGameMode()) {
-            case CREATIVE, SPECTATOR -> true;
-            default -> false;
-        });
+        when(player.getAllowFlight()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.ALLOW_FLIGHT) == 1);
+        when(player.isFlying()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.FLYING) == 1);
+        when(player.getFireTicks()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.FIRE_TICKS));
+        when(player.getRemainingAir()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.REMAINING_AIR));
+        when(player.getMaximumAir()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.MAXIMUM_AIR));
+        doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.ALLOW_FLIGHT,
+            call.<Boolean>getArgument(0) ? 1 : 0)).when(player).setAllowFlight(anyBoolean());
+        doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.FLYING,
+            call.<Boolean>getArgument(0) ? 1 : 0)).when(player).setFlying(anyBoolean());
+        doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.FIRE_TICKS,
+            call.getArgument(0))).when(player).setFireTicks(anyInt());
+        doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.REMAINING_AIR,
+            call.getArgument(0))).when(player).setRemainingAir(anyInt());
         when(player.getPose()).thenAnswer(call -> switch ((int) (state(id) >>> 24) & 255) {
             case 0 -> org.bukkit.entity.Pose.STANDING;
             case 1 -> org.bukkit.entity.Pose.FALL_FLYING;
@@ -165,7 +173,6 @@ final class CommandBridge {
             case 5 -> org.bukkit.entity.Pose.SNEAKING;
             default -> throw new IllegalStateException("Unsupported player pose");
         });
-        when(player.getRemainingAir()).thenAnswer(call -> (int) (short) (state(id) >>> 32));
         when(player.getFreezeTicks()).thenAnswer(call -> (int) (state(id) >>> 48));
         org.mockito.stubbing.Answer<Void> messages = call -> {
             if (!player.isOnline()

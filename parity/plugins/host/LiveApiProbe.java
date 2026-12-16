@@ -16,6 +16,7 @@ import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundChangeDifficultyPacket;
 import net.minecraft.network.protocol.game.ClientboundExplodePacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerAbilitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetHealthPacket;
@@ -67,14 +68,49 @@ final class LiveApiProbe {
     private static final String DENIED_BROADCAST = "Rust bridge denied broadcast";
     private static volatile boolean previewVerified;
 
-    private static void expectFailure(Class<? extends RuntimeException> expected, Runnable write) {
+    private static RuntimeException expectFailure(Class<? extends RuntimeException> expected, Runnable write) {
         try {
             write.run();
         } catch (RuntimeException failure) {
-            if (expected.isInstance(failure)) return;
+            if (expected.isInstance(failure)) return failure;
             throw new AssertionError("Expected " + expected.getSimpleName(), failure);
         }
         throw new AssertionError("Expected " + expected.getSimpleName());
+    }
+
+    private static void verifyFlightAndExposure(Player player) {
+        CompletableFuture.runAsync(() -> {
+            expectFailure(IllegalStateException.class, () -> player.setAllowFlight(true));
+            expectFailure(IllegalStateException.class, () -> player.setFlying(true));
+            expectFailure(IllegalStateException.class, () -> player.setFireTicks(19));
+            expectFailure(IllegalStateException.class, () -> player.setRemainingAir(410));
+        }).join();
+
+        player.setAllowFlight(false);
+        if (player.getAllowFlight() || player.isFlying() || player.getMaximumAir() != 300) {
+            throw new AssertionError("Unexpected initial player flight or maximum air");
+        }
+        var denied = expectFailure(IllegalArgumentException.class, () -> player.setFlying(true));
+        if (!"Player is not allowed to fly (check #getAllowFlight())".equals(denied.getMessage())) {
+            throw new AssertionError("Unexpected flight rejection", denied);
+        }
+        player.setAllowFlight(true);
+        if (!player.getAllowFlight() || player.isFlying()) throw new AssertionError("Flight permission did not update");
+        player.setFlying(true);
+        if (!player.isFlying()) throw new AssertionError("Flying did not update");
+        player.setAllowFlight(false);
+        if (player.isFlying() || player.getAllowFlight()) throw new AssertionError("Revoking flight did not stop flying");
+        player.setFlying(false);
+        player.setFireTicks(19);
+        if (player.getFireTicks() != 19) throw new AssertionError("Positive fire ticks did not round-trip");
+        player.setFireTicks(-2);
+        if (player.getFireTicks() != -2) throw new AssertionError("Signed fire ticks did not round-trip");
+        player.setRemainingAir(-2);
+        if (player.getRemainingAir() != -2) throw new AssertionError("Signed air supply did not round-trip");
+        player.setRemainingAir(410);
+        if (player.getRemainingAir() != 410 || player.getMaximumAir() != 300) {
+            throw new AssertionError("Remaining air above maximum did not round-trip");
+        }
     }
 
     static void verifyPreview(LiveHost host, Player player, BlockPos pos, int proposed) {
@@ -390,7 +426,7 @@ final class LiveApiProbe {
             || api.playerSendMessage(Integer.MAX_VALUE, MESSAGE) != 0
             || api.playerSendMessage(id, "é".repeat(4097)) >= 0
             || api.playerSendMessage(id, MESSAGE + " " + sheep.getEntityId() + " " + dropped.getEntityId()
-                + " " + natural.getEntityId() + " " + bolts[0] + " " + bolts[1]) != 1
+                + " " + natural.getEntityId() + " " + bolts[0] + " " + bolts[1] + " " + id) != 1
             || api.playerSetGameMode(Integer.MAX_VALUE, 0) != 0
             || api.playerSetGameMode(id, 4) >= 0
             || api.playerSetItem(Integer.MAX_VALUE, SLOT, "minecraft:diamond", 3) != 0
@@ -401,6 +437,7 @@ final class LiveApiProbe {
         CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class,
             () -> player.setGameMode(GameMode.ADVENTURE))).join();
         player.setGameMode(GameMode.ADVENTURE);
+        verifyFlightAndExposure(player);
         var inventory = player.getInventory();
         var diamonds = new ItemStack(Material.DIAMOND, 3);
         CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class,
@@ -442,6 +479,10 @@ final class LiveApiProbe {
             if (player.getHealth() != 14.0 || player.getFoodLevel() != 12
                 || player.getSaturation() != 3.5f || player.getExhaustion() != 1.25f) {
                 throw new AssertionError("Player getters did not reflect the vitals edits");
+            }
+            if (player.getAllowFlight() || player.isFlying() || player.getFireTicks() > 0
+                || player.getRemainingAir() != 410 || player.getMaximumAir() != 300) {
+                throw new AssertionError("Flight and exposure getters did not reflect the applied edits");
             }
             sheep.remove();
             if (!sheep.isDead() || sheep.isValid()) throw new AssertionError("Removed sheep is still live");
@@ -519,12 +560,14 @@ final class LiveApiProbe {
             }
             boolean changedMode = false, oak = false, birch = false, set = false, cleared = false;
             boolean vitals = false, hard = false;
+            boolean sawFire = false, sawFireClear = false, sawSignedAir = false, sawOverMaxAir = false;
+            var flight = new java.util.ArrayList<Integer>();
             int explosionPackets = 0;
             var destroyedBlocks = new HashSet<BlockPos>();
             var blastItems = new HashSet<Integer>();
             var fullDrops = new HashSet<net.minecraft.world.item.Item>();
             int sheepId = -1, droppedId = -1, naturalId = -1;
-            int effectId = -1, strikeId = -1;
+            int effectId = -1, strikeId = -1, playerId = -1;
             var itemSpawns = new HashSet<Integer>();
             var lightningSpawns = new HashSet<Integer>();
             var broadcasts = new HashSet<String>();
@@ -535,8 +578,24 @@ final class LiveApiProbe {
                 || !itemSpawns.contains(droppedId) || !itemSpawns.contains(naturalId)
                 || !lightningSpawns.contains(effectId) || !lightningSpawns.contains(strikeId)
                 || !broadcasts.containsAll(expectedBroadcasts) || destroyedBlocks.size() != 2 || fullDrops.size() != 2
-                || explosionPackets < 2) {
+                || explosionPackets < 2 || flight.size() < 3 || !sawFireClear || !sawSignedAir || !sawOverMaxAir) {
                 var packet = client.receivePlayPacket();
+                if (packet instanceof ClientboundPlayerAbilitiesPacket abilities
+                    && changedMode && (abilities.canFly() || !flight.isEmpty())) {
+                    flight.add((abilities.canFly() ? 4 : 0) | (abilities.isFlying() ? 2 : 0));
+                }
+                if (packet instanceof ClientboundSetEntityDataPacket data && data.id() == playerId) {
+                    for (var field : data.packedItems()) {
+                        if (field.id() == 0 && field.value() instanceof Byte flags) {
+                            if ((flags & 1) != 0) sawFire = true;
+                            else if (sawFire) sawFireClear = true;
+                        }
+                        if (field.id() == 1 && field.value() instanceof Integer air) {
+                            sawSignedAir |= air == -2;
+                            sawOverMaxAir |= air == 410;
+                        }
+                    }
+                }
                 if (packet instanceof ClientboundExplodePacket blast && blast.center().equals(Vec3.atCenterOf(BLAST))) {
                     if (blast.radius() != 4.0f) throw new AssertionError("Unexpected explosion radius");
                     explosionPackets++;
@@ -596,6 +655,7 @@ final class LiveApiProbe {
                         naturalId = Integer.parseInt(ids[2]);
                         effectId = Integer.parseInt(ids[3]);
                         strikeId = Integer.parseInt(ids[4]);
+                        playerId = Integer.parseInt(ids[5]);
                     }
                 }
                 if (packet instanceof ClientboundGameEventPacket event
@@ -614,6 +674,9 @@ final class LiveApiProbe {
                     else if (set && !cleared && stack.isEmpty()) cleared = true;
                     else throw new AssertionError("Unexpected live slot update " + stack);
                 }
+            }
+            if (!flight.equals(java.util.List.of(4, 6, 0))) {
+                throw new AssertionError("Unexpected ability flags " + flight);
             }
             if (explosionPackets != 2) throw new AssertionError("Expected two approved explosion packets, got " + explosionPackets);
         }
