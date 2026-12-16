@@ -10,6 +10,7 @@ const MAX_FREEZE_TICKS: i32 = 140;
 
 #[derive(Clone, Copy)]
 pub(in crate::play) struct State {
+    pub velocity: [f64; 3],
     pub allow_flight: bool,
     pub flying: bool,
     pub fire: i32,
@@ -94,6 +95,7 @@ pub(in crate::play) enum Pending {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::play) enum Edit {
+    Velocity([u64; 3]),
     AllowFlight(bool),
     Flying(bool),
     Fire(i32),
@@ -125,6 +127,7 @@ impl Edit {
 
     pub(in crate::play) fn apply(self, state: &mut State, effects: &ActiveEffects) -> bool {
         match self {
+            Self::Velocity(bits) => state.velocity = bits.map(f64::from_bits),
             Self::AllowFlight(value) => {
                 state.allow_flight = value;
                 state.flying &= value;
@@ -174,6 +177,45 @@ impl super::Staged {
 }
 
 impl PlayerEntities {
+    pub fn plugin_player_velocity(&self, id: i32) -> Option<[f64; 3]> {
+        self.plugin_player_uuid(id)?;
+        let staged = self.staged(id)?;
+        let staged = staged.lock().ok()?;
+        let current = staged.as_ref()?.in_view(self)?;
+        let velocity = current.plugin_state.as_ref()?.state.velocity;
+        Some(
+            current
+                .plugin_state_edits
+                .iter()
+                .rev()
+                .find_map(|edit| match edit {
+                    Pending::State(Edit::Velocity(bits)) => Some(bits.map(f64::from_bits)),
+                    _ => None,
+                })
+                .unwrap_or(velocity),
+        )
+    }
+
+    pub fn plugin_set_player_velocity(
+        &self,
+        id: i32,
+        velocity: [f64; 3],
+    ) -> Result<(), PluginBlockError> {
+        if !velocity.into_iter().all(f64::is_finite) {
+            return Err(Unavailable);
+        }
+        self.edit_plugin_state(id, Edit::Velocity(velocity.map(f64::to_bits)))?;
+        Ok(())
+    }
+
+    pub fn plugin_swing_player(&self, id: i32, offhand: bool) -> Result<(), PluginBlockError> {
+        self.check_plugin_owner(id)?;
+        if self.plugin_command(id, mailbox::Request::PluginSwing(offhand)) != Some(true) {
+            return Err(Unavailable);
+        }
+        Ok(())
+    }
+
     pub fn plugin_player_state(&self, id: i32, field: i32) -> Option<i32> {
         self.plugin_player_uuid(id)?;
         let staged = self.staged(id)?;
@@ -206,6 +248,10 @@ impl PlayerEntities {
         value: i32,
     ) -> Result<bool, PluginBlockError> {
         let edit = Edit::decode(field, value).ok_or(Unavailable)?;
+        self.edit_plugin_state(id, edit)
+    }
+
+    fn edit_plugin_state(&self, id: i32, edit: Edit) -> Result<bool, PluginBlockError> {
         self.check_plugin_owner(id)?;
         let staged = self.staged(id).ok_or(Unavailable)?;
         let mut staged = staged.lock().map_err(|_| Unavailable)?;

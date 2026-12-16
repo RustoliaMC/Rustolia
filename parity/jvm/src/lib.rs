@@ -57,6 +57,37 @@ pub extern "C" fn rustolia_plugin_api_player_edit_state(id: i32, field: i32, val
     plugins::ffi(|| api_bridge::players::edit_state(id, field, value))
 }
 
+/// Visit one coherent snapshot of the player's velocity.
+// SAFETY: this library owns this symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_velocity(
+    id: i32,
+    visit: Option<api_bridge::players::VisitVelocity>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::players::velocity(id, visit?))
+}
+
+/// Validate ownership before dispatching a Java player event.
+// SAFETY: this library owns this symbol with this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_check_owner(id: i32) -> i32 {
+    plugins::ffi(|| api_bridge::players::check_owner(id))
+}
+
+/// Queue the accepted velocity on the current owner.
+// SAFETY: this library owns this symbol with this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_set_velocity(id: i32, x: f64, y: f64, z: f64) -> i32 {
+    plugins::ffi(|| api_bridge::players::set_velocity(id, [x, y, z]))
+}
+
+/// Queue the selected hand's swing on the current owner.
+// SAFETY: this library owns this symbol with this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_swing(id: i32, hand: i32) -> i32 {
+    plugins::ffi(|| api_bridge::players::swing(id, hand))
+}
+
 /// Visit a live effect snapshot. A type of -1 visits every effect. Layers arrive deepest first.
 // SAFETY: this library owns this symbol with this primitive-only C ABI.
 #[unsafe(no_mangle)]

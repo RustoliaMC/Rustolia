@@ -1,5 +1,6 @@
 use super::{Player, Session, io};
 use crate::attributes::Key;
+use crate::drops::wire;
 use crate::effects::Kind;
 use crate::play::roster::PluginMetadata;
 use crate::play::roster::player_state::{Edit, EffectEdit, Pending, Snapshot, State};
@@ -20,6 +21,11 @@ impl Player {
 
     pub(in crate::play::game) fn plugin_state(&self, flags: u8) -> State {
         State {
+            velocity: if self.gliding() || self.spinning() {
+                self.flight_motion()
+            } else {
+                self.velocity
+            },
             allow_flight: self.allows_flight(),
             flying: self.abilities.flying,
             fire: self.life.exposure.fire,
@@ -111,6 +117,10 @@ impl Player {
         let applied = edit.apply(&mut state, &self.life.effects);
         if applied {
             match edit {
+                Edit::Velocity(_) => {
+                    self.velocity = state.velocity;
+                    self.set_flight_motion(state.velocity);
+                }
                 Edit::AllowFlight(value) => {
                     self.flight_override = (value != self.abilities.mode.may_fly())
                         .then_some((self.abilities.mode, value));
@@ -155,6 +165,10 @@ impl Player {
             session.slot.plugin_metadata(session.view.center, metadata);
         }
         match edit {
+            Edit::Velocity(_) => session.entity_event(
+                wire::SET_ENTITY_MOTION,
+                &wire::motion(session.slot.id, state.velocity),
+            ),
             Edit::AllowFlight(_) | Edit::FlySpeed(_) => self.send_plugin_abilities(session),
             Edit::WalkSpeed(_) => {
                 self.send_plugin_abilities(session)?;

@@ -34,6 +34,7 @@ final class RustApiBridge {
     private final Linker linker = Linker.nativeLinker();
     private final MethodHandle preflight, blockState, blockAt, blockSet, spawnEntity, registry, health;
     private final MethodHandle playerState, editPlayerState, playerEffects, editPlayerEffect;
+    private final MethodHandle playerVelocity, checkPlayerOwner, setPlayerVelocity, swingPlayer;
     private final MethodHandle receiveEffect, decideEffect;
     private final MethodHandle menuOpen, menuClose, menuWord;
     private static final FunctionDescriptor MENU_WORD = FunctionDescriptor.of(JAVA_LONG, JAVA_INT);
@@ -79,6 +80,14 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_LONG, JAVA_INT, JAVA_INT));
         editPlayerState = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_edit_state"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        playerVelocity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_velocity"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS));
+        checkPlayerOwner = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_check_owner"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT));
+        setPlayerVelocity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_set_velocity"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE));
+        swingPlayer = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_swing"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
         playerEffects = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_effects"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         editPlayerEffect = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_edit_effect"),
@@ -108,7 +117,7 @@ final class RustApiBridge {
         readKey = lookup.findVirtual(TextReader.class, "read", READ_KEY.toMethodType());
         receiveEffect = lookup.findVirtual(EffectSnapshot.class, "receive", RECEIVE_EFFECT.toMethodType());
         decideEffect = lookup.findVirtual(EffectDecision.class, "decide", DECIDE_EFFECT.toMethodType());
-        receivePosition = lookup.findVirtual(ItemPosition.class, "receive", RECEIVE_POSITION.toMethodType());
+        receivePosition = lookup.findVirtual(Coordinates.class, "receive", RECEIVE_POSITION.toMethodType());
     }
 
     private static long menuWord(byte[] payload, int offset) {
@@ -264,7 +273,7 @@ final class RustApiBridge {
         }
     }
 
-    private static final class ItemPosition {
+    private static final class Coordinates {
         final double[] coordinates = new double[3];
 
         void receive(double x, double y, double z) {
@@ -275,7 +284,7 @@ final class RustApiBridge {
     }
 
     double[] itemPosition(int dimension, int id) {
-        var position = new ItemPosition();
+        var position = new Coordinates();
         try (var arena = Arena.ofConfined()) {
             var receive = linker.upcallStub(receivePosition.bindTo(position), RECEIVE_POSITION, arena);
             int status = (int) itemPosition.invokeExact(dimension, id, receive);
@@ -284,6 +293,53 @@ final class RustApiBridge {
         } catch (Throwable error) {
             throw new IllegalStateException("Rust dropped item position lookup failed", error);
         }
+    }
+
+    double[] playerVelocity(int id) {
+        var velocity = new Coordinates();
+        try (var arena = Arena.ofConfined()) {
+            var receive = linker.upcallStub(receivePosition.bindTo(velocity), RECEIVE_POSITION, arena);
+            int status = (int) playerVelocity.invokeExact(id, receive);
+            if (status != 1) throw new IllegalStateException("Player velocity is unavailable");
+            return velocity.coordinates;
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player velocity lookup failed", error);
+        }
+    }
+
+    void checkPlayerOwner(int id) {
+        int status;
+        try {
+            status = (int) checkPlayerOwner.invokeExact(id);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player owner lookup failed", error);
+        }
+        requirePlayerAction(status, "Player owner is unavailable");
+    }
+
+    void setPlayerVelocity(int id, double x, double y, double z) {
+        int status;
+        try {
+            status = (int) setPlayerVelocity.invokeExact(id, x, y, z);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player velocity edit failed", error);
+        }
+        requirePlayerAction(status, "Player velocity edit is unavailable");
+    }
+
+    void swingPlayer(int id, boolean offhand) {
+        int status;
+        try {
+            status = (int) swingPlayer.invokeExact(id, offhand ? 1 : 0);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player swing failed", error);
+        }
+        requirePlayerAction(status, "Player swing is unavailable");
+    }
+
+    private static void requirePlayerAction(int status, String unavailable) {
+        if (status == -2) throw new IllegalStateException("Not on player owner");
+        if (status != 1) throw new IllegalStateException(unavailable);
     }
 
     int strikeLightning(int dimension, double x, double y, double z, boolean effect) {

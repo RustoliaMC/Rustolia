@@ -2,6 +2,42 @@
 //! against that login. Getters include the callback's accepted writes.
 
 use rustolia::play::PluginBlockError::{Unavailable, WrongOwner};
+use rustolia::play::{PlayerEntities, PluginBlockError};
+
+pub type VisitVelocity = extern "C" fn(f64, f64, f64);
+
+pub fn velocity(id: i32, visit: VisitVelocity) -> Option<i32> {
+    let live = crate::plugins::live_access()?;
+    let [x, y, z] = live.players.plugin_player_velocity(id)?;
+    visit(x, y, z);
+    Some(1)
+}
+
+fn owner_action(run: impl FnOnce(&PlayerEntities) -> Result<(), PluginBlockError>) -> Option<i32> {
+    let live = crate::plugins::live_access()?;
+    match run(&live.players) {
+        Ok(()) => Some(1),
+        Err(WrongOwner) => Some(-2),
+        Err(Unavailable) => None,
+    }
+}
+
+pub fn check_owner(id: i32) -> Option<i32> {
+    owner_action(|players| players.check_plugin_owner(id))
+}
+
+pub fn set_velocity(id: i32, velocity: [f64; 3]) -> Option<i32> {
+    owner_action(|players| players.plugin_set_player_velocity(id, velocity))
+}
+
+pub fn swing(id: i32, hand: i32) -> Option<i32> {
+    let offhand = match hand {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    owner_action(|players| players.plugin_swing_player(id, offhand))
+}
 
 pub fn state(id: i32, field: i32) -> Option<i32> {
     let live = crate::plugins::live_access()?;

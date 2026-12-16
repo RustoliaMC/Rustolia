@@ -30,6 +30,8 @@ import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.craftbukkit.potion.CraftPotionEffectType;
 import org.bukkit.craftbukkit.potion.CraftPotionUtil;
 import org.bukkit.entity.Player;
+import org.bukkit.event.player.PlayerVelocityEvent;
+import org.bukkit.util.Vector;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
@@ -197,6 +199,32 @@ final class CommandBridge {
 
     void attach(Player player) {
         int id = player.getEntityId();
+        when(player.getVelocity()).thenAnswer(call -> {
+            var velocity = host.api.playerVelocity(id);
+            return new Vector(velocity[0], velocity[1], velocity[2]);
+        });
+        doAnswer(call -> {
+            Vector velocity = call.getArgument(0);
+            Preconditions.checkArgument(velocity != null, "velocity");
+            velocity.checkFinite();
+            host.api.checkPlayerOwner(id);
+            var event = new PlayerVelocityEvent(player, velocity.clone());
+            host.manager.callEvent(event);
+            if (!event.isCancelled()) {
+                var applied = event.getVelocity();
+                applied.checkFinite();
+                host.api.setPlayerVelocity(id, applied.getX(), applied.getY(), applied.getZ());
+            }
+            return null;
+        }).when(player).setVelocity(nullable(Vector.class));
+        doAnswer(call -> {
+            host.api.swingPlayer(id, false);
+            return null;
+        }).when(player).swingMainHand();
+        doAnswer(call -> {
+            host.api.swingPlayer(id, true);
+            return null;
+        }).when(player).swingOffHand();
         when(player.performCommand(nullable(String.class))).thenAnswer(call -> {
             String command = call.getArgument(0);
             Preconditions.checkArgument(command != null, "command cannot be null");

@@ -1,7 +1,18 @@
 use super::*;
 use crate::commands::view::Swing;
+use crate::play::game::attack_animation;
 
 impl Player {
+    pub(in crate::play::game) fn held_swing(&self, offhand: bool) -> Swing {
+        let slot = if offhand { 40 } else { self.selected };
+        Swing {
+            offhand,
+            ..self.inventory[slot]
+                .as_ref()
+                .map_or(Swing::DEFAULT, attack_animation)
+        }
+    }
+
     pub(in crate::play::game) fn swing_interaction(
         &mut self,
         session: &mut Session<'_>,

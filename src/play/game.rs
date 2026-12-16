@@ -80,7 +80,7 @@ const OVERWORLD: &str = BuiltinDimension::Overworld.id();
 const NETWORK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const SERVERBOUND_PUNCH: u32 = 46;
 
-fn punch_animation(item: &Item) -> Swing {
+fn attack_animation(item: &Item) -> Swing {
     use crate::nbt::Tag;
 
     const ATTACK: &str = "minecraft:attack_animation";
@@ -542,6 +542,7 @@ struct Player {
     life: life::Life,
     client_load: client_load::ClientLoad,
     motion: motion::Movement,
+    velocity: [f64; 3],
     camera: Option<camera::Camera>,
     waypoint: crate::protocol::waypoint::Icon,
     post_effects: crate::player_data::PostEffects,
@@ -586,6 +587,7 @@ impl Default for Player {
             life: Default::default(),
             client_load: Default::default(),
             motion: Default::default(),
+            velocity: [0.; 3],
             camera: None,
             waypoint: Default::default(),
             post_effects: Default::default(),
@@ -956,9 +958,7 @@ impl Player {
                 // originate from the corresponding item or entity interaction.
                 end(data)?;
                 if !self.waiting && self.abilities.mode != GameMode::Spectator {
-                    let animation = self.inventory[self.selected]
-                        .as_ref()
-                        .map_or(Swing::DEFAULT, punch_animation);
+                    let animation = self.held_swing(false);
                     self.swing_animation(session, animation, true, true)?;
                 }
             }

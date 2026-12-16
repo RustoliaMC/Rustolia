@@ -11692,5 +11692,35 @@
     "kind": "integration",
     "behavior": "The Rust TCP fixture decodes the queued generic_9x1 screen, 45-slot initial contents and server close packet. The companion Java TCP probe covers generic_9x3 opens, click resyncs and both server and client close routes.",
     "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java",
+    "kind": "integration",
+    "behavior": "Read default and immediately accepted owner velocity. The LiveApiProbe run by parity/jvm/test.sh checks independent vectors, exact null and owner errors and non-finite inputs.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/level/ServerEntity.java",
+    "kind": "integration",
+    "behavior": "The LiveApiProbe verifies PlayerVelocityEvent sees the old state and a cloned proposal. Cancellation and a non-finite listener replacement preserve the old state and suppress motion packets. The single approved call sends the listener's replacement.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetEntityMotionPacket.java",
+    "kind": "integration",
+    "behavior": "Read the owner-applied velocity over TCP on the player and a tracking viewer. The LiveApiProbe compares the listener replacement at Canvas LP-vector precision.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSwingAnimationPacket.java",
+    "kind": "integration",
+    "behavior": "Decode the offhand swing on the player and a tracking viewer. The LiveApiProbe rejects off-owner swings and verifies default main-hand and wooden-spear offhand animations on both clients.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java",
+    "kind": "unit",
+    "behavior": "The velocity and swing ABI returns failure for inactive sessions, a missing velocity visitor, non-finite velocity components and unsupported hand inputs.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#player_velocity_and_swing_abi_reject_invalid_and_inactive_calls"
   }
 ]

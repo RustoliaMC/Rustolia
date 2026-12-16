@@ -58,6 +58,7 @@ pub(in crate::play) enum Request {
     PluginMode(crate::commands::GameMode),
     PluginSetVital(PluginVital),
     PluginState(crate::play::roster::player_state::Edit),
+    PluginSwing(bool),
     PluginEffects(Arc<crate::play::roster::player_state::EffectBatch>),
     PluginSetItem {
         slot: usize,
@@ -726,6 +727,10 @@ impl Player {
                     }
                 }
                 Request::PluginState(edit) => self.apply_plugin_state(session, edit)?,
+                Request::PluginSwing(offhand) => {
+                    let swing = self.held_swing(offhand);
+                    self.swing_animation(session, swing, false, false)?;
+                }
                 Request::PluginSetItem { slot, item } => {
                     if slot >= 36 {
                         let mut inventory = self.inventory.clone();

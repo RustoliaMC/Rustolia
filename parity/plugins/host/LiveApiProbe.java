@@ -1,3 +1,4 @@
+import io.netty.buffer.Unpooled;
 import java.lang.foreign.Arena;
 import java.lang.foreign.SymbolLookup;
 import java.net.Socket;
@@ -28,10 +29,12 @@ import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveMobEffectPacket;
 import net.minecraft.network.protocol.game.ClientboundSetDefaultSpawnPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetHealthPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
+import net.minecraft.network.protocol.game.ClientboundSwingAnimationPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateMobEffectPacket;
@@ -46,6 +49,8 @@ import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.SwingAnimationType;
+import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
@@ -90,6 +95,7 @@ import org.bukkit.event.inventory.InventoryCloseEvent.Reason;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerVelocityEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryView;
 import org.bukkit.event.entity.EntityPotionEffectEvent.Action;
@@ -98,6 +104,7 @@ import org.bukkit.event.world.SpawnChangeEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
+import org.bukkit.util.Vector;
 
 final class LiveApiProbe {
     private static final BlockPos FURNACE = new BlockPos(41, 64, 40);
@@ -112,6 +119,7 @@ final class LiveApiProbe {
     private static final String CONSOLE_BROADCAST = "Rust bridge console broadcast";
     private static final String DENIED_BROADCAST = "Rust bridge denied broadcast";
     private static final String PLAYER_STATE_COMMAND = "bridgeplayerstate";
+    private static final Vec3 APPLIED_VELOCITY = new Vec3(0.5, 0.75, -0.25);
     private static final String POTION_VERIFIED = "Rust bridge potion effects verified";
     private static final String WORLD_EFFECTS_END = "Rust bridge world effects end";
     private static final String DIRECT_WORLD_SOUND = "probe:world_sound";
@@ -173,6 +181,109 @@ final class LiveApiProbe {
     private static void expectFailureMessage(Class<? extends RuntimeException> type, String message, Runnable write) {
         var failure = expectFailure(type, write);
         if (!message.equals(failure.getMessage())) throw new AssertionError("Unexpected player state rejection", failure);
+    }
+
+    private static void verifyVelocityAndSwing(LiveHost host, Plugin plugin, Player player) {
+        var zero = new Vector();
+        var returned = player.getVelocity();
+        if (!returned.equals(zero)) throw new AssertionError("Default player velocity " + returned);
+        returned.setX(2);
+        if (!player.getVelocity().equals(zero)) throw new AssertionError("Player velocity leaked its backing state");
+
+        var cancelled = new Vector(1, 0, 0);
+        var invalid = new Vector(0, 1, 0);
+        var proposed = new Vector(0, 0, 1);
+        var applied = new Vector(APPLIED_VELOCITY.x, APPLIED_VELOCITY.y, APPLIED_VELOCITY.z);
+        var listener = new Listener() {};
+        var seen = new ArrayList<Vector>();
+        var current = new ArrayList<Vector>();
+        host.manager.registerEvent(PlayerVelocityEvent.class, listener, EventPriority.NORMAL, (ignored, raw) -> {
+            var event = (PlayerVelocityEvent) raw;
+            if (event.getPlayer() != player) return;
+            var velocity = event.getVelocity();
+            seen.add(velocity.clone());
+            current.add(player.getVelocity());
+            if (velocity.equals(cancelled)) {
+                velocity.setX(3);
+                event.setCancelled(true);
+            } else if (velocity.equals(invalid)) {
+                event.setVelocity(new Vector(0, 0, Double.NEGATIVE_INFINITY));
+            } else {
+                event.setVelocity(applied);
+            }
+        }, plugin, false);
+        try {
+            expectFailureMessage(IllegalArgumentException.class, "velocity", () -> player.setVelocity(null));
+            expectFailure(IllegalArgumentException.class, () -> player.setVelocity(new Vector(Double.NaN, 0, 0)));
+            expectFailure(IllegalArgumentException.class,
+                () -> player.setVelocity(new Vector(Double.POSITIVE_INFINITY, 0, 0)));
+            CompletableFuture.runAsync(() -> {
+                expectFailureMessage(IllegalStateException.class, "Not on player owner", () -> player.setVelocity(proposed));
+                expectFailureMessage(IllegalStateException.class, "Not on player owner", player::swingMainHand);
+                expectFailureMessage(IllegalStateException.class, "Not on player owner", player::swingOffHand);
+            }).join();
+            player.setVelocity(cancelled);
+            if (!player.getVelocity().equals(zero) || cancelled.getX() != 1) {
+                throw new AssertionError("Cancelled velocity changed the player or the calling vector");
+            }
+            expectFailure(IllegalArgumentException.class, () -> player.setVelocity(invalid));
+            if (!player.getVelocity().equals(zero)) throw new AssertionError("Invalid listener velocity was applied");
+            player.setVelocity(proposed);
+            if (!seen.equals(List.of(cancelled, invalid, proposed)) || !current.equals(List.of(zero, zero, zero))) {
+                throw new AssertionError("Unexpected PlayerVelocityEvent sequence " + seen + ", live state " + current);
+            }
+            if (!player.getVelocity().equals(applied)) throw new AssertionError("Listener velocity was not applied");
+            applied.setY(4);
+            if (!player.getVelocity().equals(new Vector(0.5, 0.75, -0.25))) {
+                throw new AssertionError("Player velocity changed with the event vector");
+            }
+        } finally {
+            HandlerList.unregisterAll(listener);
+        }
+        if (host.api.playerSetItem(player.getEntityId(), 40, "minecraft:wooden_spear", 1) != 1) {
+            throw new AssertionError("Could not equip an offhand spear");
+        }
+        player.swingMainHand();
+        player.getScheduler().runDelayed(plugin, task -> {
+            if (!player.getVelocity().equals(new Vector(0.5, 0.75, -0.25))) {
+                throw new AssertionError("Applied velocity was lost when the mailbox drained");
+            }
+            player.swingOffHand();
+        }, null, 8);
+    }
+
+    private static void verifyVelocityAndSwingPackets(LocalClient client, int id) throws Exception {
+        // Compare the decoded value at the protocol's LP vector precision.
+        var buffer = Unpooled.buffer();
+        Vec3 expected;
+        try {
+            ClientboundSetEntityMotionPacket.STREAM_CODEC.encode(buffer, new ClientboundSetEntityMotionPacket(id, APPLIED_VELOCITY));
+            expected = ClientboundSetEntityMotionPacket.STREAM_CODEC.decode(buffer).movement();
+        } finally {
+            buffer.release();
+        }
+        boolean sawMotion = false;
+        boolean sawMainHand = false;
+        while (true) {
+            var packet = client.receivePlayPacket();
+            if (packet instanceof ClientboundSetEntityMotionPacket motion && motion.id() == id) {
+                if (sawMotion || !motion.movement().equals(expected)) {
+                    throw new AssertionError("Unexpected player motion packet " + motion);
+                }
+                sawMotion = true;
+            }
+            if (packet instanceof ClientboundSwingAnimationPacket swing && swing.entityId() == id) {
+                if (!sawMotion) throw new AssertionError("Missing approved motion packet before " + swing);
+                if (!sawMainHand && swing.hand() == InteractionHand.MAIN_HAND && swing.animation().equals(SwingAnimation.DEFAULT)) {
+                    sawMainHand = true;
+                } else if (sawMainHand && swing.hand() == InteractionHand.OFF_HAND
+                    && swing.animation().equals(new SwingAnimation(SwingAnimationType.STAB, 13))) {
+                    return;
+                } else {
+                    throw new AssertionError("Unexpected player swing packet " + swing);
+                }
+            }
+        }
     }
 
     private static void sendWorldEffects(LiveHost host, Player player) {
@@ -1145,6 +1256,10 @@ final class LiveApiProbe {
             @Override
             public boolean execute(CommandSender sender, String label, String[] args) {
                 if (sender != player) throw new AssertionError("Unexpected player state probe sender");
+                if (args.length == 1 && args[0].equals("velocityswing")) {
+                    verifyVelocityAndSwing(host, plugin, player);
+                    return true;
+                }
                 verifyCommandDispatch(host, plugin, player);
                 verifyMotionAndVisualMutators(player);
                 verifyPotionEffects(host, plugin, player);
@@ -1477,6 +1592,9 @@ final class LiveApiProbe {
                 throw new AssertionError("Unexpected ability flags " + flight);
             }
             if (explosionPackets != 2) throw new AssertionError("Expected two approved explosion packets, got " + explosionPackets);
+            client.command(PLAYER_STATE_COMMAND + " velocityswing");
+            verifyVelocityAndSwingPackets(client, playerId);
+            verifyVelocityAndSwingPackets(observer, playerId);
             MenuProbe.verifyPackets(client);
             socket.shutdownOutput();
             MenuProbe.awaitDisconnect(observer);

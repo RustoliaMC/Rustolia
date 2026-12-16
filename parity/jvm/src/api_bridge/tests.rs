@@ -400,6 +400,38 @@ fn player_motion_abi_rejects_invalid_and_inactive_edits() {
     }
 }
 
+fn assert_invalid_velocity_and_swing(id: i32) {
+    use crate::{
+        rustolia_plugin_api_player_set_velocity as set_velocity,
+        rustolia_plugin_api_player_swing as swing, rustolia_plugin_api_player_velocity as velocity,
+    };
+
+    assert_eq!(velocity(id, None), -1);
+    assert_eq!(set_velocity(id, f64::NAN, 0., 0.), -1);
+    assert_eq!(set_velocity(id, 0., f64::INFINITY, 0.), -1);
+    assert_eq!(set_velocity(id, 0., 0., f64::NEG_INFINITY), -1);
+    assert_eq!(swing(id, -1), -1);
+    assert_eq!(swing(id, 2), -1);
+}
+
+#[test]
+fn player_velocity_and_swing_abi_reject_invalid_and_inactive_calls() {
+    use crate::{
+        rustolia_plugin_api_player_check_owner as check_owner,
+        rustolia_plugin_api_player_set_velocity as set_velocity,
+        rustolia_plugin_api_player_swing as swing, rustolia_plugin_api_player_velocity as velocity,
+    };
+    extern "C" fn visit(_: f64, _: f64, _: f64) {}
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    assert_invalid_velocity_and_swing(1);
+    assert_eq!(velocity(1, Some(visit)), -1);
+    assert_eq!(check_owner(1), -1);
+    assert_eq!(set_velocity(1, 0.5, 0.75, -0.25), -1);
+    assert_eq!(swing(1, 0), -1);
+    assert_eq!(swing(1, 1), -1);
+}
+
 const EMPTY_CHEST: [u8; 22] = [
     8, 0, 1, b'X', // Network NBT title.
     1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0,
@@ -476,7 +508,9 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         rustolia_plugin_api_player_edit_effect as edit_effect,
         rustolia_plugin_api_player_edit_state as edit_state,
         rustolia_plugin_api_player_effects as read_effects,
+        rustolia_plugin_api_player_set_velocity as set_velocity,
         rustolia_plugin_api_player_state as player_state,
+        rustolia_plugin_api_player_swing as swing,
     };
     use rustolia::menu;
     use rustolia::{
@@ -701,6 +735,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 for (field, value) in malformed_motion_edits() {
                     assert_eq!(edit_state(id, field, value), -1);
                 }
+                assert_invalid_velocity_and_swing(id);
                 assert_eq!(edit_state(id, 4, 0), -1);
                 assert_eq!(edit_state(id, 0, -1), -1);
                 assert_eq!(edit_state(id, 1, 2), -1);
@@ -854,6 +889,9 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             let outcome = receive
                 .recv_timeout(Duration::from_secs(5))
                 .map_err(std::io::Error::other)?;
+            assert_eq!(set_velocity(outcome.0, 0.5, 0.75, -0.25), -2);
+            assert_eq!(swing(outcome.0, 0), -2);
+            assert_eq!(swing(outcome.0, 1), -2);
             for field in [0, 1, 2, 3, 5, 6, 7, 9, 10] {
                 assert_eq!(edit_state(outcome.0, field, 0), -2);
                 assert_eq!(edit_state(i32::MAX, field, 0), -1);
@@ -1455,6 +1493,60 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 receive.recv_timeout(Duration::from_secs(5)).unwrap(),
                 (vec![1; 20], 1, 0, true)
             );
+            let expected_velocity = [0.5, 0.75, -0.25];
+            let (send, receive) = mpsc::channel();
+            let players = live.players.clone();
+            live.world
+                .scheduler()
+                .schedule(
+                    ChunkPos::new(SPAWN[0] as i32 >> 4, SPAWN[2] as i32 >> 4),
+                    1,
+                    None,
+                    move |_, _| {
+                        let prior = players.plugin_player_velocity(id);
+                        let [x, y, z] = expected_velocity;
+                        let status = set_velocity(id, x, y, z);
+                        let next = players.plugin_player_velocity(id);
+                        let _ = send.send((prior, status, next, swing(id, 1)));
+                    },
+                )
+                .map_err(std::io::Error::other)?;
+            assert_eq!(
+                receive.recv_timeout(Duration::from_secs(5)).unwrap(),
+                (Some([0.; 3]), 1, Some(expected_velocity), 1)
+            );
+            for connection in [&mut client, &mut viewer] {
+                let mut saw_velocity = false;
+                loop {
+                    let packet = connection.receive()?;
+                    if !matches!(packet.id, rustolia::drops::SET_ENTITY_MOTION | 123) {
+                        continue;
+                    }
+                    let mut body = PacketReader::new(&packet.payload, None)?;
+                    if body.var_int()? != id {
+                        continue;
+                    }
+                    if packet.id == 123 {
+                        assert!(saw_velocity);
+                        assert_eq!(
+                            [body.var_int()?, body.var_int()?, body.var_int()?],
+                            [1, 1, 6]
+                        );
+                        body.finish()?;
+                        break;
+                    }
+                    let mut motion =
+                        rustolia::network_core::PacketReader::new(body.take(body.remaining())?);
+                    let decoded = rustolia::network_core::LpVec3::read(&mut motion)
+                        .map_err(std::io::Error::other)?
+                        .to_array();
+                    for (actual, expected) in decoded.into_iter().zip(expected_velocity) {
+                        assert!((actual - expected).abs() <= 1. / 32766.);
+                    }
+                    assert_eq!(motion.remaining(), 0);
+                    saw_velocity = true;
+                }
+            }
             Ok(outcome)
         })();
         let shutdown = server.shutdown();
