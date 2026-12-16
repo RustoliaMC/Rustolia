@@ -44,7 +44,7 @@ impl World {
         columns: impl Iterator<Item = &'a Arc<ChunkData>>,
         lights: &[ChunkLight],
     ) {
-        if self.save.is_copy() || lights.len() < 9 {
+        if (self.save.is_copy() && !self.in_place_java()) || lights.len() < 9 {
             return;
         }
         let inputs = columns

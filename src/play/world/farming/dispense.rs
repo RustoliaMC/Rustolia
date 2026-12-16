@@ -418,6 +418,12 @@ impl Device<'_> {
         live: &Arc<TickWorld>,
     ) -> io::Result<Outcome> {
         let Scheduled { sim, flow } = farm;
+        let in_place_java = ground.in_place_java;
+        let unavailable = |loaded: &crate::play::world::Loaded| {
+            (loaded.copied && !in_place_java)
+                || !loaded.editable
+                || loaded.writing.strong_count() != 0
+        };
         let at @ [x, y, z] = offset(self.pos, self.face);
         let Some(old) = chunks[&cell(at)]
             .chunk
@@ -602,9 +608,7 @@ impl Device<'_> {
                 if !tnt_origin.into_iter().all(f64::is_finite)
                     || !sim.dimension.build_range().contains(&target[1])
                     || !live.owns(cell(target))
-                    || chunks
-                        .get(&cell(target))
-                        .is_none_or(|l| l.copied || !l.editable || l.writing.strong_count() != 0)
+                    || chunks.get(&cell(target)).is_none_or(unavailable)
                 {
                     self.effects(chunks, false);
                     return Ok(Outcome::Handled);
@@ -675,11 +679,7 @@ impl Device<'_> {
                     return Ok(Outcome::Handled);
                 };
                 let key = shot.pose.chunk();
-                if !live.owns(key)
-                    || chunks
-                        .get(&key)
-                        .is_none_or(|l| l.copied || !l.editable || l.writing.strong_count() != 0)
-                {
+                if !live.owns(key) || chunks.get(&key).is_none_or(unavailable) {
                     return Ok(Outcome::Retry);
                 }
                 // ProjectileDispenseBehavior shrinks the stack after the
@@ -710,9 +710,7 @@ impl Device<'_> {
                         .build_range()
                         .contains(&(pose.pos[1].floor() as i32))
                     || !live.owns(pose.chunk())
-                    || chunks
-                        .get(&pose.chunk())
-                        .is_none_or(|l| l.copied || !l.editable || l.writing.strong_count() != 0)
+                    || chunks.get(&pose.chunk()).is_none_or(unavailable)
                 {
                     self.effects(chunks, true);
                     return Ok(Outcome::Handled);
@@ -928,12 +926,11 @@ impl Device<'_> {
                 return Ok(Outcome::Handled);
             }
         }
-        if batch.updated.keys().any(|k| {
-            !live.owns(*k)
-                || chunks
-                    .get(k)
-                    .is_none_or(|l| l.copied || !l.editable || l.writing.strong_count() != 0)
-        }) {
+        if batch
+            .updated
+            .keys()
+            .any(|k| !live.owns(*k) || chunks.get(k).is_none_or(unavailable))
+        {
             return Ok(Outcome::Handled);
         }
         if !batch.items.is_empty() && !ground.dispense(std::mem::take(&mut batch.items)) {

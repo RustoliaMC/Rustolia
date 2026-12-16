@@ -36,7 +36,11 @@ impl Context<'_> {
         maps: Option<&MapStore>,
     ) -> io::Result<bool> {
         let key = chunk(pos);
-        let Some(source) = chunks.get(&key).filter(|l| available(l) && live.owns(key)) else {
+        let in_place_java = ground.in_place_java;
+        let Some(source) = chunks
+            .get(&key)
+            .filter(|l| available_in_world(l, in_place_java) && live.owns(key))
+        else {
             return Ok(true);
         };
         let mut original = source.chunk.read().unwrap().clone();
@@ -66,11 +70,11 @@ impl Context<'_> {
         };
         let Some(target) = chunks
             .get(&chunk(at))
-            .filter(|l| live.owns(chunk(at)) && l.editable && !l.copied)
+            .filter(|l| live.owns(chunk(at)) && l.editable && (!l.copied || in_place_java))
         else {
             return Ok(true);
         };
-        if !available(target) || ground.hoppers_paused() {
+        if !available_in_world(target, in_place_java) || ground.hoppers_paused() {
             return Ok(false);
         }
         let block = target.chunk.read().unwrap().block(x, y, z).cloned();
@@ -78,11 +82,11 @@ impl Context<'_> {
             let other = chunk(pair.partner(at).unwrap());
             let Some(half) = chunks
                 .get(&other)
-                .filter(|l| live.owns(other) && l.editable && !l.copied)
+                .filter(|l| live.owns(other) && l.editable && (!l.copied || in_place_java))
             else {
                 return Ok(true);
             };
-            if !available(half) {
+            if !available_in_world(half, in_place_java) {
                 return Ok(false);
             }
         }
@@ -104,7 +108,7 @@ impl Context<'_> {
                 craft.result = result;
             }
         }
-        let mut dest = match endpoint::load(chunks, at, self) {
+        let mut dest = match endpoint::load_in_world(chunks, at, self, in_place_java) {
             Ok(value) => value,
             Err(waiting) => {
                 let Some(target) = waiting.open(chunks, at, self, ground, dirty)? else {
@@ -232,9 +236,12 @@ impl Context<'_> {
         data.set_crafter(pos, &crafter, self.registry)?;
         signals.push(pos);
         if !Arc::ptr_eq(&chunks[&key].chunk.read().unwrap(), &original)
-            || staged
-                .keys()
-                .any(|k| !live.owns(*k) || !chunks.get(k).is_some_and(available))
+            || staged.keys().any(|k| {
+                !live.owns(*k)
+                    || !chunks
+                        .get(k)
+                        .is_some_and(|l| available_in_world(l, in_place_java))
+            })
         {
             return Ok(true);
         }

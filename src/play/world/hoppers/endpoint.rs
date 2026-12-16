@@ -1,8 +1,8 @@
 //! Adjacent block inventories, staged separately from the owner's chunk.
-//! The owner supplies only loaded, editable native chunks.
+//! The owner supplies only loaded, editable chunks.
 use super::{
     BTreeMap, BlockState, ChangeEffect, ChunkPos, Chunks, ContainerChange, Context, Dirty,
-    DoubleChest, Pos, available, chunk, ground, staged_chunk,
+    DoubleChest, Pos, available_in_world, chunk, ground, staged_chunk,
 };
 use crate::brewing::{Brewing, BrewingStand, STAND};
 use crate::chunk::{CHEST_SLOTS, ChestPair, ChunkData, HOPPER, Hopper, SHELF, Shelf, StorageGrid};
@@ -193,10 +193,14 @@ impl Deferred {
         let Some(treasure) = &ground.treasure else {
             return Ok(None);
         };
+        let in_place_java = ground.in_place_java;
         let result = match self {
             Self::Busy => return Ok(None),
             Self::Single(mut data) => {
-                let Some(loaded) = chunks.get_mut(&chunk(pos)).filter(|v| available(v)) else {
+                let Some(loaded) = chunks
+                    .get_mut(&chunk(pos))
+                    .filter(|v| available_in_world(v, in_place_java))
+                else {
                     return Ok(None);
                 };
                 if !Arc::ptr_eq(&data, &loaded.chunk.read().unwrap()) {
@@ -213,12 +217,11 @@ impl Deferred {
                     })
             }
             Self::Pair(mut chest) => {
-                if !chest
-                    .pair
-                    .positions()
-                    .into_iter()
-                    .all(|at| chunks.get(&chunk(at)).is_some_and(available))
-                {
+                if !chest.pair.positions().into_iter().all(|at| {
+                    chunks
+                        .get(&chunk(at))
+                        .is_some_and(|v| available_in_world(v, in_place_java))
+                }) {
                     return Ok(None);
                 }
                 chest
@@ -233,7 +236,9 @@ impl Deferred {
             }
         };
         match result {
-            Ok(true) => Ok(load(chunks, pos, ctx).ok().flatten()),
+            Ok(true) => Ok(load_in_world(chunks, pos, ctx, in_place_java)
+                .ok()
+                .flatten()),
             Ok(false) => Ok(None),
             Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(None),
             Err(error) => Err(error),
@@ -242,10 +247,17 @@ impl Deferred {
 }
 
 // ChestBlock.canvas$getContainerForHoppers ignores lid obstruction.
-// Validate both native snapshots before reading the RIGHT then LEFT slots.
-fn double<'a>(chunks: &Chunks, pair: ChestPair, ctx: &Context<'a>) -> Option<DoubleChest> {
+// Validate both snapshots before reading the RIGHT then LEFT slots.
+fn double(
+    chunks: &Chunks,
+    pair: ChestPair,
+    ctx: &Context<'_>,
+    in_place_java: bool,
+) -> Option<DoubleChest> {
     for at @ [x, y, z] in pair.positions() {
-        let loaded = chunks.get(&chunk(at)).filter(|v| available(v))?;
+        let loaded = chunks
+            .get(&chunk(at))
+            .filter(|v| available_in_world(v, in_place_java))?;
         let data = loaded.chunk.read().unwrap();
         if *data.status() != "minecraft:full"
             || !ctx
@@ -263,8 +275,17 @@ fn double<'a>(chunks: &Chunks, pair: ChestPair, ctx: &Context<'a>) -> Option<Dou
 
 pub(super) fn load<'a>(
     chunks: &Chunks,
+    pos: Pos,
+    ctx: &Context<'a>,
+) -> Result<Option<State<'a>>, Deferred> {
+    load_in_world(chunks, pos, ctx, false)
+}
+
+pub(super) fn load_in_world<'a>(
+    chunks: &Chunks,
     pos @ [x, y, z]: Pos,
     ctx: &Context<'a>,
+    in_place_java: bool,
 ) -> Result<Option<State<'a>>, Deferred> {
     let Some(loaded) = chunks.get(&chunk(pos)) else {
         return Ok(None);
@@ -275,7 +296,7 @@ pub(super) fn load<'a>(
         .and_then(|block| ChestPair::from_half(pos, block))
     {
         drop(data);
-        let chest = double(chunks, pair, ctx).ok_or(Deferred::Busy)?;
+        let chest = double(chunks, pair, ctx, in_place_java).ok_or(Deferred::Busy)?;
         match chest.slots(ctx.registry) {
             Ok(slots) => Inventory::Double(pair, slots),
             Err(_)
@@ -287,13 +308,16 @@ pub(super) fn load<'a>(
             }
             Err(_) => return Err(Deferred::Busy),
         }
-    } else if let Some(before) = available(loaded).then(|| read(&data, pos, ctx)).flatten() {
+    } else if let Some(before) = available_in_world(loaded, in_place_java)
+        .then(|| read(&data, pos, ctx))
+        .flatten()
+    {
         before
     } else if data
         .block(x, y, z)
         .is_some_and(|s| *s.name() == crate::chunk::pot::ID)
     {
-        if available(loaded)
+        if available_in_world(loaded, in_place_java)
             && *data.status() == "minecraft:full"
             && data
                 .pot(pos, ctx.registry)
@@ -309,10 +333,10 @@ pub(super) fn load<'a>(
             || crate::chunk::WoodenShelf::block(s)
             || *s.name() == crate::chunk::CRAFTER
     }) {
-        // Never treat a busy, malformed or copied container as empty air.
+        // Never treat an unavailable or malformed container as empty air.
         return Err(Deferred::Busy);
     } else if let Some(grid) = data.block(x, y, z).and_then(StorageGrid::loot_grid) {
-        if available(loaded)
+        if available_in_world(loaded, in_place_java)
             && *data.status() == "minecraft:full"
             && matches!(grid.chest_roll(&data, pos), Ok(Some(_)))
         {

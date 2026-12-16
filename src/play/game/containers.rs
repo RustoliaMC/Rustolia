@@ -565,7 +565,7 @@ impl Player {
         let Ok(label) = snapshot.machine_name(pos) else {
             return Ok(false);
         };
-        if (session.world.copied() && label.is_some())
+        if (session.world.copied() && !session.world.in_place_java() && label.is_some())
             || fields.get("components").is_some_and(
                 |tag| !matches!(tag, crate::nbt::Tag::Compound(values) if values.is_empty()),
             )
@@ -773,8 +773,9 @@ impl Player {
         {
             return Ok(true);
         }
+        let staged_copy = session.world.copied() && !session.world.in_place_java();
         if (grid.is_barrel() || matches!(grid, StorageGrid::SINGLE_CHEST | StorageGrid::DISPENSER))
-            && !session.world.copied()
+            && !staged_copy
         {
             let Ok(roll) = grid.chest_roll(&snapshot, pos) else {
                 return Ok(false);
@@ -807,7 +808,7 @@ impl Player {
             let Some(mut combined) = session.world.double_chest(&session.view, pair)? else {
                 return Ok(false);
             };
-            if !session.world.copied() {
+            if !staged_copy {
                 let Ok(rolls) = combined.rolls() else {
                     return Ok(false);
                 };
@@ -1228,6 +1229,7 @@ impl Player {
         }
         let items = if self.menus.active.is_hopper() {
             if session.world.copied()
+                && !session.world.in_place_java()
                 && !snapshot.accepts_copied_hopper(shared.pos, session.registry)
             {
                 return self.close_screen(session, true);

@@ -119,9 +119,10 @@ impl Context<'_> {
     ) -> io::Result<bool> {
         let sim = farm.as_ref().map(|f| f.sim);
         let key = chunk(pos);
+        let in_place_java = ground.in_place_java;
         let Some(loaded) = chunks
             .get_mut(&key)
-            .filter(|l| available(l) && live.owns(key))
+            .filter(|l| available_in_world(l, in_place_java) && live.owns(key))
         else {
             return Ok(true);
         };
@@ -159,11 +160,11 @@ impl Context<'_> {
         let at @ [x, y, z] = offset(pos, face);
         let Some(target) = chunks
             .get_mut(&chunk(at))
-            .filter(|l| live.owns(chunk(at)) && l.editable && !l.copied)
+            .filter(|l| live.owns(chunk(at)) && l.editable && (!l.copied || in_place_java))
         else {
             return Ok(true);
         };
-        if !available(target) {
+        if !available_in_world(target, in_place_java) {
             return Ok(false);
         }
         let mut dest = None;
@@ -174,15 +175,15 @@ impl Context<'_> {
                 let other = chunk(pair.partner(at).unwrap());
                 let Some(partner) = chunks
                     .get(&other)
-                    .filter(|l| live.owns(other) && l.editable && !l.copied)
+                    .filter(|l| live.owns(other) && l.editable && (!l.copied || in_place_java))
                 else {
                     return Ok(true);
                 };
-                if !available(partner) {
+                if !available_in_world(partner, in_place_java) {
                     return Ok(false);
                 }
             }
-            dest = match endpoint::load(chunks, at, self) {
+            dest = match endpoint::load_in_world(chunks, at, self, in_place_java) {
                 Ok(value) => value,
                 Err(waiting) => {
                     let Some(state) = waiting.open(chunks, at, self, ground, dirty)? else {
@@ -347,9 +348,12 @@ impl Context<'_> {
             signals.push(pos);
         }
         if !Arc::ptr_eq(&chunks[&key].chunk.read().unwrap(), &source)
-            || staged
-                .keys()
-                .any(|key| !live.owns(*key) || !chunks.get(key).is_some_and(available))
+            || staged.keys().any(|key| {
+                !live.owns(*key)
+                    || !chunks
+                        .get(key)
+                        .is_some_and(|l| available_in_world(l, in_place_java))
+            })
         {
             return Ok(true);
         }

@@ -65,7 +65,11 @@ fn chunk([x, _, z]: Pos) -> ChunkPos {
 }
 
 fn available(loaded: &Loaded) -> bool {
-    loaded.editable && !loaded.copied && loaded.writing.strong_count() == 0
+    available_in_world(loaded, false)
+}
+
+fn available_in_world(loaded: &Loaded, in_place_java: bool) -> bool {
+    loaded.editable && (!loaded.copied || in_place_java) && loaded.writing.strong_count() == 0
 }
 
 fn staged_chunk<'a>(
@@ -117,7 +121,9 @@ impl<'a> Context<'a> {
     ) -> io::Result<()> {
         let mut work = Vec::new();
         for (&key, loaded) in &mut *chunks {
-            if !available(loaded) || loaded.hoppers.as_ref().is_some_and(Vec::is_empty) {
+            if !available_in_world(loaded, ground.in_place_java)
+                || loaded.hoppers.as_ref().is_some_and(Vec::is_empty)
+            {
                 continue;
             }
             if !live.tick_readiness(key).is_some_and(|s| {
@@ -224,7 +230,7 @@ impl<'a> Context<'a> {
         // Look up the destination only for a real ejection. The pull
         // may still be skipped if the hopper was full and ejection failed.
         let output_state = if ready && before.slots.iter().any(Option::is_some) {
-            match endpoint::load(chunks, output, self) {
+            match endpoint::load_in_world(chunks, output, self, ground.in_place_java) {
                 Ok(state) => Ok(state),
                 Err(waiting) => waiting
                     .open(chunks, output, self, ground, dirty)?
@@ -235,7 +241,7 @@ impl<'a> Context<'a> {
             Ok(None)
         };
         let input_state = if ready && !contact {
-            endpoint::load(chunks, above, self)
+            endpoint::load_in_world(chunks, above, self, ground.in_place_java)
         } else {
             Ok(None)
         };
@@ -285,7 +291,8 @@ impl<'a> Context<'a> {
         let current = |chunks: &Chunks, guarded: &[Arc<ChunkData>]| {
             guarded.iter().all(|was| {
                 chunks.get(&was.pos()).is_some_and(|loaded| {
-                    available(loaded) && Arc::ptr_eq(&loaded.chunk.read().unwrap(), was)
+                    available_in_world(loaded, ground.in_place_java)
+                        && Arc::ptr_eq(&loaded.chunk.read().unwrap(), was)
                 })
             })
         };

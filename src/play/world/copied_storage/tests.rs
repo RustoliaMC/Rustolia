@@ -279,6 +279,48 @@ fn canvas_reads_copied_chest_barrel_and_double_inventory_edits() {
 
 #[test]
 #[ignore = "requires the vanilla registry snapshot"]
+fn in_place_java_container_write_preserves_foreign_nbt() {
+    let source = tempfile::tempdir().unwrap();
+    let region = super::super::tests::java_world(source.path());
+    let mut fields = sample(WEST).into_nbt();
+    let foreign_chunk = Tag::ByteArray(vec![19, 26, 3]);
+    let foreign_block_entity = Tag::Long(1234);
+    fields.insert("foreign_chunk", foreign_chunk.clone());
+    entity(&mut fields, SINGLE).insert("foreign_block_entity", foreign_block_entity.clone());
+    write(&region, WEST, &fields);
+
+    let mount = crate::level::MountedJava::primary(source.path()).unwrap();
+    let (mut world, executor) = World::open_java(mount, &PlaySettings::default()).unwrap();
+    assert!(world.in_place_java());
+    let registry = registry();
+    world.registry = Some(registry.clone());
+    let (view, _) = world.watch(WEST).unwrap();
+    let snapshot = world.storage_snapshot(&view, SINGLE).unwrap().unwrap();
+    let grid = StorageGrid::SINGLE_CHEST;
+    let mut items = grid.read(&snapshot, SINGLE, &registry).unwrap();
+    items[0] = Some(Item::new("stone", 7).unwrap());
+    let (updated, _) = world
+        .write_container(&view, SINGLE, snapshot, items.clone(), false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(grid.read(&updated, SINGLE, &registry).unwrap(), items);
+    drop(view);
+    executor.shutdown().unwrap();
+    world.save_chunks().unwrap();
+    drop(world);
+
+    let saved = read(&region, WEST);
+    assert_eq!(grid.read(&saved, SINGLE, &registry).unwrap(), items);
+    let mut saved = saved.into_nbt();
+    assert_eq!(saved.get("foreign_chunk"), Some(&foreign_chunk));
+    assert_eq!(
+        entity(&mut saved, SINGLE).get("foreign_block_entity"),
+        Some(&foreign_block_entity)
+    );
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
 fn rejected_copied_inventory_never_becomes_an_empty_writable_menu() {
     for case in 0..8 {
         let fixture = Fixture::new(|dir| {

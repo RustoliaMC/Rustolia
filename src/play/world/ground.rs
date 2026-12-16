@@ -77,6 +77,7 @@ pub(super) struct Ground {
     pub(super) registry: Arc<RegistrySnapshot>,
     pub(super) barrel_rows: u8,
     pub(super) treasure: Option<Arc<treasure::Treasure>>,
+    pub(super) in_place_java: bool,
     pause_hoppers: AtomicU32,
     reload: Arc<super::reload::LiveConfig>,
     settings: DropSettings,
@@ -128,6 +129,7 @@ impl Ground {
             registry,
             barrel_rows: 3,
             treasure: None,
+            in_place_java: false,
             pause_hoppers: AtomicU32::new(0),
             reload: Arc::default(),
             settings,
@@ -146,6 +148,41 @@ impl Ground {
 
     fn orb_rules(&self) -> OrbSettings {
         self.reload.get(self.orb_settings, |s| s.orb_settings)
+    }
+
+    fn load_legacy(&mut self, staged_copy: bool) -> io::Result<()> {
+        let data = match crate::level::read_gzip(&self.path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let items = legacy_records(&data)?;
+        if staged_copy && !items.is_empty() {
+            return Err(invalid(
+                "legacy rustolia.items.dat may duplicate copied Java entities, explicit migration required with rustolia migrate-ground <copy-dir>, files left intact",
+            ));
+        }
+        let mut ids = HashSet::new();
+        for tag in items {
+            let Tag::Compound(fields) = tag else {
+                return Err(invalid("invalid ground item"));
+            };
+            if matches!(fields.get("id"), Some(Tag::String(s)) if *s == "minecraft:experience_orb")
+            {
+                let orb = Orb::from_nbt(self.id()?, fields)?;
+                if !ids.insert(orb.uuid()) {
+                    return Err(invalid("duplicate item entity UUID"));
+                }
+                self.state.get_mut().unwrap().add_orb(orb);
+                continue;
+            }
+            let item = GroundItem::from_nbt(self.id()?, fields, &self.registry)?;
+            if !ids.insert(item.uuid()) {
+                return Err(invalid("duplicate item entity UUID"));
+            }
+            self.state.get_mut().unwrap().add_item(item);
+        }
+        Ok(())
     }
 
     fn can_store(&self, chunks: &Chunks, pos: ChunkPos) -> bool {
@@ -707,41 +744,15 @@ impl World {
         store.simulation = Arc::downgrade(&self.mobs);
         store.reload = self.reload.clone();
         store.barrel_rows = self.barrel_rows;
+        store.in_place_java = self.in_place_java();
         // Only the native item simulation can materialize deferred loot.
         if !self.save.is_copy() {
             store.treasure = Some(self.treasure.clone());
         }
-        match crate::level::read_gzip(&store.path) {
-            Ok(data) => {
-                let items = legacy_records(&data)?;
-                if self.save.is_copy() && !items.is_empty() {
-                    return Err(invalid(
-                        "legacy rustolia.items.dat may duplicate copied Java entities, explicit migration required with rustolia migrate-ground <copy-dir>, files left intact",
-                    ));
-                }
-                let mut ids = HashSet::new();
-                for tag in items {
-                    let Tag::Compound(fields) = tag else {
-                        return Err(invalid("invalid ground item"));
-                    };
-                    if matches!(fields.get("id"),Some(Tag::String(s)) if *s=="minecraft:experience_orb")
-                    {
-                        let orb = Orb::from_nbt(store.id()?, fields)?;
-                        if !ids.insert(orb.uuid()) {
-                            return Err(invalid("duplicate item entity UUID"));
-                        }
-                        store.state.get_mut().unwrap().add_orb(orb);
-                        continue;
-                    }
-                    let item = GroundItem::from_nbt(store.id()?, fields, &store.registry)?;
-                    if !ids.insert(item.uuid()) {
-                        return Err(invalid("duplicate item entity UUID"));
-                    }
-                    store.state.get_mut().unwrap().add_item(item);
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
+        // In-place Java worlds use the entity regions as their ground store.
+        // Replaying a legacy file on each open could reintroduce saved drops.
+        if !store.in_place_java {
+            store.load_legacy(self.save.is_copy())?;
         }
         if self.save.is_copy() {
             store.copied = Some(copied::Copied::load(&self.save, &mut store)?);
