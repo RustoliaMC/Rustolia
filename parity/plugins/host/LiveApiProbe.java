@@ -1,4 +1,7 @@
+import java.lang.foreign.Arena;
+import java.lang.foreign.SymbolLookup;
 import java.net.Socket;
+import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -6,24 +9,34 @@ import net.kyori.adventure.text.Component;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.NbtIo;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundChangeDifficultyPacket;
+import net.minecraft.network.protocol.game.ClientboundExplodePacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetHealthPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
+import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.chunk.storage.RegionFile;
+import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import org.bukkit.Difficulty;
+import org.bukkit.ExplosionResult;
+import org.bukkit.GameRules;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
@@ -36,12 +49,14 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.weather.LightningStrikeEvent;
 import org.bukkit.inventory.ItemStack;
 
 final class LiveApiProbe {
     private static final BlockPos FURNACE = new BlockPos(41, 64, 40);
     private static final BlockPos EDIT = new BlockPos(42, 63, 40);
+    private static final BlockPos BLAST = new BlockPos(40, 90, 40);
     private static final int SLOT = 40;
     private static final String MESSAGE = "Rust bridge says héllo";
     private static final String BROADCAST = "Rust bridge user broadcast";
@@ -84,6 +99,9 @@ final class LiveApiProbe {
         expectFailure(UnsupportedOperationException.class, () -> world.dropItemNaturally(player.getLocation(), stack));
         expectFailure(IllegalStateException.class, () -> world.dropItem(player.getLocation().add(50_000, 0, 0), stack));
         expectFailure(UnsupportedOperationException.class, () -> world.strikeLightningEffect(player.getLocation()));
+        if (world.createExplosion(player.getLocation(), 0, false, false)) {
+            throw new AssertionError("A placement preview accepted a reentrant explosion");
+        }
         previewVerified = true;
     }
 
@@ -153,6 +171,77 @@ final class LiveApiProbe {
             || bolt.getType() != EntityType.LIGHTNING_BOLT
             || !bolt.getLocation().toVector().equals(at.toVector())) {
             throw new AssertionError("Unexpected lightning view");
+        }
+    }
+
+    private static void verifyExplosions(LiveHost host, Location location) {
+        var world = location.getWorld();
+        var center = Vec3.atCenterOf(BLAST);
+        var at = new Location(world, center.x, center.y, center.z);
+        var origin = world.getBlockAt(at);
+        var dirt = world.getBlockAt(at.clone().add(1, 0, 0));
+        if (!Boolean.TRUE.equals(world.getGameRuleValue(GameRules.BLOCK_EXPLOSION_DROP_DECAY))) {
+            throw new AssertionError("The explosion probe requires block drop decay to be enabled");
+        }
+        origin.setType(Material.STONE, false);
+        dirt.setType(Material.DIRT, false);
+        world.getBlockAt(at.clone().add(0, -1, 0)).setType(Material.BEDROCK, false);
+
+        expectFailure(IllegalArgumentException.class, () -> world.createExplosion((Location) null, 4));
+        expectFailure(IllegalArgumentException.class, () -> world.createExplosion(new Location(null, 0, 90, 0), 4));
+        expectFailure(IllegalArgumentException.class, () -> world.createExplosion(at, Float.NaN));
+        expectFailure(IllegalArgumentException.class, () -> world.createExplosion(at, -1));
+        expectFailure(IllegalArgumentException.class, () -> world.createExplosion(at, Float.POSITIVE_INFINITY));
+        if (world.createExplosion(at.getX(), world.getMaxHeight(), at.getZ(), 4)) {
+            throw new AssertionError("Accepted an out-of-range explosion");
+        }
+        expectFailure(IllegalArgumentException.class, () -> world.createExplosion(Double.POSITIVE_INFINITY, 90, 0, 4));
+        CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class,
+            () -> world.createExplosion(at, 4))).join();
+        expectFailure(IllegalStateException.class, () -> world.createExplosion(at.clone().add(50_000, 0, 0), 4));
+
+        // The remaining convenience overloads use a separate, empty origin.
+        var empty = at.clone().add(0, 8, 0);
+        if (!world.createExplosion(empty, 0)
+            || !world.createExplosion(empty, 0, false)
+            || !world.createExplosion(empty.getX(), empty.getY(), empty.getZ(), 0, false)) {
+            throw new AssertionError("A convenience overload rejected an owner-local explosion");
+        }
+
+        var listener = new Listener() {};
+        var plugin = host.manager.getPlugin("BridgePaper");
+        int[] calls = {0};
+        var originLocation = origin.getLocation();
+        var dirtLocation = dirt.getLocation();
+        host.manager.registerEvent(BlockExplodeEvent.class, listener, EventPriority.NORMAL, (ignored, event) -> {
+            var blast = (BlockExplodeEvent) event;
+            if (!blast.getBlock().getLocation().equals(originLocation)) return;
+            var targets = blast.blockList().stream().map(org.bukkit.block.Block::getLocation).toList();
+            if (blast.getExplosionResult() != ExplosionResult.DESTROY || blast.getYield() != 1.0f
+                || blast.getExplodedBlockState().getType() != Material.STONE
+                || !targets.contains(originLocation) || !targets.contains(dirtLocation)) {
+                throw new AssertionError("Unexpected block explosion snapshot or targets");
+            }
+            if (world.createExplosion(at, 0, false, false)) {
+                throw new AssertionError("A block explosion event accepted a reentrant explosion");
+            }
+            blast.setCancelled(++calls[0] == 1);
+        }, plugin);
+        try {
+            if (!world.createExplosion(at.getX(), at.getY(), at.getZ(), 4, false, false)
+                || origin.getType() != Material.STONE || dirt.getType() != Material.DIRT || calls[0] != 0) {
+                throw new AssertionError("A non-destructive explosion changed blocks or dispatched BlockExplodeEvent");
+            }
+            if (world.createExplosion(at, 4, false, true)
+                || origin.getType() != Material.STONE || dirt.getType() != Material.DIRT || calls[0] != 1) {
+                throw new AssertionError("A cancelled explosion changed blocks or returned success");
+            }
+            if (!world.createExplosion(at.getX(), at.getY(), at.getZ(), 4)
+                || !origin.getType().isAir() || !dirt.getType().isAir() || calls[0] != 2) {
+                throw new AssertionError("The approved explosion did not remove both targets");
+            }
+        } finally {
+            HandlerList.unregisterAll(listener);
         }
     }
 
@@ -347,6 +436,8 @@ final class LiveApiProbe {
                 throw new AssertionError("Difficulty getter did not reflect the global update");
             }
         });
+        // The joining player is registered for world effects after the join callback.
+        player.getScheduler().runDelayed(plugin, task -> verifyExplosions(host, player.getLocation()), null, 5);
         player.getScheduler().runDelayed(plugin, task -> {
             if (player.getHealth() != 14.0 || player.getFoodLevel() != 12
                 || player.getSaturation() != 3.5f || player.getExhaustion() != 1.25f) {
@@ -355,13 +446,63 @@ final class LiveApiProbe {
             sheep.remove();
             if (!sheep.isDead() || sheep.isValid()) throw new AssertionError("Removed sheep is still live");
             sheep.remove();
+            if (!world.getBlockAt(BLAST.getX(), BLAST.getY(), BLAST.getZ()).getType().isAir()
+                || !world.getBlockAt(BLAST.getX() + 1, BLAST.getY(), BLAST.getZ()).getType().isAir()) {
+                throw new AssertionError("Explosion edits did not persist in the live column");
+            }
             net.minecraft.server.Bootstrap.realStdoutPrintln("RUSTOLIA LIVE API VERIFIED");
         }, null, 20);
     }
 
+    private static void verifySavedExplosion(Path regionPath) throws java.io.IOException {
+        var info = new RegionStorageInfo("probe", Level.OVERWORLD, "chunk");
+        var chunk = new ChunkPos(BLAST.getX() >> 4, BLAST.getZ() >> 4);
+        try (var region = new RegionFile(info, regionPath, regionPath.getParent(), false);
+             var input = region.getChunkDataInputStream(chunk)) {
+            if (input == null) throw new AssertionError("Missing saved explosion column");
+            var sections = NbtIo.read(input).getListOrEmpty("sections");
+            for (int i = 0; i < sections.size(); i++) {
+                var section = sections.getCompoundOrEmpty(i);
+                if (section.getByteOr("Y", (byte) -128) != BLAST.getY() >> 4) continue;
+                var states = section.getCompoundOrEmpty("block_states");
+                var palette = states.getListOrEmpty("palette");
+                int bits = Math.max(4, Integer.SIZE - Integer.numberOfLeadingZeros(palette.size() - 1));
+                var storage = new SimpleBitStorage(bits, 4096, states.getLongArray("data").orElseThrow());
+                var cells = java.util.List.of(BLAST, BLAST.east(), BLAST.below());
+                var expected = java.util.List.of("minecraft:air", "minecraft:air", "minecraft:bedrock");
+                for (int j = 0; j < cells.size(); j++) {
+                    var pos = cells.get(j);
+                    int index = ((pos.getY() & 15) << 8) | ((pos.getZ() & 15) << 4) | (pos.getX() & 15);
+                    int entry = storage.get(index);
+                    var name = palette.getString(entry)
+                        .or(() -> palette.getCompoundOrEmpty(entry).getString("id")).orElseThrow();
+                    if (!name.equals(expected.get(j))) throw new AssertionError("Unexpected saved block " + name);
+                }
+                return;
+            }
+            throw new AssertionError("Missing saved explosion section");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length == 2 && args[0].equals("--inactive")) {
+            try (var arena = Arena.ofConfined()) {
+                var symbols = SymbolLookup.libraryLookup(Path.of(args[1]), arena);
+                var api = new RustApiBridge(symbols);
+                if (api.createExplosion(0, 40.5, 90.5, 40.5, 4, false, true) != -1) {
+                    throw new AssertionError("Inactive FFM explosion did not return -1");
+                }
+                System.out.println("Inactive FFM explosion returned -1.");
+            }
+            return;
+        }
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
+        if (args.length == 2 && args[0].equals("--saved")) {
+            verifySavedExplosion(Path.of(args[1]));
+            net.minecraft.server.Bootstrap.realStdoutPrintln("Saved FFM explosion verified.");
+            return;
+        }
         boolean setup = args.length == 2 && args[1].equals("setup");
         int port = Integer.parseInt(args[0]);
         var spawn = new Vec3(40.5, 64, 40.5);
@@ -378,6 +519,10 @@ final class LiveApiProbe {
             }
             boolean changedMode = false, oak = false, birch = false, set = false, cleared = false;
             boolean vitals = false, hard = false;
+            int explosionPackets = 0;
+            var destroyedBlocks = new HashSet<BlockPos>();
+            var blastItems = new HashSet<Integer>();
+            var fullDrops = new HashSet<net.minecraft.world.item.Item>();
             int sheepId = -1, droppedId = -1, naturalId = -1;
             int effectId = -1, strikeId = -1;
             var itemSpawns = new HashSet<Integer>();
@@ -389,8 +534,32 @@ final class LiveApiProbe {
             while (!changedMode || !oak || !birch || !cleared || !vitals || !hard || !sheepRemovals.contains(sheepId)
                 || !itemSpawns.contains(droppedId) || !itemSpawns.contains(naturalId)
                 || !lightningSpawns.contains(effectId) || !lightningSpawns.contains(strikeId)
-                || !broadcasts.containsAll(expectedBroadcasts)) {
+                || !broadcasts.containsAll(expectedBroadcasts) || destroyedBlocks.size() != 2 || fullDrops.size() != 2
+                || explosionPackets < 2) {
                 var packet = client.receivePlayPacket();
+                if (packet instanceof ClientboundExplodePacket blast && blast.center().equals(Vec3.atCenterOf(BLAST))) {
+                    if (blast.radius() != 4.0f) throw new AssertionError("Unexpected explosion radius");
+                    explosionPackets++;
+                }
+                if (packet instanceof ClientboundBlockUpdatePacket update
+                    && (update.getPos().equals(BLAST) || update.getPos().equals(BLAST.east()))
+                    && update.getBlockState().isAir()) {
+                    destroyedBlocks.add(update.getPos());
+                }
+                if (packet instanceof ClientboundAddEntityPacket add && add.getType() == EntityTypes.ITEM
+                    && Vec3.atCenterOf(BLAST).distanceToSqr(add.getX(), add.getY(), add.getZ()) < 4) {
+                    blastItems.add(add.getId());
+                }
+                if (packet instanceof ClientboundSetEntityDataPacket data && blastItems.contains(data.id())) {
+                    for (var field : data.packedItems()) {
+                        if (field.id() == 8 && field.value() instanceof net.minecraft.world.item.ItemStack stack
+                            && (stack.is(Items.COBBLESTONE) || stack.is(Items.DIRT))) {
+                            if (stack.getCount() != 1 || !fullDrops.add(stack.getItem())) {
+                                throw new AssertionError("Unexpected full-drop stack " + stack);
+                            }
+                        }
+                    }
+                }
                 if (packet instanceof ClientboundAddEntityPacket add && add.getType() == EntityTypes.SHEEP && add.getId() > 0) {
                     sheepSpawns.add(add.getId());
                 }
@@ -446,6 +615,7 @@ final class LiveApiProbe {
                     else throw new AssertionError("Unexpected live slot update " + stack);
                 }
             }
+            if (explosionPackets != 2) throw new AssertionError("Expected two approved explosion packets, got " + explosionPackets);
         }
     }
 }

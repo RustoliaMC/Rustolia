@@ -13,6 +13,12 @@ pub(super) mod containers;
 #[derive(Clone, Copy)]
 pub(in crate::play) enum BlastSource<'a> {
     Pillar,
+    Plugin {
+        radius: f32,
+        fire: bool,
+        terrain: bool,
+        visual: bool,
+    },
     Tnt {
         source: crate::play::TntSource,
         used_portal: bool,
@@ -73,7 +79,9 @@ impl BlastSource<'_> {
     pub(in crate::play) fn keeps_blocks(self) -> bool {
         matches!(
             self,
-            Self::Creeper { terrain: false, .. } | Self::Fireball { terrain: false, .. }
+            Self::Creeper { terrain: false, .. }
+                | Self::Fireball { terrain: false, .. }
+                | Self::Plugin { terrain: false, .. }
         )
     }
 
@@ -83,7 +91,8 @@ impl BlastSource<'_> {
             Self::Tnt { radius, .. }
             | Self::Crystal { radius, .. }
             | Self::Creeper { radius, .. }
-            | Self::Fireball { radius, .. } => radius,
+            | Self::Fireball { radius, .. }
+            | Self::Plugin { radius, .. } => radius,
         }
     }
 
@@ -95,6 +104,7 @@ impl BlastSource<'_> {
                 | Self::Creeper { fire: true, .. }
                 | Self::Fireball { fire: true, .. }
                 | Self::Crystal { fire: true, .. }
+                | Self::Plugin { fire: true, .. }
         )
     }
 
@@ -104,7 +114,7 @@ impl BlastSource<'_> {
     ) -> (crate::play::TntCause, Option<[u8; 16]>) {
         use crate::play::TntCause;
         match self {
-            Self::Pillar | Self::Block { .. } => {
+            Self::Pillar | Self::Block { .. } | Self::Plugin { .. } => {
                 (TntCause::Block(center.map(|n| n.floor() as i32)), None)
             }
             Self::Crystal {
@@ -286,6 +296,8 @@ fn targets(
             rules.mob_explosion_drop_decay
         }
         BlastSource::Tnt { .. } => rules.tnt_explosion_drop_decay,
+        // Canvas STANDARD does not use blockExplosionDropDecay.
+        BlastSource::Plugin { .. } => false,
         _ => rules.block_explosion_drop_decay,
     };
     let default = if decay && source.power() > 1. {
@@ -295,7 +307,9 @@ fn targets(
     };
     let hooked = match source {
         BlastSource::Pillar => false,
-        BlastSource::Block { .. } => patch.sim.block_explode_events.is_some(),
+        BlastSource::Block { .. } | BlastSource::Plugin { .. } => {
+            patch.sim.block_explode_events.is_some()
+        }
         BlastSource::Crystal { .. }
         | BlastSource::Creeper { .. }
         | BlastSource::Fireball { .. }
@@ -317,11 +331,17 @@ fn targets(
     let owner = owner.clone();
     let (edited, fraction) = match source {
         BlastSource::Pillar => return Some((blocks, default)),
-        BlastSource::Block { prior, .. } => {
+        BlastSource::Block { .. } | BlastSource::Plugin { .. } => {
+            let prior = if let BlastSource::Block { prior, .. } = source {
+                prior
+            } else {
+                patch.registry.block_id(&patch.block(origin)?)?
+            };
             let hook = patch.sim.block_explode_events.as_ref()?;
             hook(crate::play::events::BlockExplodeEvent {
                 pos: origin,
                 prior,
+                origin_removed: matches!(source, BlastSource::Block { .. }),
                 dimension,
                 decay,
                 blocks,
@@ -454,6 +474,49 @@ pub(in crate::play::world) fn explode(
     center: [f64; 3],
     source: BlastSource,
 ) -> io::Result<()> {
+    run_explosion(sim, chunks, ground, flow, center, source).map(|_| ())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::play::world) fn explode_plugin(
+    sim: &mobs::Simulation,
+    chunks: &mut Chunks,
+    ground: &ground::Ground,
+    flow: Option<&liquid::Simulation>,
+    center: [f64; 3],
+    radius: f32,
+    fire: bool,
+    terrain: bool,
+) -> io::Result<bool> {
+    run_explosion(
+        sim,
+        chunks,
+        ground,
+        flow,
+        center,
+        BlastSource::Plugin {
+            radius,
+            fire,
+            terrain,
+            visual: true,
+        },
+    )
+}
+
+fn run_explosion(
+    sim: &mobs::Simulation,
+    chunks: &mut Chunks,
+    ground: &ground::Ground,
+    flow: Option<&liquid::Simulation>,
+    center: [f64; 3],
+    source: BlastSource,
+) -> io::Result<bool> {
+    if matches!(source, BlastSource::Plugin { terrain: true, .. })
+        && sim.clock.rules().block_drops
+        && sim.loot.is_none()
+    {
+        return Err(invalid("plugin explosion loot tables unavailable"));
+    }
     let owner = sim
         .owner
         .upgrade()
@@ -466,6 +529,11 @@ pub(in crate::play::world) fn explode(
         power.blast_event(chunks, sim, center, source);
     }
     let mut patch = Patch::new(sim, chunks, ground);
+    if matches!(source, BlastSource::Plugin { .. }) {
+        patch.terrain.retain(|&key, _| {
+            !patch.writing.contains(&key) && owner.owns_full_columns(std::iter::once(key))
+        });
+    }
     let mut random = reward_random()?;
     // At a water-protected anchor the very first sample exhausts all
     // 1352 rays. The entity hit and BlockExplodeEvent still occur.
@@ -494,7 +562,8 @@ pub(in crate::play::world) fn explode(
     let mut delivery = source;
     if let BlastSource::Creeper { visual, .. }
     | BlastSource::Tnt { visual, .. }
-    | BlastSource::Fireball { visual, .. } = &mut delivery
+    | BlastSource::Fireball { visual, .. }
+    | BlastSource::Plugin { visual, .. } = &mut delivery
     {
         *visual = result.is_some();
         if let Some((blocks, _)) = &result {
@@ -503,7 +572,7 @@ pub(in crate::play::world) fn explode(
         sim.players.damaging_blast(&gust, &owner, delivery);
     }
     let Some((blocks, fraction)) = result else {
-        return Ok(());
+        return Ok(false);
     };
     let rules = sim.clock.rules();
     let drops_enabled = rules.block_drops;
@@ -675,5 +744,5 @@ pub(in crate::play::world) fn explode(
     for mob in infestation {
         sim.release_silverfish(chunks, mob);
     }
-    Ok(())
+    Ok(true)
 }

@@ -11380,5 +11380,23 @@
     "kind": "unit",
     "behavior": "Preserve existing comments and update the last duplicate tuple during nested configuration patching.",
     "test": "src/canvas_runtime/tests.rs#patches_keep_comments_and_use_last_tuple_for_nested_updates"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "Source-less live explosions use NONE for keep-blocks calls and STANDARD for destructive calls at Canvas 0cb80d2c. The Rust ABI fixture checks invalid and off-owner requests, both approved packets, cancellation, full cobblestone and dirt drops despite enabled block drop decay, and Anvil read-back after shutdown.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/World.java",
+    "kind": "integration",
+    "behavior": "The Java host probe parity/plugins/host/LiveApiProbe.java#verifyExplosions exercises all six source-less coordinate and Location overloads, validates invalid arguments and off-owner IllegalStateException, and checks non-destructive and cancelled calls against the live blocks. The probe client sees approved packets, block edits and both full item stacks with block drop decay enabled. Standalone Java checks confirm the inactive FFM sentinel and read the approved edits from the saved region file.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/ServerExplosion.java",
+    "kind": "integration",
+    "behavior": "The Java host probe parity/plugins/host/LiveApiProbe.java#verifyExplosions verifies that an ordinary block-origin explosion exposes its current stone snapshot and captured stone and dirt targets with DESTROY and yield 1.0. A listener veto returns false and preserves the targets. An approved retry returns true and removes them.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
   }
 ]

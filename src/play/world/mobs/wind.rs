@@ -275,7 +275,7 @@ impl Simulation {
             };
             let mut mob = source.clone();
             match blast {
-                BlastSource::Pillar => mob.hurt_pillar(damage),
+                BlastSource::Pillar | BlastSource::Plugin { .. } => mob.hurt_pillar(damage),
                 BlastSource::Block { .. } => mob.hurt_anchor(damage),
                 BlastSource::Creeper { entity, .. } => mob.hurt_creeper_blast(damage, entity),
                 BlastSource::Fireball { shot, .. } => {
@@ -319,7 +319,10 @@ impl Simulation {
         self.blast_crystals(&gust, live, blast);
         if !matches!(
             blast,
-            BlastSource::Creeper { .. } | BlastSource::Tnt { .. } | BlastSource::Fireball { .. }
+            BlastSource::Creeper { .. }
+                | BlastSource::Tnt { .. }
+                | BlastSource::Fireball { .. }
+                | BlastSource::Plugin { .. }
         ) {
             self.players.damaging_blast(&gust, live, blast);
         }

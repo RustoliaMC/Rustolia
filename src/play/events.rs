@@ -1834,11 +1834,13 @@ pub struct GrowthEvent {
     pub owner: Arc<TickWorld>,
 }
 
-/// The source has already been removed. Only the remaining block list
-/// and yield can be changed, never the preceding explosion damage.
+/// A block-origin explosion after entity damage. Listeners may edit the
+/// captured target list and yield or cancel block destruction.
 pub struct BlockExplodeEvent {
     pub pos: [i32; 3],
     pub prior: u32,
+    /// Beds and respawn anchors were removed before detonation.
+    pub origin_removed: bool,
     pub dimension: crate::level::BuiltinDimension,
     pub decay: bool,
     pub blocks: Vec<[i32; 3]>,

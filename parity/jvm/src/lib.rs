@@ -23,6 +23,23 @@ pub extern "C" fn rustolia_plugin_api_strike_lightning(
     plugins::ffi(|| api_bridge::world::strike_lightning(dimension, [x, y, z], effect_only))
 }
 
+/// Create an explosion on the destination's region owner.
+// SAFETY: this library owns this symbol with this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_create_explosion(
+    dimension: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    power: f32,
+    set_fire: i32,
+    break_blocks: i32,
+) -> i32 {
+    plugins::ffi(|| {
+        api_bridge::world::create_explosion(dimension, [x, y, z], power, set_fire, break_blocks)
+    })
+}
+
 use rustolia::region::{ChunkPos, RegionId};
 use rustolia::scheduler::Scheduler;
 use rustolia::tick::{Action, TickRate, TickSender};

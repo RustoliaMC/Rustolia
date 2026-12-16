@@ -339,9 +339,10 @@ impl Simulation {
                 base: showing_base,
                 attacker,
             },
-            BlastSource::Pillar | BlastSource::Tnt { .. } | BlastSource::Fireball { .. } => {
-                StandCause::Explosion
-            }
+            BlastSource::Pillar
+            | BlastSource::Plugin { .. }
+            | BlastSource::Tnt { .. }
+            | BlastSource::Fireball { .. } => StandCause::Explosion,
         };
         let candidates = {
             let all = self.stands.lock().unwrap();

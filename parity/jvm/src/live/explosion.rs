@@ -18,10 +18,19 @@ pub(super) fn provider(callback: Dispatch) -> BlockExplodeEvents {
         let world = i32::from(super::dimensions::code(event.dimension));
         let frame = Frame::in_world(&live, world, &event.owner, event.chunks)?;
         let mut input = Vec::with_capacity(20 + 12 * count);
-        input.extend(((world << 1) | i32::from(event.decay)).to_be_bytes());
+        input.extend(
+            ((world << 2) | (i32::from(event.origin_removed) << 1) | i32::from(event.decay))
+                .to_be_bytes(),
+        );
         input.extend(event.prior.to_be_bytes());
-        let mut unique = HashSet::with_capacity(count + 1);
-        for pos in std::iter::once(event.pos).chain(event.blocks.iter().copied()) {
+        if !frame.captures(event.pos) {
+            return None;
+        }
+        for coord in event.pos {
+            input.extend(coord.to_be_bytes());
+        }
+        let mut unique = HashSet::with_capacity(count);
+        for pos in event.blocks.iter().copied() {
             if !frame.captures(pos) || !unique.insert(pos) {
                 return None;
             }

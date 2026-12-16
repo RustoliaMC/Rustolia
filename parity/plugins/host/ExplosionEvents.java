@@ -27,14 +27,16 @@ final class ExplosionEvents {
         if (!validLength(length) || data.length < length) return "cancel";
         var input = ByteBuffer.wrap(data, 0, length);
         int flags = input.getInt(), prior = input.getInt();
-        var level = host.worlds.level(flags >>> 1);
+        var level = host.worlds.level(flags >>> 2);
+        boolean removed = (flags & 2) != 0;
         var state = Block.stateById(prior);
         if (level == null || Block.getId(state) != prior
-            || !(state.is(Blocks.RESPAWN_ANCHOR) && state.getValue(RespawnAnchorBlock.CHARGE) > 0
+            || removed && !(state.is(Blocks.RESPAWN_ANCHOR) && state.getValue(RespawnAnchorBlock.CHARGE) > 0
                 || state.getBlock() instanceof BedBlock && state.getValue(BedBlock.PART) == BedPart.HEAD))
             return "cancel";
         var origin = cell(host, level.world, input);
-        if (origin == null || !origin.getType().isAir()) return "cancel";
+        if (origin == null || (removed ? !origin.getType().isAir()
+            : level.stateIdAt(origin.getX(), origin.getY(), origin.getZ()) != prior)) return "cancel";
         return targets(host, level, input, (flags & 1) != 0, origin, state, null);
     }
 

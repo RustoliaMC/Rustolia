@@ -268,6 +268,25 @@ fn world_abi_rejects_invalid_arguments_and_inactive_sessions() {
 }
 
 #[test]
+fn explosion_abi_rejects_invalid_arguments_and_inactive_sessions() {
+    use crate::rustolia_plugin_api_create_explosion as explode;
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    for (dimension, x, power, fire, blocks) in [
+        (0, 40.5, 4., 0, 1),
+        (-1, 40.5, 4., 0, 1),
+        (0, f64::NAN, 4., 0, 1),
+        (0, 40.5, f32::NAN, 0, 1),
+        (0, 40.5, f32::INFINITY, 0, 1),
+        (0, 40.5, -1., 0, 1),
+        (0, 40.5, 4., 2, 1),
+        (0, 40.5, 4., 0, -1),
+    ] {
+        assert_eq!(explode(dimension, x, 64., 40.5, power, fire, blocks), -1);
+    }
+}
+
+#[test]
 fn vitals_abi_rejects_invalid_arguments_and_inactive_sessions() {
     use crate::plugins::rustolia_plugin_api_player_set_vitals as set_vitals;
 
@@ -311,6 +330,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         rustolia_plugin_api_set_difficulty as difficulty,
         rustolia_plugin_api_spawn_entity as spawn,
     };
+    use crate::rustolia_plugin_api_create_explosion as explode;
     use crate::rustolia_plugin_api_strike_lightning as strike;
     use rustolia::{
         chunk_wire::ChunkIds,
@@ -334,6 +354,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     const SHEEP: &[u8] = b"minecraft:sheep";
     const UNSUPPORTED: &[u8] = b"minecraft:player";
     const SPAWN: [f64; 3] = [41.5, 66., 40.5];
+    const BLAST_BLOCKS: [[i32; 3]; 3] = [[41, 90, 40], [42, 90, 40], [41, 89, 40]];
     extern "C" fn visit(_: i64, _: i64) {}
     extern "C" fn state_byte(offset: i32) -> i32 {
         i32::from(STATE[offset as usize])
@@ -379,7 +400,13 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     .join(rustolia::registry::VANILLA_SNAPSHOT)
             }
         });
-    let registry = Arc::new(RegistrySnapshot::load(snapshot).unwrap());
+    let registry = Arc::new(RegistrySnapshot::load(&snapshot).unwrap());
+    let loot_path = std::env::var_os("RUSTOLIA_PLUGIN_LOOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| snapshot.with_file_name("loot.json"));
+    let loot = rustolia::loot::LootTables::load(loot_path).unwrap();
+    let blast_drop_ids = ["minecraft:cobblestone", "minecraft:dirt"]
+        .map(|name| registry.id("minecraft:item", name).unwrap());
     let state = registry
         .block_state_id("minecraft:oak_log", &[("axis", "x")])
         .unwrap();
@@ -407,12 +434,21 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         .unwrap();
     let cave_air = registry.default_block_state("minecraft:cave_air").unwrap();
     let void_air = registry.default_block_state("minecraft:void_air").unwrap();
+    let blast_materials = ["stone", "dirt", "bedrock"].map(|name| {
+        registry
+            .default_block_state(&format!("minecraft:{name}"))
+            .unwrap() as i32
+    });
+    let air = registry.default_block_state("minecraft:air").unwrap() as i32;
+    let blast = |power, blocks| explode(0, 41.5, 90.5, 40.5, power, 0, blocks);
 
     let (send, receive) = mpsc::channel();
     let (send_cause, receive_cause) = mpsc::channel();
     let permissions: rustolia::play::PlayerPermissions = Arc::new(|_, node| Some(node == ALLOWED));
+    let veto_explosion = std::sync::atomic::AtomicBool::new(true);
     let settings = PlaySettings {
         threshold: -1,
+        loot: Some(Arc::new(loot)),
         player_details: true,
         player_permissions: Some(permissions.clone()),
         controls: Some(Arc::new(move |_, control| {
@@ -420,6 +456,20 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 let _ = send_cause.send(cause);
             }
             ControlReply::default()
+        })),
+        block_explode_events: Some(Arc::new(move |event| {
+            assert_eq!(event.pos, BLAST_BLOCKS[0]);
+            assert_eq!(event.prior, blast_materials[0] as u32);
+            assert!(!event.origin_removed);
+            assert!(!event.decay);
+            assert!(event.blocks.contains(&BLAST_BLOCKS[0]));
+            assert!(event.blocks.contains(&BLAST_BLOCKS[1]));
+            assert!(!event.blocks.contains(&BLAST_BLOCKS[2]));
+            if veto_explosion.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                None
+            } else {
+                Some((event.blocks, 1.))
+            }
         })),
         player_events: Some(Arc::new(move |event| {
             if event.kind == PlayerEventKind::Join {
@@ -566,6 +616,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     fs::create_dir(&world).unwrap();
     let result = (|| -> std::io::Result<_> {
         let server = LocalServer::with_settings(&world, 0, registry.clone(), settings)?;
+        assert!(server.game_rules().block_explosion_drop_decay);
         let config = rustolia::config::ServerConfig {
             cache_minecraft2_bukkit_entity_type_conversion: false,
             tile_entity_snapshot_creation: true,
@@ -622,6 +673,13 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             assert_eq!(highest(0, i32::MAX, z), i32::MIN + 1);
             assert_eq!(outcome.7, [1, 1, 63, 1, 1, 64, i32::MIN, -64, -65]);
             assert_eq!(drop_diamond(SPAWN, 1), -2);
+            assert_eq!(blast(4., 1), -2);
+            assert_eq!(blast(-1., 1), -1);
+            assert_eq!(blast(f32::NAN, 1), -1);
+            assert_eq!(blast(f32::INFINITY, 1), -1);
+            assert_eq!(blast(4., 2), -1);
+            assert_eq!(explode(0, f64::INFINITY, 90., 40.5, 4., 0, 1), -1);
+            assert_eq!(explode(0, 41.5, 320., 40.5, 4., 0, 1), -1);
             assert_eq!(&outcome.8[..5], &[-1, -1, -1, -1, -2]);
             let dropped = outcome.8[5];
             assert!(dropped > 0, "drop returned {dropped}");
@@ -743,6 +801,68 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             }
             assert!(capped_saturation && capped_by_food);
             let live = crate::plugins::live_access().unwrap();
+            let (send_blast, receive_blast) = mpsc::channel();
+            live.world
+                .scheduler()
+                .schedule(
+                    ChunkPos::new(BLAST_BLOCKS[0][0] >> 4, BLAST_BLOCKS[0][2] >> 4),
+                    1,
+                    None,
+                    move |_, _| {
+                        for ([x, y, z], material) in BLAST_BLOCKS.into_iter().zip(blast_materials) {
+                            assert_eq!(block_set(0, x, y, z, material), 1);
+                        }
+                        let read = || {
+                            BLAST_BLOCKS.map(|[x, y, z]| rustolia_plugin_api_block_at(0, x, y, z))
+                        };
+                        let keep = blast(4., 0);
+                        let kept = read();
+                        let cancelled = blast(4., 1);
+                        let after_veto = read();
+                        let destroy = blast(4., 1);
+                        let destroyed = read();
+                        let off_region = explode(0, 50_041.5, 90.5, 40.5, 4., 0, 1);
+                        let _ = send_blast.send((
+                            keep, kept, cancelled, after_veto, destroy, destroyed, off_region,
+                        ));
+                    },
+                )
+                .map_err(std::io::Error::other)?;
+            assert_eq!(
+                receive_blast
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(std::io::Error::other)?,
+                (
+                    1,
+                    blast_materials,
+                    0,
+                    blast_materials,
+                    1,
+                    [air, air, blast_materials[2]],
+                    -2
+                )
+            );
+            let mut blast_drops = [0; 2];
+            let mut blast_packets = 0;
+            while blast_drops != [1, 1] || blast_packets < 2 {
+                let packet = client.receive()?;
+                if packet.id == 36 && packet.payload.starts_with(&41.5_f64.to_be_bytes()) {
+                    blast_packets += 1;
+                }
+                if packet.id == rustolia::drops::SET_ENTITY_DATA {
+                    let mut data = PacketReader::new(&packet.payload, None)?;
+                    data.var_int()?;
+                    if data.take(2)? == [8, 7] {
+                        let count = data.var_int()?;
+                        let id = data.var_int()? as u32;
+                        if let Some(index) = blast_drop_ids.iter().position(|&item| item == id) {
+                            blast_drops[index] += count;
+                            assert_eq!(blast_drops[index], 1);
+                        }
+                    }
+                }
+            }
+            assert_eq!(blast_packets, 2);
             let (send_removed, receive_removed) = mpsc::channel();
             live.world
                 .scheduler()
@@ -808,6 +928,14 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             assert_eq!(
                 registry.block_id(stored.block(EDIT[0], EDIT[1], EDIT[2]).unwrap()),
                 Some(state)
+            );
+            assert_eq!(
+                BLAST_BLOCKS.map(|[x, y, z]| registry.block_id(stored.block(x, y, z).unwrap())),
+                [
+                    Some(air as u32),
+                    Some(air as u32),
+                    Some(blast_materials[2] as u32)
+                ]
             );
         }
         join

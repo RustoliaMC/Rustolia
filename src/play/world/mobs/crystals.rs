@@ -199,7 +199,10 @@ impl Simulation {
                 }
             }
             BlastSource::Tnt { source, .. } => source.player,
-            BlastSource::Pillar | BlastSource::Block { .. } | BlastSource::Creeper { .. } => -1,
+            BlastSource::Pillar
+            | BlastSource::Plugin { .. }
+            | BlastSource::Block { .. }
+            | BlastSource::Creeper { .. } => -1,
         };
         let reach = f64::from(gust.radius * 2.).powi(2);
         let chain = self.reload.get(self.chain_end_crystal_explosions, |s| {

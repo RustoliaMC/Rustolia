@@ -227,6 +227,7 @@ pub struct WorldAccess {
     dirty: Weak<Dirty>,
     mobs: Weak<std::sync::OnceLock<mobs::Simulation>>,
     ground: Weak<std::sync::OnceLock<ground::Ground>>,
+    liquid: Weak<std::sync::OnceLock<liquid::Simulation>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -504,6 +505,62 @@ impl WorldAccess {
         effect_only: bool,
     ) -> Result<i32, PluginBlockError> {
         self.strike_plugin_bolt(pos, effect_only)
+    }
+
+    /// Detonate synchronously in an editable column on its region owner.
+    pub fn plugin_create_explosion(
+        &self,
+        pos: [f64; 3],
+        power: f32,
+        set_fire: bool,
+        break_blocks: bool,
+    ) -> Result<bool, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        let [x, y, z] = pos.map(|coordinate| coordinate.floor() as i32);
+        if !game::allowed(pos)
+            || !self.dimension.build_range().contains(&y)
+            || !power.is_finite()
+            || power < 0.
+        {
+            return Err(Unavailable);
+        }
+        let key = ChunkPos::new(x >> 4, z >> 4);
+        self.guard_chunk(key, "Cannot create plugin explosion async")
+            .map_err(|_| WrongOwner)?;
+        if !TickWorld::is_worker() || !self.live.owns(key) {
+            return Err(WrongOwner);
+        }
+        if !self.live.owns_full_columns(std::iter::once(key)) {
+            return Err(Unavailable);
+        }
+        let owner = self.live.local_data_owner().ok_or(Unavailable)?;
+        let store = self
+            .chunk_stores
+            .lock()
+            .unwrap()
+            .get(&owner)
+            .and_then(Weak::upgrade)
+            .ok_or(Unavailable)?;
+        let mut chunks = store.try_lock().map_err(|_| Unavailable)?;
+        chunks
+            .get(&key)
+            .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+            .ok_or(Unavailable)?;
+        let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+        let ground = self.ground.upgrade().ok_or(Unavailable)?;
+        let liquid = self.liquid.upgrade();
+        farming::blast::explode_plugin(
+            mobs.get().ok_or(Unavailable)?,
+            &mut chunks,
+            ground.get().ok_or(Unavailable)?,
+            liquid.as_ref().and_then(|liquid| liquid.get()),
+            pos,
+            power,
+            set_fire,
+            break_blocks,
+        )
+        .map_err(|_| Unavailable)
     }
 
     /// Read the highest non-air block from the resident column snapshot.
@@ -1612,6 +1669,7 @@ impl World {
             dirty: Arc::downgrade(&self.dirty),
             mobs: Arc::downgrade(&self.mobs),
             ground: Arc::downgrade(&self.ground),
+            liquid: Arc::downgrade(&self.liquid),
         }
     }
 

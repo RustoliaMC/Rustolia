@@ -183,6 +183,35 @@ final class RustWorld {
                 if (id <= 0) throw new UnsupportedOperationException("Entity spawn is unavailable");
                 yield spawnedEntity(api, dimension, id, type, at);
             }
+            case "createExplosion" -> {
+                if (!live) throw new UnsupportedOperationException(method.toString());
+                var first = method.getParameterTypes()[0];
+                int powerIndex = first == Location.class ? 1 : 3;
+                if ((first != Location.class && first != double.class) || args.length > powerIndex + 3) {
+                    throw new UnsupportedOperationException(method.toString());
+                }
+                double x, y, z;
+                if (first == Location.class) {
+                    var at = worldLocation((Location) args[0]);
+                    x = at.getX();
+                    y = at.getY();
+                    z = at.getZ();
+                } else {
+                    x = (double) args[0];
+                    y = (double) args[1];
+                    z = (double) args[2];
+                }
+                float power = (float) args[powerIndex];
+                if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
+                    || !Float.isFinite(power) || power < 0) {
+                    throw new IllegalArgumentException("Explosion requires finite coordinates and finite non-negative power");
+                }
+                boolean fire = args.length > powerIndex + 1 && (boolean) args[powerIndex + 1];
+                boolean blocks = args.length <= powerIndex + 2 || (boolean) args[powerIndex + 2];
+                int result = api.createExplosion(dimension, x, y, z, power, fire, blocks);
+                if (result == -2) throw new IllegalStateException("Explosion requires the destination region owner");
+                yield result == 1;
+            }
             case "strikeLightning", "strikeLightningEffect" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());
                 var at = worldLocation((Location) args[0]).clone();

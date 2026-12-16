@@ -207,6 +207,7 @@ impl PlayerEntities {
                 BlastSource::Creeper { visual: false, .. }
                     | BlastSource::Tnt { visual: false, .. }
                     | BlastSource::Fireball { visual: false, .. }
+                    | BlastSource::Plugin { visual: false, .. }
             )
         );
         let small = gust.radius < 2. || source.is_some_and(BlastSource::keeps_blocks);
@@ -375,6 +376,7 @@ impl PlayerEntities {
             if let Some(source) = source {
                 let (prior, crystal) = match source {
                     BlastSource::Pillar
+                    | BlastSource::Plugin { .. }
                     | BlastSource::Creeper { .. }
                     | BlastSource::Tnt { .. }
                     | BlastSource::Fireball { .. } => (None, None),

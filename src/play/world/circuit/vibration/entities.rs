@@ -123,7 +123,9 @@ impl Simulation {
                 id: Some(source.uuid),
                 ..Source::default()
             },
-            BlastSource::Block { .. } | BlastSource::Pillar => Source::default(),
+            BlastSource::Block { .. } | BlastSource::Pillar | BlastSource::Plugin { .. } => {
+                Source::default()
+            }
         };
         self.emit(chunks, sim, origin, "minecraft:explode", actor);
     }

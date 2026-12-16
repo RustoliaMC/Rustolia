@@ -4,6 +4,34 @@ use rustolia::{auxiliary::EntityPose, play::PluginBlockError, properties::Diffic
 
 use PluginBlockError::{Unavailable, WrongOwner};
 
+pub(crate) fn create_explosion(
+    dimension: i32,
+    pos: [f64; 3],
+    power: f32,
+    set_fire: i32,
+    break_blocks: i32,
+) -> Option<i32> {
+    if !matches!(set_fire, 0 | 1) || !matches!(break_blocks, 0 | 1) {
+        return None;
+    }
+    let live = crate::plugins::live_access()?;
+    let world = live.dimension(dimension)?;
+    if crate::live::in_event_frame() {
+        let pose = EntityPose {
+            pos,
+            ..EntityPose::default()
+        };
+        if world.scheduler().owns(pose.chunk()) {
+            return None;
+        }
+    }
+    match world.plugin_create_explosion(pos, power, set_fire == 1, break_blocks == 1) {
+        Ok(exploded) => Some(i32::from(exploded)),
+        Err(WrongOwner) => Some(-2),
+        Err(Unavailable) => None,
+    }
+}
+
 pub(crate) fn strike_lightning(dimension: i32, pos: [f64; 3], effect_only: i32) -> Option<i32> {
     let effect_only = match effect_only {
         0 => false,

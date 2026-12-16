@@ -31,7 +31,7 @@ final class RustApiBridge {
     private final Linker linker = Linker.nativeLinker();
     private final MethodHandle preflight, blockState, blockAt, blockSet, spawnEntity, registry, health;
     private final MethodHandle sendMessage, hasPermission, setGameMode, setItem, setVitals, removeEntity, configFlags;
-    private final MethodHandle dropItem, itemPosition, strikeLightning, highestBlockY, setDifficulty;
+    private final MethodHandle dropItem, itemPosition, strikeLightning, createExplosion, highestBlockY, setDifficulty;
     private final MethodHandle readDescriptor, visit, readKey, receivePosition;
     private static final FunctionDescriptor RECEIVE_POSITION =
         FunctionDescriptor.ofVoid(JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE);
@@ -55,6 +55,9 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         strikeLightning = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_strike_lightning"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_INT));
+        createExplosion = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_create_explosion"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_FLOAT,
+                JAVA_INT, JAVA_INT));
         highestBlockY = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_highest_block_y"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         setDifficulty = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_set_difficulty"),
@@ -238,6 +241,14 @@ final class RustApiBridge {
             return (int) strikeLightning.invokeExact(dimension, x, y, z, effect ? 1 : 0);
         } catch (Throwable error) {
             throw new IllegalStateException("Rust lightning strike failed", error);
+        }
+    }
+
+    int createExplosion(int dimension, double x, double y, double z, float power, boolean fire, boolean blocks) {
+        try {
+            return (int) createExplosion.invokeExact(dimension, x, y, z, power, fire ? 1 : 0, blocks ? 1 : 0);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust explosion failed", error);
         }
     }
 
