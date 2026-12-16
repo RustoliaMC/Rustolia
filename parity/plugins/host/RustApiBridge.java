@@ -63,6 +63,10 @@ final class RustApiBridge {
     private final MethodHandle playerVelocity, checkPlayerOwner, setPlayerVelocity, swingPlayer;
     private final MethodHandle receiveEffect, decideEffect;
     private final MethodHandle menuOpen, menuClose, menuWord;
+    enum PersistentHolder { PLAYER, ENTITY, CHUNK, WORLD }
+    static final int PDC_LIMIT = 1024 * 1024;
+    private final MethodHandle pdcRead, pdcWrite;
+
     private final MethodHandle containerRead, containerWrite, receiveContainer;
     private final MethodHandle entityViews, receiveEntity, editEntity;
     private static final FunctionDescriptor CHUNK_TICKET_ROW =
@@ -117,6 +121,10 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         blockSet = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_block_set"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        pdcRead = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_pdc_read"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        pdcWrite = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_pdc_write"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         containerRead = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_container_read"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         containerWrite = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_container_write"),
@@ -527,6 +535,36 @@ final class RustApiBridge {
         } catch (Throwable error) {
             throw new IllegalStateException("Rust mob equipment write failed", error);
         }
+    }
+
+    byte[] persistentData(PersistentHolder holder, int dimension, int x, int z) {
+        var receiver = new ContainerBytes();
+        int length;
+        try (var arena = Arena.ofConfined()) {
+            var visit = linker.upcallStub(receiveContainer.bindTo(receiver), CONTAINER_WORD, arena);
+            length = (int) pdcRead.invokeExact(holder.ordinal(), dimension, x, z, visit);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust persistent data read failed", error);
+        }
+        if (length < 2 || length > PDC_LIMIT || receiver.bytes == null) {
+            throw new IllegalStateException("Live persistent data is unavailable");
+        }
+        return Arrays.copyOf(receiver.bytes.array(), length);
+    }
+
+    void setPersistentData(PersistentHolder holder, int dimension, int x, int z, byte[] payload) {
+        if (payload.length < 2 || payload.length > PDC_LIMIT) {
+            throw new IllegalArgumentException("Invalid persistent data length");
+        }
+        int result;
+        try (var arena = Arena.ofConfined()) {
+            var read = linker.upcallStub(menuWord.bindTo(payload), MENU_WORD, arena);
+            result = (int) pdcWrite.invokeExact(holder.ordinal(), dimension, x, z, payload.length, read);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust persistent data write failed", error);
+        }
+        if (result == -2) throw new IllegalStateException("Wrong persistent data owner");
+        if (result != 1) throw new IllegalStateException("Live persistent data write rejected");
     }
 
     byte[] containerContents(int dimension, int x, int y, int z, int stateId) {

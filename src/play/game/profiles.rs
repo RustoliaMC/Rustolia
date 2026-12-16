@@ -119,6 +119,7 @@ impl Player {
             stats: statistics::Statistics::load(&world.players, profile, settings, registry),
             random,
             experience,
+            persistent_data: Arc::new(std::sync::Mutex::new(data.persistent_data())),
             scoreboard_tags: Arc::new(std::sync::Mutex::new(crate::auxiliary::EntityTags::read(
                 data.as_nbt(),
             ))),
@@ -228,6 +229,7 @@ impl Player {
         if let Some(progress) = &self.advancements {
             progress.save_entry(data);
         }
+        data.set_persistent_data(&self.persistent_data.lock().unwrap());
         data.set_entity_tags(&self.scoreboard_tags.lock().unwrap());
         data.set_displays(&self.waypoint, &self.post_effects);
         data.set_experience(self.experience)?;

@@ -51,6 +51,7 @@ impl Mounted {
         local_time
             .and(world.border.save(time.game_time()))
             .and(world.save_spawn())
+            .and(world.save_persistent_data())
             .and(world.save_forced_chunks())
             .and(world.save_ground_and_chunks(pearls))
     }

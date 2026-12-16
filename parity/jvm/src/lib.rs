@@ -109,6 +109,30 @@ pub extern "C" fn rustolia_plugin_api_mob_equipment_write(
     plugins::ffi(|| api_bridge::entities::mob_equipment_write(dimension, id, slot, length, read))
 }
 
+// SAFETY: this library owns these C ABI symbols and never retains either callback.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_pdc_read(
+    kind: i32,
+    dimension: i32,
+    x: i32,
+    z: i32,
+    visit: Option<api_bridge::containers::VisitWord>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::persistent_data::read(kind, dimension, x, z, visit?))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_pdc_write(
+    kind: i32,
+    dimension: i32,
+    x: i32,
+    z: i32,
+    length: i32,
+    read: Option<api_bridge::menus::ReadWord>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::persistent_data::write(kind, dimension, x, z, length, read))
+}
+
 /// Stream a container's 27 stacks to a synchronous word visitor.
 /// SAFETY: this library owns this symbol and never retains the visitor.
 #[unsafe(no_mangle)]

@@ -15,7 +15,14 @@ import net.kyori.adventure.text.Component;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
+import org.bukkit.FluidCollisionMode;
+import org.bukkit.GameMode;
 import org.bukkit.Location;
+import org.bukkit.block.Block;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Vehicle;
+import java.util.function.Predicate;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerMoveEvent;
@@ -88,6 +95,37 @@ final class PlayerLocations {
             var at = position(id);
             return at.location().add(0, at.eye(), 0);
         });
+        when(player.getTargetBlockExact(anyInt())).thenAnswer(call ->
+            targetBlock(player, call.getArgument(0), FluidCollisionMode.NEVER));
+        when(player.getTargetBlockExact(anyInt(), nullable(FluidCollisionMode.class))).thenAnswer(call ->
+            targetBlock(player, call.getArgument(0), call.getArgument(1)));
+        when(player.getTargetEntity(anyInt())).thenAnswer(call ->
+            targetEntity(player, call.getArgument(0), false));
+        when(player.getTargetEntity(anyInt(), anyBoolean())).thenAnswer(call ->
+            targetEntity(player, call.getArgument(0), call.getArgument(1)));
+    }
+
+    private static Block targetBlock(Player player, int distance, FluidCollisionMode fluids) {
+        var eye = player.getEyeLocation();
+        var hit = eye.getWorld().rayTraceBlocks(eye, eye.getDirection(), distance, fluids, false);
+        return hit == null ? null : hit.getHitBlock();
+    }
+
+    private static Entity targetEntity(Player player, int distance, boolean ignoreBlocks) {
+        com.google.common.base.Preconditions.checkArgument(distance >= 1 && distance <= 120,
+            "maxDistance must be between 1-120");
+        var eye = player.getEyeLocation();
+        var direction = eye.getDirection();
+        var world = eye.getWorld();
+        var origin = eye.toVector();
+        Predicate<Entity> pickable = entity -> entity != player
+            && !entity.getBoundingBox().contains(origin)
+            && (!(entity instanceof Player other) || other.getGameMode() != GameMode.SPECTATOR)
+            && (entity instanceof LivingEntity || entity instanceof Vehicle
+                || entity instanceof org.bukkit.entity.Hanging || entity instanceof org.bukkit.entity.EnderCrystal);
+        var hit = ignoreBlocks ? world.rayTraceEntities(eye, direction, distance, pickable)
+            : world.rayTrace(eye, direction, distance, FluidCollisionMode.NEVER, false, 0, pickable);
+        return hit == null ? null : hit.getHitEntity();
     }
 
     static Location location(ByteBuffer bytes, World world) {

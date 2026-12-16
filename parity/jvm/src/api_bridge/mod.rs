@@ -12,6 +12,7 @@ pub mod entities;
 pub mod events;
 pub mod lifecycle;
 pub(crate) mod menus;
+pub(crate) mod persistent_data;
 pub(super) mod players;
 pub mod scheduling;
 pub mod services;

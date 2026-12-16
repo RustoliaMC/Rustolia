@@ -26,6 +26,8 @@ mod portal;
 mod settings;
 mod spawn;
 mod terrain;
+mod world_pdc;
+pub(super) use world_pdc::WorldPersistentData;
 mod world_spawn;
 pub use import::import_player;
 pub(super) use world_spawn::{Compass, WorldSpawn};

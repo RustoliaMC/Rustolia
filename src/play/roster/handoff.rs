@@ -55,6 +55,19 @@ impl BoardMember {
 }
 
 impl Slot {
+    pub(in crate::play) fn attach_persistent_data(
+        &self,
+        data: Arc<Mutex<crate::auxiliary::PersistentData>>,
+    ) {
+        self.roster
+            .peers
+            .lock()
+            .unwrap()
+            .get_mut(&self.id)
+            .unwrap()
+            .persistent_data = Some(data);
+    }
+
     pub(in crate::play) fn team_target(&self) -> (String, BoardMember) {
         let peers = self.roster.peers.lock().unwrap();
         self.roster.board_member(&peers[&self.id])
@@ -62,6 +75,29 @@ impl Slot {
 }
 
 impl PlayerEntities {
+    pub fn plugin_persistent_data(
+        &self,
+        id: i32,
+        replacement: Option<crate::nbt::Compound>,
+    ) -> Result<crate::nbt::Compound, crate::play::PluginBlockError> {
+        use crate::play::PluginBlockError::{Unavailable, WrongOwner};
+
+        let peers = self.peers.upgrade().ok_or(Unavailable)?;
+        let data = self
+            .peer(&peers.lock().unwrap(), id)
+            .and_then(|peer| peer.persistent_data.clone())
+            .ok_or(Unavailable)?;
+        if replacement.is_some() && !self.owns_entity(id) {
+            return Err(WrongOwner);
+        }
+        let mut data = data.lock().unwrap();
+        if let Some(replacement) = replacement {
+            data.replace(replacement);
+            return Ok(crate::nbt::Compound::new());
+        }
+        Ok(data.snapshot())
+    }
+
     pub(in crate::play) fn dimension_population(
         &self,
         dimension: BuiltinDimension,

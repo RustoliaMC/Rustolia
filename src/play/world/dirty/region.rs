@@ -136,6 +136,7 @@ impl LocalServer {
                         }
                         world.border.save(clock.game_time())?;
                         world.save_spawn()?;
+                        world.save_persistent_data()?;
                         world.save_forced_chunks()?;
                         if autosave_pearls {
                             world.autosave_pearls()?;

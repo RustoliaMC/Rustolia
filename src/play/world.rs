@@ -85,6 +85,7 @@ use dirty::Dirty;
 pub(super) use openers::{LidViewer, OpenLid};
 pub(super) mod ground;
 pub use ground::migrate_ground;
+mod persistent_data;
 mod save;
 mod shulker;
 mod signs;
@@ -1300,6 +1301,7 @@ pub(super) struct World {
     pub spawn_protection: Option<SpawnProtection>,
     pub border: Arc<border::Live>,
     world_spawn: Arc<save::WorldSpawn>,
+    persistent_data: save::WorldPersistentData,
     uid: Option<[u8; 16]>,
     pub default_mode: Arc<Mutex<GameMode>>,
     pub force_mode: bool,
@@ -1476,6 +1478,7 @@ impl World {
         let datapacks = DataPackOverlay::discover(save.root(), &[], &[])?;
         let border = Arc::new(border::Live::open(&save, settings.max_world_size)?);
         let world_spawn = Arc::new(save::WorldSpawn::open(&save)?);
+        let persistent_data = save::WorldPersistentData::open(&save)?;
         let forced = forced::Forced::open(&save)?;
         let compass = Arc::new(save::Compass::new(&save, &world_spawn));
         let players = crate::player_data::PlayerStore::open_disposable(directory)?;
@@ -1835,6 +1838,7 @@ impl World {
                 spawn_protection: None,
                 compass,
                 world_spawn,
+                persistent_data,
                 uid: None,
                 default_mode: Arc::new(Mutex::new(settings.default_mode)),
                 force_mode: settings.force_mode,

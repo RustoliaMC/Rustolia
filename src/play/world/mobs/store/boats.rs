@@ -65,6 +65,7 @@ fn save(boat: &Boat) -> io::Result<Compound> {
     }
     let mut fields = EntityRecord::create(boat.kind, boat.uuid, boat.pose)?;
     boat.scoreboard_tags.write(&mut fields);
+    boat.persistent_data.write(&mut fields, "BukkitValues");
     if let Some(name) = boat.name.as_deref() {
         fields.insert("CustomName", Tag::String(name.into()));
     }
@@ -216,6 +217,7 @@ pub(super) fn read(
             boat.loot = Some(Boat::cart_loot(fields)?);
         }
         boat.scoreboard_tags = crate::auxiliary::EntityTags::read(fields);
+        boat.persistent_data = crate::auxiliary::PersistentData::read(fields, "BukkitValues");
         boat.ticks = record.ticks_lived;
         boat.portal_cooldown = record.state.portal_cooldown;
         if let Some(link) = fields.get("leash") {

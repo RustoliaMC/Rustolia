@@ -61,6 +61,7 @@ pub(in crate::play) struct Boat {
     pub loot: Option<crate::loot::treasure::ChestRoll>,
     pub pose: EntityPose,
     pub ticks: i32,
+    pub(super) persistent_data: crate::auxiliary::PersistentData,
     pub(super) scoreboard_tags: crate::auxiliary::EntityTags,
     pub(super) portal_cooldown: i32,
     pub hurt_time: i32,
@@ -133,6 +134,7 @@ impl Boat {
             loot: None,
             pose,
             ticks: 0,
+            persistent_data: Default::default(),
             scoreboard_tags: Default::default(),
             portal_cooldown: 0,
             hurt_time: 0,
@@ -167,6 +169,7 @@ impl Boat {
         boat.name_visible = self.name_visible;
         boat.fire_ticks = self.fire_ticks;
         boat.scoreboard_tags = self.scoreboard_tags.clone();
+        boat.persistent_data = self.persistent_data.clone();
         boat.portal_cooldown = self.portal_cooldown;
         boat.ticks = self.ticks;
         boat.engine = self.engine.clone();

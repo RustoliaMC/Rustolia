@@ -170,6 +170,14 @@ pub struct ChunkData {
 }
 
 impl ChunkData {
+    pub(crate) fn persistent_data(&self) -> crate::auxiliary::PersistentData {
+        crate::auxiliary::PersistentData::read(&self.fields, "ChunkBukkitValues")
+    }
+
+    pub(crate) fn set_persistent_data(&mut self, data: &crate::auxiliary::PersistentData) {
+        data.write(&mut self.fields, "ChunkBukkitValues");
+    }
+
     /// Parse the current named-palette layout without upgrading the file's
     /// data version or resolving names against a potentially different registry.
     pub fn from_nbt(mut fields: Compound) -> Result<Self, ChunkError> {

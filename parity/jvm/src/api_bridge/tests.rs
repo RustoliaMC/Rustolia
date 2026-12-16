@@ -922,6 +922,323 @@ fn scoreboard_viewer_payload_checks_packet_shapes_and_bounds() {
     assert!(ViewerChange::scoreboard(28, &oversized).is_none());
 }
 
+fn connect_live_fixture(
+    address: std::net::SocketAddr,
+    name: &str,
+) -> std::io::Result<rustolia::protocol::Connection<std::net::TcpStream>> {
+    use rustolia::protocol::Connection;
+    use std::net::TcpStream;
+
+    let socket = TcpStream::connect(address)?;
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut client = Connection::new(socket);
+    let mut handshake = b"\x89\x06\x09localhost".to_vec();
+    handshake.extend(address.port().to_be_bytes());
+    handshake.push(2);
+    client.send(0, &handshake)?;
+    let mut hello = vec![name.len() as u8];
+    hello.extend(name.as_bytes());
+    hello.extend([0; 16]);
+    client.send(0, &hello)?;
+    assert_eq!(client.receive()?.id, 2);
+    client.send(3, &[])?;
+    while client.receive()?.id != 15 {}
+    client.send(7, &[0])?;
+    while client.receive()?.id != 3 {}
+    client.send(3, &[])?;
+    let teleport = loop {
+        let packet = client.receive()?;
+        if packet.id == 73 {
+            break packet.payload;
+        }
+    };
+    // Echo the teleport ID, position and rotation. Skip the velocity
+    // between position and rotation and the relative flags at the end.
+    let (id_and_position, velocity_and_rotation) = teleport.split_at(1 + 3 * 8);
+    let rotation = &velocity_and_rotation[3 * 8..3 * 8 + 2 * 4];
+    client.send(0, &[id_and_position, rotation].concat())?;
+    client.send(44, &[])?; // ServerboundPlayerLoadedPacket
+    Ok(client)
+}
+
+#[test]
+fn persistent_data_abi_rejects_invalid_holders_and_nbt() {
+    use super::persistent_data::{LIMIT, payload};
+    use crate::{rustolia_plugin_api_pdc_read as read, rustolia_plugin_api_pdc_write as write};
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    extern "C" fn unused_visit(_: i32, _: i32, _: i64) {
+        VISITS.with_borrow_mut(|visits| visits.push(1));
+    }
+    extern "C" fn unused_read(_: i32) -> i64 {
+        VISITS.with_borrow_mut(|visits| visits.push(1));
+        0
+    }
+    VISITS.with_borrow_mut(Vec::clear);
+    for (kind, dimension, x, z) in [
+        (-1, 0, 1, 0),
+        (0, 1, 1, 0),
+        (0, 0, 0, 0),
+        (1, 0, -1, 0),
+        (1, 4, 1, 0),
+        (1, 0, 1, -1),
+        (2, 0, 1_875_000, 0),
+        (3, 0, 1, 0),
+    ] {
+        assert_eq!(read(kind, dimension, x, z, Some(unused_visit)), -1);
+        assert_eq!(write(kind, dimension, x, z, 2, Some(unused_read)), -1);
+    }
+    for length in [i32::MIN, -1, 0, 1, LIMIT as i32 + 1, i32::MAX] {
+        assert!(payload(length, Some(unused_read)).is_none());
+        assert_eq!(write(3, 0, 0, 0, length, Some(unused_read)), -1);
+    }
+    assert_eq!(read(3, 0, 0, 0, None), -1);
+    assert_eq!(write(3, 0, 0, 0, 2, None), -1);
+    assert_eq!(read(3, 0, 0, 0, Some(unused_visit)), -1);
+    assert_eq!(write(3, 0, 0, 0, 2, Some(unused_read)), -1);
+    assert!(VISITS.take().is_empty());
+
+    for malformed in [
+        &[10, 3][..],
+        &[10, 0, 0],
+        &[1, 0],
+        &[10, 7, 0, 1, b'a', 0x7f, 0xff, 0xff, 0xff, 0],
+    ] {
+        STACK_PAYLOAD.set(malformed.to_vec());
+        assert!(payload(malformed.len() as i32, Some(stack_word)).is_none());
+    }
+    STACK_PAYLOAD.set(vec![10, 0]);
+    assert!(payload(2, Some(stack_word)).unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn persistent_data_survives_tcp_session_and_world_reopen() -> std::io::Result<()> {
+    use crate::{
+        plugins::rustolia_plugin_api_spawn_entity as spawn, rustolia_plugin_api_pdc_read as read,
+        rustolia_plugin_api_pdc_write as write,
+    };
+    use rustolia::{
+        nbt::{self, Compound, Limits, Tag},
+        play::{LocalServer, PlaySettings, PlayerEventKind},
+        storage::{Compression, RegionFile},
+    };
+    use std::{fs, io};
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    let snapshot = std::env::var_os("RUSTOLIA_PLUGIN_REGISTRY")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(rustolia::registry::VANILLA_SNAPSHOT)
+        });
+    let registry = Arc::new(RegistrySnapshot::load(snapshot)?);
+    let world = std::env::temp_dir().join(format!("rustolia-pdc-{}", std::process::id()));
+    fs::create_dir(&world)?;
+
+    const NAMES: [&[u8]; 3] = [
+        b"minecraft:sheep",
+        b"minecraft:armor_stand",
+        b"minecraft:oak_boat",
+    ];
+    const POSITION: ChunkPos = ChunkPos::new(2, 2);
+    type Holder = (i32, i32, i32, i32);
+    const WORLD: Holder = (3, 0, 0, 0);
+    const CHUNK: Holder = (2, 0, POSITION.x, POSITION.z);
+    thread_local! {
+        static KIND: RefCell<&'static [u8]> = const { RefCell::new(b"") };
+        static READBACK: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+    extern "C" fn visit(_: i64, _: i64) {}
+    extern "C" fn kind_byte(index: i32) -> i32 {
+        KIND.with_borrow(|kind| i32::from(kind[index as usize]))
+    }
+    extern "C" fn word(length: i32, offset: i32, word: i64) {
+        READBACK.with_borrow_mut(|bytes| {
+            let count = (length - offset).min(8) as usize;
+            bytes.extend_from_slice(&word.to_be_bytes()[..count]);
+        });
+    }
+    fn get((kind, dimension, x, z): Holder) -> Compound {
+        READBACK.with_borrow_mut(Vec::clear);
+        let length = read(kind, dimension, x, z, Some(word));
+        let bytes = READBACK.take();
+        assert_eq!(length, bytes.len() as i32);
+        let Tag::Compound(data) = nbt::read_network(&bytes, Limits::default()).unwrap() else {
+            panic!("PDC response was not a compound");
+        };
+        data
+    }
+    fn set((kind, dimension, x, z): Holder, value: &Compound) -> i32 {
+        let bytes = nbt::write_network(&Tag::Compound(value.clone())).unwrap();
+        let length = bytes.len() as i32;
+        STACK_PAYLOAD.set(bytes);
+        write(kind, dimension, x, z, length, Some(stack_word))
+    }
+    fn exercise(holder: Holder, expected: &Compound) {
+        assert!(get(holder).is_empty());
+        let mut initial = expected.clone();
+        initial.insert("fixture:text", Tag::String("first".into()));
+        initial.insert("fixture:number", Tag::Int(93));
+        assert_eq!(set(holder, &initial), 1);
+        assert_eq!(get(holder), initial);
+        assert_eq!(set(holder, expected), 1);
+        assert_eq!(&get(holder), expected);
+    }
+
+    let nested = [("fixture:inner", Tag::String("nested".into()))]
+        .into_iter()
+        .collect();
+    let expected: Compound = [
+        ("fixture:text", Tag::String("updated".into())),
+        ("fixture:nested", Tag::Compound(nested)),
+        ("fixture:bytes", Tag::ByteArray(vec![0, 255, 42])),
+    ]
+    .into_iter()
+    .collect();
+    let result = (|| -> io::Result<()> {
+        let mut uuid = [0; 16];
+        for reopen in [false, true] {
+            let (send, receive) = mpsc::channel();
+            let checks = expected.clone();
+            let server = LocalServer::with_settings(
+                &world,
+                0,
+                registry.clone(),
+                PlaySettings {
+                    threshold: -1,
+                    player_events: Some(Arc::new(move |event| {
+                        if event.kind != PlayerEventKind::Join {
+                            return;
+                        }
+                        let holder = (0, 0, event.id, 0);
+                        if reopen {
+                            assert_eq!(get(holder), checks);
+                            assert_eq!(get(CHUNK), checks);
+                        } else {
+                            exercise(holder, &checks);
+                            exercise(CHUNK, &checks);
+                            for (index, name) in NAMES.into_iter().enumerate() {
+                                KIND.set(name);
+                                let id = spawn(
+                                    0,
+                                    40.5 + index as f64,
+                                    70.,
+                                    40.5,
+                                    0.,
+                                    0.,
+                                    name.len() as i32,
+                                    Some(kind_byte),
+                                );
+                                assert!(id > 0, "spawn returned {id} for {name:?}");
+                                exercise((1, 0, id, 0), &checks);
+                            }
+                        }
+                        send.send((event.id, event.uuid)).unwrap();
+                    })),
+                    ..PlaySettings::default()
+                },
+            )?;
+            let registration = crate::live::register_server(
+                &server,
+                registry.clone(),
+                visit,
+                (&rustolia::config::ServerConfig::default()).into(),
+                None,
+            )
+            .unwrap();
+            let outcome = (|| -> io::Result<()> {
+                let player = connect_live_fixture(server.address(), "PdcFixture")?;
+                let (id, player_uuid) = receive
+                    .recv_timeout(Duration::from_secs(10))
+                    .map_err(io::Error::other)?;
+                uuid = player_uuid;
+                let (send, receive) = mpsc::channel();
+                let checks = expected.clone();
+                let access = server.world_access();
+                access
+                    .scheduler()
+                    .schedule_global(1, None, move |_, _| {
+                        if reopen {
+                            assert_eq!(get(WORLD), checks);
+                        } else {
+                            exercise(WORLD, &checks);
+                        }
+                        let _ = send.send(());
+                    })
+                    .map_err(io::Error::other)?;
+                receive
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(io::Error::other)?;
+                assert_eq!(set(WORLD, &Compound::new()), -2);
+                assert_eq!(set(CHUNK, &Compound::new()), -2);
+                assert_eq!(set((0, 0, id, 0), &Compound::new()), -2);
+                for name in NAMES {
+                    let entity = access
+                        .plugin_entities(0)
+                        .into_iter()
+                        .find(|entity| entity.kind.as_bytes() == name)
+                        .expect("persistent entity");
+                    let holder = (1, 0, entity.id, 0);
+                    assert_eq!(get(holder), expected);
+                    assert_eq!(set(holder, &Compound::new()), -2);
+                }
+                STACK_PAYLOAD.set(vec![10, 0, 0]);
+                assert_eq!(write(3, 0, 0, 0, 3, Some(stack_word)), -1);
+                assert_eq!(get(WORLD), expected);
+                drop(player);
+                Ok(())
+            })();
+            let shutdown = server.shutdown();
+            drop(registration);
+            outcome.and(shutdown)?;
+            if !reopen {
+                let level = Compression::Gzip
+                    .decode(&fs::read(world.join("level.dat"))?, 2 * 1024 * 1024)?;
+                let level = nbt::read_file(&level, Limits::default()).map_err(io::Error::other)?;
+                let Some(Tag::Compound(data)) = level.get("Data") else {
+                    panic!("missing level.dat Data");
+                };
+                assert_eq!(
+                    data.get("BukkitValues"),
+                    Some(&Tag::Compound(expected.clone()))
+                );
+                let chunk = RegionFile::open(&world, POSITION.into())?
+                    .read_chunk(POSITION)?
+                    .unwrap();
+                assert_eq!(
+                    chunk.into_nbt().get("ChunkBukkitValues"),
+                    Some(&Tag::Compound(expected.clone()))
+                );
+                let profile = rustolia::player_data::PlayerStore::open_disposable(&world)?
+                    .load(uuid)?
+                    .unwrap();
+                assert_eq!(
+                    profile.as_nbt().get("BukkitValues"),
+                    Some(&Tag::Compound(expected.clone()))
+                );
+                let mobs = Compression::Gzip
+                    .decode(&fs::read(world.join("rustolia.mobs.dat"))?, 2 * 1024 * 1024)?;
+                let mobs = nbt::read_file(&mobs, Limits::default()).map_err(io::Error::other)?;
+                for key in ["Entities", "ArmorStands", "Boats"] {
+                    let Some(Tag::List(entities)) = mobs.get(key) else {
+                        panic!("missing {key}");
+                    };
+                    assert!(
+                        entities
+                            .iter()
+                            .any(|tag| matches!(tag, Tag::Compound(entity)
+                        if entity.get("BukkitValues") == Some(&Tag::Compound(expected.clone()))))
+                    );
+                }
+            }
+        }
+        Ok(())
+    })();
+    result.and(fs::remove_dir_all(world))
+}
+
 #[test]
 #[ignore = "requires the Canvas registry snapshot"]
 fn active_plugin_abi_queries_read_the_joining_players_owner() {
@@ -969,11 +1286,11 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             ControlReply, GameModeCause, LocalServer, PlaySettings, PlayerControl, PlayerEventKind,
             ViewerChange,
         },
-        protocol::{Connection, boss},
+        protocol::boss,
         protocol_game::{ClientboundGamePacket, ItemStack, PacketReader, PacketWriter},
         storage::RegionFile,
     };
-    use std::{fs, net::TcpStream};
+    use std::fs;
 
     const STATE: &[u8] = b"minecraft:oak_log[axis=x]";
     const REGISTRY: &[u8] = b"minecraft:block";
@@ -1448,38 +1765,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             Some(permissions),
         )
         .unwrap();
-        let connect = |name: &str| -> std::io::Result<_> {
-            let socket = TcpStream::connect(server.address())?;
-            socket.set_read_timeout(Some(Duration::from_secs(5)))?;
-            let mut client = Connection::new(socket);
-            let mut handshake = b"\x89\x06\x09localhost".to_vec();
-            handshake.extend(server.address().port().to_be_bytes());
-            handshake.push(2);
-            client.send(0, &handshake)?;
-            let mut hello = vec![name.len() as u8];
-            hello.extend(name.as_bytes());
-            hello.extend([0; 16]);
-            client.send(0, &hello)?;
-            assert_eq!(client.receive()?.id, 2);
-            client.send(3, &[])?;
-            while client.receive()?.id != 15 {}
-            client.send(7, &[0])?;
-            while client.receive()?.id != 3 {}
-            client.send(3, &[])?;
-            let teleport = loop {
-                let packet = client.receive()?;
-                if packet.id == 73 {
-                    break packet.payload;
-                }
-            };
-            // Echo the teleport ID, position and rotation. Skip the velocity
-            // between position and rotation and the relative flags at the end.
-            let (id_and_position, velocity_and_rotation) = teleport.split_at(1 + 3 * 8);
-            let rotation = &velocity_and_rotation[3 * 8..3 * 8 + 2 * 4];
-            client.send(0, &[id_and_position, rotation].concat())?;
-            client.send(44, &[])?; // ServerboundPlayerLoadedPacket
-            Ok(client)
-        };
+        let connect = |name| connect_live_fixture(server.address(), name);
         let join = (|| -> std::io::Result<_> {
             let [x, y, z] = CHEST;
             assert_eq!(container_read(0, x, y, z, chest, Some(container_word)), -2);

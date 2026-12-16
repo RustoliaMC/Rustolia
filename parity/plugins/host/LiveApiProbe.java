@@ -1899,6 +1899,94 @@ final class LiveApiProbe {
         }
     }
 
+    private static final NamespacedKey PDC_STRING = new NamespacedKey("rustoliaprobe", "live_string");
+    private static final NamespacedKey PDC_INT = new NamespacedKey("rustoliaprobe", "live_int");
+    private static final NamespacedKey PDC_NESTED = new NamespacedKey("rustoliaprobe", "live_nested");
+    private static final NamespacedKey PDC_BYTES = new NamespacedKey("rustoliaprobe", "live_bytes");
+    private static final NamespacedKey PDC_LIST = new NamespacedKey("rustoliaprobe", "live_list");
+
+    private static void verifyPersistentData(org.bukkit.persistence.PersistentDataHolder holder) {
+        var first = holder.getPersistentDataContainer();
+        var second = holder.getPersistentDataContainer();
+        if (first == second || !second.isEmpty()) throw new AssertionError("Expected two empty PDC views");
+        var nested = first.getAdapterContext().newPersistentDataContainer();
+        nested.set(PDC_STRING, PersistentDataType.STRING, "nested");
+        first.set(PDC_STRING, PersistentDataType.STRING, "first");
+        first.set(PDC_INT, PersistentDataType.INTEGER, 93);
+        first.set(PDC_NESTED, PersistentDataType.TAG_CONTAINER, nested);
+        first.set(PDC_BYTES, PersistentDataType.BYTE_ARRAY, new byte[] {0, -1, 42});
+        first.set(PDC_LIST, PersistentDataType.LIST.strings(), List.of("first", "second"));
+        if (!second.has(PDC_INT) || second.has(PDC_INT, PersistentDataType.STRING)
+            || !second.has(PDC_NESTED, PersistentDataType.TAG_CONTAINER)
+            || !second.getKeys().equals(Set.of(PDC_STRING, PDC_INT, PDC_NESTED, PDC_BYTES, PDC_LIST))
+            || !Objects.equals(93, second.get(PDC_INT, PersistentDataType.INTEGER))
+            || !"first".equals(second.get(PDC_STRING, PersistentDataType.STRING))
+            || !"nested".equals(second.get(PDC_NESTED, PersistentDataType.TAG_CONTAINER)
+                .get(PDC_STRING, PersistentDataType.STRING))
+            || !Arrays.equals(new byte[] {0, -1, 42}, second.get(PDC_BYTES, PersistentDataType.BYTE_ARRAY))
+            || !List.of("first", "second").equals(second.get(PDC_LIST, PersistentDataType.LIST.strings()))) {
+            throw new AssertionError("Live PDC did not round-trip its keys on " + holder);
+        }
+        second.set(PDC_STRING, PersistentDataType.STRING, "overwritten");
+        second.remove(PDC_INT);
+        CompletableFuture.runAsync(() -> {
+            expectFailureMessage(IllegalStateException.class, "Wrong persistent data owner",
+                () -> first.set(PDC_STRING, PersistentDataType.STRING, "off-owner"));
+            expectFailureMessage(IllegalStateException.class, "Wrong persistent data owner",
+                () -> first.remove(PDC_BYTES));
+            expectFailureMessage(IllegalStateException.class, "Wrong persistent data owner",
+                () -> first.copyTo(second, true));
+        }).join();
+        var copy = first.getAdapterContext().newPersistentDataContainer();
+        copy.set(PDC_STRING, PersistentDataType.STRING, "kept");
+        first.copyTo(copy, false);
+        if (!"kept".equals(copy.get(PDC_STRING, PersistentDataType.STRING))) {
+            throw new AssertionError("copyTo(false) overwrote a key");
+        }
+        second.copyTo(copy, true);
+        first.copyTo(second, false);
+        if (first.has(PDC_INT) || first.isEmpty() || !first.has(PDC_BYTES)
+            || !"overwritten".equals(first.get(PDC_STRING, PersistentDataType.STRING))
+            || !"overwritten".equals(copy.get(PDC_STRING, PersistentDataType.STRING))
+            || !copy.getKeys().equals(first.getKeys())) {
+            throw new AssertionError("Live PDC lost an overwrite, removal or copy");
+        }
+    }
+
+    private static void verifyPlayerTargets(Player player) {
+        var eye = player.getEyeLocation();
+        var world = eye.getWorld();
+        var direction = eye.getDirection();
+        var wall = eye.clone().add(direction.clone().multiply(3)).getBlock();
+        var water = eye.clone().add(direction.clone().multiply(2)).getBlock();
+        var wallBefore = wall.getBlockData();
+        var waterBefore = water.getBlockData();
+        var behind = world.spawnEntity(eye.clone().add(direction.clone().multiply(5)).subtract(0, 0.5, 0),
+            EntityType.COW);
+        try {
+            wall.setType(Material.STONE, false);
+            water.setType(Material.WATER, false);
+            if (!wall.equals(player.getTargetBlockExact(10))
+                || !water.equals(player.getTargetBlockExact(10, FluidCollisionMode.SOURCE_ONLY))
+                || player.getTargetBlockExact(0) != null || player.getTargetBlockExact(-1) != null
+                || player.getTargetEntity(10) != null || player.getTargetEntity(10, false) != null
+                || player.getTargetEntity(10, true) != behind) {
+                throw new AssertionError("Wrong live player gaze intersection at " + eye);
+            }
+            expectFailure(IllegalArgumentException.class, () -> player.getTargetBlockExact(-1, null));
+            expectFailure(IllegalArgumentException.class, () -> player.getTargetEntity(0));
+            expectFailure(IllegalArgumentException.class, () -> player.getTargetEntity(121, true));
+            behind.remove();
+            if (player.getTargetEntity(10, true) != null) {
+                throw new AssertionError("Player gaze hit the caller or a removed entity");
+            }
+        } finally {
+            behind.remove();
+            water.setBlockData(waterBefore, false);
+            wall.setBlockData(wallBefore, false);
+        }
+    }
+
     private static final class DamageProbe {
         private final LiveHost host;
         private final Plugin plugin;
@@ -1943,7 +2031,15 @@ final class LiveApiProbe {
                 case "hit" -> verifyDamageEvents();
                 case "rays" -> {
                     verifyRayTraces(player);
-                    player.sendMessage("Ray traces verified");
+                    verifyPlayerTargets(player);
+                    verifyPersistentData(player);
+                    verifyPersistentData(player.getLocation().getChunk());
+                    var sheep = world.spawnEntity(player.getLocation().add(-3, 0, 0), EntityType.SHEEP);
+                    verifyPersistentData(sheep);
+                    host.scheduler.execute(plugin, () -> {
+                        verifyPersistentData(world);
+                        player.sendMessage("Ray traces and persistent data verified");
+                    });
                 }
                 case "kill" -> verifyDeathEvents();
                 case "combat" -> {
@@ -2351,7 +2447,7 @@ final class LiveApiProbe {
 
         client.command(command + "rays");
         while (!(client.receivePlayPacket() instanceof ClientboundSystemChatPacket rayReply
-            && rayReply.content().getString().equals("Ray traces verified"))) {
+            && rayReply.content().getString().equals("Ray traces and persistent data verified"))) {
             // The owner verifies the API on the live world.
         }
 

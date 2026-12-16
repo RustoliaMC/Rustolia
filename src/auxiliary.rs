@@ -7,7 +7,9 @@
 
 mod entities;
 mod entity;
+mod persistent_data;
 mod poi;
+pub(crate) use persistent_data::PersistentData;
 mod store;
 mod tags;
 pub(crate) use tags::EntityTags;

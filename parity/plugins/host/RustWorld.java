@@ -205,6 +205,10 @@ final class RustWorld {
             default -> "overworld";
         });
         world = adapter(World.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getPersistentDataContainer" -> {
+                requireLive();
+                yield new LivePersistentData(api, RustApiBridge.PersistentHolder.WORLD, dimension, 0, 0);
+            }
             case "getName" -> dimension == 0 ? "fixture" : dimension == 1 ? "fixture_nether" : "fixture_the_end";
             case "getKey", "key" -> key;
             case "getEnvironment" -> dimension == 0 ? World.Environment.NORMAL
@@ -800,6 +804,8 @@ final class RustWorld {
             handle = adapter(entityClass, (proxy, method, args) -> switch (method.getName()) {
                 case "getEntityId" -> view.id();
                 case "getUniqueId" -> view.uuid();
+                case "getPersistentDataContainer" ->
+                    new LivePersistentData(api, RustApiBridge.PersistentHolder.ENTITY, dimension, view.id(), 0);
                 case "getType" -> entityType;
                 case "getWorld" -> world;
                 case "isEffect" -> view.flag(4);
@@ -1105,6 +1111,10 @@ final class RustWorld {
             case "getX" -> x;
             case "getZ" -> z;
             case "getWorld" -> world;
+            case "getPersistentDataContainer" -> {
+                requireLive();
+                yield new LivePersistentData(api, RustApiBridge.PersistentHolder.CHUNK, dimension, x, z);
+            }
             case "isLoaded" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());
                 yield api.worldChunkLoaded(dimension, x, z);

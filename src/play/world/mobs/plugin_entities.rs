@@ -45,6 +45,60 @@ fn relocate<T: Default, E>(
 }
 
 impl Simulation {
+    pub(in crate::play::world) fn plugin_persistent_data(
+        &self,
+        live: &TickWorld,
+        id: i32,
+        replacement: Option<crate::nbt::Compound>,
+    ) -> Result<crate::nbt::Compound, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        let writing = replacement.is_some();
+        let apply = |key, data: &mut crate::auxiliary::PersistentData| {
+            if let Some(replacement) = replacement {
+                if !live.owns(key) {
+                    return Err(WrongOwner);
+                }
+                data.replace(replacement);
+                Ok(crate::nbt::Compound::new())
+            } else {
+                Ok(data.snapshot())
+            }
+        };
+        // A synchronous event may already hold a simulation lock.
+        if let Ok(mut state) = self.state.try_lock() {
+            for (&key, group) in &mut state.by_chunk {
+                if let Some(index) = group.iter().position(|mob| mob.id == id && mob.health > 0.) {
+                    if !writing {
+                        return Ok(group[index].persistent_data.snapshot());
+                    }
+                    if !live.owns(key) {
+                        return Err(WrongOwner);
+                    }
+                    return apply(key, &mut Arc::make_mut(group)[index].persistent_data);
+                }
+            }
+        }
+        if let Ok(mut stands) = self.stands.try_lock() {
+            for (&key, group) in &mut *stands {
+                if let Some(stand) = group
+                    .iter_mut()
+                    .find(|stand| stand.id == id && stand.health > 0.)
+                {
+                    return apply(key, &mut stand.persistent_data);
+                }
+            }
+        }
+        if let Ok(mut boats) = self.boats.try_lock() {
+            for (&key, group) in &mut *boats {
+                if let Some(boat) = group.iter_mut().find(|boat| boat.id == id) {
+                    return apply(key, &mut boat.persistent_data);
+                }
+            }
+        }
+        Err(Unavailable)
+    }
+
     pub(in crate::play::world) fn plugin_entity(&self, id: i32) -> Option<(ChunkPos, Group)> {
         // Release each group lock before checking chunk ownership or locking
         // another group. Mutation later rechecks the ID in the owned column.

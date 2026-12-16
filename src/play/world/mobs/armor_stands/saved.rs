@@ -12,6 +12,7 @@ impl ArmorStand {
         }
         let mut fields = EntityRecord::create(ID, self.uuid, self.pose)?;
         self.scoreboard_tags.write(&mut fields);
+        self.persistent_data.write(&mut fields, "BukkitValues");
         self.waypoint.save(&mut fields);
         fields.insert("Spigot.ticksLived", Tag::Int(self.ticks));
         if self.portal_cooldown != 0 {
@@ -102,6 +103,7 @@ impl ArmorStand {
             }
             let mut stand = Self {
                 scoreboard_tags: crate::auxiliary::EntityTags::read(fields),
+                persistent_data: crate::auxiliary::PersistentData::read(fields, "BukkitValues"),
                 waypoint: crate::protocol::waypoint::Icon::load(fields)?,
                 id: allocate()?,
                 uuid: record.uuid,

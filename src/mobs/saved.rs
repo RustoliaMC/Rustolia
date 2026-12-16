@@ -319,6 +319,7 @@ impl Mob {
             "CanJoinRaid",
             "carriedBlockState",
             "leash",
+            "BukkitValues",
             effects::ACTIVE,
             effects::ABSORPTION,
             PAPER_SPAWNER,
@@ -333,6 +334,7 @@ impl Mob {
         if id <= 0
             || tag.len()
                 != 10 + optional + animal_fields + conversion_fields + creeper_fields + extra
+            || !matches!(tag.get("BukkitValues"), None | Some(Tag::Compound(_)))
             || !matches!(tag.get("OnGround"), Some(Tag::Byte(0 | 1)))
             || !matches!(tag.get("Glowing"), None | Some(Tag::Byte(0 | 1)))
             || !matches!(tag.get("TicksFrozen"), None | Some(Tag::Int(0..)))
@@ -572,6 +574,7 @@ impl Mob {
         let mut pose = record.pose;
         pose.motion = pose.loaded_motion();
         let mut mob = Self::with_uuid(id, uuid, kind, pose, persistent);
+        mob.persistent_data = crate::auxiliary::PersistentData::read(tag, "BukkitValues");
         if let Some(wither) = &mut mob.wither {
             wither.invulnerable = match tag.get("Invul") {
                 None => 0,
@@ -1242,6 +1245,7 @@ impl Mob {
         let mut tag = EntityRecord::create(self.kind.id(), self.uuid, self.pose)
             .expect("validated mob pose and type");
         self.scoreboard_tags.write(&mut tag);
+        self.persistent_data.write(&mut tag, "BukkitValues");
         self.waypoint.save(&mut tag);
         tag.insert("Health", Tag::Float(self.health.to_bits()));
         effects::write(&self.effects, &mut tag);

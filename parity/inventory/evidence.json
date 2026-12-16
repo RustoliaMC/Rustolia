@@ -12802,5 +12802,53 @@
     "kind": "unit",
     "behavior": "IntegerSuggestion compares numerically against integers, lexically against text suggestions, and formats Java Display/hash.",
     "test": "src/canvas_vendor_api/brigadier/suggestion.rs#mixed_comparison_uses_text_and_integer_pairs_use_value"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/persistence/CraftPersistentDataContainer.java",
+    "kind": "unit",
+    "behavior": "The live compound bridge rejects invalid holder coordinates, missing callbacks, inactive calls, over-limit lengths, wrong root types, truncated arrays and trailing bytes.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#persistent_data_abi_rejects_invalid_holders_and_nbt"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/persistence/CraftPersistentDataContainer.java",
+    "kind": "integration",
+    "behavior": "LiveApiProbe.verifyPersistentData checks separate views, typed keys, nested containers, byte arrays and lists, overwrite and removal, copyTo replace behavior and off-owner rejection over the TCP host. The native fixture checks that the remaining tags survive reopen.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#persistent_data_survives_tcp_session_and_world_reopen"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java",
+    "kind": "integration",
+    "behavior": "A TCP fixture writes BukkitValues to a live sheep, armor stand and boat, reads the compounds from Rustolia entity checkpoints and checks the restored live entities after reopening.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#persistent_data_survives_tcp_session_and_world_reopen"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
+    "kind": "integration",
+    "behavior": "An online TCP player sees BukkitValues writes immediately, rejects writes on the test thread and reads the same data after disconnect and server reopen.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#persistent_data_survives_tcp_session_and_world_reopen"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftChunk.java",
+    "kind": "integration",
+    "behavior": "A loaded chunk accepts PDC writes on the player region, rejects off-owner writes and reloads ChunkBukkitValues from its saved Anvil column.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#persistent_data_survives_tcp_session_and_world_reopen"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "The world PDC rejects writes off the global owner. The Rustolia flat fixture saves Data.BukkitValues in level.dat and reopens it. The pinned Canvas server uses Paper SavedData for its live world container.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#persistent_data_survives_tcp_session_and_world_reopen"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/chunk/storage/SerializableChunkData.java",
+    "kind": "integration",
+    "behavior": "The live chunk fixture reads ChunkBukkitValues from the Anvil region file after shutdown and confirms the same keys through the reopened native bridge.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#persistent_data_survives_tcp_session_and_world_reopen"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java",
+    "kind": "integration",
+    "behavior": "The Java TCP probe parity/plugins/host/LiveApiProbe.java#verifyPlayerTargets checks the player eye ray against a solid block and source water, validates distances and the null fluid argument, and checks default entity targeting, wall occlusion, ignoreBlocks and self exclusion over the TCP host. parity/jvm/test.sh runs the linked native owner fixture before the Java probe.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
   }
 ]

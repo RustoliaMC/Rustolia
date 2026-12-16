@@ -273,6 +273,8 @@ final class CommandBridge {
         });
         attachPotionEffects(player, id);
         locations.attach(player);
+        when(player.getPersistentDataContainer()).thenAnswer(call ->
+            new LivePersistentData(host.api, RustApiBridge.PersistentHolder.PLAYER, 0, id, 0));
         tags.attach(player, id);
         presentation.attach(player, id);
         disconnects.attach(player, id);

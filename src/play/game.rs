@@ -561,6 +561,7 @@ struct Player {
     shoulders: shoulders::Shoulders,
     experience: crate::experience::Experience,
     bars: crate::player_data::RegionBars,
+    persistent_data: Arc<std::sync::Mutex<crate::auxiliary::PersistentData>>,
     scoreboard_tags: Arc<std::sync::Mutex<crate::auxiliary::EntityTags>>,
     warden: Arc<std::sync::Mutex<crate::player_data::WardenTracker>>,
     advancements: Option<advancements::Progress>,
@@ -606,6 +607,7 @@ impl Default for Player {
             shoulders: Default::default(),
             experience: Default::default(),
             bars: Default::default(),
+            persistent_data: Default::default(),
             scoreboard_tags: Default::default(),
             warden: Default::default(),
             advancements: None,
@@ -1080,6 +1082,7 @@ pub(super) fn run(
     slot.set_latency(keepalive.latency_ms());
     let mut last_action = Instant::now();
     let (mut player, mut data) = Player::load_from(world, profile, settings, registry, saved)?;
+    slot.attach_persistent_data(player.persistent_data.clone());
     slot.attach_tags(player.scoreboard_tags.clone(), player.experience.level);
     slot.remember_waypoint(&player.waypoint);
     slot.attach_warden(player.warden.clone());

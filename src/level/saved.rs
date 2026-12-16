@@ -134,7 +134,7 @@ pub(crate) fn read_saved_in(
 
 /// Read a canonical SavedData file under data/<namespace>, checking the
 /// actual namespace directory even for non-Minecraft data such as Paper.
-pub(super) fn read_namespaced(
+pub(crate) fn read_namespaced(
     root: &Path,
     path: &Path,
     limits: nbt::Limits,

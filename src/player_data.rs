@@ -278,6 +278,15 @@ impl PlayerData {
         Ok(Self { root, info })
     }
 
+    pub(crate) fn persistent_data(&self) -> crate::auxiliary::PersistentData {
+        use crate::auxiliary::PersistentData;
+        PersistentData::read(&self.root, PersistentData::ENTITY_KEY)
+    }
+
+    pub(crate) fn set_persistent_data(&mut self, data: &crate::auxiliary::PersistentData) {
+        data.write(&mut self.root, crate::auxiliary::PersistentData::ENTITY_KEY);
+    }
+
     pub fn as_nbt(&self) -> &Compound {
         &self.root
     }
