@@ -935,7 +935,14 @@ impl PlaySettings {
                 .server
                 .blacklist_non_player_entities_from_entering_gateway_portals,
             log_ender_pearl_rewrite_actions: config.server.logs.log_ender_pearl_rewrite_actions,
-            brand: config.server.server_mod_name.clone(),
+            brand: {
+                let name = &config.server.server_mod_name;
+                if name.eq_ignore_ascii_case("Canvas") || name.eq_ignore_ascii_case("CanvasMC") {
+                    "Rustolia".into()
+                } else {
+                    name.clone()
+                }
+            },
             display_world_load_screen_for_cross_region_transfers: config
                 .server
                 .display_world_load_screen_for_cross_region_transfers,
@@ -1616,6 +1623,30 @@ fn disconnect(conn: &mut Connection<transport::Transport>, reason: &str) -> io::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_login_selects_rustolia_brand_for_canvas_defaults() {
+        use crate::config::CanvasConfig;
+
+        let properties = ServerProperties::from_bytes(b"").unwrap();
+        let defaults = CanvasConfig::default();
+        assert_eq!(
+            PlaySettings::from_config(&properties, &defaults)
+                .unwrap()
+                .brand,
+            "Rustolia"
+        );
+        for name in ["Canvas", "CanvasMC", "cAnVaS", "cAnVaSmC"] {
+            let config =
+                CanvasConfig::from_yaml(&format!("server-mod-name: {name}\n"), "").unwrap();
+            assert_eq!(
+                PlaySettings::from_config(&properties, &config)
+                    .unwrap()
+                    .brand,
+                "Rustolia"
+            );
+        }
+    }
 
     #[test]
     fn configured_login_selects_verification_compression_brand_tick_rate_and_keepalive() {

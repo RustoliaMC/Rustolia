@@ -10,6 +10,7 @@ pub mod blocks_extra;
 pub mod books;
 pub use play::boss;
 pub mod brewing;
+pub mod bstats;
 pub mod bukkit_api_block_data;
 pub mod bukkit_api_blocks;
 pub mod bukkit_api_core;

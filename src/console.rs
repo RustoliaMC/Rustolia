@@ -1,6 +1,7 @@
 mod assets;
 mod host;
 
+use rustolia::bstats::{BStatsHandle, Snapshot};
 use rustolia::commands::data;
 use rustolia::config::{ConfigReloadReport, ConfigReloader, LiveServerConfig};
 use rustolia::holder::ChunkStatus;
@@ -315,7 +316,24 @@ pub fn server(root: &Path, plugins: &[PathBuf]) -> Result<(), Box<dyn Error>> {
     println!("Rustolia 26.3 | {mode} | {policy} | autosave {interval}");
     output.line("Loading world ", format_args!("{}", directory.display()));
     let server = LocalServer::with_properties(world, registry, settings)?;
-    let result = host::run(&server, autosave, &canvas.server.autosave, output);
+    let result = std::thread::scope(|scope| {
+        let metrics = match BStatsHandle::start(scope, root, || Snapshot {
+            players: server.players().len(),
+            online_mode: properties.online_mode,
+            scheduler_policy: server.world_access().scheduler().policy(),
+        }) {
+            Ok(metrics) => metrics,
+            Err(error) => {
+                output.error("Could not start bStats: ", format_args!("{error}"));
+                None
+            }
+        };
+        let result = host::run(&server, autosave, &canvas.server.autosave, output);
+        if let Some(metrics) = metrics {
+            metrics.shutdown();
+        }
+        result
+    });
     println!("Stopping server and saving players and world");
     server.shutdown()?;
     result?;
