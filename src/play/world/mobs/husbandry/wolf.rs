@@ -369,7 +369,7 @@ impl World {
             let mut committed = false;
             claim.commit(|| {
                 if mob.health <= 0. {
-                    sim.loot(chunks, ground, [&mob], true)?;
+                    sim.loot(chunks, ground, [&mut mob], true)?;
                     sim.hit_sound(&mut mob);
                 }
                 let mut state = sim.state.lock().unwrap();

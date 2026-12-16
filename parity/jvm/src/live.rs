@@ -59,6 +59,7 @@ mod limits;
 mod locate;
 mod machines;
 mod maps;
+pub(crate) mod mob_death;
 mod mob_portals;
 mod operators;
 mod packs;
@@ -697,6 +698,7 @@ pub extern "C" fn rustolia_live_run_debug(
             fang_spawn_events: commands.map(animals::fangs),
             vault_events: commands.map(trial::vault),
             bell_events: commands.map(plates::bells),
+            mob_death_events: commands.map(mob_death::provider),
             armor_stand_events: commands.map(stands::provider),
             leash_events: commands.map(animals::leash),
             knot_events: commands.map(animals::knot),

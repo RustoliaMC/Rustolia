@@ -1,4 +1,5 @@
 import com.google.common.base.Preconditions;
+import io.papermc.paper.math.Position;
 import io.papermc.paper.world.PaperWorldClock;
 import io.papermc.paper.world.WorldClock;
 import java.lang.foreign.Arena;
@@ -33,6 +34,11 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.clock.WorldClocks;
 import net.minecraft.world.level.block.AbstractCauldronBlock;
 import net.minecraft.world.level.block.Blocks;
@@ -40,6 +46,7 @@ import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.SpreadingSnowyBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import org.bukkit.Chunk;
+import org.bukkit.FluidCollisionMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -55,7 +62,6 @@ import org.bukkit.entity.Item;
 import org.bukkit.entity.LightningStrike;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
-import org.bukkit.entity.Pose;
 import org.bukkit.event.world.ClockTimeSkipEvent;
 import org.bukkit.event.world.TimeSkipEvent;
 import org.bukkit.event.weather.LightningStrikeEvent;
@@ -66,6 +72,8 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
 import org.bukkit.craftbukkit.util.CraftMagicNumbers;
 import org.bukkit.util.BoundingBox;
+import org.bukkit.util.RayTraceResult;
+import org.bukkit.util.Vector;
 import org.bukkit.plugin.Plugin;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
@@ -393,6 +401,26 @@ final class RustWorld {
                 }
                 yield nearbyEntities(bounds, entityFilter(filter));
             }
+            case "rayTraceBlocks", "rayTraceEntities", "rayTrace" -> {
+                if (!live) throw new UnsupportedOperationException(method.toString());
+                if (method.isDefault()) yield InvocationHandler.invokeDefault(proxy, method, args);
+                if (args.length < 5) throw new UnsupportedOperationException(method.toString());
+                var start = (Position) args[0];
+                var direction = (Vector) args[1];
+                double distance = (double) args[2];
+                validateRay(start, direction);
+                if (method.getName().equals("rayTraceEntities")) {
+                    yield rayTraceEntities(start, direction, distance, (double) args[3], entityFilter(args[4]));
+                }
+                boolean combined = method.getName().equals("rayTrace");
+                var blocks = rayTraceBlocks(start, direction, distance, (FluidCollisionMode) args[3],
+                    (boolean) args[4], blockFilter(args[combined ? 7 : 5]));
+                if (!combined) yield blocks;
+                double limit = blocks == null ? distance : start.toVector().distance(blocks.getHitPosition());
+                var entities = rayTraceEntities(start, direction, limit, (double) args[5], entityFilter(args[6]));
+                yield blocks == null || entities != null
+                    && start.toVector().distanceSquared(entities.getHitPosition()) < limit * limit ? entities : blocks;
+            }
             case "getNearbyPlayers" -> {
                 if (!live || args.length != 4 || !(args[3] instanceof Double z)) {
                     throw new UnsupportedOperationException(method.toString());
@@ -602,23 +630,116 @@ final class RustWorld {
         return result;
     }
 
+    private void validateRay(Position start, Vector direction) {
+        Preconditions.checkArgument(start != null, "Location start cannot be null");
+        Preconditions.checkArgument(!(start instanceof Location location) || world.equals(location.getWorld()),
+            "Location start cannot be in a different world");
+        Preconditions.checkArgument(start.isFinite(), "Location start is not finite");
+        Preconditions.checkArgument(direction != null, "Vector direction cannot be null");
+        direction.checkFinite();
+        Preconditions.checkArgument(direction.lengthSquared() > 0,
+            "Direction's magnitude (%s) need to be greater than 0", direction.lengthSquared());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Predicate<? super Block> blockFilter(Object filter) {
+        return (Predicate<? super Block>) filter;
+    }
+
+    private RayTraceResult rayTraceBlocks(Position start, Vector direction, double distance,
+                                          FluidCollisionMode fluids, boolean ignorePassable,
+                                          Predicate<? super Block> filter) {
+        Preconditions.checkArgument(fluids != null, "FluidCollisionMode cannot be null");
+        if (distance < 0) return null;
+        var offset = direction.clone().normalize().multiply(distance);
+        var from = new Vec3(start.x(), start.y(), start.z());
+        var to = from.add(offset.getX(), offset.getY(), offset.getZ());
+        if (!Double.isFinite(to.x) || !Double.isFinite(to.y) || !Double.isFinite(to.z)) return null;
+        var context = new ClipContext(from, to, ignorePassable ? ClipContext.Block.COLLIDER : ClipContext.Block.OUTLINE,
+            org.bukkit.craftbukkit.CraftFluidCollisionMode.toFluid(fluids),
+            net.minecraft.world.phys.shapes.CollisionContext.empty());
+        // Limit cell traversal to the world's build height. Keep the
+        // original segment in ClipContext for exact shape intersections.
+        double minY = world.getMinHeight(), maxY = world.getMaxHeight();
+        double dy = to.y - from.y;
+        Vec3 first = from, last = to;
+        if (dy == 0) {
+            if (from.y < minY || from.y >= maxY) return null;
+        } else {
+            double bottom = (minY - from.y) / dy;
+            double top = (maxY - from.y) / dy;
+            double enter = Math.max(0, Math.min(bottom, top));
+            double exit = Math.min(1, Math.max(bottom, top));
+            if (!(enter < exit)) return null;
+            if (enter > 0) first = from.lerp(to, enter);
+            if (exit < 1) last = from.lerp(to, exit);
+        }
+        // BlockGetter uses the pinned DDA and voxel/interaction shapes. A
+        // missing column ends the trace without loading or crossing to its owner.
+        BlockGetter reader = new BlockGetter() {
+            @Override public int getMinY() { return world.getMinHeight(); }
+            @Override public int getHeight() { return world.getMaxHeight() - getMinY(); }
+            @Override public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(BlockPos pos) { return null; }
+            @Override public BlockState getBlockStateIfLoaded(BlockPos pos) {
+                int y = pos.getY();
+                if (y < getMinY() || y >= world.getMaxHeight()) return Blocks.AIR.defaultBlockState();
+                int id = rawStateIdAt(pos.getX(), y, pos.getZ());
+                return id < 0 ? null : net.minecraft.world.level.block.Block.stateById(id);
+            }
+            @Override public BlockState getBlockState(BlockPos pos) {
+                return Objects.requireNonNullElse(getBlockStateIfLoaded(pos), Blocks.AIR.defaultBlockState());
+            }
+            @Override public net.minecraft.world.level.material.FluidState getFluidIfLoaded(BlockPos pos) {
+                var state = getBlockStateIfLoaded(pos);
+                return state == null ? null : state.getFluidState();
+            }
+            @Override public net.minecraft.world.level.material.FluidState getFluidState(BlockPos pos) {
+                return getBlockState(pos).getFluidState();
+            }
+            @Override public BlockHitResult clip(ClipContext ray, BlockPos pos, Predicate<? super Block> canCollide) {
+                if (canCollide != null) {
+                    var state = getBlockStateIfLoaded(pos);
+                    if (state != null && !state.isAir()
+                        && !canCollide.test(block(pos.getX(), pos.getY(), pos.getZ()))) return null;
+                }
+                return BlockGetter.super.clip(ray, pos, null);
+            }
+        };
+        var hit = BlockGetter.traverseBlocks(first, last, context, (ray, pos) -> reader.clip(ray, pos, filter), ray -> null);
+        if (hit == null || hit.getType() == HitResult.Type.MISS) return null;
+        var pos = hit.getBlockPos();
+        var at = hit.getLocation();
+        return new RayTraceResult(new Vector(at.x, at.y, at.z), block(pos.getX(), pos.getY(), pos.getZ()),
+            org.bukkit.craftbukkit.block.CraftBlock.notchToBlockFace(hit.getDirection()));
+    }
+
+    private RayTraceResult rayTraceEntities(Position start, Vector direction, double distance,
+                                            double raySize, Predicate<? super Entity> filter) {
+        if (distance < 0) return null;
+        var origin = start.toVector();
+        var delta = direction.clone().normalize().multiply(distance);
+        var search = BoundingBox.of(origin, origin).expandDirectional(delta).expand(raySize);
+        double nearest = Double.MAX_VALUE;
+        RayTraceResult result = null;
+        for (var entity : nearbyEntities(search, filter)) {
+            var hit = entity.getBoundingBox().expand(raySize).rayTrace(origin, direction, distance);
+            if (hit == null) continue;
+            double squared = origin.distanceSquared(hit.getHitPosition());
+            if (squared < nearest) {
+                nearest = squared;
+                result = new RayTraceResult(hit.getHitPosition(), entity, hit.getHitBlockFace());
+            }
+        }
+        return result;
+    }
+
     private List<Entity> nearbyEntities(BoundingBox area, Predicate<? super Entity> filter) {
         var result = new ArrayList<Entity>();
         for (var player : world.getPlayers()) {
             BoundingBox body;
             try {
-                var at = player.getLocation();
-                if (at.getWorld() != world) continue;
-                var pose = player.getPose();
-                double radius = pose == Pose.SLEEPING ? 0.1F : 0.3F;
-                double height = switch (pose) {
-                    case SLEEPING -> 0.2F;
-                    case SWIMMING, FALL_FLYING, SPIN_ATTACK -> 0.6F;
-                    case SNEAKING -> 1.5F;
-                    default -> 1.8F;
-                };
-                body = new BoundingBox(at.getX() - radius, at.getY(), at.getZ() - radius,
-                    at.getX() + radius, at.getY() + height, at.getZ() + radius);
+                if (player.getWorld() != world) continue;
+                body = player.getBoundingBox();
             } catch (IllegalStateException disconnected) {
                 continue;
             }
@@ -638,6 +759,15 @@ final class RustWorld {
 
     private Location entityLocation(RustApiBridge.EntityView view) {
         return new Location(world, view.x(), view.y(), view.z(), view.yaw(), view.pitch());
+    }
+
+    Entity liveEntity(int id) {
+        if (id <= 0) return null;
+        for (var player : world.getPlayers()) {
+            if (player.getEntityId() == id) return player;
+        }
+        var views = api.entityViews(dimension, id);
+        return views.isEmpty() ? null : entityHandle(views.getFirst());
     }
 
     private Entity spawnedEntity(int id) {
@@ -680,7 +810,7 @@ final class RustWorld {
                     }
                     yield null;
                 }
-                case "isDead" -> currentEntity(view) == null;
+                case "isDead" -> MobDeathEvents.isDying(proxy) || currentEntity(view) == null;
                 case "isValid" -> currentEntity(view) != null;
                 case "getLocation" -> entityLocation(entityLocation(currentOrInitial(view)), args);
                 case "getBoundingBox" -> entityBounds(currentOrInitial(view));
@@ -693,6 +823,7 @@ final class RustWorld {
                     yield equipment((LivingEntity) proxy);
                 }
                 case "getHealth" -> {
+                    if (MobDeathEvents.isDying(proxy)) yield 0.0;
                     var current = currentEntity(view);
                     float health = current == null ? view.health() : current.health();
                     if (Float.isNaN(health)) throw new UnsupportedOperationException(method.toString());
@@ -702,6 +833,19 @@ final class RustWorld {
                     var current = currentOrInitial(view);
                     if (Float.isNaN(current.maxHealth())) throw new UnsupportedOperationException(method.toString());
                     yield (double) current.maxHealth();
+                }
+                case "getAttribute" -> {
+                    var attribute = (org.bukkit.attribute.Attribute) args[0];
+                    Preconditions.checkArgument(attribute != null, "attribute cannot be null");
+                    if (!attribute.equals(org.bukkit.attribute.Attribute.MAX_HEALTH)
+                        || Float.isNaN(currentOrInitial(view).maxHealth())) yield null;
+                    yield adapter(org.bukkit.attribute.AttributeInstance.class, (instance, access, values) ->
+                        switch (access.getName()) {
+                            case "getAttribute" -> attribute;
+                            case "getValue" -> (double) currentOrInitial(view).maxHealth();
+                            case "getBaseValue" -> currentOrInitial(view).baseHealth();
+                            default -> throw new UnsupportedOperationException(access.toString());
+                        });
                 }
                 case "setHealth" -> {
                     checkEntityWrite(api.checkMobOwner(dimension, view.id()));
@@ -732,8 +876,13 @@ final class RustWorld {
                     double damage = event.getFinalDamage();
                     if (!event.isCancelled() && Double.isFinite(damage) && damage > 0.0
                         && currentEntity(view) != null) {
-                        checkEntityWrite(api.damageMob(dimension, view.id(), damage, source == null ? 0 : source.getEntityId()));
-                        lastDamage.set(event);
+                        var previous = lastDamage.getAndSet(event);
+                        try {
+                            checkEntityWrite(api.damageMob(dimension, view.id(), damage, source == null ? 0 : source.getEntityId()));
+                        } catch (RuntimeException | Error error) {
+                            lastDamage.compareAndSet(event, previous);
+                            throw error;
+                        }
                     }
                     yield null;
                 }
@@ -903,8 +1052,8 @@ final class RustWorld {
     static <T> T adapter(Class<T> type, InvocationHandler operation) {
         return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] { type },
             (proxy, method, args) -> switch (method.getName()) {
-                case "hashCode" -> System.identityHashCode(proxy);
-                case "equals" -> proxy == args[0];
+                case "hashCode" -> type == Block.class ? operation.invoke(proxy, method, args) : System.identityHashCode(proxy);
+                case "equals" -> proxy == args[0] || type == Block.class && (boolean) operation.invoke(proxy, method, args);
                 case "toString" -> "Rust " + type.getSimpleName();
                 default -> operation.invoke(proxy, method, args);
             }));
@@ -1128,6 +1277,9 @@ final class RustWorld {
 
     private Block block(int x, int y, int z) {
         return adapter(Block.class, (proxy, method, args) -> switch (method.getName()) {
+            case "equals" -> args[0] instanceof Block other && world.equals(other.getWorld())
+                && x == other.getX() && y == other.getY() && z == other.getZ();
+            case "hashCode" -> new BlockPos(x, y, z).hashCode() ^ world.hashCode();
             case "getX" -> x;
             case "getY" -> y;
             case "getZ" -> z;
@@ -1240,8 +1392,12 @@ final class RustWorld {
     }
 
     int stateIdAt(int x, int y, int z) {
+        return checked(rawStateIdAt(x, y, z));
+    }
+
+    private int rawStateIdAt(int x, int y, int z) {
         try {
-            return checked((int) get.invokeExact(x, y, z));
+            return (int) get.invokeExact(x, y, z);
         } catch (RuntimeException | Error ex) {
             throw ex;
         } catch (Throwable ex) {

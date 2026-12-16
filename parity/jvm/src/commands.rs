@@ -601,17 +601,31 @@ pub(crate) fn menu_exchange(
     action: i32,
     input: Vec<u8>,
 ) -> Option<Vec<u8>> {
-    if FRAME.with_borrow(Option::is_some) || input.len() > crate::api_bridge::menus::LIMIT {
+    if FRAME.with_borrow(Option::is_some) {
+        return None;
+    }
+    binary_exchange(dispatch, id, action, input)
+}
+
+pub(crate) const MOB_DEATH_ACTION: i32 = 253;
+
+/// A synchronous mob death can run inside the command that caused it.
+pub(super) fn mob_death_exchange(dispatch: Dispatch, input: Vec<u8>) -> Option<Vec<u8>> {
+    binary_exchange(dispatch, -1, MOB_DEATH_ACTION, input)
+}
+
+fn binary_exchange(dispatch: Dispatch, id: i32, action: i32, input: Vec<u8>) -> Option<Vec<u8>> {
+    if input.len() > crate::api_bridge::menus::LIMIT {
         return None;
     }
     let length = input.len() as i32;
-    FRAME.set(Some(Exchange {
+    let outer = FRAME.replace(Some(Exchange {
         input,
         menu_reply: Some(Vec::new()),
         ..Default::default()
     }));
     let status = dispatch(id, action, length);
-    let frame = FRAME.take()?;
+    let frame = FRAME.replace(outer)?;
     (status == 1).then_some(frame.menu_reply).flatten()
 }
 

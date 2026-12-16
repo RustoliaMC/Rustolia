@@ -214,10 +214,7 @@ final class PluginMenus {
         try {
             synchronized (inventory) {
                 for (var item : inventory.getContents()) {
-                    stack.clear();
-                    writeStack(stack, CraftItemStack.asNMSCopy(item));
-                    payload.writeVarInt(stack.readableBytes());
-                    payload.writeBytes(stack);
+                    writeDelimitedStack(payload, stack, item);
                 }
             }
             return bytes(payload);
@@ -225,6 +222,14 @@ final class PluginMenus {
             stack.release();
             payload.release();
         }
+    }
+
+    static void writeDelimitedStack(RegistryFriendlyByteBuf output, RegistryFriendlyByteBuf scratch,
+                                    org.bukkit.inventory.ItemStack item) {
+        scratch.clear();
+        writeStack(scratch, CraftItemStack.asNMSCopy(item));
+        output.writeVarInt(scratch.readableBytes());
+        output.writeBytes(scratch);
     }
 
     private static void writeStack(RegistryFriendlyByteBuf output, ItemStack stack) {

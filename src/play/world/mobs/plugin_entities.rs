@@ -699,6 +699,11 @@ impl WorldAccess {
                     return Err(Unavailable);
                 }
                 mob.health = value as f32;
+                if mob.health <= 0. {
+                    mob.damage_type = "minecraft:generic";
+                    mob.attacker = None;
+                    mob.damage_projectile = None;
+                }
             }
 
             // Retain a lethal mob for the vanilla tracking death interval.
@@ -710,7 +715,7 @@ impl WorldAccess {
                     .as_ref()
                     .and_then(|ground| ground.get())
                     .ok_or(Unavailable)?;
-                sim.loot(chunks, ground, std::iter::once(&*mob), true)
+                sim.loot(chunks, ground, std::iter::once(mob), true)
                     .map_err(|_| Unavailable)?;
                 Some(guard)
             } else {

@@ -88,6 +88,7 @@ import org.bukkit.Difficulty;
 import org.bukkit.ChatColor;
 import org.bukkit.Color;
 import org.bukkit.ExplosionResult;
+import org.bukkit.FluidCollisionMode;
 import org.bukkit.GameRules;
 import org.bukkit.Bukkit;
 import org.bukkit.boss.BarColor;
@@ -102,6 +103,7 @@ import org.bukkit.Server;
 import org.bukkit.Sound;
 import org.bukkit.SoundCategory;
 import org.bukkit.World;
+import org.bukkit.block.BlockFace;
 import org.bukkit.block.Furnace;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
@@ -122,6 +124,7 @@ import org.bukkit.entity.Entity;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
+import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
 import org.bukkit.event.entity.EntityTeleportEvent;
 import org.bukkit.event.inventory.ClickType;
@@ -1804,11 +1807,106 @@ final class LiveApiProbe {
         }
     }
 
+    private static void verifyRayTraces(Player player) {
+        var world = player.getWorld();
+        var start = new Location(world, 40.5, 96.25, 46.5);
+        var east = new Vector(2, 0, 0);
+        var wall = world.getBlockAt(44, 96, 46);
+        var obstacle = world.getBlockAt(42, 96, 46);
+        var wallBefore = wall.getBlockData();
+        var obstacleBefore = obstacle.getBlockData();
+        try {
+            wall.setType(Material.STONE, false);
+            obstacle.setType(Material.AIR, false);
+            var hit = world.rayTraceBlocks(start, east, 7);
+            if (hit == null || !wall.equals(hit.getHitBlock()) || hit.getHitBlockFace() != BlockFace.WEST
+                || !hit.getHitPosition().equals(new Vector(44, 96.25, 46.5))) {
+                throw new AssertionError("Wrong solid block intersection " + hit);
+            }
+            obstacle.setType(Material.WATER, false);
+            for (var mode : FluidCollisionMode.values()) {
+                var expected = mode == FluidCollisionMode.NEVER ? wall : obstacle;
+                if (!expected.equals(world.rayTraceBlocks(start, east, 7, mode).getHitBlock())) {
+                    throw new AssertionError("Wrong source water intersection " + mode);
+                }
+            }
+            var flowing = (org.bukkit.block.data.Levelled) obstacle.getBlockData();
+            flowing.setLevel(1);
+            obstacle.setBlockData(flowing, false);
+            if (!wall.equals(world.rayTraceBlocks(start, east, 7, FluidCollisionMode.SOURCE_ONLY).getHitBlock())
+                || !obstacle.equals(world.rayTraceBlocks(start, east, 7, FluidCollisionMode.ALWAYS, true).getHitBlock())) {
+                throw new AssertionError("Wrong flowing water intersection");
+            }
+            obstacle.setType(Material.TORCH, false);
+            if (!obstacle.equals(world.rayTraceBlocks(start, east, 7, FluidCollisionMode.NEVER, false).getHitBlock())
+                || !wall.equals(world.rayTraceBlocks(start, east, 7, FluidCollisionMode.NEVER, true).getHitBlock())) {
+                throw new AssertionError("Wrong passable block intersection");
+            }
+            var position = io.papermc.paper.math.Position.fine(start.getX(), start.getY(), start.getZ());
+            if (!wall.equals(world.rayTraceBlocks(position, east, 7, FluidCollisionMode.NEVER, false,
+                block -> !block.equals(obstacle)).getHitBlock())) {
+                throw new AssertionError("Paper block predicate did not exclude the torch");
+            }
+            obstacle.setType(Material.AIR, false);
+            var behind = world.spawnEntity(new Location(world, 46.5, 96, 46.5), EntityType.COW);
+            var front = world.spawnEntity(new Location(world, 42.5, 96, 46.5), EntityType.COW);
+            try {
+                var first = world.rayTraceEntities(start, east, 7);
+                double minX = front.getBoundingBox().getMinX();
+                if (first == null || first.getHitEntity() != front || first.getHitBlockFace() != BlockFace.WEST
+                    || first.getHitPosition().distance(new Vector(minX, 96.25, 46.5)) > 1e-9
+                    || world.rayTraceEntities(start, east, 7, entity -> entity == behind).getHitEntity() != behind
+                    || world.rayTraceEntities(start, east, 7, entity -> false) != null) {
+                    throw new AssertionError("Wrong live entity intersection " + first);
+                }
+                var offset = start.clone().add(0, 0, 0.6);
+                if (world.rayTraceEntities(offset, east, 7) != null
+                    || world.rayTraceEntities(offset, east, 7, 0.25).getHitEntity() != front
+                    || world.rayTraceEntities(offset, east, 7, 0.25, entity -> entity == behind).getHitEntity() != behind) {
+                    throw new AssertionError("Wrong expanded entity intersection");
+                }
+                if (!wall.equals(world.rayTrace(start, east, 7, FluidCollisionMode.NEVER, false,
+                    0, entity -> entity == behind).getHitBlock())
+                    || world.rayTrace(start, east, 7, FluidCollisionMode.NEVER, false,
+                        0, null).getHitEntity() != front) {
+                    throw new AssertionError("Wrong wall occlusion");
+                }
+            } finally {
+                front.remove();
+                behind.remove();
+            }
+            var feet = player.getLocation();
+            var acrossPlayer = feet.clone().add(-2, 0.4, 0);
+            if (world.rayTraceEntities(acrossPlayer, east, 4, entity -> entity == player).getHitEntity() != player) {
+                throw new AssertionError("Ray missed resident player");
+            }
+            if (world.rayTraceBlocks(start, east, -1) != null || world.rayTraceEntities(start, east, -1) != null
+                || world.rayTrace(start, east, -1, FluidCollisionMode.NEVER, false, 0, null) != null) {
+                throw new AssertionError("Negative ray distance returned a hit");
+            }
+            expectFailure(IllegalArgumentException.class, () -> world.rayTraceBlocks(null, east, 7));
+            expectFailure(IllegalArgumentException.class, () -> world.rayTraceBlocks(start, east, -1, null));
+            expectFailure(IllegalArgumentException.class, () -> world.rayTraceEntities(start, null, 7));
+            expectFailure(IllegalArgumentException.class, () -> world.rayTraceEntities(start, new Vector(), 7));
+            expectFailure(IllegalArgumentException.class, () -> world.rayTraceBlocks(start, new Vector(Double.NaN, 0, 0), 7));
+            expectFailure(IllegalArgumentException.class, () -> world.rayTraceEntities(
+                new Location(world, Double.POSITIVE_INFINITY, 96, 46), east, 7));
+            expectFailure(IllegalArgumentException.class, () -> world.rayTraceEntities(
+                new Location(null, 40, 96, 46), east, 7));
+        } finally {
+            obstacle.setBlockData(obstacleBefore, false);
+            wall.setBlockData(wallBefore, false);
+        }
+    }
+
     private static final class DamageProbe {
         private final LiveHost host;
         private final Plugin plugin;
         private final Player player;
         private Cow cow;
+        private Cow combatCow;
+        private EntityDeathEvent combatDeath;
+        private Listener combatListener;
 
         DamageProbe(LiveHost host, Plugin plugin, Player player) {
             this.host = host;
@@ -1843,15 +1941,98 @@ final class LiveApiProbe {
                     if (cow.getHealth() != 8.0) throw new AssertionError("Cow health did not update immediately");
                 }
                 case "hit" -> verifyDamageEvents();
-                case "kill" -> {
-                    cow.damage(10.0);
-                    verifyDeadCow(cow);
-                    var direct = (Cow) world.spawnEntity(cow.getLocation(), EntityType.COW);
-                    direct.setHealth(0.0);
-                    verifyDeadCow(direct);
-                    player.sendMessage("Damage killed");
+                case "rays" -> {
+                    verifyRayTraces(player);
+                    player.sendMessage("Ray traces verified");
+                }
+                case "kill" -> verifyDeathEvents();
+                case "combat" -> {
+                    combatCow = (Cow) world.spawnEntity(player.getLocation().add(1.5, 0, 0), EntityType.COW);
+                    combatCow.setHealth(0.1);
+                    combatListener = new Listener() {};
+                    host.manager.registerEvent(EntityDeathEvent.class, combatListener, EventPriority.NORMAL, (ignored, raw) -> {
+                        var event = (EntityDeathEvent) raw;
+                        if (event.getEntity() == combatCow) {
+                            combatDeath = event;
+                            event.getDrops().clear();
+                            event.setDroppedExp(0);
+                        }
+                    }, plugin);
+                    player.sendMessage("Combat cow " + combatCow.getEntityId());
+                }
+                case "combatcheck" -> {
+                    HandlerList.unregisterAll(combatListener);
+                    verifyDeadCow(combatCow);
+                    if (combatDeath == null || combatDeath.getDamageSource().getCausingEntity() != player
+                        || combatDeath.getDamageSource().getDamageType() != org.bukkit.damage.DamageType.PLAYER_ATTACK) {
+                        throw new AssertionError("Combat did not deliver the live mob death source");
+                    }
+                    player.sendMessage("Combat death verified");
                 }
                 default -> throw new AssertionError("Unknown damage probe step " + step);
+            }
+        }
+
+        private void verifyDeathEvents() {
+            var world = cow.getWorld();
+            var direct = (Cow) world.spawnEntity(cow.getLocation(), EntityType.COW);
+            var listener = new Listener() {};
+            var events = new ArrayList<EntityDeathEvent>();
+            var vanillaExperience = new ArrayList<Integer>();
+            var vanillaDrops = new ArrayList<List<ItemStack>>();
+            host.manager.registerEvent(EntityDeathEvent.class, listener, EventPriority.NORMAL, (ignored, raw) -> {
+                var event = (EntityDeathEvent) raw;
+                if (event.getEntity() != cow && event.getEntity() != direct) return;
+                events.add(event);
+                vanillaExperience.add(event.getDroppedExp());
+                vanillaDrops.add(List.copyOf(event.getDrops()));
+                if (event.getEntity() == direct) {
+                    event.getDrops().clear();
+                } else if (events.size() == 1) {
+                    event.setReviveHealth(4.25);
+                    event.setCancelled(true);
+                    event.getDrops().add(excalibur());
+                    event.setDroppedExp(17);
+                } else {
+                    event.getDrops().clear();
+                    event.getDrops().add(excalibur());
+                    event.setDroppedExp(17);
+                }
+            }, plugin);
+            try {
+                var bounds = org.bukkit.util.BoundingBox.of(cow.getLocation(), 2, 2, 2);
+                java.util.function.Supplier<Set<Entity>> rewards = () -> new HashSet<>(world.getNearbyEntities(bounds,
+                    entity -> entity.getType() == EntityType.ITEM || entity.getType() == EntityType.EXPERIENCE_ORB));
+                var before = rewards.get();
+                cow.damage(50.0, player);
+                if (events.size() != 1 || cow.isDead() || cow.getHealth() != 4.25 || !before.equals(rewards.get())
+                    || vanillaExperience.getFirst() < 1 || vanillaExperience.getFirst() > 3
+                    || vanillaDrops.getFirst().isEmpty() || vanillaDrops.getFirst().stream().anyMatch(stack -> stack.getType() != Material.BEEF
+                        && stack.getType() != Material.LEATHER)
+                    || events.getFirst().getDamageSource().getCausingEntity() != player
+                    || events.getFirst().getDamageSource().getDirectEntity() != player) {
+                    throw new AssertionError("Cancelled mob death altered rewards or failed to revive");
+                }
+                cow.damage(50.0);
+                verifyDeadCow(cow);
+                direct.setHealth(0.0);
+                verifyDeadCow(direct);
+                if (events.size() != 3 || events.get(1).getEntity() != cow || events.get(2).getEntity() != direct
+                    || events.get(1).getDamageSource().getDamageType() != org.bukkit.damage.DamageType.GENERIC
+                    || events.get(2).getDamageSource().getDamageType() != org.bukkit.damage.DamageType.GENERIC) {
+                    throw new AssertionError("Missing or incorrectly sourced mob death event");
+                }
+                var added = rewards.get();
+                added.removeAll(before);
+                var item = added.stream().filter(org.bukkit.entity.Item.class::isInstance).findFirst().orElseThrow();
+                if (added.size() != 2 || !world.getEntities().contains(item)
+                    || added.stream().noneMatch(entity -> entity.getType() == EntityType.EXPERIENCE_ORB)) {
+                    throw new AssertionError("Unexpected published mob rewards " + added);
+                }
+                verifyExcalibur(((org.bukkit.entity.Item) item).getItemStack());
+                player.sendMessage("Damage killed");
+            } finally {
+                HandlerList.unregisterAll(listener);
             }
         }
 
@@ -2168,11 +2349,24 @@ final class LiveApiProbe {
             }
         }
 
+        client.command(command + "rays");
+        while (!(client.receivePlayPacket() instanceof ClientboundSystemChatPacket rayReply
+            && rayReply.content().getString().equals("Ray traces verified"))) {
+            // The owner verifies the API on the live world.
+        }
+
         client.command(command + "kill");
         for (var viewer : List.of(client, observer)) {
-            boolean killed = false, removed = false, verified = viewer != client;
-            while (!removed || !verified) {
+            boolean killed = false, removed = false, verified = viewer != client, xp = false;
+            var orbs = new HashSet<Integer>();
+            while (!removed || !verified || !xp) {
                 var packet = viewer.receivePlayPacket();
+                if (packet instanceof ClientboundAddEntityPacket orb && orb.getType() == EntityTypes.EXPERIENCE_ORB) {
+                    orbs.add(orb.getId());
+                }
+                if (packet instanceof ClientboundSetEntityDataPacket data && orbs.contains(data.id())) {
+                    xp |= data.packedItems().stream().anyMatch(field -> field.id() == 8 && field.value().equals(17));
+                }
                 killed |= packet instanceof ClientboundDamageEventPacket hit && hit.entityId() == cowId
                     && hit.sourceType().is(DamageTypes.GENERIC);
                 if (packet instanceof ClientboundRemoveEntitiesPacket gone && gone.entityIds().contains(cowId)) {
@@ -2184,6 +2378,26 @@ final class LiveApiProbe {
                 }
             }
         }
+        client.command(command + "combat");
+        int target;
+        while (true) {
+            var packet = client.receivePlayPacket();
+            if (packet instanceof ClientboundSystemChatPacket reply && reply.content().getString().startsWith("Combat cow ")) {
+                target = Integer.parseInt(reply.content().getString().substring("Combat cow ".length()));
+                break;
+            }
+        }
+        client.send(client.server, new net.minecraft.network.protocol.game.ServerboundAttackPacket(target));
+        while (!(client.receivePlayPacket() instanceof ClientboundDamageEventPacket hit
+            && hit.entityId() == target && hit.sourceType().is(DamageTypes.PLAYER_ATTACK))) {
+            // Wait for the melee hit to commit before checking the captured event.
+        }
+        client.command(command + "combatcheck");
+        while (!(client.receivePlayPacket() instanceof ClientboundSystemChatPacket reply
+            && reply.content().getString().equals("Combat death verified"))) {
+            // The owner verifies the death handle and damage source.
+        }
+
     }
 
     static final String ADMISSION_PLAYER = "AdmissionProbe";

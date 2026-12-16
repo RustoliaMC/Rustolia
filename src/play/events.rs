@@ -258,6 +258,25 @@ pub struct LeashKnot {
 
 pub type KnotEvents = Arc<dyn Fn(KnotEvent) -> bool + Send + Sync>;
 
+pub struct MobDeathEvent<'a> {
+    pub owner: Arc<TickWorld>,
+    pub chunk: Arc<ChunkData>,
+    pub entity: i32,
+    pub uuid: [u8; 16],
+    pub damage_type: &'static str,
+    pub attacker: Option<i32>,
+    pub projectile: Option<i32>,
+    pub drops: &'a [Item],
+    pub experience: i32,
+}
+
+pub enum MobDeathDecision {
+    Revive(f64),
+    Drop { items: Vec<Item>, experience: i32 },
+}
+
+pub type MobDeathEvents = Arc<dyn Fn(MobDeathEvent<'_>) -> Option<MobDeathDecision> + Send + Sync>;
+
 pub type ArmorStandEvents = Arc<dyn Fn(ArmorStandEvent<'_>) -> bool + Send + Sync>;
 
 #[derive(Clone)]

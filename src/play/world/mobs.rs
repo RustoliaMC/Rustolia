@@ -334,6 +334,7 @@ pub(super) struct Simulation {
     fishing_events: Option<FishingEvents>,
     leash_events: Option<crate::play::LeashEvents>,
     knot_events: Option<crate::play::KnotEvents>,
+    mob_death_events: Option<crate::play::MobDeathEvents>,
     armor_stand_events: Option<crate::play::ArmorStandEvents>,
     horse_events: Option<HorseEvents>,
     wolf_events: Option<WolfEvents>,
@@ -1413,7 +1414,6 @@ impl Simulation {
                     } else if mob.health <= 0. {
                         // A lethal effect skips AI. Death time begins next tick.
                         deaths.push(mob.clone());
-                        mob.leash = None;
                     } else if !mob.no_ai {
                         if mob.kind.camel() {
                             self.camel_before_travel(&mut mob, chunks, &block);
@@ -2194,7 +2194,6 @@ impl Simulation {
                         self.hurt_effects(chunks, &mut mob, sequence, &mut silverfish)?;
                         if mob.health <= 0. {
                             deaths.push(mob.clone());
-                            mob.leash = None;
                         } else if mob.endermite_expired()
                             || mob.trader_expired()
                             || self.trader_llama_expired(&mut mob)
@@ -2353,7 +2352,16 @@ impl Simulation {
             let guard = self.rewards.read().unwrap();
             ground.award_breeding(chunks, &breeding)?;
             if !deaths.is_empty() {
-                self.loot(chunks, ground, &deaths, false)?;
+                self.loot(chunks, ground, &mut deaths, false)?;
+                for death in &deaths {
+                    if let Some(mob) = next
+                        .get_mut(&death.pose.chunk())
+                        .and_then(|group| group.iter_mut().find(|mob| mob.id == death.id))
+                    {
+                        mob.health = death.health;
+                        mob.leash = death.leash;
+                    }
+                }
             }
             if !staged_drops.is_empty() {
                 ground.publish(staged_drops);
@@ -2548,8 +2556,8 @@ impl Simulation {
         }
         let silverfish = self.prepare_impacts(chunks, &mut impacts)?;
         let mut deaths = impacts
-            .iter()
-            .map(|e| &e.mob)
+            .iter_mut()
+            .map(|e| &mut e.mob)
             .filter(|mob| mob.health <= 0.)
             .peekable();
         let _death = if deaths.peek().is_some() {
@@ -2614,7 +2622,7 @@ impl Simulation {
         &self,
         chunks: &Chunks,
         ground: &ground::Ground,
-        deaths: impl IntoIterator<Item = &'a Mob>,
+        deaths: impl IntoIterator<Item = &'a mut Mob>,
         direct: bool,
     ) -> io::Result<()> {
         use crate::experience::OrbOrigin;
@@ -2624,28 +2632,9 @@ impl Simulation {
         let mut captures = Vec::new();
         let mut credits = Vec::new();
         for mob in deaths {
-            if let Some((uuid, _)) = mob.kill_credit {
-                credits.push((
-                    uuid,
-                    mob.kind.id(),
-                    mob.brain.raid.filter(|_| direct),
-                    direct && mob.brain.raid.is_none() && mob.captain(),
-                    mob.brain.ghast.killed_by_fireball,
-                ));
-            }
-            if mob.leash.is_some() {
-                self.death_lead(chunks, ground, mob, &mut drops)?;
-            }
-            let captured = if let Some(bloom) = self.mob_bloom(chunks, mob)? {
-                captures.push(bloom);
-                true
-            } else {
-                false
-            };
-            if !mob_drops {
-                continue;
-            }
-            let (items, xp) = if matches!(
+            let (mut items, mut xp) = if !mob_drops {
+                (Vec::new(), 0)
+            } else if matches!(
                 mob.kind,
                 Kind::ZombifiedPiglin
                     | Kind::Piglin
@@ -2684,6 +2673,67 @@ impl Simulation {
             } else {
                 mob.death_drops(&mut reward_random()?, mob.kill_credit.is_some())?
             };
+            use crate::play::{MobDeathDecision, MobDeathEvent};
+            let decision = self.mob_death_events.as_ref().and_then(|callback| {
+                let owner = self.owner.upgrade()?;
+                let chunk = chunks.get(&mob.pose.chunk())?.chunk.read().unwrap().clone();
+                callback(MobDeathEvent {
+                    owner,
+                    chunk,
+                    entity: mob.id,
+                    uuid: mob.uuid,
+                    damage_type: mob.damage_type,
+                    attacker: mob.attacker,
+                    projectile: mob.damage_projectile,
+                    drops: &items,
+                    experience: xp,
+                })
+            });
+            let overridden_xp = match decision {
+                Some(MobDeathDecision::Revive(health)) => {
+                    let max = mob.max_health();
+                    let health = health as f32;
+                    mob.health = if health.is_nan() {
+                        max
+                    } else {
+                        health.clamp(0., max)
+                    };
+                    // A positive Bukkit double can round down to zero in Rust health storage.
+                    if mob.health == 0. && max > 0. {
+                        mob.health = f32::from_bits(1).min(max);
+                    }
+                    continue;
+                }
+                Some(MobDeathDecision::Drop {
+                    items: replacement,
+                    experience,
+                }) => {
+                    items = replacement;
+                    let changed = xp != experience;
+                    xp = experience;
+                    changed
+                }
+                None => false,
+            };
+            if let Some((uuid, _)) = mob.kill_credit {
+                credits.push((
+                    uuid,
+                    mob.kind.id(),
+                    mob.brain.raid.filter(|_| direct),
+                    direct && mob.brain.raid.is_none() && mob.captain(),
+                    mob.brain.ghast.killed_by_fireball,
+                ));
+            }
+            if mob.leash.is_some() {
+                self.death_lead(chunks, ground, mob, &mut drops)?;
+                mob.leash = None;
+            }
+            let captured = if let Some(bloom) = self.mob_bloom(chunks, mob)? {
+                captures.push(bloom);
+                true
+            } else {
+                false
+            };
             let mut batch = ground.prepare(chunks, ground::Source::Mob(mob.pose.pos), items)?;
             if mob.kind == Kind::Wither {
                 for item in &mut batch {
@@ -2696,17 +2746,13 @@ impl Simulation {
                 }
             }
             drops.extend(batch);
-            if !captured
-                && xp > 0
-                && let Some((trigger, _)) = mob.kill_credit
-            {
-                let origin = if direct {
-                    OrbOrigin::MobDeath {
+            if xp > 0 && (overridden_xp || !captured && mob.kill_credit.is_some()) {
+                let origin = match mob.kill_credit {
+                    Some((trigger, _)) if direct => OrbOrigin::MobDeath {
                         source: mob.uuid,
                         trigger,
-                    }
-                } else {
-                    OrbOrigin::EnvironmentalDeath(mob.uuid)
+                    },
+                    _ => OrbOrigin::EnvironmentalDeath(mob.uuid),
                 };
                 awards.push((mob.pose.pos, xp, origin));
             }
@@ -3045,6 +3091,7 @@ impl World {
             fishing_events: settings.fishing_events.clone(),
             leash_events: settings.leash_events.clone(),
             knot_events: settings.knot_events.clone(),
+            mob_death_events: settings.mob_death_events.clone(),
             armor_stand_events: settings.armor_stand_events.clone(),
             horse_events: settings.horse_events.clone(),
             wolf_events: settings.wolf_events.clone(),

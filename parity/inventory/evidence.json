@@ -11874,6 +11874,24 @@
     "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
   },
   {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "The LiveApiProbe.verifyRayTraces companion to the live ABI fixture checks solid and passable voxel hits, source and flowing water, a block predicate, nearest live player and mob bounds, ray expansion, entity predicates, wall occlusion and invalid arguments.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/event/entity/EntityDeathEvent.java",
+    "kind": "integration",
+    "behavior": "The live TCP fixture checks that the mob death callback revives a sheep without rewards, then replaces its drops with a damaged sword and publishes a 17-point orb. The LiveApiProbe companion checks Bukkit handle and source identity, component-bearing drops, setHealth(0) and a lethal player melee attack.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/event/entity/EntityDeathEvent.java",
+    "kind": "unit",
+    "behavior": "Reject malformed and truncated death callback decisions, and decode a cancellation health or an empty drop list with explicit experience.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#mob_death_callback_rejects_malformed_replies"
+  },
+  {
     "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java",
     "kind": "integration",
     "behavior": "LiveApiProbe checks live cow, item and lightning identities, changing cow position and cow removal. It verifies immediate metadata read-back, clear and legacy name calls, and rejects off-owner name and glowing edits.",

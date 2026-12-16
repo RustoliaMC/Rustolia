@@ -89,7 +89,7 @@ abstract class LiveHost {
     boolean isPrimaryThread() {
         return Thread.currentThread() == host || inEvent.get() || GrowthEvents.active() || FireEvents.active() || PortalCreation.active()
             || AnimalEvents.current.get() != null || LaunchEvents.current.get() != null || CloudEvents.current.get() != null
-            || scheduler.isDispatching() || scheduler.isGlobal() || PlayerTeleports.completing()
+            || scheduler.isDispatching() || scheduler.isGlobal() || PlayerTeleports.completing() || MobDeathEvents.isDispatching()
             || (commands != null && commands.active());
     }
 

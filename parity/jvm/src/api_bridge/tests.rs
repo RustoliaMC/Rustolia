@@ -570,6 +570,36 @@ fn vitals_abi_rejects_invalid_arguments_and_inactive_sessions() {
 }
 
 #[test]
+fn mob_death_callback_rejects_malformed_replies() {
+    use crate::live::mob_death::decode;
+    use rustolia::play::MobDeathDecision;
+
+    let registry = registry_fixture();
+    for reply in [
+        &[][..],
+        &[0],
+        &[1],
+        &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        &[2],
+        &[2, 0, 0, 0, 17, 0, 1],
+        &[2, 0, 0, 0, 17, 0, 1, 2, 0],
+        &[2, 0, 0, 0, 17, 0, 0, 0],
+    ] {
+        assert!(decode(&registry, reply).is_none(), "{reply:?}");
+    }
+    let revive = [&[1][..], &4.25_f64.to_be_bytes()].concat();
+    assert!(matches!(
+        decode(&registry, &revive),
+        Some(MobDeathDecision::Revive(4.25))
+    ));
+    let clear = [2, 0, 0, 0, 17, 0, 0];
+    assert!(matches!(
+        decode(&registry, &clear),
+        Some(MobDeathDecision::Drop { items, experience: 17 }) if items.is_empty()
+    ));
+}
+
+#[test]
 fn damage_and_mob_health_abi_reject_invalid_and_inactive_calls() {
     use crate::{
         rustolia_plugin_api_mob_check_owner as check_mob,
@@ -1108,6 +1138,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         threshold: -1,
         default_mode: rustolia::commands::GameMode::Survival,
         loot: Some(Arc::new(loot)),
+        mob_death_events: Some(crate::live::mob_death::provider(mob_death_fixture_dispatch)),
         player_details: true,
         player_permissions: Some(permissions.clone()),
         controls: Some(Arc::new(move |_, control| {
@@ -1772,6 +1803,13 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             assert!(capped_saturation && capped_by_food);
             verify_non_chest_menu_packets(&live, &mut client, outcome.0, CHEST)?;
             verify_spawned_entity_abi_packets(&live.world, &registry, &mut client, spawned, SPAWN)?;
+            verify_mob_death_callback_over_tcp(
+                &live.world,
+                &registry,
+                &mut client,
+                spawned,
+                SPAWN,
+            )?;
             let (send_blast, receive_blast) = mpsc::channel();
             live.world
                 .scheduler()
@@ -2501,6 +2539,115 @@ fn verify_non_chest_menu_packets(
         }
     }
     Ok(())
+}
+
+thread_local! {
+    static DEATH_REPLY: RefCell<Option<(i32, Vec<u8>)>> = const { RefCell::new(None) };
+}
+
+extern "C" fn mob_death_fixture_dispatch(sender: i32, action: i32, length: i32) -> i32 {
+    use crate::commands::{MOB_DEATH_ACTION, rustolia_command_read, rustolia_command_write};
+
+    if sender != -1 || action != MOB_DEATH_ACTION || length < 36 {
+        return 0;
+    }
+    let id = (rustolia_command_read(0) >> 32) as i32;
+    let Some((expected, reply)) = DEATH_REPLY.take() else {
+        return 0;
+    };
+    if id != expected {
+        return 0;
+    }
+    for slice in reply.chunks(8) {
+        let mut word = [0; 8];
+        word[..slice.len()].copy_from_slice(slice);
+        if rustolia_command_write(i64::from_be_bytes(word), slice.len() as i32) != 0 {
+            return 0;
+        }
+    }
+    1
+}
+
+fn verify_mob_death_callback_over_tcp(
+    world: &rustolia::play::WorldAccess,
+    registry: &RegistrySnapshot,
+    client: &mut rustolia::protocol::Connection<std::net::TcpStream>,
+    mob: i32,
+    [x, y, z]: [f64; 3],
+) -> std::io::Result<()> {
+    use crate::{
+        rustolia_plugin_api_mob_damage as damage, rustolia_plugin_api_mob_set_health as health,
+    };
+    use rustolia::protocol_game::{PacketReader, PacketWriter};
+    use std::{io, sync::mpsc, time::Duration};
+
+    let mut sword = Item::new("minecraft:diamond_sword", 1)?;
+    sword.set_damage(12)?;
+    let mut stack = PacketWriter::new();
+    stack.var_int(1)?;
+    stack.var_int(registry.id("minecraft:item", &sword.id).unwrap() as i32)?;
+    stack.put(&[1, 0])?;
+    stack.var_int(
+        registry
+            .id("minecraft:data_component_type", "minecraft:damage")
+            .unwrap() as i32,
+    )?;
+    stack.put(&[1, 12])?;
+    let stack = stack.finish();
+    let mut replacement = vec![2, 0, 0, 0, 17, 0, 1, stack.len() as u8];
+    replacement.extend(stack);
+    let target = ChunkPos::new((x as i32 >> 4) + 1, z as i32 >> 4);
+    let live = world.clone();
+    let (send, receive) = mpsc::channel();
+    world
+        .scheduler()
+        .schedule(target, 1, None, move |_, _| {
+            let rewards = |kind| {
+                live.plugin_entities(0)
+                    .into_iter()
+                    .filter(|view| {
+                        let [drop_x, drop_y, drop_z] = view.pose.pos;
+                        (drop_x - f64::from(target.x * 16) - 1.5).abs() < 2.
+                            && (drop_y - y).abs() < 6.
+                            && (drop_z - z).abs() < 2.
+                    })
+                    .filter(|view| view.kind == kind)
+                    .map(|view| view.id)
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            let items = rewards("minecraft:item");
+            let orbs = rewards("minecraft:experience_orb");
+            DEATH_REPLY.set(Some((mob, [&[1][..], &4.25_f64.to_be_bytes()].concat())));
+            assert_eq!(damage(0, mob, 50., 0), 1);
+            assert!(DEATH_REPLY.with_borrow(Option::is_none));
+            assert_eq!(live.plugin_entities(mob)[0].health, Some(4.25));
+            assert_eq!(rewards("minecraft:item"), items);
+            assert_eq!(rewards("minecraft:experience_orb"), orbs);
+            DEATH_REPLY.set(Some((mob, std::mem::take(&mut replacement))));
+            assert_eq!(health(0, mob, 0.), 1);
+            assert!(DEATH_REPLY.with_borrow(Option::is_none));
+            assert!(live.plugin_entities(mob).is_empty());
+            let added = rewards("minecraft:item");
+            let drop = *added.difference(&items).next().unwrap();
+            assert_eq!(live.plugin_entities(drop)[0].item.as_ref(), Some(&sword));
+            let spawned = rewards("minecraft:experience_orb");
+            let orb = *spawned.difference(&orbs).next().unwrap();
+            let _ = send.send(orb);
+        })
+        .map_err(io::Error::other)?;
+    let orb = receive
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(io::Error::other)?;
+    loop {
+        let packet = client.receive()?;
+        if packet.id == rustolia::drops::SET_ENTITY_DATA {
+            let mut data = PacketReader::new(&packet.payload, None)?;
+            if data.var_int()? == orb {
+                assert_eq!(data.take(4)?, [8, 1, 17, 0xff]);
+                return Ok(());
+            }
+        }
+    }
 }
 
 fn verify_spawned_entity_abi_packets(

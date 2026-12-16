@@ -263,17 +263,15 @@ impl Simulation {
         if !impacts.is_empty() {
             let silverfish = self.prepare_impacts(chunks, &mut impacts)?;
             let mut deaths = impacts
-                .iter()
-                .map(|i| &i.mob)
+                .iter_mut()
+                .map(|i| &mut i.mob)
                 .filter(|mob| mob.health <= 0.)
                 .peekable();
             if deaths.peek().is_some() {
-                self.loot(
-                    chunks,
-                    ground,
-                    deaths.inspect(|victim| on_death(victim)),
-                    credited,
-                )?;
+                self.loot(chunks, ground, deaths, credited)?;
+                for impact in impacts.iter().filter(|impact| impact.mob.health <= 0.) {
+                    on_death(&impact.mob);
+                }
             }
             self.publish_witnessed(chunks, impacts, silverfish);
         }

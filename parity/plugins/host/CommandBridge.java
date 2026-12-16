@@ -364,6 +364,19 @@ final class CommandBridge {
             case 5 -> org.bukkit.entity.Pose.SNEAKING;
             default -> throw new IllegalStateException("Unsupported player pose");
         });
+        when(player.getBoundingBox()).thenAnswer(call -> {
+            var at = player.getLocation();
+            var pose = player.getPose();
+            double radius = pose == org.bukkit.entity.Pose.SLEEPING ? 0.1F : 0.3F;
+            double height = switch (pose) {
+                case SLEEPING -> 0.2F;
+                case SWIMMING, FALL_FLYING, SPIN_ATTACK -> 0.6F;
+                case SNEAKING -> 1.5F;
+                default -> 1.8F;
+            };
+            return new org.bukkit.util.BoundingBox(at.getX() - radius, at.getY(), at.getZ() - radius,
+                at.getX() + radius, at.getY() + height, at.getZ() + radius);
+        });
         org.mockito.stubbing.Answer<Void> messages = call -> {
             if (!player.isOnline()
                 || player.getClientOption(ClientOption.CHAT_VISIBILITY) == ClientOption.ChatVisibility.HIDDEN) return null;
@@ -475,24 +488,32 @@ final class CommandBridge {
         line(event.isCancelled() ? "cancel" : "allow");
     }
 
+    private int writeBinaryReply(byte[] reply) throws Throwable {
+        if (reply == null) return 0;
+        var bytes = ByteBuffer.wrap(reply);
+        while (bytes.remaining() >= Long.BYTES) {
+            if ((int) write.invokeExact(bytes.getLong(), Long.BYTES) != 0) return 0;
+        }
+        int count = bytes.remaining();
+        long tail = 0;
+        for (int n = 0; n < count; n++) tail |= Byte.toUnsignedLong(bytes.get()) << (56 - 8 * n);
+        return count == 0 || (int) write.invokeExact(tail, count) == 0 ? 1 : 0;
+    }
+
     private int dispatch(int id, int action, int length) {
         if (!host.scheduler.enter()) return 0;
+        var previousSender = sender.get();
         try {
+            if (action == MobDeathEvents.ACTION) {
+                if (id != -1 || length < 36 || length > PluginMenus.LIMIT) return 0;
+                return writeBinaryReply(MobDeathEvents.dispatch(host, rawInput(length), length));
+            }
             if (PluginMenus.isCallback(action)) {
                 if (length < Integer.BYTES || length > PluginMenus.LIMIT) return 0;
                 var player = host.onlinePlayers().stream().filter(p -> p.getEntityId() == id).findFirst().orElse(null);
                 if (player == null || !host.ownsEntity(player)) return 0;
                 sender.set(player);
-                byte[] reply = menus.dispatch(player, action, rawInput(length), length);
-                if (reply == null) return 0;
-                var bytes = ByteBuffer.wrap(reply);
-                while (bytes.remaining() >= Long.BYTES) {
-                    if ((int) write.invokeExact(bytes.getLong(), Long.BYTES) != 0) return 0;
-                }
-                int count = bytes.remaining();
-                long tail = 0;
-                for (int n = 0; n < count; n++) tail |= Byte.toUnsignedLong(bytes.get()) << (56 - 8 * n);
-                return count == 0 || (int) write.invokeExact(tail, count) == 0 ? 1 : 0;
+                return writeBinaryReply(menus.dispatch(player, action, rawInput(length), length));
             }
             if (action >= 234 && action <= 238) {
                 if (length < 0 || length > 256 * 1024) return 0;
@@ -1400,7 +1421,8 @@ final class CommandBridge {
             host.failure.compareAndSet(null, ex);
             return -1;
         } finally {
-            sender.remove();
+            if (previousSender == null) sender.remove();
+            else sender.set(previousSender);
             host.scheduler.leave();
         }
     }

@@ -89,6 +89,7 @@ pub use events::{HorseEvent, HorseEvents};
 pub use events::{ItemFrameAction, ItemFrameEvent, ItemFrameEvents};
 pub use events::{KnotEvent, KnotEvents, LeashEvent, LeashEvents, LeashKnot};
 pub use events::{LightningAction, LightningEvent, LightningEvents, LightningSource};
+pub use events::{MobDeathDecision, MobDeathEvent, MobDeathEvents, TargetEvent, TargetEvents};
 pub use events::{
     MobPortalAction, MobPortalDecision, MobPortalEvent, MobPortalEvents, PortalActor,
 };
@@ -105,7 +106,6 @@ pub use events::{ShearBlockEvent, ShearBlockEvents};
 pub use events::{ShulkerDuplicateEvent, ShulkerDuplicateEvents, ShulkerSnapshot};
 pub use events::{SkeletonTrapEvent, SkeletonTrapEvents};
 pub use events::{StructuresLocateEvent, StructuresLocateEvents, StructuresLocateReply};
-pub use events::{TargetEvent, TargetEvents};
 pub use events::{TntAction, TntCause, TntEvent, TntEvents, TntSource};
 pub use events::{TradeEvent, TradeEvents, TradeReply};
 pub use events::{TrialSpawnEvent, TrialSpawnEvents, VaultEvent, VaultEvents};
@@ -345,6 +345,7 @@ pub struct PlaySettings {
     pub horse_events: Option<HorseEvents>,
     pub leash_events: Option<LeashEvents>,
     pub knot_events: Option<KnotEvents>,
+    pub mob_death_events: Option<MobDeathEvents>,
     pub armor_stand_events: Option<ArmorStandEvents>,
     pub wolf_events: Option<WolfEvents>,
     pub wolf_sit_events: Option<WolfSitEvents>,
@@ -600,6 +601,7 @@ impl Default for PlaySettings {
             horse_events: None,
             leash_events: None,
             knot_events: None,
+            mob_death_events: None,
             armor_stand_events: None,
             wolf_events: None,
             wolf_sit_events: None,
@@ -821,6 +823,7 @@ impl PlaySettings {
             horse_events: None,
             leash_events: None,
             knot_events: None,
+            mob_death_events: None,
             armor_stand_events: None,
             wolf_events: None,
             wolf_sit_events: None,
