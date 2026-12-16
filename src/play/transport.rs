@@ -67,7 +67,7 @@ impl Route {
         match self {
             Self::Local(session) => {
                 let mut connection = Connection::new(stream);
-                let profile = session.accept_local(&mut connection)?;
+                let profile = session.accept_offline(&mut connection)?;
                 Ok((
                     connection.map_stream(Transport::Local),
                     Profile {

@@ -56,14 +56,6 @@ impl<'a> DedicatedWorld<'a> {
             root
         };
         crate::level::check_directory(root)?;
-        if !matches!(
-            properties.server_ip.as_str(),
-            "" | "127.0.0.1" | "localhost"
-        ) {
-            return Err(invalid(
-                "local play requires server-ip=127.0.0.1 or a blank server-ip",
-            ));
-        }
         properties.port()?;
         let (directory, seed) = select(root, properties)?;
         Ok(Self {

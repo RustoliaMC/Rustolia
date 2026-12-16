@@ -27,7 +27,7 @@ pub(super) struct Worker {
 
 pub(super) struct WorkerPool {
     host: Weak<TickWorld>,
-    visitors: Option<Arc<Visitors>>,
+    visitors: Weak<Visitors>,
     pub(super) active: Vec<Worker>,
     retiring: Vec<JoinHandle<()>>,
 }
@@ -120,7 +120,11 @@ impl TickWorld {
         }
         for index in previous..target {
             let live = pool.host.upgrade().expect("live executor");
-            let callbacks = Arc::clone(pool.visitors.as_ref().expect("live visitors"));
+            let Some(callbacks) = pool.visitors.upgrade() else {
+                pool.retire_from(previous);
+                self.changed.notify_all();
+                return Err(io::Error::other("region executor stopped"));
+            };
             let retiring = Arc::new(AtomicBool::new(false));
             let flag = Arc::clone(&retiring);
             match thread::Builder::new()
@@ -191,15 +195,16 @@ impl Executor {
             ));
         }
         world.prepare(None);
+        let visitors = Arc::new(Visitors {
+            region: Box::new(region),
+            global: Box::new(global),
+        });
         let live = Arc::new_cyclic(|host| {
             let mut live = TickWorld::new(world, Some(queue_limit));
             live.policy = policy.into();
             live.pool = Some(Mutex::new(WorkerPool {
                 host: host.clone(),
-                visitors: Some(Arc::new(Visitors {
-                    region: Box::new(region),
-                    global: Box::new(global),
-                })),
+                visitors: Arc::downgrade(&visitors),
                 active: Vec::new(),
                 retiring: Vec::new(),
             }));
@@ -210,6 +215,7 @@ impl Executor {
             finished: false,
         };
         executor.resize(workers)?;
+        drop(visitors);
         Ok(executor)
     }
 
@@ -268,10 +274,10 @@ impl Executor {
                     .unwrap_or_else(|e| e.into_inner());
             }
         }
-        let (threads, visitors) = {
+        let threads = {
             let mut pool = self.live.pool.as_ref().unwrap().lock().unwrap();
             pool.retire_from(0);
-            (std::mem::take(&mut pool.retiring), pool.visitors.take())
+            std::mem::take(&mut pool.retiring)
         };
         for worker in threads {
             if let Err(error) = worker.join() {
@@ -283,7 +289,6 @@ impl Executor {
                 self.live.changed.notify_all();
             }
         }
-        drop(visitors);
         // A callback may capture the live handle. Break those cycles and drop
         // all captures without holding either queue's mutex.
         self.live.global.as_ref().unwrap().0.close();

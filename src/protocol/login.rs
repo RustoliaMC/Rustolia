@@ -48,6 +48,12 @@ impl LoginSession {
         if !stream.peer_addr()?.ip().is_loopback() || !stream.local_addr()?.ip().is_loopback() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        self.accept_offline(connection)
+    }
+
+    /// Accept an offline login on any configured listener address.
+    pub fn accept_offline(&self, connection: &mut Connection<TcpStream>) -> io::Result<Profile> {
+        let stream = connection.stream();
         stream.set_read_timeout(Some(Duration::from_secs(15)))?;
         stream.set_write_timeout(Some(Duration::from_secs(15)))?;
         stream.set_nodelay(true)?;

@@ -992,10 +992,10 @@ impl Metadata {
             data.extend([16, 0, u8::from(self.vex)]);
         }
         if self.ghast_holder != previous.ghast_holder {
-            data.extend([17, 8, u8::from(self.ghast_holder)]);
+            data.extend([18, 8, u8::from(self.ghast_holder)]);
         }
         if self.ghast_still != previous.ghast_still {
-            data.extend([18, 8, u8::from(self.ghast_still)]);
+            data.extend([19, 8, u8::from(self.ghast_still)]);
         }
         if self.ghast_charging != previous.ghast_charging {
             data.extend([16, 8, u8::from(self.ghast_charging)]);
@@ -1047,31 +1047,31 @@ impl Metadata {
             data.extend([index, 8, u8::from(self.baby)]);
         }
         if self.rabbit_variant != previous.rabbit_variant {
-            data.extend([17, 1, self.rabbit_variant]);
+            data.extend([18, 1, self.rabbit_variant]);
         }
         // PolarBear.DATA_STANDING_ID and Ocelot.DATA_TRUSTING
-        // both follow the two age fields.
+        // both follow the two age fields (16 = DATA_BABY_ID, 17 = AGE_LOCKED).
         if self.animal_pose != previous.animal_pose {
-            data.extend([17, 8, u8::from(self.animal_pose)]);
+            data.extend([18, 8, u8::from(self.animal_pose)]);
         }
         if self.shell != previous.shell {
-            data.extend([17, 36, self.shell]);
+            data.extend([18, 36, self.shell]);
         }
         for (i, flag) in self.goat.iter().enumerate() {
             if *flag != previous.goat[i] {
-                data.extend([17 + i as u8, 8, u8::from(*flag)]);
+                data.extend([18 + i as u8, 8, u8::from(*flag)]);
             }
         }
         if self.fox != previous.fox {
             if self.fox.0 != previous.fox.0 {
-                data.extend([17, 1, self.fox.0.into()]);
+                data.extend([18, 1, self.fox.0.into()]);
             }
             if self.fox.1 != previous.fox.1 {
-                data.extend([18, 0, self.fox.1]);
+                data.extend([19, 0, self.fox.1]);
             }
             for (i, uuid) in self.fox.2.into_iter().enumerate() {
                 if uuid != previous.fox.2[i] {
-                    data.extend([19 + i as u8, 13, u8::from(uuid.is_some())]);
+                    data.extend([20 + i as u8, 13, u8::from(uuid.is_some())]);
                     if let Some(id) = uuid {
                         data.extend(id);
                     }
@@ -1081,13 +1081,13 @@ impl Metadata {
         if self.panda != previous.panda {
             for (i, n) in self.panda.0.into_iter().enumerate() {
                 if n != previous.panda.0[i] {
-                    data.extend([17 + i as u8, 1]);
+                    data.extend([18 + i as u8, 1]);
                     put_varint(&mut data, n as usize);
                 }
             }
             for (i, n) in self.panda.1.into_iter().enumerate() {
                 if n != previous.panda.1[i] {
-                    data.extend([20 + i as u8, 0, n]);
+                    data.extend([21 + i as u8, 0, n]);
                 }
             }
         }

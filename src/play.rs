@@ -1186,7 +1186,13 @@ impl LocalServer {
                 &config_root.join("config"),
             )?));
         }
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        let listener = if !properties.server_ip.is_empty() {
+            TcpListener::bind((properties.server_ip.as_str(), port))?
+        } else if dedicated {
+            TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?
+        } else {
+            TcpListener::bind((Ipv4Addr::LOCALHOST, port))?
+        };
         let session = transport::Route::new(&settings)?;
         let configuration =
             PreparedConfiguration::new(&registry, &settings.brand, settings.threshold)?;

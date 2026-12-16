@@ -105,7 +105,7 @@ impl ConsoleOutput {
 pub fn serve(path: &Path) -> Result<(), Box<dyn Error>> {
     let properties = ServerProperties::load(path)?;
     let address = if properties.server_ip.is_empty() {
-        "127.0.0.1"
+        "0.0.0.0"
     } else {
         &properties.server_ip
     };
@@ -240,7 +240,7 @@ fn server_properties(root: &Path, output: ConsoleOutput) -> io::Result<ServerPro
         Err(e) => return Err(e),
     }
     let properties = ServerProperties::from_bytes(
-        b"server-ip=127.0.0.1\nonline-mode=true\nwhite-list=false\nmotd=Rustolia\n",
+        b"server-ip=\nonline-mode=true\nwhite-list=false\nmotd=Rustolia\n",
     )?;
     let mut file = tempfile::NamedTempFile::new_in(root)?;
     file.write_all(&properties.to_bytes())?;
