@@ -1,5 +1,6 @@
-use std::collections::{HashSet, VecDeque};
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlockPos {
@@ -134,8 +135,18 @@ impl IntervalledCounter {
             interval,
             min_time: 0,
             sum: 0,
-            entries: VecDeque::new(),
+            entries: VecDeque::with_capacity(8),
         }
+    }
+
+    /// Monotonic nanoseconds on the same clock as the no-argument updates.
+    pub fn current_time() -> i64 {
+        static ORIGIN: OnceLock<Instant> = OnceLock::new();
+        ORIGIN.get_or_init(Instant::now).elapsed().as_nanos() as i64
+    }
+
+    pub fn update_current_time(&mut self) {
+        self.update(Self::current_time());
     }
 
     pub fn update(&mut self, now: i64) {
@@ -151,9 +162,22 @@ impl IntervalledCounter {
 
     pub fn add(&mut self, time: i64, count: i64) {
         if time.wrapping_sub(self.min_time) >= 0 {
+            // Paper's ring leaves one slot empty to distinguish full from empty.
+            let capacity = self.entries.capacity();
+            if self.entries.len() + 1 == capacity {
+                self.entries.reserve_exact(capacity + 1);
+            }
             self.entries.push_back((time, count));
             self.sum = self.sum.wrapping_add(count);
         }
+    }
+
+    pub fn add_time(&mut self, time: i64) {
+        self.add(time, 1);
+    }
+
+    pub fn update_and_add_now(&mut self, count: i64) {
+        self.update_and_add(Self::current_time(), count);
     }
 
     pub fn update_and_add(&mut self, time: i64, count: i64) {
@@ -176,16 +200,39 @@ impl IntervalledCounter {
 }
 
 #[derive(Default)]
-pub struct StringPool(HashSet<Arc<str>>);
+pub struct StringPool(HashMap<Arc<str>, Arc<str>>);
 
 impl StringPool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_map(pool: HashMap<Arc<str>, Arc<str>>) -> Self {
+        Self(pool)
+    }
+
+    pub fn string(&mut self, value: impl Into<Arc<str>>) -> Arc<str> {
+        let value = value.into();
+        Arc::clone(self.0.entry(Arc::clone(&value)).or_insert(value))
+    }
+
     pub fn intern(&mut self, value: &str) -> Arc<str> {
         if let Some(value) = self.0.get(value) {
             return Arc::clone(value);
         }
-        let value: Arc<str> = value.into();
-        self.0.insert(Arc::clone(&value));
-        value
+        self.string(value)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
     }
 }
 
@@ -237,4 +284,75 @@ pub fn predicts_entity_interaction(
             PredictedItem::WaterBucket => bucketable,
             _ => false,
         }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intervalled_counter_preserves_cutoff_order_and_wrapping_ring_growth() {
+        let mut counter = IntervalledCounter::new(10);
+        counter.add_time(-1);
+        for time in 0..7 {
+            counter.add_time(time);
+        }
+        assert_eq!(counter.data_points(), 7);
+        assert_eq!(counter.entries.capacity(), 8);
+
+        counter.update(14);
+        counter.add(3, 100);
+        counter.add(4, -2);
+        for time in 7..=10 {
+            counter.add(time, 2);
+        }
+        assert_eq!(counter.data_points(), 8);
+        assert_eq!(counter.entries.capacity(), 16);
+        assert_eq!(counter.sum(), 9);
+        counter.update(15);
+        assert_eq!(counter.sum(), 8);
+        assert_eq!(counter.data_points(), 7);
+        // The late time of 4 stays queued behind the earlier insertion at 6.
+        counter.update(17);
+        assert_eq!(counter.sum(), 8);
+        assert_eq!(counter.data_points(), 4);
+
+        let mut wrap = IntervalledCounter::new(2);
+        wrap.update_and_add(i64::MAX, i64::MAX);
+        wrap.update_and_add(i64::MIN, 1);
+        assert_eq!(wrap.sum(), i64::MIN);
+        wrap.update(i64::MIN + 2);
+        assert_eq!(wrap.sum(), 1);
+        assert_eq!(wrap.rate(), 1.0 / (2.0 * 1e-9));
+
+        let mut zero = IntervalledCounter::new(0);
+        assert!(zero.rate().is_nan());
+        zero.update_and_add_now(1);
+        assert_eq!(zero.rate(), f64::INFINITY);
+        zero.update_current_time();
+    }
+
+    #[test]
+    fn string_pool_returns_the_first_instance_and_respects_seeded_values() {
+        let first: Arc<str> = Arc::from("paper");
+        let duplicate: Arc<str> = Arc::from(String::from("paper"));
+        let mut pool = StringPool::new();
+        assert!(pool.is_empty());
+        assert!(Arc::ptr_eq(&first, &pool.string(Arc::clone(&first))));
+        assert!(Arc::ptr_eq(&first, &pool.string(Arc::clone(&duplicate))));
+        assert!(Arc::ptr_eq(&first, &pool.intern("paper")));
+        assert_eq!(pool.len(), 1);
+        assert_eq!(&*pool.string("Paper"), "Paper");
+        assert_eq!(pool.len(), 2);
+        pool.clear();
+        assert!(pool.is_empty());
+        assert!(Arc::ptr_eq(
+            &duplicate,
+            &pool.string(Arc::clone(&duplicate))
+        ));
+
+        let canonical: Arc<str> = Arc::from("preloaded value");
+        let mut seeded = StringPool::with_map(HashMap::from([(first, Arc::clone(&canonical))]));
+        assert!(Arc::ptr_eq(&canonical, &seeded.string("paper")));
+    }
 }
