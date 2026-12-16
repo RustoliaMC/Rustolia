@@ -163,6 +163,7 @@ final class RustWorld {
 
     private final RustApiBridge api;
     private final int dimension;
+    private final MethodHandle loadedChunks;
 
     RustWorld(SymbolLookup symbols, ThreadLocal<Long> clock) {
         this(symbols, clock, null, 0);
@@ -177,6 +178,8 @@ final class RustWorld {
         this.api = api;
         this.dimension = dimension;
         live = api != null;
+        loadedChunks = live ? linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_loaded_chunks"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS)) : null;
         var soundWriter = live ? new ComponentWriter(symbols, "rustolia_live_feedback", 1024 * 1024) : null;
         var viewerChanges = live ? new ViewerChanges(symbols) : null;
         configFlags = live ? RustApiBridge.configFlagsHandle(symbols) : null;
@@ -570,6 +573,15 @@ final class RustWorld {
             case "isChunkGenerated" -> {
                 requireLive();
                 yield api.worldChunkGenerated(dimension, (int) args[0], (int) args[1]);
+            }
+            case "getLoadedChunks" -> {
+                requireLive();
+                var positions = LiveHost.readWords(loadedChunks, dimension);
+                var chunks = new Chunk[positions.length];
+                for (int i = 0; i < positions.length; ++i) {
+                    chunks[i] = chunk((int) (positions[i] >> 32), (int) positions[i]);
+                }
+                yield chunks;
             }
             case "isChunkLoaded" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());

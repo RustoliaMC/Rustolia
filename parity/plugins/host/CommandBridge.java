@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Set;
 import java.util.logging.Level;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.md_5.bungee.api.ChatMessageType;
@@ -20,6 +21,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.md_5.bungee.api.chat.BaseComponent;
 import org.apache.commons.lang3.StringUtils;
 import org.bukkit.Bukkit;
+import org.bukkit.Server;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandException;
 import org.bukkit.command.CommandSender;
@@ -52,6 +54,7 @@ final class CommandBridge {
 
     private final LiveHost host;
     private final SimpleCommandMap map;
+    private final Set<Command> builtinCommands;
     private final PlayerLocations locations;
     private final PlayerInventoryView inventory;
     final PluginMenus menus;
@@ -72,6 +75,7 @@ final class CommandBridge {
             throws ReflectiveOperationException {
         this.host = host;
         this.map = map;
+        builtinCommands = Set.copyOf(map.getKnownCommands().values());
         locations = new PlayerLocations(symbols, host.worlds);
         inventory = new PlayerInventoryView(symbols, host.api);
         ender = new EnderInventory(symbols, arena);
@@ -100,6 +104,20 @@ final class CommandBridge {
         var method = MethodHandles.lookup().findVirtual(CommandBridge.class, "dispatch", signature.toMethodType());
         callback = linker.upcallStub(method.bindTo(this), signature, arena);
         menus = new PluginMenus(host, callback);
+    }
+
+    void bind(Server server) {
+        when(server.getCommandMap()).thenReturn(map);
+        when(server.getPluginCommand(anyString())).thenAnswer(call -> {
+            Command command = command(call.getArgument(0));
+            return command instanceof PluginCommand plugin ? plugin : null;
+        });
+    }
+
+    private Command command(String label) {
+        synchronized (map) {
+            return map.getCommand(label.toLowerCase(Locale.ROOT));
+        }
     }
 
     private byte[] rawInput(int length) throws Throwable {
@@ -422,10 +440,21 @@ final class CommandBridge {
 
     private Command registeredCommand(String body) {
         if (body.isEmpty()) return null;
-        String label = body.split(" ", 2)[0].toLowerCase(Locale.ROOT);
-        var command = map.getCommand(label);
-        return command instanceof PluginIdentifiableCommand owned
-            && owned.getPlugin() != null && owned.getPlugin().isEnabled() ? command : null;
+        var command = command(body.split(" ", 2)[0]);
+        return isPluginCommand(command) ? command : null;
+    }
+
+    private boolean isPluginCommand(Command command) {
+        if (command instanceof PluginIdentifiableCommand owned) {
+            return owned.getPlugin() != null && owned.getPlugin().isEnabled();
+        }
+        return command != null && !builtinCommands.contains(command);
+    }
+
+    private void logCommandFailure(Command command, CommandException error) {
+        var logger = command instanceof PluginIdentifiableCommand owned
+            ? owned.getPlugin().getLogger() : Bukkit.getLogger();
+        logger.log(Level.WARNING, "Plugin command failed", error);
     }
 
     private boolean execute(CommandSender sender, String body, Command command) {
@@ -434,7 +463,7 @@ final class CommandBridge {
             if (!(command instanceof PluginCommand) && !command.testPermission(sender)) return true;
             return map.dispatch(sender, body);
         } catch (CommandException error) {
-            ((PluginIdentifiableCommand) command).getPlugin().getLogger().log(Level.WARNING, "Plugin command failed", error);
+            logCommandFailure(command, error);
             sender.sendMessage("An internal error occurred while attempting to perform this command");
             return true;
         }
@@ -1392,11 +1421,13 @@ final class CommandBridge {
                 return 1;
             }
             if (action == 0 || action == 1) {
-                for (var entry : map.getKnownCommands().entrySet()) {
+                LinkedHashMap<String, Command> known;
+                synchronized (map) {
+                    known = new LinkedHashMap<>(map.getKnownCommands());
+                }
+                for (var entry : known.entrySet()) {
                     var command = entry.getValue();
-                    if (!(command instanceof PluginIdentifiableCommand owned)
-                        || owned.getPlugin() == null || !owned.getPlugin().isEnabled()
-                        || !command.testPermissionSilent(player)) continue;
+                    if (!isPluginCommand(command) || !command.testPermissionSilent(player)) continue;
                     if (action == 0) line(entry.getKey());
                     else if (entry.getKey().equals(command.getLabel())) {
                         line(command.getUsage().replace("<command>", command.getLabel()));
@@ -1417,7 +1448,7 @@ final class CommandBridge {
                 }
                 return 0;
             } catch (CommandException error) {
-                ((PluginIdentifiableCommand) command).getPlugin().getLogger().log(Level.WARNING, "Plugin command failed", error);
+                logCommandFailure(command, error);
                 return 1;
             }
         } catch (Throwable ex) {

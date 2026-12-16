@@ -57,6 +57,7 @@ abstract class LiveHost {
         worlds = scheduler.worlds;
         if (map != null) worlds.bindRules(new RuleBridge(this, symbols, arena));
         commands = map == null ? null : new CommandBridge(this, map, symbols, arena);
+        if (commands != null) commands.bind(org.bukkit.Bukkit.getServer());
         tasks = scheduler.liveTasks();
         run = linker.downcallHandle(symbols.findOrThrow("rustolia_live_run_debug"),
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS,
@@ -86,6 +87,37 @@ abstract class LiveHost {
         var signal = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
         signals = map == null ? MemorySegment.NULL : linker.upcallStub(
             lookup.findVirtual(LiveHost.class, "signal", signal.toMethodType()).bindTo(this), signal, arena);
+    }
+
+    /** Collect a native byte response consisting of aligned, big-endian words. */
+    static long[] readWords(MethodHandle operation, int selector) throws Throwable {
+        try (var scope = Arena.ofConfined()) {
+            var result = new WordResponse();
+            var signature = FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_LONG);
+            var receive = MethodHandles.lookup().findVirtual(WordResponse.class, "receive", signature.toMethodType());
+            var callback = Linker.nativeLinker().upcallStub(receive.bindTo(result), signature, scope);
+            int length = (int) operation.invokeExact(selector, callback);
+            if (result.failure != null) throw result.failure;
+            if (length < 0 || length != result.words.length * Long.BYTES) {
+                throw new IllegalStateException("Invalid Rust byte response");
+            }
+            return result.words;
+        }
+    }
+
+    private static final class WordResponse {
+        long[] words = {};
+        Throwable failure;
+
+        void receive(int length, int offset, long word) {
+            if (failure != null) return;
+            try {
+                if (offset == 0) words = new long[length / Long.BYTES];
+                words[offset / Long.BYTES] = word;
+            } catch (Throwable error) {
+                failure = error;
+            }
+        }
     }
 
     boolean isPrimaryThread() {

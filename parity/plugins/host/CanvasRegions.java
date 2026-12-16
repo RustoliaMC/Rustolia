@@ -35,10 +35,14 @@ final class CanvasRegions implements RegionThreadingTickManager, AutoCloseable {
         TRACK_DATA
     }
 
+    // Wire order is shared with api_bridge/scheduling.rs.
+    private enum TickMetric { TPS, MSPT, HISTORY }
+
     private static final long GLOBAL = -1;
     private static final long[] NO_MIGRATIONS = {};
     private final Linker linker = Linker.nativeLinker();
     private final MethodHandle query, list, add, ownsArea, shutdownAt, accept;
+    private final MethodHandle tickMetrics;
     private final Shutdown shutdown = new Shutdown();
     private volatile Thread disabling;
     private final MountedWorlds worlds;
@@ -62,6 +66,8 @@ final class CanvasRegions implements RegionThreadingTickManager, AutoCloseable {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         query = linker.downcallHandle(symbols.findOrThrow("rustolia_live_region"),
             FunctionDescriptor.of(JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG));
+        tickMetrics = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_tick_metrics"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS));
         list = linker.downcallHandle(symbols.findOrThrow("rustolia_live_region_list"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_LONG, ADDRESS));
         add = MethodHandles.lookup().findVirtual(Collector.class, "add",
@@ -177,6 +183,13 @@ final class CanvasRegions implements RegionThreadingTickManager, AutoCloseable {
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     void bind(Server server) {
+        when(server.getTPS()).thenAnswer(c -> {
+            var values = LiveHost.readWords(tickMetrics, TickMetric.TPS.ordinal());
+            return new double[] { Double.longBitsToDouble(values[0]), Double.longBitsToDouble(values[1]),
+                Double.longBitsToDouble(values[2]) };
+        });
+        when(server.getAverageTickTime()).thenAnswer(c -> getMSPT());
+        when(server.getTickTimes()).thenAnswer(c -> LiveHost.readWords(tickMetrics, TickMetric.HISTORY.ordinal()));
         when(server.getServerShutdownHandler()).thenAnswer(c -> disabling() ? shutdown : null);
         when(server.getRegionThreadingTickRateManager()).thenReturn(this);
         when(server.getCurrentTick()).thenAnswer(c -> disabling() && !shutdown.running
@@ -229,6 +242,10 @@ final class CanvasRegions implements RegionThreadingTickManager, AutoCloseable {
             .thenAnswer(c -> averages(c.getArgument(0, Chunk.class), false));
         when(server.getRegionAverageTickTimes(any(Location.class)))
             .thenAnswer(c -> averages(c.getArgument(0, Location.class), false));
+    }
+
+    private double getMSPT() throws Throwable {
+        return Double.longBitsToDouble(LiveHost.readWords(tickMetrics, TickMetric.MSPT.ordinal())[0]);
     }
 
     private static int chunk(double value) {

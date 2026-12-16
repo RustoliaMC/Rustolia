@@ -2774,6 +2774,7 @@ final class LiveApiProbe {
         var server = org.bukkit.Bukkit.getServer();
         if (server.getOfflinePlayer(player.getUniqueId()) != player
             || server.getOfflinePlayer(player.getName()) != player
+            || !player.hasPlayedBefore() || player.getLastPlayed() <= 0
             || player.isWhitelisted() != whitelisted || player.isBanned()) {
             throw new AssertionError("Invalid online admission player");
         }
@@ -2787,6 +2788,10 @@ final class LiveApiProbe {
         expectAdmissionArgument(() -> server.getBanList((org.bukkit.BanList.Type) null), "BanList.Type cannot be null");
         expectAdmissionArgument(() -> server.getBanList((io.papermc.paper.ban.BanListType<org.bukkit.ban.IpBanList>) null),
             "BanList.BanType cannot be null");
+        var unknown = server.getOfflinePlayer(java.util.UUID.randomUUID());
+        if (unknown.hasPlayedBefore() || unknown.getLastPlayed() != 0) {
+            throw new AssertionError("Unknown player has a play history");
+        }
         var offline = server.getOfflinePlayer(ADMISSION_PLAYER);
         if (offline.isOnline() || offline.getPlayer() != null || !offline.getName().equals(ADMISSION_PLAYER)
             || !server.getOfflinePlayer(offline.getUniqueId()).equals(offline)) {
@@ -3801,6 +3806,53 @@ final class LiveApiProbe {
         }
     }
 
+    private static void verifyPluginQueries(LiveHost host, Player player, org.bukkit.Location location) {
+        var world = location.getWorld();
+        var loaded = new HashSet<org.bukkit.Chunk>();
+        for (var chunk : world.getLoadedChunks()) {
+            if (chunk.getWorld() != world || !loaded.add(chunk)) {
+                throw new AssertionError("Invalid loaded chunk snapshot");
+            }
+        }
+        if (!loaded.contains(world.getChunkAt(location))) {
+            throw new AssertionError("Player's loaded chunk missing from snapshot");
+        }
+        var tps = Bukkit.getTPS();
+        var times = Bukkit.getTickTimes();
+        double mspt = Bukkit.getAverageTickTime();
+        if (tps.length != 3 || java.util.Arrays.stream(tps).anyMatch(rate -> !Double.isFinite(rate) || rate < 0 || rate > 20)
+            || times.length != 100 || java.util.Arrays.stream(times).anyMatch(time -> time < 0)
+            || !Double.isFinite(mspt) || mspt < 0) {
+            throw new AssertionError("Invalid live tick metrics");
+        }
+        var plugins = Bukkit.getPluginsFolder().toPath();
+        for (String name : List.of("BridgeBase", "BridgePaper")) {
+            var plugin = host.manager.getPlugin(name);
+            if (!plugin.getDataFolder().toPath().equals(plugins.resolve(name))) {
+                throw new AssertionError("Unexpected plugin data folder for " + name);
+            }
+        }
+        var seen = new ArrayList<String>();
+        var command = new Command("rustolia-runtime-command-probe") {
+            @Override public boolean execute(CommandSender sender, String label, String[] args) {
+                seen.add(label);
+                seen.addAll(List.of(args));
+                return true;
+            }
+        };
+        var map = Bukkit.getCommandMap();
+        map.register("rustoliaprobe", command);
+        try {
+            if (!Bukkit.dispatchCommand(player, "RUSTOLIAPROBE:RUSTOLIA-RUNTIME-COMMAND-PROBE test")
+                || !seen.equals(List.of("rustoliaprobe:rustolia-runtime-command-probe", "test"))) {
+                throw new AssertionError("Runtime command did not dispatch through the live command map");
+            }
+        } finally {
+            command.unregister(map);
+            map.getKnownCommands().values().removeIf(registered -> registered == command);
+        }
+    }
+
     static void verify(LiveHost host, Player player) {
         if (!previewVerified) throw new AssertionError("Missing live block placement preview");
         verifyAdmissionPlayer(player, false);
@@ -3813,6 +3865,7 @@ final class LiveApiProbe {
         var api = host.api;
         var worlds = host.worlds;
         var location = player.getLocation();
+        verifyPluginQueries(host, player, location);
         int dimension = worlds.index(location.getWorld());
         int x = location.getBlockX(), y = location.getBlockY(), z = location.getBlockZ();
         int state = api.blockStateId("minecraft:oak_log[axis=y]");

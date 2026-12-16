@@ -7,7 +7,7 @@ mod entities;
 
 use crate::api_bridge::{
     blocks as api_blocks, commands as api_commands, entities as api_entities, events::Events,
-    lifecycle, world as api_world,
+    lifecycle, scheduling::ServerTickSamples, world as api_world,
 };
 use crate::live::LiveAccess;
 use rustolia::entity::EntityHandle;
@@ -47,6 +47,7 @@ struct Session {
     events: OnceLock<Arc<Events>>,
     live: Arc<TickWorld>,
     storage: Storage,
+    tick_samples: Option<Arc<ServerTickSamples>>,
     visit: Visit,
     handles: HashMap<i64, (Owner, TaskHandle)>,
     entities: HashMap<i32, EntityHandle>,
@@ -109,16 +110,22 @@ pub(super) fn register_live(access: LiveAccess, visit: Visit) -> Option<Registra
     if slot.is_some() {
         return None;
     }
+    let access = Arc::new(access);
     *slot = Some(Session {
         generation: generation()?,
         events: OnceLock::new(),
         live: access.world.scheduler(),
-        storage: Storage::Live(Arc::new(access)),
+        tick_samples: Some(ServerTickSamples::start(&access)),
+        storage: Storage::Live(access),
         visit,
         handles: HashMap::new(),
         entities: HashMap::new(),
     });
     Some(Registration)
+}
+
+pub(super) fn server_tick_samples() -> Option<Arc<ServerTickSamples>> {
+    SESSION.lock().ok()?.as_ref()?.tick_samples.clone()
 }
 
 pub(super) fn live_access() -> Option<Arc<LiveAccess>> {
@@ -284,6 +291,7 @@ pub extern "C" fn rustolia_plugin_run(visit: Option<Visit>) -> i32 {
             events: OnceLock::new(),
             live: live.clone(),
             storage: Storage::Fixture(blocks.clone()),
+            tick_samples: None,
             visit,
             handles: HashMap::new(),
             entities: HashMap::new(),

@@ -17,6 +17,24 @@ pub extern "C" fn rustolia_plugin_api_world_chunk_loaded(dimension: i32, cx: i32
     plugins::ffi(|| api_bridge::world::world_chunk_loaded(dimension, cx, cz))
 }
 
+/// Stream big-endian pairs of signed chunk coordinates through the byte visitor.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_loaded_chunks(
+    dimension: i32,
+    visit: Option<extern "C" fn(i32, i32, i64)>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::world::loaded_chunks(dimension, visit?))
+}
+
+/// Stream big-endian TPS, MSPT, or timing history words through the byte visitor.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_tick_metrics(
+    kind: i32,
+    visit: Option<extern "C" fn(i32, i32, i64)>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::scheduling::tick_metrics(kind, visit?))
+}
+
 /// Validate the preconditions before Java dispatches the cancellable event.
 // SAFETY: this library owns this symbol with this C ABI.
 #[unsafe(no_mangle)]

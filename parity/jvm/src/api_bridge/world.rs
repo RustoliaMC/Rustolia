@@ -135,6 +135,24 @@ pub(crate) fn world_chunk_loaded(dimension: i32, cx: i32, cz: i32) -> Option<i32
     ))
 }
 
+pub(crate) fn loaded_chunks(dimension: i32, visit: super::containers::VisitWord) -> Option<i32> {
+    let live = crate::plugins::live_access()?;
+    let world = live.dimension(dimension)?;
+    let scheduler = world.scheduler();
+    let mut positions = std::collections::BTreeSet::new();
+    for region in scheduler.region_ids() {
+        positions.extend(scheduler.region_chunks(region));
+    }
+    let mut bytes = Vec::new();
+    for pos in positions {
+        if world.is_chunk_loaded(pos.x, pos.z) {
+            bytes.extend(pos.x.to_be_bytes());
+            bytes.extend(pos.z.to_be_bytes());
+        }
+    }
+    super::visit_bytes(&bytes, visit)
+}
+
 fn world_id(dimension: i32) -> Option<rustolia::level::BuiltinDimension> {
     use rustolia::level::BuiltinDimension::*;
     match dimension {

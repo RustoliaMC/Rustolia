@@ -2,14 +2,21 @@ import com.destroystokyo.paper.profile.CraftPlayerProfile;
 import com.google.common.base.Preconditions;
 import com.google.common.net.InetAddresses;
 import io.papermc.paper.ban.BanListType;
+import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.net.InetAddress;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 import net.minecraft.core.UUIDUtil;
@@ -29,9 +36,54 @@ final class PluginAdmission {
     private static final String DEFAULT_SOURCE = "(Unknown)";
     private static final long FOREVER_DATE = Instant.parse("1899-12-31T04:00:00Z").toEpochMilli();
     private final LiveHost host;
+    private final Path playerWorld;
 
     PluginAdmission(LiveHost host) {
         this.host = host;
+        playerWorld = playerWorld();
+    }
+
+    private static Path playerWorld() {
+        String root = System.getenv("RUSTOLIA_PLUGIN_SERVER_ROOT");
+        if (root == null) {
+            String save = System.getenv("RUSTOLIA_PLUGIN_SAVE");
+            return save == null ? null : Path.of(save);
+        }
+        var directory = Path.of(root);
+        String level = System.getenv("RUSTOLIA_PLUGIN_LEVEL_NAME");
+        if (level == null) {
+            var properties = new Properties();
+            try (var input = Files.newBufferedReader(directory.resolve("server.properties"))) {
+                properties.load(input);
+            } catch (NoSuchFileException ignored) {
+                // The native server uses the default level name without a properties file.
+            } catch (IOException error) {
+                throw new IllegalStateException("Could not read server.properties in " + directory, error);
+            }
+            level = properties.getProperty("level-name", "world");
+        }
+        return directory.resolve(level);
+    }
+
+    private FileTime savedLastPlayed(UUID uuid) {
+        if (playerWorld == null) return null;
+        String file = uuid + ".dat";
+        for (String folder : List.of("playerdata", "players/data")) {
+            try {
+                var attributes = Files.readAttributes(playerWorld.resolve(folder).resolve(file),
+                    BasicFileAttributes.class);
+                if (attributes.isRegularFile()) return attributes.lastModifiedTime();
+            } catch (IOException ignored) {
+                // A save may be absent or replaced concurrently.
+            }
+        }
+        return null;
+    }
+
+    private long lastPlayed(UUID id, boolean online) {
+        if (online) return System.currentTimeMillis();
+        var saved = savedLastPlayed(id);
+        return saved == null ? 0L : saved.toMillis();
     }
 
     void bind(Server server) {
@@ -120,6 +172,8 @@ final class PluginAdmission {
 
     void bindPlayer(Player player) {
         var target = new Identity(player.getUniqueId(), player.getName());
+        when(player.hasPlayedBefore()).thenAnswer(call -> player.isOnline() || savedLastPlayed(target.uuid()) != null);
+        when(player.getLastPlayed()).thenAnswer(call -> lastPlayed(target.uuid(), player.isOnline()));
         when(player.isWhitelisted()).thenAnswer(call -> whitelisted(target));
         doAnswer(call -> {
             setWhitelisted(target, call.getArgument(0));
@@ -194,6 +248,8 @@ final class PluginAdmission {
                 case "getName" -> displayName(current(target));
                 case "getPlayer" -> online(target.uuid());
                 case "isOnline", "isConnected" -> online(target.uuid()) != null;
+                case "hasPlayedBefore" -> online(target.uuid()) != null || savedLastPlayed(target.uuid()) != null;
+                case "getLastPlayed" -> lastPlayed(target.uuid(), online(target.uuid()) != null);
                 case "isWhitelisted" -> whitelisted(target);
                 case "setWhitelisted" -> {
                     setWhitelisted(current(target), (boolean) args[0]);

@@ -195,6 +195,15 @@ final class PluginSet implements AutoCloseable {
     }
 
     void load(PaperPluginManagerImpl manager) {
+        if (order.isEmpty()) return;
+        // Both providers pass this root's per-plugin folder to JavaPlugin.init,
+        // which uses it for getConfig(), reloadConfig() and saveDefaultConfig().
+        var pluginsFolder = Bukkit.getPluginsFolder().toPath();
+        try {
+            Files.createDirectories(pluginsFolder);
+        } catch (IOException error) {
+            throw new IllegalStateException("Could not create plugin directory " + pluginsFolder, error);
+        }
         var parents = new HashMap<Candidate, PaperPluginParent>();
         var serverContext = new SimpleMetaDependencyTree();
         for (var plugin : manager.getPlugins()) serverContext.add(plugin.getPluginMeta());
@@ -202,7 +211,7 @@ final class PluginSet implements AutoCloseable {
             serverContext.add(candidate.meta());
             if (candidate.meta() instanceof PaperPluginMeta meta) {
                 var logger = PaperPluginLogger.getLogger(meta);
-                var dataFolder = Bukkit.getPluginsFolder().toPath().resolve(meta.getName());
+                var dataFolder = pluginsFolder.resolve(meta.getName());
                 var context = new PluginProviderContextImpl(meta, dataFolder,
                     ComponentLogger.logger(logger.getName()), candidate.path());
                 // Use Canvas's Paper classloader with an empty library set and retain
@@ -219,7 +228,7 @@ final class PluginSet implements AutoCloseable {
         for (var candidate : bootstraps) {
             var provider = parents.get(candidate).createBootstrapProvider();
             provider.setContext(bootstrapContext);
-            var context = PluginBootstrapContextImpl.create(provider, Bukkit.getPluginsFolder().toPath());
+            var context = PluginBootstrapContextImpl.create(provider, pluginsFolder);
             provider.createInstance().bootstrap(context);
             context.lockLifecycleEventRegistration();
             bootstrapProviders.put(candidate, provider);

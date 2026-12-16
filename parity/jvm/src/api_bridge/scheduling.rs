@@ -1,6 +1,9 @@
 //! Submit work to the runtime's actual Folia queues.
 
-use std::sync::Arc;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
 
 use rustolia::{
     craftbukkit_core::scheduler::{CraftScheduler, SchedulerError, SchedulerMode},
@@ -13,6 +16,95 @@ use rustolia::{
 
 pub(super) fn world(dimension: i32) -> Option<Arc<TickWorld>> {
     crate::plugins::scheduler(dimension)
+}
+
+const TICK_HISTORY: usize = 100;
+
+#[derive(Default)]
+pub(crate) struct ServerTickSamples(Mutex<VecDeque<u64>>);
+
+impl ServerTickSamples {
+    pub(crate) fn start(live: &Arc<crate::live::LiveAccess>) -> Arc<Self> {
+        let samples = Arc::new(Self::default());
+        let session = Arc::downgrade(live);
+        let history = Arc::downgrade(&samples);
+        let _ = live
+            .world
+            .scheduler()
+            .schedule_global(1, Some(1), move |task, _| {
+                let (Some(live), Some(history)) = (session.upgrade(), history.upgrade()) else {
+                    task.cancel();
+                    return;
+                };
+                // The scheduler exposes the five-second mean for each region.
+                // Sample the busiest region once per global tick, in nanoseconds.
+                let nanos = (server_mspt(&live) * 1e6).round() as u64;
+                if let Ok(mut ticks) = history.0.lock() {
+                    if ticks.len() == TICK_HISTORY {
+                        ticks.pop_front();
+                    }
+                    ticks.push_back(nanos);
+                }
+            });
+        samples
+    }
+
+    pub(crate) fn words(&self) -> Option<[u64; TICK_HISTORY]> {
+        let ticks = self.0.lock().ok()?;
+        let mut result = [0; TICK_HISTORY];
+        for (slot, &sample) in result.iter_mut().zip(ticks.iter()) {
+            *slot = sample;
+        }
+        Some(result)
+    }
+}
+
+fn schedulers(live: &crate::live::LiveAccess) -> impl Iterator<Item = Arc<TickWorld>> + '_ {
+    (0..3).filter_map(move |dimension| Some(live.dimension(dimension)?.scheduler()))
+}
+
+fn server_mspt(live: &crate::live::LiveAccess) -> f64 {
+    schedulers(live).fold(0.0, |mspt, world| {
+        world
+            .region_ids()
+            .into_iter()
+            .filter_map(|id| world.region_report(id, 5))
+            .fold(mspt, |max, report| max.max(report.mspt))
+    })
+}
+
+fn server_tps(live: &crate::live::LiveAccess) -> [f64; 3] {
+    let windows = [60, 300, 900];
+    schedulers(live).fold([20.0; 3], |mut tps, world| {
+        for id in world.region_ids() {
+            for (value, seconds) in tps.iter_mut().zip(windows) {
+                if let Some(report) = world.region_report(id, seconds)
+                    && report.tps.is_finite()
+                {
+                    *value = f64::min(*value, report.tps.max(0.0));
+                }
+            }
+        }
+        tps
+    })
+}
+
+pub(crate) fn tick_metrics(kind: i32, visit: super::containers::VisitWord) -> Option<i32> {
+    let live = crate::plugins::live_access()?;
+    let bytes: Vec<_> = match kind {
+        0 => server_tps(&live)
+            .into_iter()
+            .flat_map(f64::to_be_bytes)
+            .collect(),
+        1 => server_mspt(&live).to_be_bytes().to_vec(),
+        2 => crate::plugins::server_tick_samples()?
+            .words()?
+            .into_iter()
+            .flat_map(u64::to_be_bytes)
+            .collect(),
+        _ => return None,
+    };
+    super::visit_bytes(&bytes, visit)
 }
 
 pub fn chunk_at(x: f64, z: f64) -> Option<ChunkPos> {
