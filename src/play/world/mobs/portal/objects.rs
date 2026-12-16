@@ -193,10 +193,65 @@ impl Object {
                 next.save()?;
                 Self::Falling(next)
             }
-            Self::Vehicle(v) => Self::Vehicle(v.in_level(id, pose)),
+            Self::Vehicle(v) => {
+                let mut vehicle = v.in_level(id, pose);
+                if vehicle.is_cart() {
+                    vehicle.portal_cooldown = cart_portal_cooldown(vehicle.portal_cooldown);
+                }
+                Self::Vehicle(vehicle)
+            }
             Self::Stand(v) => Self::Stand(v.in_level(id, pose)),
         })
     }
+}
+
+#[test]
+fn minecart_portal_handoff_keeps_cargo_and_uses_vehicle_cooldown() -> io::Result<()> {
+    use crate::player_data::Item;
+
+    let origin = EntityPose {
+        pos: [8.5, 64., 12.5],
+        rotation: [0., 0.],
+        motion: [0., 0., 0.2],
+        ..Default::default()
+    };
+    let mut cart = Boat::new(5, [7; 16], Boat::CHEST_CART, origin);
+    Arc::make_mut(cart.chest.as_mut().unwrap())[0] = Some(Item::new("minecraft:stick", 3)?);
+    *cart.cooldown() = DELAY.into();
+    assert!(cart.subject().allowed());
+    assert_eq!(cart.subject().kind(), Boat::CHEST_CART);
+    assert_eq!(cart.subject().identity(), (5, [7; 16], origin));
+
+    let handoff = cart.object();
+    // The Nether route supplies a frame-relative exit and the End route
+    // supplies the obsidian platform pose to this same restore path.
+    for exit in [
+        EntityPose {
+            pos: [1.5, 72., 2.5],
+            rotation: [90., 0.],
+            motion: [-0.2, 0., 0.],
+            ..origin
+        },
+        EntityPose {
+            pos: [100.5, 50., 0.5],
+            rotation: [90., 0.],
+            motion: [-0.2, 0., 0.],
+            ..origin
+        },
+    ] {
+        let Object::Vehicle(arrived) = handoff.restore(9, exit)? else {
+            panic!("minecart must arrive in the vehicle list");
+        };
+        assert_eq!(arrived.subject().identity(), (9, cart.uuid, exit));
+        assert_eq!(arrived.kind, cart.kind);
+        assert_eq!(arrived.portal_cooldown, 10);
+        assert_eq!(arrived.chest, cart.chest);
+        assert!(arrived.driver_seats().next().is_none());
+        assert!(arrived.occupant.is_none());
+    }
+    assert_eq!(cart.portal_cooldown, i32::from(DELAY));
+    assert_eq!(cart_portal_cooldown(i32::from(DELAY) - 1), 9);
+    Ok(())
 }
 
 impl Routes {

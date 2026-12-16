@@ -14,8 +14,20 @@ use crate::ticket::MAX_TICKET_LEVEL;
 use std::sync::OnceLock;
 
 const DELAY: u16 = 300;
+const CART_DELAY: i32 = 10;
 type Terrain = HashMap<ChunkPos, Arc<ChunkData>>;
 type Manifest = Arc<Mutex<HashMap<[u8; 16], Pending>>>;
+
+pub(super) fn cart_portal_cooldown(ticks: i32) -> i32 {
+    // The shared sampler uses Entity's 300 ticks for an unoccupied vehicle.
+    // VehicleEntity uses 10. Preserve the elapsed tick when contact already
+    // refreshed and decremented the generic timer.
+    if ticks > CART_DELAY {
+        (ticks - (i32::from(DELAY) - CART_DELAY)).max(0)
+    } else {
+        ticks
+    }
+}
 
 struct Pending {
     // Vehicle first, then its sole passenger. The normal mob checkpoint

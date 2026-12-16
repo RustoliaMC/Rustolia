@@ -64,8 +64,7 @@ struct Observed {
     plugin_equipment: Option<Box<crate::mobs::PluginEquipment>>,
     plugin_teleports: u32,
     witch_particles: u32,
-    passengers: [Option<i32>; 4],
-    sent_passengers: [Option<i32>; 4],
+    passengers: Passengers,
     leash: Option<i32>,
     sent_leash: Option<i32>,
     damage_sequence: u32,
@@ -97,6 +96,40 @@ struct Observed {
     delay: u64,
 }
 
+#[derive(Default)]
+struct Passengers {
+    current: [Option<i32>; 4],
+    sent: [Option<i32>; 4],
+}
+
+impl Passengers {
+    fn paired(mob: &Mob) -> Self {
+        Self {
+            current: mob.rider_ids(),
+            ..Self::default()
+        }
+    }
+
+    fn sync(
+        &mut self,
+        vehicle: i32,
+        shown: impl Fn(i32) -> bool,
+        send: impl FnOnce(u32, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let riders = self.current.map(|rider| rider.filter(|id| shown(*id)));
+        if riders != self.sent {
+            let mut body = wire::header(vehicle);
+            body.push(riders.iter().flatten().count() as u8);
+            for id in riders.into_iter().flatten() {
+                put_varint(&mut body, id as usize);
+            }
+            send(109, &body)?;
+            self.sent = riders;
+        }
+        Ok(())
+    }
+}
+
 impl Tracker {
     pub(super) fn shown(&self, id: i32) -> bool {
         self.known.contains_key(&id)
@@ -119,7 +152,13 @@ impl Tracker {
         let holders: std::collections::BTreeSet<_> = self
             .known
             .values()
-            .flat_map(|seen| seen.passengers.into_iter().flatten().chain(seen.leash))
+            .flat_map(|seen| {
+                seen.passengers
+                    .current
+                    .into_iter()
+                    .flatten()
+                    .chain(seen.leash)
+            })
             .filter(|id| self.known.contains_key(id))
             .collect();
         for (&vehicle, seen) in &mut self.known {
@@ -134,18 +173,11 @@ impl Tracker {
                 send_link(conn, vehicle, holder)?;
                 seen.sent_leash = holder;
             }
-            let riders = seen.passengers.map(|rider| {
-                rider.filter(|id| *id == me || peers.shown(*id) || holders.contains(id))
-            });
-            if riders != seen.sent_passengers {
-                let mut body = wire::header(vehicle);
-                body.push(riders.iter().flatten().count() as u8);
-                for id in riders.into_iter().flatten() {
-                    put_varint(&mut body, id as usize);
-                }
-                conn.send(109, &body)?;
-                seen.sent_passengers = riders;
-            }
+            seen.passengers.sync(
+                vehicle,
+                |id| id == me || peers.shown(id) || holders.contains(&id),
+                |packet, body| conn.send(packet, body),
+            )?;
         }
         Ok(())
     }
@@ -1431,8 +1463,7 @@ impl Observed {
             plugin_equipment: mob.plugin_equipment.clone(),
             plugin_teleports: mob.plugin_teleports,
             witch_particles: mob.brain.witch.as_deref().map_or(0, |w| w.particles),
-            passengers: mob.rider_ids(),
-            sent_passengers: [None; 4],
+            passengers: Passengers::paired(mob),
             leash: mob.leash_holder(),
             sent_leash: None,
             damage_sequence: mob.damage_sequence,
@@ -1678,7 +1709,7 @@ impl Observed {
         self.clock += u64::from(mob.ticks.wrapping_sub(self.ticks) as u32);
         self.ticks = mob.ticks;
         let periods = self.clock / interval - previous / interval;
-        self.passengers = mob.rider_ids();
+        self.passengers.current = mob.rider_ids();
         self.leash = mob.leash_holder();
         let pushed = self.impulse_revision != mob.brain.impulse_revision;
         self.impulse_revision = mob.brain.impulse_revision;
@@ -1814,6 +1845,48 @@ impl Observed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_mob_resends_its_player_passenger_after_retracking() -> io::Result<()> {
+        use std::sync::Arc;
+
+        let mut mob = Mob::new(5, Kind::Pig, EntityPose::default(), false)?;
+        let seat = Arc::new(crate::mobs::Seat::new(mob.id, 300, [1; 16]));
+        mob.brain.rider = Arc::downgrade(&seat);
+        assert_eq!(mob.passenger(), Some(seat.player));
+
+        let mut passengers = Passengers::paired(&mob);
+        passengers.sync(mob.id, |_| false, |_, _| panic!("rider is hidden"))?;
+        let send = |packet, body: &[u8]| {
+            assert_eq!(packet, 109);
+            assert_eq!(body, &[5, 1, 0xac, 2]);
+            Ok(())
+        };
+        passengers.sync(mob.id, |id| id == 300, send)?;
+        passengers.sync(mob.id, |_| true, |_, _| panic!("rider is unchanged"))?;
+
+        let origin = mob.pose.chunk();
+        let mut moved = mob.clone();
+        moved.pose.pos[0] += 512.;
+        assert_ne!(moved.pose.chunk(), origin);
+        passengers.current = moved.rider_ids();
+        passengers.sync(moved.id, |_| true, |_, _| panic!("rider stayed in view"))?;
+
+        // A new pairing constructs a fresh baseline, even with the same IDs.
+        let mut passengers = Passengers::paired(&moved);
+        passengers.sync(moved.id, |id| id == 300, send)?;
+        drop(seat);
+        passengers.current = moved.rider_ids();
+        passengers.sync(
+            moved.id,
+            |_| true,
+            |packet, body| {
+                assert_eq!(packet, 109);
+                assert_eq!(body, &[5, 0]);
+                Ok(())
+            },
+        )
+    }
 
     #[test]
     #[ignore = "requires the Canvas registry snapshot"]

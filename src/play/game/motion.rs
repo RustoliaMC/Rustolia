@@ -156,6 +156,7 @@ impl Player {
         if changed {
             // The client simulates MoverType.SHULKER_BOX and PISTON too. Publishing
             // the same displacement needs no teleport or velocity packet.
+            self.resolve_stance(session)?;
             session.refresh(self)?;
             self.confirm_pose(session.world);
         }
@@ -317,6 +318,7 @@ impl Movement {
         } else if free(Crouching) {
             Crouching
         } else {
+            // Forced crawling uses the prone pose without changing swimming.
             Swimming
         }
     }
@@ -414,7 +416,11 @@ impl Player {
             if self.ride.is_some() && stance != Stance::Swimming {
                 return true;
             }
-            let body = stance.scaled(scale).body(pos);
+            // Player.canPlayerFitWithinBlocksAndEntitiesWhen deflates the
+            // pose bounds before checking clearance.
+            let mut body = stance.scaled(scale).body(pos);
+            body.min = body.min.map(|min| min + 1.0e-7);
+            body.max = body.max.map(|max| max - 1.0e-7);
             !obstacles.iter().any(|shape| shape.intersects(&body))
         });
         Ok(())
@@ -504,6 +510,7 @@ mod tests {
         assert_eq!(input.choose(false, free(2.)), Standing);
         assert_eq!(input.choose(false, free(1.5)), Crouching);
         assert_eq!(input.choose(false, free(1.)), Swimming);
+        assert_eq!(input.flags(false) & 0x10, 0);
         assert_eq!(input.choose(false, free(0.)), Standing);
         input.shift = true;
         assert_eq!(input.choose(false, free(2.)), Crouching);

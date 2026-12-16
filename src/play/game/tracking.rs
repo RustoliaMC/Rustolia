@@ -564,9 +564,6 @@ impl Tracker {
                 if peer.mode == GameMode::Spectator {
                     next.flags |= 1 << 5;
                 }
-                tracked
-                    .metadata
-                    .sync_fields(conn, id, next, Some(registry))?;
                 if let Some(body) = next.attributes.delta(
                     old_attributes,
                     id,
@@ -617,6 +614,11 @@ impl Tracker {
                     }
                     tracked.equipment = peer.equipment;
                 }
+                // The client reads the stack in the selected hand when it
+                // receives the use bit. Pair equipment before living flags.
+                tracked
+                    .metadata
+                    .sync_fields(conn, id, next, Some(registry))?;
                 if let Some(packet) = peer.command_attributes
                     && !tracked
                         .command_attributes
@@ -652,6 +654,46 @@ impl Tracker {
         }
         Ok(())
     }
+}
+
+#[test]
+fn active_hand_metadata_tracks_mainhand_use_and_offhand_shield_release() -> io::Result<()> {
+    use crate::consumption::Hand;
+
+    let visuals = Visuals::default();
+    let mut player = Player::default();
+    for (hand, using, stopped) in [(Hand::Main, 0x01, 0), (Hand::Off, 0x03, 0x02)] {
+        // Preserve the spin bit alongside item use.
+        player.life.flags = 0x04;
+        let idle = player.metadata(&visuals);
+        player.life.flags = hand.living_flags(player.life.flags, true);
+        let active = player.metadata(&visuals);
+        assert_eq!(active.blocking_sword, None);
+        assert_eq!(idle.delta(5, active, None)?, [5, 8, 0, using | 4, 0xff]);
+
+        player.life.flags = hand.living_flags(player.life.flags, false);
+        let released = player.metadata(&visuals);
+        assert_eq!(
+            active.delta(5, released, None)?,
+            [5, 8, 0, stopped | 4, 0xff]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn crawling_metadata_uses_swimming_pose_without_the_swimming_flag() -> io::Result<()> {
+    let visuals = Visuals::default();
+    let mut player = Player::default();
+    let standing = player.metadata(&visuals);
+    player.motion.stance = Stance::Swimming;
+    let crawling = player.metadata(&visuals);
+    assert_eq!(standing.delta(5, crawling, None)?, [5, 6, 20, 3, 0xff]);
+    player.motion.swimming = true;
+    let swimming = player.metadata(&visuals);
+    assert_eq!(crawling.delta(5, swimming, None)?, [5, 0, 0, 0x10, 0xff]);
+    assert_eq!(crawling.delta(5, standing, None)?, [5, 6, 20, 0, 0xff]);
+    Ok(())
 }
 
 #[test]

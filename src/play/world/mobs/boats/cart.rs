@@ -463,6 +463,7 @@ impl Boat {
         terrain: &Terrain,
         hulls: &moving::Hulls<'_>,
     ) -> io::Result<()> {
+        self.portal_cooldown = super::super::portal::cart_portal_cooldown(self.portal_cooldown);
         let old = self.pose;
         let mut blocks = blocks(&sim.registry, terrain);
         if !loaded(terrain, self.body()) {
