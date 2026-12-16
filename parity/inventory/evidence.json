@@ -12004,5 +12004,59 @@
     "kind": "unit",
     "behavior": "Startup wraps an existing unwrapped world destination even when a working-directory source exists, preserving destination precedence.",
     "test": "src/play/dimensions/pearls.rs#live_pearls_migration_retains_working_file_and_prefers_world_saved_data"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/ChunkRegionCenter.java",
+    "kind": "unit",
+    "behavior": "Record fields participate in equality and hashing, Java record formatting and the unknown sentinel match, and chunk midpoint conversion wraps at coordinate extremes.",
+    "test": "src/canvas_runtime/spark/plugin_tests.rs#chunk_region_center_matches_java_record_and_chunk_middle"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/AbstractFoliaChunkInfo.java",
+    "kind": "unit",
+    "behavior": "The superclass compares coordinates and uses their XOR for hashing and object text, while the Folia region ID comes from the supplied center.",
+    "test": "src/canvas_runtime/spark/plugin_tests.rs#abstract_chunk_info_compares_by_coordinates_and_keeps_region_id"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/AbstractFoliaChunkInfo.java",
+    "kind": "unit",
+    "behavior": "The concrete world provider counts entity types collected on the owning region and retains known or unknown region IDs.",
+    "test": "src/canvas_runtime/spark/provider/world_info.rs#spark_world_polling_switches_between_server_region_and_global_tick"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/FoliaTickHook.java",
+    "kind": "unit",
+    "behavior": "Only the selected profiling thread dispatches callbacks. The counter increments after dispatch, wraps as a Java int, and is unaffected by start and close.",
+    "test": "src/canvas_runtime/spark/plugin_tests.rs#folia_tick_hook_filters_dispatch_and_increments_after_callbacks"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/FoliaTickReporter.java",
+    "kind": "unit",
+    "behavior": "Duration callbacks receive milliseconds on the selected profiling thread. Registration is deduplicated, removal during dispatch affects future ticks, and close preserves callbacks.",
+    "test": "src/canvas_runtime/spark/plugin_tests.rs#folia_tick_reporter_dispatches_milliseconds_with_a_callback_snapshot"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/FoliaTickStatistics.java",
+    "kind": "unit",
+    "behavior": "Five TPS queries select the Canvas history windows and use the target rate for empty handles. Server TPS includes each region and the global handle with equal weight.",
+    "test": "src/canvas_runtime/spark/plugin_tests.rs#folia_tick_statistics_select_the_canvas_windows_and_average_handles"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/FoliaTickStatistics.java",
+    "kind": "unit",
+    "behavior": "Unsupported duration queries return zero mean, minimum, maximum, median, and percentile for all three windows.",
+    "test": "src/canvas_runtime/spark/plugin_tests.rs#folia_tick_statistics_duration_windows_are_empty"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/FoliaTickStatistics.java",
+    "kind": "unit",
+    "behavior": "All five completed TPS windows keep the exact cutoff, expire the sample past the cutoff, and exclude in-progress ticks.",
+    "test": "src/scheduler/metrics.rs#spark_tps_keeps_exact_window_edge_and_excludes_running_tick"
+  },
+  {
+    "source": "canvas-server/src/main/java/io/canvasmc/canvas/spark/plugin/FoliaTickStatistics.java",
+    "kind": "unit",
+    "behavior": "The live profiler distinguishes a selected region, the global tick, and the server-wide average while the first region tick is in progress.",
+    "test": "src/canvas_runtime/spark/plugin_tests.rs#spark_profiler_queries_live_region_and_global_handle_scopes"
   }
 ]

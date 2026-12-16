@@ -17,6 +17,14 @@ pub struct RegionMetrics {
     pub players: usize,
     pub sprinting: bool,
     pub rate: f32,
+    completed_tps: Option<f64>,
+}
+
+impl RegionMetrics {
+    /// The same window with the in-progress tick excluded, as Spark requests.
+    pub(super) fn completed_tps(self) -> Option<f64> {
+        self.completed_tps
+    }
 }
 
 /// One unread region sample per login. A stalled connection sees the latest
@@ -185,9 +193,11 @@ impl TickTimes {
             self.samples
                 .partition_point(|sample| last.start - sample.end > window)
         });
-        let first = self.samples.get(start).or(current.as_ref())?;
+        let completed_first = self.samples.get(start);
+        let first = completed_first.or(current.as_ref())?;
         let last = current.as_ref().or_else(|| self.samples.back()).unwrap();
-        let count = (self.samples.len() - start + usize::from(current.is_some())) as f64;
+        let completed_count = self.samples.len() - start;
+        let count = (completed_count + usize::from(current.is_some())) as f64;
         let cost = self.cost - first.cost_before + current.as_ref().map_or(0, |s| s.end - s.start);
         let previous = if start == 0 {
             self.previous
@@ -196,10 +206,20 @@ impl TickTimes {
         };
         // TickTime.differenceFromLastTick telescopes. Only a newly created
         // handle lacks a previous start and uses the current normal period.
-        let elapsed = match previous {
-            Some(previous) => last.start - previous,
-            None => (last.start - first.start)
-                .wrapping_add(rate.interval_ns().max(first.end - first.start)),
+        let average_tps = |last: &Sample, count: f64| {
+            let elapsed = match previous {
+                Some(previous) => last.start - previous,
+                None => (last.start - first.start)
+                    .wrapping_add(rate.interval_ns().max(first.end - first.start)),
+            };
+            count / (elapsed as f64 / 1e9)
+        };
+        let tps = average_tps(last, count);
+        let completed_tps = if current.is_none() {
+            Some(tps)
+        } else {
+            completed_first
+                .map(|_| average_tps(self.samples.back().unwrap(), completed_count as f64))
         };
         // Only utilisation clips to the wall-clock window. Prefix totals
         // let even a long stall skip expired samples without a linear scan.
@@ -214,12 +234,13 @@ impl TickTimes {
         });
         Some(RegionMetrics {
             tick: self.tick,
-            tps: count / (elapsed as f64 / 1e9),
+            tps,
             mspt: cost as f64 / count / 1e6,
             utilisation: busy as f64 / window as f64,
             players,
             sprinting,
             rate: rate.tps(),
+            completed_tps,
         })
     }
 }
@@ -230,6 +251,35 @@ mod tests {
     use crate::region::ChunkPos;
     use crate::scheduler::Scheduler;
     use std::num::NonZeroUsize;
+
+    #[test]
+    fn spark_tps_keeps_exact_window_edge_and_excludes_running_tick() {
+        const SECOND: i64 = 1_000_000_000;
+        let rate = TickRate::default();
+        for seconds in [5, 15, 60, 300, 900] {
+            let window = seconds * SECOND;
+            let report =
+                |times: &TickTimes, now| times.window_report(now, rate, 0, false, window).unwrap();
+            let mut times = TickTimes::default();
+            times.extend_window();
+            times.begin(0, 1);
+            assert_eq!(report(&times, 1).completed_tps(), None);
+            times.finish(1);
+            times.begin(window + 1, 2);
+            assert_eq!(report(&times, window + 1).completed_tps(), Some(20.0));
+            times.finish(window + 2);
+
+            let edge = 2.0 / ((window + 1 + rate.interval_ns()) as f64 / 1e9);
+            assert_eq!(report(&times, window * 2).completed_tps(), Some(edge));
+            times.begin(window + 3, 3);
+            let running = report(&times, window + 4);
+            assert_eq!(running.completed_tps(), Some(edge));
+            assert_ne!(running.tps, edge);
+            times.finish(window + 4);
+            let past_edge = 2.0 / ((window + 3) as f64 / 1e9);
+            assert_eq!(report(&times, window + 4).completed_tps(), Some(past_edge));
+        }
+    }
 
     #[test]
     fn region_metrics_match_leafpile_five_second_report() {

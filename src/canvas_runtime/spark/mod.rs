@@ -4,6 +4,8 @@ pub mod plugin;
 pub mod provider;
 
 use super::threadedregions::profiler::RegionThreadDumper;
+use super::threadedregions::scheduler::SchedulerCallbacks;
+use plugin::{FoliaTickHook, FoliaTickReporter};
 use provider::{
     FoliaClassSourceLookup, FoliaPlayerPingProvider, FoliaServerConfigProvider,
     FoliaWorldInfoProvider, WorldInfoHost,
@@ -54,6 +56,10 @@ pub trait SparkPlatform {
     fn console_sender(&self) -> Self::Sender;
     fn on_tick_start(&self);
     fn on_tick_end(&self, duration: f64);
+    /// Scheduler callbacks and the host's ID for the thread delivering this tick.
+    fn tick_callback_context(&self) -> Option<(&dyn SchedulerCallbacks, u64)> {
+        None
+    }
     fn execute_async(&self, task: SparkTask);
     fn execute_sync(&self, task: SparkTask);
     fn find_class(&self, class_name: &str) -> Option<Self::Class>;
@@ -67,6 +73,8 @@ pub struct FoliaSparkPlugin<P> {
     info: FoliaPlatformInfo,
     directory: PathBuf,
     thread_dumper: RegionThreadDumper,
+    tick_hook: FoliaTickHook,
+    tick_reporter: FoliaTickReporter,
 }
 
 impl<P: SparkPlatform> FoliaSparkPlugin<P> {
@@ -79,6 +87,8 @@ impl<P: SparkPlatform> FoliaSparkPlugin<P> {
             info,
             directory: plugins_folder.join(Self::COMMAND_NAME),
             thread_dumper: RegionThreadDumper::default(),
+            tick_hook: FoliaTickHook::default(),
+            tick_reporter: FoliaTickReporter::default(),
         }
     }
 
@@ -117,10 +127,31 @@ impl<P: SparkPlatform> FoliaSparkPlugin<P> {
         self.platform.permissions()
     }
     pub fn on_server_tick_start(&self) {
+        if let Some((callbacks, thread_id)) = self.platform.tick_callback_context() {
+            self.tick_hook.on_tick(
+                callbacks,
+                thread_id,
+                std::thread::current().name().unwrap_or_default(),
+            );
+        }
         self.platform.on_tick_start();
     }
     pub fn on_server_tick_end(&self, duration: f64) {
+        if let Some((callbacks, thread_id)) = self.platform.tick_callback_context() {
+            self.tick_reporter.on_tick(
+                callbacks,
+                thread_id,
+                std::thread::current().name().unwrap_or_default(),
+                duration,
+            );
+        }
         self.platform.on_tick_end(duration);
+    }
+    pub fn tick_hook(&self) -> &FoliaTickHook {
+        &self.tick_hook
+    }
+    pub fn tick_reporter(&self) -> &FoliaTickReporter {
+        &self.tick_reporter
     }
     pub fn execute_async(&self, task: SparkTask) {
         self.platform.execute_async(task);

@@ -1,7 +1,9 @@
 //! Live region timing and Spark world metadata.
 
 use super::{Executor, RegionMetrics, RuntimeStats, SchedulerPolicy, TickWorld};
-use crate::canvas_runtime::spark::plugin::{AbstractFoliaChunkInfo, ChunkRegionCenter};
+use crate::canvas_runtime::spark::plugin::{
+    AbstractFoliaChunkInfo, ChunkRegionCenter, FoliaTickStatistics, TpsWindow,
+};
 use crate::canvas_runtime::threadedregions::profiler::{ByNameThreadGrouper, RegionThreadDumper};
 use crate::canvas_runtime::threadedregions::scheduler::NoOpCallbacks;
 use crate::region::{RegionId, RegionState};
@@ -46,6 +48,13 @@ pub struct SparkSnapshot {
     pub world: SparkWorldSnapshot,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SparkTickScope {
+    Server,
+    GlobalTick,
+    Region(RegionId),
+}
+
 #[derive(Default)]
 pub struct RegionProfiler {
     grouper: ByNameThreadGrouper,
@@ -56,6 +65,39 @@ impl RegionProfiler {
     /// Sample the live world using the normal five-second region tick reports.
     pub fn snapshot(&self, world: &TickWorld) -> Option<SparkSnapshot> {
         world.profile_snapshot(self)
+    }
+
+    /// Enable long-window region history when Spark telemetry is mounted.
+    pub fn enable_tick_statistics(&self, world: &TickWorld) {
+        world.enable_region_reports();
+    }
+
+    /// Sample completed ticks. The host provides the global handle's window
+    /// averages. An empty handle contributes the current target rate.
+    pub fn tick_statistics(
+        &self,
+        world: &TickWorld,
+        scope: SparkTickScope,
+        global: impl FnMut(TpsWindow) -> Option<f64>,
+    ) -> FoliaTickStatistics {
+        self.enable_tick_statistics(world);
+        let target = world.tick_rate().tps();
+        let region = |id| {
+            FoliaTickStatistics::for_handle(target, |window| {
+                world
+                    .region_report(id, window.history_seconds())?
+                    .completed_tps()
+            })
+        };
+        match scope {
+            SparkTickScope::Server => FoliaTickStatistics::for_server(
+                target,
+                global,
+                world.region_ids().into_iter().map(region),
+            ),
+            SparkTickScope::GlobalTick => FoliaTickStatistics::for_handle(target, global),
+            SparkTickScope::Region(id) => region(id),
+        }
     }
 
     pub(super) fn workers(&self, names: Vec<String>) -> Vec<SparkWorker> {
