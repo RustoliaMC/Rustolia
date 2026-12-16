@@ -18,12 +18,16 @@ import it.unimi.dsi.fastutil.objects.Reference2ReferenceOpenHashMap;
 import java.io.File;
 import java.lang.foreign.Arena;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.jar.JarFile;
 import java.util.logging.Logger;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
@@ -42,10 +46,15 @@ import org.bukkit.Material;
 import org.bukkit.UnsafeValues;
 import org.bukkit.World;
 import org.bukkit.command.CommandMap;
+import org.bukkit.permissions.PermissibleBase;
 import org.bukkit.craftbukkit.CraftChunk;
 import org.bukkit.craftbukkit.CraftServer;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.util.CraftMagicNumbers;
+import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
+import org.bukkit.event.weather.LightningStrikeEvent;
+import org.bukkit.permissions.Permissible;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.ServicesManager;
 import org.bukkit.plugin.SimpleServicesManager;
@@ -341,11 +350,51 @@ public final class PluginProbe {
         return map;
     }
 
+    private void broadcastConsole() {
+        var console = server.getConsoleSender();
+        var permissions = new PermissibleBase(console);
+        when(console.hasPermission(anyString())).thenAnswer(call -> permissions.hasPermission((String) call.getArgument(0)));
+        doAnswer(call -> {
+            permissions.recalculatePermissions();
+            return null;
+        }).when(console).recalculatePermissions();
+        doAnswer(call -> {
+            server.getLogger().info(PlainTextComponentSerializer.plainText().serialize(call.getArgument(0)));
+            return null;
+        }).when(console).sendMessage(any(Component.class));
+    }
+
+    @SuppressWarnings("removal")
     static PluginLauncher launcher(Arena arena, Path library) throws Exception {
         var probe = new PluginProbe();
         var map = probe.commands();
-        probe.manager = new PaperPluginManagerImpl(probe.server, map, null);
+        probe.manager = new PaperPluginManagerImpl(probe.server, map, null) {
+            @Override public Set<Permissible> getPermissionSubscriptions(String permission) {
+                var subscribers = new HashSet<>(super.getPermissionSubscriptions(permission));
+                subscribers.removeIf(subscriber -> subscriber instanceof Player player && !player.isOnline());
+                var registered = getPermission(permission);
+                if (registered != null) {
+                    for (var player : probe.server.getOnlinePlayers()) {
+                        if (player.isOnline() && registered.getDefault().getValue(player.isOp())) {
+                            subscribers.add(player);
+                        }
+                    }
+                }
+                return Set.copyOf(subscribers);
+            }
+
+            @Override public void callEvent(Event event) {
+                if (event instanceof LightningStrikeEvent lightning) {
+                    var dispatched = RustWorld.pluginLightningEvent(lightning);
+                    super.callEvent(dispatched);
+                    lightning.setCancelled(dispatched.isCancelled());
+                } else {
+                    super.callEvent(event);
+                }
+            }
+        };
         field(probe.server, "paperPluginManager", probe.manager);
+        probe.broadcastConsole();
         return probe.attach(new PluginLauncher(arena, library, probe.manager, map));
     }
 

@@ -216,6 +216,7 @@ fn world_abi_rejects_invalid_arguments_and_inactive_sessions() {
         rustolia_plugin_api_drop_item as drop_item, rustolia_plugin_api_highest_block_y as highest,
         rustolia_plugin_api_set_difficulty as difficulty,
     };
+    use crate::rustolia_plugin_api_strike_lightning as strike;
 
     let _serial = LIVE_API_TEST.lock().unwrap();
     extern "C" fn diamond_byte(offset: i32) -> i32 {
@@ -258,6 +259,11 @@ fn world_abi_rejects_invalid_arguments_and_inactive_sessions() {
     assert_eq!(difficulty(0, -1), -1);
     assert_eq!(difficulty(0, 4), -1);
     assert_eq!(difficulty(1, 3), -1);
+    assert_eq!(strike(0, 40.5, 64., 40.5, 0), -1);
+    assert_eq!(strike(0, 40.5, 64., 40.5, 1), -1);
+    assert_eq!(strike(0, 40.5, 64., 40.5, 2), -1);
+    assert_eq!(strike(-1, 40.5, 64., 40.5, 0), -1);
+    assert_eq!(strike(0, f64::NAN, 64., 40.5, 0), -1);
     assert_eq!(difficulty(0, 3), -1);
 }
 
@@ -305,6 +311,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
         rustolia_plugin_api_set_difficulty as difficulty,
         rustolia_plugin_api_spawn_entity as spawn,
     };
+    use crate::rustolia_plugin_api_strike_lightning as strike;
     use rustolia::{
         chunk_wire::ChunkIds,
         play::{
@@ -385,6 +392,15 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     let sheep = registry
         .id("minecraft:entity_type", "minecraft:sheep")
         .unwrap();
+    let lightning = registry
+        .id("minecraft:entity_type", "minecraft:lightning_bolt")
+        .unwrap();
+    let oxidized = registry
+        .default_block_state("minecraft:oxidized_copper")
+        .unwrap() as i32;
+    let copper = registry
+        .default_block_state("minecraft:copper_block")
+        .unwrap() as i32;
 
     let item_entity = registry
         .id("minecraft:entity_type", "minecraft:item")
@@ -520,6 +536,16 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     drop_diamond([x + 50_000., y, z], 1),
                     drop_diamond([x, y, z], 1),
                 ];
+                let strikes = [
+                    strike(0, x, y, z, 2),
+                    strike(0, x, 320., z, 1),
+                    strike(0, f64::INFINITY, y, z, 0),
+                    strike(0, x + 50_000., y, z, 1),
+                    block_set(0, x as i32, y as i32 - 1, z as i32, oxidized),
+                    block_set(0, x as i32, y as i32 + 13, z as i32, oxidized),
+                    strike(0, x, y, z, 1),
+                    strike(0, x, y + 14., z, 0),
+                ];
                 let _ = send.send((
                     id,
                     queries,
@@ -530,6 +556,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     vitals,
                     heights,
                     drops,
+                    strikes,
                 ));
             }
         })),
@@ -580,6 +607,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             let (id_and_position, velocity_and_rotation) = teleport.split_at(1 + 3 * 8);
             let rotation = &velocity_and_rotation[3 * 8..3 * 8 + 2 * 4];
             client.send(0, &[id_and_position, rotation].concat())?;
+            client.send(44, &[])?; // ServerboundPlayerLoadedPacket
             let outcome = receive
                 .recv_timeout(Duration::from_secs(5))
                 .map_err(std::io::Error::other)?;
@@ -597,6 +625,12 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             assert_eq!(&outcome.8[..5], &[-1, -1, -1, -1, -2]);
             let dropped = outcome.8[5];
             assert!(dropped > 0, "drop returned {dropped}");
+            let [x, y, z] = SPAWN;
+            assert_eq!(strike(0, x, y, z, 1), -2);
+            assert_eq!(&outcome.9[..6], &[-1, -1, -1, -2, 1, 1]);
+            let effect = outcome.9[6];
+            let real = outcome.9[7];
+            assert!(effect > 0 && real > 0 && effect != real);
 
             assert_eq!(difficulty(0, 3), -2);
             let (send_difficulty, receive_difficulty) = mpsc::channel();
@@ -627,6 +661,7 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             let (mut delivered, mut changed_mode, mut changed_block) = (false, false, false);
             let (mut set, mut cleared) = (false, false);
             let (mut saw_spawn, mut saw_drop, mut changed_difficulty) = (false, false, false);
+            let (mut saw_effect, mut saw_strike) = (false, false);
             let (mut saw_diamond, mut matched_vitals) = (false, 0);
             let (mut capped_saturation, mut capped_by_food) = (false, false);
             while !delivered
@@ -635,6 +670,8 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 || !cleared
                 || !saw_spawn
                 || !saw_drop
+                || !saw_effect
+                || !saw_strike
                 || !saw_diamond
                 || !changed_difficulty
                 || matched_vitals < 2
@@ -646,15 +683,19 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                 if packet.id == 1 {
                     let mut add = PacketReader::new(&packet.payload, None)?;
                     let id = add.var_int()?;
-                    if id == spawned || id == dropped {
+                    if [spawned, dropped, effect, real].contains(&id) {
                         add.take(16)?; // UUID
                         let entity_type = add.var_int()? as u32;
                         if id == spawned {
                             assert_eq!(entity_type, sheep);
                             saw_spawn = true;
-                        } else {
+                        } else if id == dropped {
                             assert_eq!(entity_type, item_entity);
                             saw_drop = true;
+                        } else {
+                            assert_eq!(entity_type, lightning);
+                            saw_effect |= id == effect;
+                            saw_strike |= id == real;
                         }
                     }
                 }
@@ -719,14 +760,17 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                             remove(0, spawned),
                             remove(0, spawned),
                             details.vitals,
+                            rustolia_plugin_api_block_at(0, x as i32, y as i32 - 1, z as i32),
+                            rustolia_plugin_api_block_at(0, x as i32, y as i32 + 13, z as i32),
                         ));
                     },
                 )
                 .map_err(std::io::Error::other)?;
-            let (removed, absent, vitals) = receive_removed
+            let (removed, absent, vitals, effect_copper, strike_copper) = receive_removed
                 .recv_timeout(Duration::from_secs(5))
                 .map_err(std::io::Error::other)?;
             assert_eq!((removed, absent), (1, 0));
+            assert_eq!((effect_copper, strike_copper), (oxidized, copper));
             assert_eq!(
                 (
                     vitals.health,
@@ -785,6 +829,167 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
     );
     assert_eq!(receive_cause.try_recv().unwrap(), GameModeCause::Plugin);
     assert!(rustolia_plugin_api_player_health(id).is_nan());
+}
+
+#[test]
+#[ignore = "requires the Canvas registry and terrain snapshots"]
+fn mounted_world_api_uses_the_destination_owner() -> std::io::Result<()> {
+    use crate::plugins::{
+        rustolia_plugin_api_block_set as set, rustolia_plugin_api_drop_item as drop_item,
+        rustolia_plugin_api_highest_block_y as highest,
+        rustolia_plugin_api_set_difficulty as difficulty,
+    };
+    use crate::rustolia_plugin_api_strike_lightning as strike;
+    use rustolia::{
+        level::BuiltinDimension::{End, Nether},
+        play::{DedicatedWorld, LocalServer, PlaySettings},
+        properties::ServerProperties,
+    };
+    use std::{env, fs, path::PathBuf};
+
+    struct RestoreDirectory(PathBuf);
+    impl Drop for RestoreDirectory {
+        fn drop(&mut self) {
+            env::set_current_dir(&self.0).unwrap();
+        }
+    }
+
+    const POSITION: i32 = 104;
+    extern "C" fn visit(_: i64, _: i64) {}
+    extern "C" fn item_byte(offset: i32) -> i32 {
+        i32::from(b"diamond"[offset as usize])
+    }
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    let _directory = RestoreDirectory(env::current_dir()?);
+    let snapshot = env::var_os("RUSTOLIA_PLUGIN_REGISTRY")
+        .map(fs::canonicalize)
+        .transpose()?;
+    // The dedicated terrain loader uses workspace-relative snapshot paths.
+    env::set_current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?;
+    let registry = Arc::new(RegistrySnapshot::load(
+        snapshot.unwrap_or_else(|| rustolia::registry::VANILLA_SNAPSHOT.into()),
+    )?);
+    let stone = registry.default_block_state("minecraft:stone").unwrap() as i32;
+    let root = env::temp_dir().join(format!("rustolia-mounted-abi-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let result = (|| -> std::io::Result<()> {
+        let properties = ServerProperties::from_bytes(
+            b"server-port=0\nonline-mode=false\nlevel-seed=-123456789\n\
+              generate-structures=false\nview-distance=2\nsimulation-distance=2\n",
+        )?;
+        let server = LocalServer::with_properties(
+            DedicatedWorld::resolve(&root, &properties)?,
+            registry.clone(),
+            PlaySettings::default(),
+        )?;
+        let registration = crate::live::register_server(
+            &server,
+            registry,
+            visit,
+            (&rustolia::config::ServerConfig::default()).into(),
+            None,
+        )
+        .unwrap();
+        let checks = (|| -> std::io::Result<()> {
+            let x = POSITION;
+            let z = POSITION;
+            let y = 200;
+            let pos = ChunkPos::new(x >> 4, z >> 4);
+            let drop_at = move |dimension| {
+                drop_item(
+                    dimension,
+                    f64::from(x) + 0.5,
+                    f64::from(y + 1),
+                    f64::from(z) + 0.5,
+                    0,
+                    1,
+                    7,
+                    Some(item_byte),
+                )
+            };
+            let strike_at = move |dimension| {
+                strike(
+                    dimension,
+                    f64::from(x) + 0.5,
+                    f64::from(y + 1),
+                    f64::from(z) + 0.5,
+                    1,
+                )
+            };
+            for (dimension, level) in [(1, Nether), (2, End)] {
+                assert_eq!(highest(dimension, x, z), i32::MIN);
+                assert_eq!(set(dimension, x, y, z, stone), -2);
+                assert_eq!(drop_at(dimension), -2);
+                assert_eq!(strike_at(dimension), -2);
+                assert_eq!(difficulty(dimension, 3), -2);
+                server.world_command(&format!(
+                    "execute in {} run forceload add {x} {z}",
+                    level.id()
+                ))?;
+                let world = server.dimension_access(level).unwrap();
+                let (send, receive) = mpsc::channel();
+                world
+                    .scheduler()
+                    .schedule(pos, 1, Some(1), move |task, _| {
+                        let other = if dimension == 1 { 2 } else { 1 };
+                        let before = highest(dimension, x, z);
+                        if before == i32::MIN + 1 {
+                            return;
+                        }
+                        let edited = set(dimension, x, y, z, stone);
+                        if edited == -1 {
+                            return;
+                        }
+                        task.cancel();
+                        let _ = send.send((
+                            before,
+                            edited,
+                            highest(dimension, x, z),
+                            drop_at(dimension),
+                            strike_at(dimension),
+                            highest(other, x, z),
+                            difficulty(dimension, 3),
+                        ));
+                    })
+                    .map_err(std::io::Error::other)?;
+                let (before, edited, after, item, bolt, wrong_world, wrong_global) = receive
+                    .recv_timeout(Duration::from_secs(20))
+                    .map_err(std::io::Error::other)?;
+                assert!((-1..y).contains(&before), "{level:?} height {before}");
+                assert_eq!((edited, after), (1, y));
+                assert!(item > 0 && bolt > 0);
+                assert_eq!(wrong_world, i32::MIN);
+                assert_eq!(wrong_global, -2);
+            }
+            let (send, receive) = mpsc::channel();
+            server
+                .world_access()
+                .scheduler()
+                .schedule_global(1, None, move |_, _| {
+                    let _ = send.send([
+                        difficulty(-1, 1),
+                        difficulty(3, 1),
+                        difficulty(1, 3),
+                        crate::rules::rustolia_live_difficulty(),
+                        difficulty(2, 1),
+                        crate::rules::rustolia_live_difficulty(),
+                    ]);
+                })
+                .map_err(std::io::Error::other)?;
+            assert_eq!(
+                receive
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(std::io::Error::other)?,
+                [-1, -1, 0, 3, 0, 1]
+            );
+            Ok(())
+        })();
+        let shutdown = server.shutdown();
+        drop(registration);
+        checks.and(shutdown)
+    })();
+    let cleanup = fs::remove_dir_all(root);
+    result.and(cleanup)
 }
 
 #[test]

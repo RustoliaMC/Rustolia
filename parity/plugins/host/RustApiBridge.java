@@ -31,7 +31,7 @@ final class RustApiBridge {
     private final Linker linker = Linker.nativeLinker();
     private final MethodHandle preflight, blockState, blockAt, blockSet, spawnEntity, registry, health;
     private final MethodHandle sendMessage, hasPermission, setGameMode, setItem, setVitals, removeEntity, configFlags;
-    private final MethodHandle dropItem, itemPosition, highestBlockY, setDifficulty;
+    private final MethodHandle dropItem, itemPosition, strikeLightning, highestBlockY, setDifficulty;
     private final MethodHandle readDescriptor, visit, readKey, receivePosition;
     private static final FunctionDescriptor RECEIVE_POSITION =
         FunctionDescriptor.ofVoid(JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE);
@@ -53,6 +53,8 @@ final class RustApiBridge {
                 JAVA_INT, ADDRESS));
         itemPosition = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_item_position"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        strikeLightning = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_strike_lightning"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_INT));
         highestBlockY = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_highest_block_y"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         setDifficulty = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_set_difficulty"),
@@ -228,6 +230,14 @@ final class RustApiBridge {
             return position.coordinates;
         } catch (Throwable error) {
             throw new IllegalStateException("Rust dropped item position lookup failed", error);
+        }
+    }
+
+    int strikeLightning(int dimension, double x, double y, double z, boolean effect) {
+        try {
+            return (int) strikeLightning.invokeExact(dimension, x, y, z, effect ? 1 : 0);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust lightning strike failed", error);
         }
     }
 

@@ -10,6 +10,19 @@ mod plugins;
 mod rules;
 mod services;
 
+/// Spawn a live lightning bolt on the destination's region owner.
+// SAFETY: this library owns this symbol with this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_strike_lightning(
+    dimension: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    effect_only: i32,
+) -> i32 {
+    plugins::ffi(|| api_bridge::world::strike_lightning(dimension, [x, y, z], effect_only))
+}
+
 use rustolia::region::{ChunkPos, RegionId};
 use rustolia::scheduler::Scheduler;
 use rustolia::tick::{Action, TickRate, TickSender};

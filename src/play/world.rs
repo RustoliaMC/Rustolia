@@ -497,6 +497,15 @@ impl WorldAccess {
         .ok_or(Unavailable)
     }
 
+    /// Spawn a lightning bolt synchronously on the destination's region owner.
+    pub fn plugin_strike_lightning(
+        &self,
+        pos: [f64; 3],
+        effect_only: bool,
+    ) -> Result<i32, PluginBlockError> {
+        self.strike_plugin_bolt(pos, effect_only)
+    }
+
     /// Read the highest non-air block from the resident column snapshot.
     pub fn plugin_highest_block_y(&self, x: i32, z: i32) -> Result<i32, PluginBlockError> {
         use PluginBlockError::{Unavailable, WrongOwner};

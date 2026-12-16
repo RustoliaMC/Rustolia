@@ -11,7 +11,58 @@ pub(super) struct Bolt {
     life: i32,
     flashes: i32,
     visual_only: bool,
+    effect_only: bool,
     random: XoroshiroRandomSource,
+}
+
+impl WorldAccess {
+    pub(in crate::play::world) fn strike_plugin_bolt(
+        &self,
+        pos: [f64; 3],
+        effect_only: bool,
+    ) -> Result<i32, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        if !game::allowed(pos)
+            || !self
+                .dimension
+                .build_range()
+                .contains(&(pos[1].floor() as i32))
+        {
+            return Err(Unavailable);
+        }
+        let pose = EntityPose {
+            pos,
+            ..Default::default()
+        };
+        let key = pose.chunk();
+        self.guard_chunk(key, "Cannot strike plugin lightning async")
+            .map_err(|_| WrongOwner)?;
+        if !TickWorld::is_worker() || !self.live.owns(key) {
+            return Err(WrongOwner);
+        }
+        if !self.live.owns_full_columns(std::iter::once(key)) {
+            return Err(Unavailable);
+        }
+        let owner = self.live.local_data_owner().ok_or(Unavailable)?;
+        let store = self
+            .chunk_stores
+            .lock()
+            .unwrap()
+            .get(&owner)
+            .and_then(Weak::upgrade)
+            .ok_or(Unavailable)?;
+        let chunks = store.try_lock().map_err(|_| Unavailable)?;
+        chunks
+            .get(&key)
+            .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+            .ok_or(Unavailable)?;
+        let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+        mobs.get()
+            .ok_or(Unavailable)?
+            .publish_lightning(&chunks, pos, LightningAction::Command, effect_only)
+            .map_err(|_| Unavailable)
+    }
 }
 
 impl World {
@@ -57,6 +108,16 @@ impl Simulation {
         pos: [f64; 3],
         action: LightningAction,
     ) -> io::Result<i32> {
+        self.publish_lightning(chunks, pos, action, false)
+    }
+
+    fn publish_lightning(
+        &self,
+        chunks: &Chunks,
+        pos: [f64; 3],
+        action: LightningAction,
+        effect_only: bool,
+    ) -> io::Result<i32> {
         let pose = EntityPose {
             pos,
             ..Default::default()
@@ -87,12 +148,13 @@ impl Simulation {
                 &action,
                 LightningAction::Trap | LightningAction::WeatherTrap
             ),
+            effect_only,
             random,
         };
         if self.bolt_event(&live, loaded, source, action).is_some() {
             self.lightning.lock().unwrap().push(bolt);
         }
-        // SummonCommand ignores the result of tryAddFreshEntity.
+        // Canvas returns the allocated entity even when the spawn is vetoed.
         Ok(id)
     }
 
@@ -164,6 +226,9 @@ impl Simulation {
                 bolt.flashes -= 1;
                 bolt.life = 1;
                 bolt.random.next_long();
+            }
+            if bolt.effect_only {
+                continue;
             }
             if bolt.life == 1 {
                 farming::lightning(

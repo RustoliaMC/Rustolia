@@ -11238,6 +11238,18 @@
     "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
   },
   {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "Check real and effect-only lightning over the live ABI, invalid positions and flags, off-owner rejection, the matching entity spawn packet IDs and copper changes only for real lightning. The live Java probe checks Bukkit views and the CUSTOM event cause for both calls.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "Force-load Nether and End columns and verify height, block edits, plain drops and visual lightning on their own region workers. Reject operations from the wrong region or thread. Mounted difficulty writes use the global owner and the shared Rust difficulty value.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#mounted_world_api_uses_the_destination_owner"
+  },
+  {
     "source": "paper-api/src/main/java/org/bukkit/World.java",
     "kind": "integration",
     "behavior": "An unmodified plugin resolves the flat-world surface through getHighestBlockYAt, drops two emeralds at an exact location and sets Hard difficulty from the global scheduler. The client checks item spawn and stack metadata and the unlocked difficulty update.",

@@ -36,9 +36,11 @@ import org.bukkit.craftbukkit.block.CraftBlockState;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Item;
+import org.bukkit.entity.LightningStrike;
 import org.bukkit.entity.Player;
 import org.bukkit.event.world.ClockTimeSkipEvent;
 import org.bukkit.event.world.TimeSkipEvent;
+import org.bukkit.event.weather.LightningStrikeEvent;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
@@ -71,6 +73,22 @@ final class RustWorld {
     // Only expose the original clock snapshot during the skip callback.
     private record ClockSnapshot(WorldClock clock, long current) {}
     private final ThreadLocal<ClockSnapshot> skipping = new ThreadLocal<>();
+    private static final ThreadLocal<PluginLightning> pluginLightning = new ThreadLocal<>();
+
+    private record PluginLightning(Location at, boolean effect) {}
+
+    // The native event callback runs synchronously inside the spawning call.
+    static LightningStrikeEvent pluginLightningEvent(LightningStrikeEvent event) {
+        var pending = pluginLightning.get();
+        if (pending == null || event.getCause() != LightningStrikeEvent.Cause.COMMAND
+            || !pending.at().equals(event.getLightning().getLocation())) {
+            return event;
+        }
+        pluginLightning.remove();
+        var bolt = event.getLightning();
+        org.mockito.Mockito.doReturn(pending.effect()).when(bolt).isEffect();
+        return new LightningStrikeEvent(event.getWorld(), bolt, LightningStrikeEvent.Cause.CUSTOM);
+    }
 
     String nightSkip(org.bukkit.plugin.PluginManager manager, long current, long amount) {
         var clock = PaperWorldClock.minecraftHolderToBukkit(
@@ -164,6 +182,26 @@ final class RustWorld {
                 if (id == -2) throw new IllegalStateException("Entity spawn requires the destination region owner");
                 if (id <= 0) throw new UnsupportedOperationException("Entity spawn is unavailable");
                 yield spawnedEntity(api, dimension, id, type, at);
+            }
+            case "strikeLightning", "strikeLightningEffect" -> {
+                if (!live) throw new UnsupportedOperationException(method.toString());
+                var at = worldLocation((Location) args[0]).clone();
+                at.checkFinite();
+                at.setYaw(0);
+                at.setPitch(0);
+                boolean effect = method.getName().equals("strikeLightningEffect");
+                int id;
+                var outer = pluginLightning.get();
+                pluginLightning.set(new PluginLightning(at, effect));
+                try {
+                    id = api.strikeLightning(dimension, at.getX(), at.getY(), at.getZ(), effect);
+                } finally {
+                    if (outer == null) pluginLightning.remove();
+                    else pluginLightning.set(outer);
+                }
+                if (id == -2) throw new IllegalStateException("Lightning requires the destination region owner");
+                if (id <= 0) throw new UnsupportedOperationException("Lightning strike is unavailable");
+                yield lightningStrike(id, at, effect);
             }
             case "dropItem", "dropItemNaturally" -> {
                 if (!live || args.length != 2) throw new UnsupportedOperationException(method.toString());
@@ -365,6 +403,17 @@ final class RustWorld {
             case "getType" -> type;
             case "getWorld" -> world;
             case "getLocation" -> entityLocation(at, args);
+            default -> throw new UnsupportedOperationException(method.toString());
+        });
+    }
+
+    private LightningStrike lightningStrike(int id, Location at, boolean effect) {
+        return adapter(LightningStrike.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getEntityId" -> id;
+            case "getType" -> EntityType.LIGHTNING_BOLT;
+            case "getWorld" -> world;
+            case "getLocation" -> entityLocation(at, args);
+            case "isEffect" -> effect;
             default -> throw new UnsupportedOperationException(method.toString());
         });
     }

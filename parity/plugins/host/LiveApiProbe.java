@@ -1,6 +1,8 @@
 import java.net.Socket;
 import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import net.kyori.adventure.text.Component;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -22,12 +24,19 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import org.bukkit.Difficulty;
+import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Server;
 import org.bukkit.block.Furnace;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.LightningStrike;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
+import org.bukkit.event.weather.LightningStrikeEvent;
 import org.bukkit.inventory.ItemStack;
 
 final class LiveApiProbe {
@@ -35,6 +44,12 @@ final class LiveApiProbe {
     private static final BlockPos EDIT = new BlockPos(42, 63, 40);
     private static final int SLOT = 40;
     private static final String MESSAGE = "Rust bridge says héllo";
+    private static final String BROADCAST = "Rust bridge user broadcast";
+    private static final String COMPONENT_BROADCAST = "Rust bridge component broadcast";
+    private static final String PERMITTED_BROADCAST = "Rust bridge permitted broadcast";
+    private static final String LEGACY_BROADCAST = "Rust bridge legacy broadcast";
+    private static final String CONSOLE_BROADCAST = "Rust bridge console broadcast";
+    private static final String DENIED_BROADCAST = "Rust bridge denied broadcast";
     private static volatile boolean previewVerified;
 
     private static void expectFailure(Class<? extends RuntimeException> expected, Runnable write) {
@@ -68,7 +83,77 @@ final class LiveApiProbe {
         expectFailure(UnsupportedOperationException.class, () -> world.dropItem(player.getLocation(), stack));
         expectFailure(UnsupportedOperationException.class, () -> world.dropItemNaturally(player.getLocation(), stack));
         expectFailure(IllegalStateException.class, () -> world.dropItem(player.getLocation().add(50_000, 0, 0), stack));
+        expectFailure(UnsupportedOperationException.class, () -> world.strikeLightningEffect(player.getLocation()));
         previewVerified = true;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void verifyBroadcasts(Player player) {
+        var permission = "bridge.paper";
+        var admin = Server.BROADCAST_CHANNEL_ADMINISTRATIVE;
+        var online = Bukkit.getOnlinePlayers();
+        var console = Bukkit.getConsoleSender();
+        int users = (int) online.stream().filter(p -> p.hasPermission(Server.BROADCAST_CHANNEL_USERS)).count();
+        int permitted = (int) online.stream().filter(p -> p.hasPermission(permission)).count();
+        if (!player.hasPermission(permission) || player.hasPermission(admin)
+            || !console.hasPermission(Server.BROADCAST_CHANNEL_USERS) || !console.hasPermission(admin)) {
+            throw new AssertionError("Unexpected broadcast fixture permissions");
+        }
+        var counts = java.util.List.of(
+            Bukkit.broadcastMessage(BROADCAST),
+            Bukkit.broadcast(Component.text(COMPONENT_BROADCAST)),
+            Bukkit.broadcast(Component.text(PERMITTED_BROADCAST), permission),
+            Bukkit.broadcast("§a" + LEGACY_BROADCAST, permission),
+            Bukkit.broadcast(Component.text(CONSOLE_BROADCAST), admin),
+            Bukkit.broadcast(Component.text(DENIED_BROADCAST), "bridge.missing"));
+        var expected = java.util.List.of(users + 1, users + 1, permitted + 1, permitted + 1, 1, 0);
+        if (!counts.equals(expected)) {
+            throw new AssertionError("Broadcast counts " + counts + " expected " + expected);
+        }
+    }
+
+    private static int[] verifyLightning(LiveHost host, Location at) {
+        var world = at.getWorld();
+        expectFailure(IllegalArgumentException.class, () -> world.strikeLightning(null));
+        expectFailure(IllegalArgumentException.class, () -> world.strikeLightningEffect(new Location(null, 0, 64, 0)));
+        CompletableFuture.runAsync(() -> {
+            expectFailure(IllegalStateException.class, () -> world.strikeLightning(at));
+            expectFailure(IllegalStateException.class, () -> world.strikeLightningEffect(at));
+        }).join();
+
+        var plugin = host.manager.getPlugin("BridgePaper");
+        var listener = new Listener() {};
+        var events = new java.util.HashMap<Integer, Boolean>();
+        host.manager.registerEvent(LightningStrikeEvent.class, listener, EventPriority.NORMAL, (ignored, event) -> {
+            var strike = (LightningStrikeEvent) event;
+            if (strike.getCause() == LightningStrikeEvent.Cause.CUSTOM && strike.getWorld() == world) {
+                var bolt = strike.getLightning();
+                events.put(bolt.getEntityId(), bolt.isEffect());
+            }
+        }, plugin);
+        try {
+            var realAt = at.clone().add(0, 14, 0);
+            var effect = world.strikeLightningEffect(at);
+            var real = world.strikeLightning(realAt);
+            checkLightning(effect, at, true);
+            checkLightning(real, realAt, false);
+            if (effect.getEntityId() == real.getEntityId()
+                || !Boolean.TRUE.equals(events.get(effect.getEntityId()))
+                || !Boolean.FALSE.equals(events.get(real.getEntityId()))) {
+                throw new AssertionError("Missing custom lightning events");
+            }
+            return new int[]{effect.getEntityId(), real.getEntityId()};
+        } finally {
+            HandlerList.unregisterAll(listener);
+        }
+    }
+
+    private static void checkLightning(LightningStrike bolt, Location at, boolean effect) {
+        if (bolt.getEntityId() <= 0 || bolt.isEffect() != effect || bolt.getWorld() != at.getWorld()
+            || bolt.getType() != EntityType.LIGHTNING_BOLT
+            || !bolt.getLocation().toVector().equals(at.toVector())) {
+            throw new AssertionError("Unexpected lightning view");
+        }
     }
 
     static void verify(LiveHost host, Player player) {
@@ -118,8 +203,15 @@ final class LiveApiProbe {
                 throw new AssertionError("Nearby player query crossed dimensions");
             }
             expectFailure(IllegalArgumentException.class, () -> world.getNearbyEntities(otherLocation, 4, 4, 4));
+            expectFailure(IllegalStateException.class, () -> otherWorld.getHighestBlockYAt(otherLocation));
+            expectFailure(IllegalStateException.class, () -> otherWorld.getBlockAt(otherLocation).setType(Material.STONE, false));
+            expectFailure(IllegalStateException.class, () -> otherWorld.dropItem(otherLocation, new ItemStack(Material.DIAMOND)));
+            expectFailure(IllegalStateException.class, () -> otherWorld.strikeLightningEffect(otherLocation));
+            expectFailure(IllegalStateException.class, () -> otherWorld.setDifficulty(Difficulty.HARD));
         }
         var spawnLocation = location.clone().add(1, 2, 0);
+        int[] bolts = verifyLightning(host, spawnLocation);
+        verifyBroadcasts(player);
         CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class,
             () -> world.spawnEntity(spawnLocation, EntityType.SHEEP))).join();
         var sheep = world.spawnEntity(spawnLocation, EntityType.SHEEP);
@@ -209,7 +301,7 @@ final class LiveApiProbe {
             || api.playerSendMessage(Integer.MAX_VALUE, MESSAGE) != 0
             || api.playerSendMessage(id, "é".repeat(4097)) >= 0
             || api.playerSendMessage(id, MESSAGE + " " + sheep.getEntityId() + " " + dropped.getEntityId()
-                + " " + natural.getEntityId()) != 1
+                + " " + natural.getEntityId() + " " + bolts[0] + " " + bolts[1]) != 1
             || api.playerSetGameMode(Integer.MAX_VALUE, 0) != 0
             || api.playerSetGameMode(id, 4) >= 0
             || api.playerSetItem(Integer.MAX_VALUE, SLOT, "minecraft:diamond", 3) != 0
@@ -287,17 +379,27 @@ final class LiveApiProbe {
             boolean changedMode = false, oak = false, birch = false, set = false, cleared = false;
             boolean vitals = false, hard = false;
             int sheepId = -1, droppedId = -1, naturalId = -1;
+            int effectId = -1, strikeId = -1;
             var itemSpawns = new HashSet<Integer>();
+            var lightningSpawns = new HashSet<Integer>();
+            var broadcasts = new HashSet<String>();
+            var expectedBroadcasts = Set.of(BROADCAST, COMPONENT_BROADCAST, PERMITTED_BROADCAST, LEGACY_BROADCAST);
             var sheepSpawns = new HashSet<Integer>();
             var sheepRemovals = new HashSet<Integer>();
             while (!changedMode || !oak || !birch || !cleared || !vitals || !hard || !sheepRemovals.contains(sheepId)
-                || !itemSpawns.contains(droppedId) || !itemSpawns.contains(naturalId)) {
+                || !itemSpawns.contains(droppedId) || !itemSpawns.contains(naturalId)
+                || !lightningSpawns.contains(effectId) || !lightningSpawns.contains(strikeId)
+                || !broadcasts.containsAll(expectedBroadcasts)) {
                 var packet = client.receivePlayPacket();
                 if (packet instanceof ClientboundAddEntityPacket add && add.getType() == EntityTypes.SHEEP && add.getId() > 0) {
                     sheepSpawns.add(add.getId());
                 }
                 if (packet instanceof ClientboundAddEntityPacket add && add.getType() == EntityTypes.ITEM && add.getId() > 0) {
                     itemSpawns.add(add.getId());
+                }
+                if (packet instanceof ClientboundAddEntityPacket add && add.getType() == EntityTypes.LIGHTNING_BOLT
+                    && add.getId() > 0) {
+                    lightningSpawns.add(add.getId());
                 }
                 if (packet instanceof ClientboundChangeDifficultyPacket change
                     && change.difficulty() == net.minecraft.world.Difficulty.HARD && !change.locked()) {
@@ -314,11 +416,17 @@ final class LiveApiProbe {
                 }
                 if (packet instanceof ClientboundSystemChatPacket chat && !chat.overlay()) {
                     var message = chat.content().getString();
+                    if (message.equals(CONSOLE_BROADCAST) || message.equals(DENIED_BROADCAST)) {
+                        throw new AssertionError("Received a broadcast without its permission");
+                    }
+                    if (expectedBroadcasts.contains(message)) broadcasts.add(message);
                     if (message.startsWith(MESSAGE + " ")) {
                         var ids = message.substring(MESSAGE.length() + 1).split(" ");
                         sheepId = Integer.parseInt(ids[0]);
                         droppedId = Integer.parseInt(ids[1]);
                         naturalId = Integer.parseInt(ids[2]);
+                        effectId = Integer.parseInt(ids[3]);
+                        strikeId = Integer.parseInt(ids[4]);
                     }
                 }
                 if (packet instanceof ClientboundGameEventPacket event

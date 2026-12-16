@@ -2,7 +2,31 @@
 
 use rustolia::{auxiliary::EntityPose, play::PluginBlockError, properties::Difficulty};
 
-use PluginBlockError::Unavailable;
+use PluginBlockError::{Unavailable, WrongOwner};
+
+pub(crate) fn strike_lightning(dimension: i32, pos: [f64; 3], effect_only: i32) -> Option<i32> {
+    let effect_only = match effect_only {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let live = crate::plugins::live_access()?;
+    let world = live.dimension(dimension)?;
+    if crate::live::in_event_frame() {
+        let pose = EntityPose {
+            pos,
+            ..EntityPose::default()
+        };
+        if world.scheduler().owns(pose.chunk()) {
+            return None;
+        }
+    }
+    match world.plugin_strike_lightning(pos, effect_only) {
+        Ok(id) => Some(id),
+        Err(WrongOwner) => Some(-2),
+        Err(Unavailable) => None,
+    }
+}
 
 pub(crate) fn drop_item(
     dimension: i32,
@@ -48,10 +72,15 @@ pub(crate) fn set_difficulty(dimension: i32, value: i32) -> Result<(), PluginBlo
         3 => Difficulty::Hard,
         _ => return Err(Unavailable),
     };
-    if dimension != 0 {
-        return Err(Unavailable);
-    }
-    crate::plugins::live_access().ok_or(Unavailable)?.rules[0]
+    let live = crate::plugins::live_access().ok_or(Unavailable)?;
+    let dimension = usize::try_from(dimension).map_err(|_| Unavailable)?;
+    live.rules
+        .get(dimension)
+        .and_then(Option::as_ref)
+        .ok_or(Unavailable)?;
+    // Mounted Rust worlds share the saved difficulty and the host exposes
+    // the Overworld global scheduler. Validate the target before updating it.
+    live.rules[0]
         .as_ref()
         .ok_or(Unavailable)?
         .plugin_set_difficulty(difficulty)
