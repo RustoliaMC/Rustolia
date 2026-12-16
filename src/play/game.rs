@@ -59,7 +59,7 @@ mod pick;
 mod portal;
 mod profiles;
 mod raid;
-mod recipe_book;
+pub(super) mod recipe_book;
 pub use raid::RaidBar;
 mod region_bars;
 mod riding;
@@ -561,7 +561,7 @@ struct Player {
     scoreboard_tags: Arc<std::sync::Mutex<crate::auxiliary::EntityTags>>,
     warden: Arc<std::sync::Mutex<crate::player_data::WardenTracker>>,
     advancements: Option<advancements::Progress>,
-    recipe_book: Option<crate::player_data::RecipeBookState>,
+    recipe_book: Option<Arc<recipe_book::LiveBook>>,
     displays: region_bars::Displays,
     attributes: crate::attributes::Attributes,
     attribute_packet: Option<Arc<[u8]>>,
@@ -1080,6 +1080,8 @@ pub(super) fn run(
     if let Some(progress) = &player.advancements {
         slot.attach_advancements(progress.live.clone());
     }
+    slot.attach_recipe_book(player.recipe_book.clone());
+    slot.publish_spawnpoint(player.life.respawn.clone());
     slot.attach_persistent_data(player.persistent_data.clone());
     slot.attach_tags(player.scoreboard_tags.clone(), player.experience.level);
     slot.remember_waypoint(&player.waypoint);
@@ -1308,6 +1310,7 @@ pub(super) fn run(
                 session.sync_time()?;
                 player.stats.drain(&session);
                 player.advance_owner_events(&mut session)?;
+                player.flush_recipe_edits(&mut session)?;
                 player.poll_commands(&mut session)?;
                 if player.post_effects.dirty {
                     player.send_post_effects(&mut session)?;

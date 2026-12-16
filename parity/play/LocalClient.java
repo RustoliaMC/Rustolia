@@ -652,6 +652,10 @@ public final class LocalClient {
         return packet instanceof ClientboundForgetLevelChunkPacket forget && fringeChunks.remove(forget.pos());
     }
 
+    ClientboundRecipeBookAddPacket initialRecipeBook() {
+        return initialRecipes;
+    }
+
     Packet<?> receivePlayPacket() throws Exception {
         return receive(client);
     }

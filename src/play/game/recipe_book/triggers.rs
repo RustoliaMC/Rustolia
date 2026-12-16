@@ -128,7 +128,7 @@ impl Player {
                 || self
                     .recipe_book
                     .as_ref()
-                    .is_some_and(|state| state.known.contains(name))
+                    .is_some_and(|state| state.contains(name))
             {
                 continue;
             }
@@ -136,7 +136,7 @@ impl Player {
             if self
                 .recipe_book
                 .as_ref()
-                .is_some_and(|state| !state.known.contains(name))
+                .is_some_and(|state| !state.contains(name))
             {
                 session.recipe_watch.vetoed.insert(name.to_owned());
             }

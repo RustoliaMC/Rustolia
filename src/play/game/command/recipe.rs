@@ -124,11 +124,6 @@ impl Player {
             if receipt.as_ref().is_some_and(|r| !r.pending()) {
                 return Ok(());
             }
-            // The limited-crafting menu caches a monotonically growing set by
-            // length. Refresh any pending discoveries before removing keys.
-            if !give {
-                self.refresh_crafting_limit(session)?;
-            }
             let count = if give {
                 self.award_displays(session, names.iter().map(String::as_str))?
             } else {
@@ -137,7 +132,6 @@ impl Player {
             if count == 0 {
                 unchanged(give)
             } else {
-                self.refresh_crafting_limit(session)?;
                 let member =
                     team::member(&slot.name, true, session.time.teams().by_member(&slot.name));
                 success(give, count as i32, member, false)

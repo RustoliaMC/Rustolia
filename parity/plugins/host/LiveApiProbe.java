@@ -3039,12 +3039,26 @@ final class LiveApiProbe {
         done.get(15, java.util.concurrent.TimeUnit.SECONDS);
     }
 
+    private static void onPlayer(Player player, Plugin plugin, Runnable check) throws Exception {
+        var done = new CompletableFuture<Void>();
+        player.getScheduler().run(plugin, task -> {
+            try {
+                check.run();
+                done.complete(null);
+            } catch (Throwable error) {
+                done.completeExceptionally(error);
+            }
+        }, () -> done.completeExceptionally(new AssertionError("Player retired")));
+        done.get(15, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
     private static void expectUnload(WorldUnloadResult expected, java.util.function.Consumer<java.util.function.Consumer<WorldUnloadResult>> unload) {
         var results = new ArrayList<WorldUnloadResult>();
         unload.accept(results::add);
         if (!results.equals(List.of(expected))) throw new AssertionError("World unload results " + results + ", expected " + expected);
     }
 
+    @SuppressWarnings("deprecation")
     static void verifyMountedWorlds(LiveHost host, int port) throws Exception {
         var server = Bukkit.getServer();
         var overworld = host.worlds.world(0);
@@ -3092,6 +3106,17 @@ final class LiveApiProbe {
             awaitWorldState(() -> !client.isAlive() || nether.getPlayers().stream().anyMatch(player -> player.getName().equals(name)),
                 "Nether player never appeared");
             if (!client.isAlive()) throw new AssertionError("Mounted-world client exited during login");
+            var player = nether.getPlayers().stream().filter(candidate -> candidate.getName().equals(name)).findFirst().orElseThrow();
+            var remoteSpawn = new Location(end, -3100, 72, 1100, 123F, -32F);
+            onPlayer(player, plugin, () -> {
+                player.setBedSpawnLocation(remoteSpawn, true);
+                if (!remoteSpawn.equals(player.getRespawnLocation(true))
+                    || !remoteSpawn.equals(player.getPotentialRespawnLocation())
+                    || !host.api.playerRespawn(player.getEntityId()).forced()
+                    || end.isChunkLoaded(remoteSpawn.getBlockX() >> 4, remoteSpawn.getBlockZ() >> 4)) {
+                    throw new AssertionError("Cross-dimension spawn did not preserve the point without loading terrain");
+                }
+            });
             var listener = new Listener() {};
             var events = new java.util.concurrent.atomic.AtomicInteger();
             host.manager.registerEvent(WorldUnloadAsyncEvent.class, listener, EventPriority.NORMAL, (ignored, raw) -> {
@@ -3178,7 +3203,16 @@ final class LiveApiProbe {
             } finally {
                 HandlerList.unregisterAll(listener);
             }
-            var player = nether.getPlayers().stream().filter(candidate -> candidate.getName().equals(name)).findFirst().orElseThrow();
+            onPlayer(player, plugin, () -> {
+                if (player.getRespawnLocation(false) != null || player.getPotentialRespawnLocation() != null) {
+                    throw new AssertionError("Respawn getters exposed a point in an unloaded world");
+                }
+                expectFailure(IllegalArgumentException.class, () -> player.setRespawnLocation(remoteSpawn));
+                var foreign = org.mockito.Mockito.mock(World.class);
+                expectFailure(IllegalArgumentException.class,
+                    () -> player.setRespawnLocation(new Location(foreign, 0, 64, 0), false));
+                player.setBedSpawnLocation(null);
+            });
             if (host.api.playerSendMessage(player.getEntityId(), "mounted world probe complete") != 1
                 || !client.waitFor(20, java.util.concurrent.TimeUnit.SECONDS) || client.exitValue() != 0) {
                 throw new AssertionError("Mounted-world client did not receive completion");
@@ -3368,6 +3402,195 @@ final class LiveApiProbe {
 
     private static final NamespacedKey ADVANCEMENT_ROOT = NamespacedKey.minecraft("story/root");
     private static final NamespacedKey ADVANCEMENT_CHILD = NamespacedKey.minecraft("story/mine_stone");
+
+    private static final NamespacedKey STORAGE_KEPT = NamespacedKey.minecraft("oak_planks");
+    private static final NamespacedKey STORAGE_REMOVED = NamespacedKey.minecraft("map_cloning");
+    private static final NamespacedKey STORAGE_VETOED = NamespacedKey.minecraft("birch_planks");
+    private static final int STORAGE_KEPT_DISPLAY = 1012;
+    private static final Set<Integer> STORAGE_REMOVED_DISPLAYS = Set.of(936, 937, 938, 939, 940, 941, 942, 943);
+    private static final String STORAGE_PLAYER = "PlayerStorage";
+
+    @SuppressWarnings("deprecation")
+    static void verifyRecipeBookAndRespawn(LiveHost host, int port, int phase) throws Exception {
+        var plugin = host.manager.getPlugin("BridgePaper");
+        var executable = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        var client = new ProcessBuilder(executable, "-cp", System.getProperty("java.class.path"),
+            LiveApiProbe.class.getName(), Integer.toString(port), "player-storage", Integer.toString(phase))
+            .inheritIO().start();
+        var listeners = new Listener() {};
+        try {
+            awaitWorldState(() -> Bukkit.getOnlinePlayers().stream().anyMatch(p -> p.getName().equals(STORAGE_PLAYER)),
+                "Storage player did not join");
+            var player = Bukkit.getOnlinePlayers().stream().filter(p -> p.getName().equals(STORAGE_PLAYER))
+                .findFirst().orElseThrow();
+            var world = host.worlds.world(0);
+            var proposed = new Location(world, 3100.9, 70.5, -210.3, 397F, -108F);
+            var edited = new Location(world, -3000.2, 82.9, 220.1, -73.5F, 26.5F);
+            var saved = new Location(world, -3001, 82, 220, -73.5F, 26.5F);
+            for (Runnable call : List.<Runnable>of(
+                () -> player.discoverRecipe(STORAGE_KEPT), () -> player.discoverRecipes(List.of(STORAGE_KEPT)),
+                () -> player.undiscoverRecipe(STORAGE_KEPT), () -> player.undiscoverRecipes(List.of(STORAGE_KEPT)),
+                () -> player.hasDiscoveredRecipe(STORAGE_KEPT), player::getDiscoveredRecipes,
+                player::getRespawnLocation, () -> player.getRespawnLocation(false),
+                player::getBedSpawnLocation, player::getPotentialRespawnLocation,
+                () -> player.setRespawnLocation(null), () -> player.setRespawnLocation(proposed, true),
+                () -> player.setBedSpawnLocation(null), () -> player.setBedSpawnLocation(proposed, true))) {
+                expectFailureMessage(IllegalStateException.class, "Not on player owner", call);
+            }
+
+            var recipes = new ArrayList<NamespacedKey>();
+            host.manager.registerEvent(org.bukkit.event.player.PlayerRecipeDiscoverEvent.class, listeners,
+                EventPriority.NORMAL, (ignore, raw) -> {
+                    var event = (org.bukkit.event.player.PlayerRecipeDiscoverEvent) raw;
+                    var key = event.getRecipe();
+                    if (event.getPlayer() != player || !Bukkit.isOwnedByCurrentRegion(player)
+                        || player.hasDiscoveredRecipe(key) || player.discoverRecipe(key)) {
+                        throw new AssertionError("Incorrect discovery event owner or reentrant state");
+                    }
+                    recipes.add(key);
+                    event.setCancelled(key.equals(STORAGE_VETOED));
+                    event.shouldShowNotification(key.equals(STORAGE_KEPT));
+                }, plugin);
+
+            var spawnEvents = new ArrayList<Boolean>();
+            host.manager.registerEvent(com.destroystokyo.paper.event.player.PlayerSetSpawnEvent.class, listeners,
+                EventPriority.NORMAL, (ignore, raw) -> {
+                    var event = (com.destroystokyo.paper.event.player.PlayerSetSpawnEvent) raw;
+                    boolean clear = event.getLocation() == null;
+                    if (event.getPlayer() != player || !Bukkit.isOwnedByCurrentRegion(player)
+                        || event.getCause() != com.destroystokyo.paper.event.player.PlayerSetSpawnEvent.Cause.PLUGIN
+                        || event.willNotifyPlayer() || event.getNotification() != null
+                        || (!clear && !event.getLocation().equals(new Location(world, 3100, 70, -211, 37F, -90F)))) {
+                        throw new AssertionError("Incorrect spawn proposal or owner");
+                    }
+                    spawnEvents.add(clear);
+                    if (phase == 0 && spawnEvents.size() == 1) {
+                        if (!event.isForced()) throw new AssertionError("Explicit force was lost");
+                        event.setCancelled(true);
+                    } else if (!clear) {
+                        if (event.isForced()) throw new AssertionError("Default spawn was forced");
+                        event.setLocation(edited);
+                        event.setForced(true);
+                        boolean notify = spawnEvents.size() == 2;
+                        event.setNotification(Component.text(notify ? "storage spawn notice" : "storage suppressed notice"));
+                        event.setNotifyPlayer(notify);
+                    }
+                }, plugin);
+
+            var checked = new CompletableFuture<Void>();
+            player.getScheduler().run(plugin, task -> {
+                try {
+                    var before = player.getDiscoveredRecipes();
+                    var point = phase == 1 ? saved : null;
+                    if (!Objects.equals(player.getRespawnLocation(false), point)
+                        || !Objects.equals(player.getRespawnLocation(true), point)
+                        || !Objects.equals(player.getRespawnLocation(), point)
+                        || !Objects.equals(player.getBedSpawnLocation(), point)
+                        || !Objects.equals(player.getPotentialRespawnLocation(), point)
+                        || !before.equals(phase == 0 ? Set.of() : Set.of(STORAGE_KEPT))) {
+                        throw new AssertionError("Unexpected initial or reopened storage " + before);
+                    }
+                    expectFailure(UnsupportedOperationException.class, () -> before.add(STORAGE_VETOED));
+                    if (phase == 0) {
+                        expectFailure(NullPointerException.class, () -> player.discoverRecipe(null));
+                        expectFailure(NullPointerException.class, () -> player.undiscoverRecipe(null));
+                        expectFailure(NullPointerException.class, () -> player.discoverRecipes(null));
+                        expectFailure(NullPointerException.class, () -> player.undiscoverRecipes(null));
+                        expectFailure(NullPointerException.class,
+                            () -> player.discoverRecipes(java.util.Arrays.asList(STORAGE_KEPT, null)));
+                        expectFailure(IllegalArgumentException.class, () -> player.hasDiscoveredRecipe(null));
+                        expectFailure(IllegalArgumentException.class, () -> player.setRespawnLocation(new Location(null, 0, 64, 0)));
+                        var missing = new NamespacedKey("probe", "missing");
+                        if (player.discoverRecipe(STORAGE_VETOED) || !player.discoverRecipe(STORAGE_KEPT)
+                            || player.discoverRecipe(STORAGE_KEPT)
+                            || player.discoverRecipes(List.of(STORAGE_REMOVED, STORAGE_KEPT, STORAGE_REMOVED, missing)) != 1
+                            || !player.getDiscoveredRecipes().equals(Set.of(STORAGE_KEPT, STORAGE_REMOVED))
+                            || player.undiscoverRecipes(List.of(STORAGE_REMOVED, STORAGE_REMOVED, missing)) != 1
+                            || player.undiscoverRecipe(STORAGE_REMOVED) || player.hasDiscoveredRecipe(STORAGE_REMOVED)
+                            || !player.hasDiscoveredRecipe(STORAGE_KEPT) || !before.isEmpty()
+                            || !recipes.equals(List.of(STORAGE_VETOED, STORAGE_KEPT, STORAGE_REMOVED))) {
+                            throw new AssertionError("Unexpected discovery counts, state or events " + recipes);
+                        }
+                        player.setRespawnLocation(proposed, true);
+                        if (player.getRespawnLocation() != null) throw new AssertionError("Spawn veto was ignored");
+                        player.setBedSpawnLocation(proposed);
+                        player.setRespawnLocation(proposed);
+                        if (!saved.equals(player.getRespawnLocation()) || !saved.equals(player.getPotentialRespawnLocation())
+                            || !host.api.playerRespawn(player.getEntityId()).forced()
+                            || !spawnEvents.equals(List.of(false, false, false))) {
+                            throw new AssertionError("Spawn event edit was not applied");
+                        }
+                        player.getBedSpawnLocation().setX(0);
+                        if (!saved.equals(player.getBedSpawnLocation())) throw new AssertionError("Getter exposed a mutable view");
+                    } else if (phase == 1) {
+                        if (!host.api.playerRespawn(player.getEntityId()).forced()) throw new AssertionError("Force was lost on reopen");
+                        player.setRespawnLocation(null, true);
+                        if (player.getRespawnLocation() != null || !spawnEvents.equals(List.of(true))) {
+                            throw new AssertionError("Null spawn was not cleared");
+                        }
+                    } else {
+                        player.setRespawnLocation(null);
+                        if (player.getPotentialRespawnLocation() != null || !spawnEvents.equals(List.of(true))) {
+                            throw new AssertionError("Null overload changed a cleared spawn");
+                        }
+                    }
+                    player.sendMessage(Component.text("storage checks complete"));
+                    checked.complete(null);
+                } catch (Throwable error) {
+                    checked.completeExceptionally(error);
+                }
+            }, () -> checked.completeExceptionally(new AssertionError("Storage player retired")));
+            checked.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            if (!client.waitFor(20, java.util.concurrent.TimeUnit.SECONDS) || client.exitValue() != 0) {
+                throw new AssertionError("Recipe book or spawn notification TCP verification failed");
+            }
+        } finally {
+            HandlerList.unregisterAll(listeners);
+            if (client.isAlive()) client.destroyForcibly().waitFor();
+        }
+    }
+
+    private static void joinPlayerStorageProbe(int port, int phase) throws Exception {
+        try (var socket = new Socket()) {
+            var client = new LocalClient(socket, port, STORAGE_PLAYER, null);
+            client.accept(client.join(new Vec3(40.5, 64, 40.5)));
+            var initial = client.initialRecipeBook();
+            if (initial == null || !initial.replace()
+                || !initial.entries().stream().map(e -> e.contents().id().index()).toList()
+                    .equals(phase == 0 ? List.of() : List.of(STORAGE_KEPT_DISPLAY))) {
+                throw new AssertionError("Unexpected initial recipe replacement " + initial);
+            }
+            var added = new java.util.HashSet<Integer>();
+            var removed = new java.util.HashSet<Integer>();
+            boolean notice = false, done = false;
+            while (!done || (phase == 0 && (added.size() != 9 || removed.size() != 8 || !notice))) {
+                var packet = client.receivePlayPacket();
+                if (packet instanceof net.minecraft.network.protocol.game.ClientboundRecipeBookAddPacket add) {
+                    for (var entry : add.entries()) {
+                        int display = entry.contents().id().index();
+                        boolean kept = display == STORAGE_KEPT_DISPLAY;
+                        if (phase != 0 || add.replace() || !added.add(display) || !entry.highlight()
+                            || entry.notification() != kept || (!kept && !STORAGE_REMOVED_DISPLAYS.contains(display))) {
+                            throw new AssertionError("Unexpected recipe add " + entry);
+                        }
+                    }
+                } else if (packet instanceof net.minecraft.network.protocol.game.ClientboundRecipeBookRemovePacket remove) {
+                    for (var display : remove.recipes()) {
+                        if (!STORAGE_REMOVED_DISPLAYS.contains(display.index()) || !added.contains(display.index())
+                            || !removed.add(display.index())) throw new AssertionError("Unexpected recipe removal " + display);
+                    }
+                } else if (packet instanceof ClientboundSystemChatPacket chat && !chat.overlay()) {
+                    String text = chat.content().getString();
+                    if (text.equals("storage spawn notice")) {
+                        if (notice || phase != 0) throw new AssertionError("Unexpected spawn notification");
+                        notice = true;
+                    }
+                    if (text.equals("storage suppressed notice")) throw new AssertionError("Disabled spawn notice reached the client");
+                    if (text.equals("storage checks complete")) done = true;
+                }
+            }
+        }
+    }
 
     static void verifyAdvancementsAndAsyncChunks(LiveHost host, int port, boolean reopen) throws Exception {
         var server = Bukkit.getServer();
@@ -3970,6 +4193,10 @@ final class LiveApiProbe {
         }
         if (args.length == 2 && args[1].equals("worlds")) {
             joinMountedWorld(Integer.parseInt(args[0]));
+            return;
+        }
+        if (args.length == 3 && args[1].equals("player-storage")) {
+            joinPlayerStorageProbe(Integer.parseInt(args[0]), Integer.parseInt(args[2]));
             return;
         }
         if (args.length == 3 && (args[1].equals("advancements") || args[1].equals("advancements-reopen"))) {

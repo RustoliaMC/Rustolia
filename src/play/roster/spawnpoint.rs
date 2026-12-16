@@ -1,6 +1,7 @@
-//! Keep only the latest command for this login. The connection drains it
-//! before checking a bed, resolving a respawn or taking a player snapshot.
+//! A login shares its current spawn point with owner callbacks. The
+//! connection snapshots it before resolving a respawn or saving the player.
 use super::*;
+use crate::play::PluginBlockError::Unavailable;
 use crate::player_data::RespawnConfig;
 
 #[derive(Default)]
@@ -10,6 +11,21 @@ pub(super) struct Mailbox {
     closed: bool,
 }
 
+impl Mailbox {
+    fn replace(&mut self, point: Option<RespawnConfig>) -> bool {
+        if self.closed {
+            return false;
+        }
+        self.point = point;
+        true
+    }
+
+    fn snapshot(&mut self, closing: bool) -> Option<RespawnConfig> {
+        self.closed |= closing;
+        self.point.clone()
+    }
+}
+
 #[derive(Default)]
 struct Batch {
     visited: bool,
@@ -17,6 +33,17 @@ struct Batch {
 }
 
 impl Slot {
+    pub(in crate::play) fn publish_spawnpoint(&self, point: Option<RespawnConfig>) {
+        self.spawnpoint_writer()(point);
+    }
+
+    pub(in crate::play) fn spawnpoint_writer(&self) -> impl FnOnce(Option<RespawnConfig>) + use<> {
+        let spawnpoint = self.spawnpoint.clone();
+        move |point| {
+            spawnpoint.lock().unwrap().replace(point);
+        }
+    }
+
     pub(in crate::play) fn take_spawn_notices(&self) -> u8 {
         std::mem::take(&mut self.spawnpoint.lock().unwrap().notices)
     }
@@ -26,10 +53,35 @@ impl Slot {
         saved: &mut Option<RespawnConfig>,
         closing: bool,
     ) {
-        let mut pending = self.spawnpoint.lock().unwrap();
-        pending.closed |= closing;
-        if let Some(point) = pending.point.take() {
-            *saved = Some(point);
+        *saved = self.spawnpoint.lock().unwrap().snapshot(closing);
+    }
+}
+
+impl PlayerEntities {
+    fn plugin_spawnpoint(&self, id: i32) -> Result<Arc<Mutex<Mailbox>>, PluginBlockError> {
+        self.check_plugin_owner(id)?;
+        let peers = self.peers.upgrade().ok_or(Unavailable)?;
+        let peers = peers.lock().unwrap();
+        Ok(self.peer(&peers, id).ok_or(Unavailable)?.spawnpoint.clone())
+    }
+
+    pub fn plugin_respawn_config(
+        &self,
+        id: i32,
+    ) -> Result<Option<RespawnConfig>, PluginBlockError> {
+        Ok(self.plugin_spawnpoint(id)?.lock().unwrap().point.clone())
+    }
+
+    pub fn plugin_set_respawn_config(
+        &self,
+        id: i32,
+        point: Option<RespawnConfig>,
+    ) -> Result<(), PluginBlockError> {
+        let mailbox = self.plugin_spawnpoint(id)?;
+        if mailbox.lock().unwrap().replace(point) {
+            Ok(())
+        } else {
+            Err(Unavailable)
         }
     }
 }
@@ -151,7 +203,7 @@ impl Roster {
                             .as_ref()
                             .is_none_or(|edited| valid(edited, &point.dimension))
                     {
-                        pending.point = reply.spawn.or(Some(point));
+                        pending.replace(reply.spawn.or(Some(point)));
                         if reply.spawn_notify == Some(true) {
                             pending.notices = pending.notices.saturating_add(1);
                         }
@@ -187,4 +239,23 @@ impl Roster {
         // CommandResponseTracker sends the plural form with a count of 0.
         Ok(batch.names)
     }
+}
+
+#[test]
+fn spawnpoint_snapshot_keeps_clears_and_seals_the_login() {
+    let mut mailbox = Mailbox::default();
+    let point = RespawnConfig {
+        dimension: "minecraft:the_end".into(),
+        pos: [-33, 80, 19],
+        rotation: [-125., 30.],
+        forced: true,
+    };
+
+    assert!(mailbox.replace(Some(point.clone())));
+    assert_eq!(mailbox.snapshot(false), Some(point.clone()));
+    assert_eq!(mailbox.snapshot(false), Some(point.clone()));
+    assert!(mailbox.replace(None));
+    assert_eq!(mailbox.snapshot(true), None);
+    assert!(!mailbox.replace(Some(point)));
+    assert_eq!(mailbox.snapshot(false), None);
 }

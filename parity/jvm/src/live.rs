@@ -1011,6 +1011,11 @@ fn load_gameplay(
         .transpose()
         .inspect_err(|err| eprintln!("Live anvil rules load failed: {err}"))
         .ok()?;
+    settings.recipes = std::env::var_os("RUSTOLIA_PLUGIN_CRAFTING")
+        .map(|path| rustolia::crafting::RecipeBook::load(path, registry).map(Arc::new))
+        .transpose()
+        .inspect_err(|err| eprintln!("Live crafting tables load failed: {err}"))
+        .ok()?;
     settings.furnaces = std::env::var_os("RUSTOLIA_PLUGIN_FURNACES")
         .map(|path| rustolia::furnace::Furnaces::load(path, registry).map(Arc::new))
         .transpose()

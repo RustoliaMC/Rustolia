@@ -239,6 +239,7 @@ final class CommandBridge {
 
     void attach(org.bukkit.craftbukkit.entity.CraftPlayer player) {
         admission.bindPlayer(player);
+        PlayerRecipeAndRespawn.attach(host, player);
         int id = player.getEntityId();
         when(player.getVelocity()).thenAnswer(call -> {
             var velocity = host.api.playerVelocity(id);

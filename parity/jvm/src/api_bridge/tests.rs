@@ -5616,3 +5616,262 @@ fn live_advancement_progress_and_async_chunks_over_tcp() -> std::io::Result<()> 
     })();
     outcome.and(fs::remove_dir_all(dir))
 }
+
+#[test]
+fn player_recipe_and_respawn_abi_rejects_invalid_and_inactive_calls() {
+    use crate::{
+        rustolia_plugin_api_player_recipe as recipe,
+        rustolia_plugin_api_player_recipe_keys as keys,
+        rustolia_plugin_api_player_respawn as respawn,
+        rustolia_plugin_api_player_set_respawn as set,
+    };
+    extern "C" fn read(_: i32) -> i32 {
+        i32::from(b'x')
+    }
+    extern "C" fn visit(_: i32, _: i32, _: i64) {
+        panic!("Inactive calls cannot visit a snapshot");
+    }
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    assert_eq!(recipe(1, 0, 1, Some(read), None), -1);
+    assert_eq!(recipe(1, 1, 1, Some(read), None), -1);
+    assert_eq!(recipe(1, 2, 32768, Some(read), None), -1);
+    assert_eq!(keys(1, Some(visit)), -1);
+    assert_eq!(respawn(1, Some(visit)), -1);
+    assert_eq!(set(1, -1, 0, 0, 0, 0., 0., 0), -1);
+}
+
+#[test]
+#[ignore = "requires the pinned Canvas registry and crafting snapshots"]
+fn live_player_recipe_and_respawn_storage_over_tcp() -> std::io::Result<()> {
+    use super::player_storage as api;
+    use crate::rustolia_plugin_api_player_set_respawn as set;
+    use rustolia::{
+        crafting::{RECIPE_BOOK_ADD, RECIPE_BOOK_REMOVE, RecipeBook, book_add, book_remove},
+        play::{LocalServer, PlaySettings, PlayerEventKind},
+        player_data::{PlayerStore, RespawnConfig},
+    };
+    use std::{fs, io, path::PathBuf};
+
+    const KEEP: &str = "minecraft:oak_planks";
+    const REMOVE: &str = "minecraft:map_cloning";
+    const VETO: &str = "minecraft:birch_planks";
+    const ROTATION: [f32; 2] = [-73.5, 26.5];
+    const POSITION: [i32; 3] = [-3001, 82, 220];
+
+    thread_local! {
+        static BYTES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+    extern "C" fn collect(length: i32, offset: i32, word: i64) {
+        BYTES.with_borrow_mut(|bytes| {
+            bytes.resize(length as usize, 0);
+            let offset = offset as usize;
+            let count = (length as usize - offset).min(8);
+            bytes[offset..offset + count].copy_from_slice(&word.to_be_bytes()[..count]);
+        });
+    }
+    extern "C" fn visit(_: i64, _: i64) {}
+
+    fn check_spawn(id: i32, present: bool) {
+        assert_eq!(
+            api::respawn(id, collect),
+            Some(if present { 22 } else { 0 })
+        );
+        if present {
+            let mut expected = vec![0];
+            for coordinate in POSITION {
+                expected.extend(coordinate.to_be_bytes());
+            }
+            for angle in ROTATION {
+                expected.extend(angle.to_be_bytes());
+            }
+            expected.push(1);
+            BYTES.with_borrow(|bytes| assert_eq!(*bytes, expected));
+        }
+    }
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    let registry_file = std::env::var_os("RUSTOLIA_PLUGIN_REGISTRY").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/registry/vanilla.bin"),
+        PathBuf::from,
+    );
+    let registry = Arc::new(RegistrySnapshot::load(&registry_file)?);
+    let crafting_file = std::env::var_os("RUSTOLIA_PLUGIN_CRAFTING").map_or_else(
+        || registry_file.with_file_name("crafting.json"),
+        PathBuf::from,
+    );
+    let book = Arc::new(RecipeBook::load(crafting_file, &registry)?);
+    let path = std::env::temp_dir().join(format!(
+        "rustolia-player-recipe-respawn-{}",
+        std::process::id()
+    ));
+    fs::create_dir(&path)?;
+    let checked = (|| -> io::Result<()> {
+        for phase in 0..3 {
+            let (send, joined) = mpsc::channel();
+            let server = LocalServer::with_settings(
+                &path,
+                0,
+                registry.clone(),
+                PlaySettings {
+                    threshold: -1,
+                    recipes: Some(book.clone()),
+                    disable_criterion_trigger: true,
+                    player_events: Some(Arc::new(move |event| {
+                        if event.kind == PlayerEventKind::Join {
+                            send.send(event).unwrap();
+                        }
+                    })),
+                    ..PlaySettings::default()
+                },
+            )?;
+            let registration = crate::live::register_server(
+                &server,
+                registry.clone(),
+                visit,
+                (&rustolia::config::ServerConfig::default()).into(),
+                None,
+            )
+            .unwrap();
+            let session = (|| -> io::Result<_> {
+                let mut client = connect_live_fixture(server.address(), "PlayerStorage")?;
+                let player = joined
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(io::Error::other)?;
+                let id = player.id;
+                assert_eq!(api::recipe(id, 0, KEEP, |_| unreachable!()), Some(-2));
+                assert_eq!(api::recipe(id, 1, KEEP, |_| unreachable!()), Some(-2));
+                assert_eq!(api::recipe(id, 2, KEEP, |_| unreachable!()), Some(-2));
+                assert_eq!(api::recipe_keys(id, collect), Some(-2));
+                assert_eq!(api::respawn(id, collect), Some(-2));
+                assert_eq!(set(id, -1, 0, 0, 0, 0., 0., 0), -2);
+                let (send, done) = mpsc::channel();
+                server
+                    .world_access()
+                    .scheduler()
+                    .schedule(player.chunk, 1, None, move |_, _| {
+                        let has = |key| api::recipe(id, 0, key, |_| unreachable!()) == Some(1);
+                        let [x, y, z] = POSITION;
+                        let [yaw, pitch] = ROTATION;
+                        assert_eq!(has(KEEP), phase != 0);
+                        assert!(!has(REMOVE) && !has(VETO));
+                        check_spawn(id, phase == 1);
+                        match phase {
+                            0 => {
+                                assert_eq!(
+                                    api::recipe(id, 1, VETO, |_| {
+                                        assert!(!has(VETO));
+                                        -1
+                                    }),
+                                    Some(0)
+                                );
+                                assert_eq!(
+                                    api::recipe(id, 1, KEEP, |_| {
+                                        assert!(!has(KEEP));
+                                        assert_eq!(
+                                            api::recipe(id, 1, KEEP, |_| unreachable!()),
+                                            Some(0)
+                                        );
+                                        1
+                                    }),
+                                    Some(1)
+                                );
+                                assert_eq!(api::recipe(id, 1, KEEP, |_| unreachable!()), Some(0));
+                                assert_eq!(api::recipe(id, 1, REMOVE, |_| 0), Some(1));
+                                assert!(has(REMOVE));
+                                assert_eq!(api::recipe(id, 2, REMOVE, |_| unreachable!()), Some(1));
+                                assert_eq!(api::recipe(id, 2, REMOVE, |_| unreachable!()), Some(0));
+                                assert_eq!(set(id, 2, x, y, z, yaw, pitch, 1), -1);
+                                assert_eq!(set(id, 0, x, y, z, f32::NAN, pitch, 1), -1);
+                                check_spawn(id, false);
+                                assert_eq!(set(id, 0, x, y, z, yaw, pitch, 1), 1);
+                                check_spawn(id, true);
+                            }
+                            1 => {
+                                assert_eq!(set(id, -1, 0, 0, 0, 0., 0., 0), 1);
+                                check_spawn(id, false);
+                            }
+                            _ => {}
+                        }
+                        assert_eq!(api::recipe_keys(id, collect), Some(KEEP.len() as i32 + 1));
+                        BYTES.with_borrow(|bytes| {
+                            assert_eq!(bytes.as_slice(), b"minecraft:oak_planks\n")
+                        });
+                        send.send(()).unwrap();
+                    })
+                    .map_err(io::Error::other)?;
+                done.recv_timeout(Duration::from_secs(5))
+                    .map_err(io::Error::other)?;
+                if phase == 0 {
+                    let keep = book.displays_for(KEEP);
+                    let remove = book.displays_for(REMOVE);
+                    assert_eq!((keep.len(), remove.len()), (1, 8));
+                    let mut keep_seen = false;
+                    let mut remove_seen = false;
+                    loop {
+                        let packet = client.receive()?;
+                        match packet.id {
+                            RECIPE_BOOK_ADD => {
+                                assert_eq!(packet.payload.last(), Some(&0));
+                                let count = packet.payload[0];
+                                let ids = if count == 9 {
+                                    keep.iter().chain(remove).collect::<Vec<_>>()
+                                } else if count == 8 {
+                                    remove.iter().collect::<Vec<_>>()
+                                } else {
+                                    assert_eq!(count, 1);
+                                    keep.iter().collect::<Vec<_>>()
+                                };
+                                // The decision changes the notification bit of each display.
+                                let mut expected = vec![count];
+                                for display in ids {
+                                    let mut row = book_add(&[(display, true)], false);
+                                    row.pop();
+                                    *row.last_mut().unwrap() =
+                                        if display.recipe == KEEP { 3 } else { 2 };
+                                    expected.extend_from_slice(&row[1..]);
+                                }
+                                expected.push(0);
+                                assert_eq!(packet.payload, expected);
+                                if count != 8 {
+                                    assert!(!keep_seen);
+                                    keep_seen = true;
+                                }
+                                if count != 1 {
+                                    assert!(!remove_seen);
+                                    remove_seen = true;
+                                }
+                            }
+                            RECIPE_BOOK_REMOVE => {
+                                assert!(keep_seen && remove_seen);
+                                assert_eq!(
+                                    packet.payload,
+                                    book_remove(&remove.iter().collect::<Vec<_>>())
+                                );
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Ok(player.uuid)
+            })();
+            let shutdown = server.shutdown();
+            drop(registration);
+            let uuid = session?;
+            shutdown?;
+            let data = PlayerStore::open_disposable(&path)?.load(uuid)?.unwrap();
+            assert_eq!(
+                data.respawn_config()?,
+                (phase == 0).then(|| RespawnConfig {
+                    dimension: "minecraft:overworld".into(),
+                    pos: POSITION,
+                    rotation: ROTATION,
+                    forced: true,
+                })
+            );
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(path)?;
+    checked
+}

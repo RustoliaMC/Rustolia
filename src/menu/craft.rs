@@ -168,9 +168,8 @@ impl Menu {
         }
     }
 
-    /// Each personal or workbench menu belongs to one player. Recipe
-    /// discoveries only add keys during its lifetime, so compare lengths
-    /// before cloning a changed set. Opaque book data grants no recipes.
+    /// A plugin can replace recipes without changing the number of known keys.
+    /// Opaque book data grants no recipes.
     pub(crate) fn crafting_limit(
         &mut self,
         limited: bool,
@@ -178,14 +177,15 @@ impl Menu {
         book: &RecipeBook,
         registry: &RegistrySnapshot,
     ) -> io::Result<bool> {
-        if !self.is_crafting()
-            || self.known_recipes.as_ref().map(|keys| keys.len())
-                == limited.then(|| known.map_or(0, |keys| keys.len()))
-        {
+        if !self.is_crafting() {
             return Ok(false);
         }
-        self.known_recipes =
-            limited.then(|| std::sync::Arc::new(known.cloned().unwrap_or_default()));
+        let empty = std::collections::BTreeSet::new();
+        let known = limited.then(|| known.unwrap_or(&empty));
+        if self.known_recipes.as_deref() == known {
+            return Ok(false);
+        }
+        self.known_recipes = known.cloned().map(std::sync::Arc::new);
         // A previously allocated map belongs to a special recipe. It
         // remains valid after a rule change or unrelated discovery.
         if self.scaled_map.is_some() || self.crafting().iter().all(Option::is_none) {

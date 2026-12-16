@@ -139,6 +139,7 @@ impl Player {
                     .is_some_and(|tables| !tables.displays().is_empty())
             {
                 data.recipe_book()
+                    .map(|state| recipe_book::LiveBook::new(world, state))
             } else {
                 None
             },
@@ -237,7 +238,7 @@ impl Player {
         self.shoulders.save(data);
         data.set_warden_tracker(*self.warden.lock().unwrap())?;
         if let Some(state) = &self.recipe_book {
-            data.set_recipe_book(state);
+            data.set_recipe_book(&state.state.lock().unwrap().saved);
         }
         data.set_smash_particles(self.attack.smash_particles);
         self.attack.impulse.save(data);

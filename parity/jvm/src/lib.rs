@@ -617,6 +617,59 @@ pub extern "C" fn rustolia_plugin_api_advancement_change(
     })
 }
 
+// SAFETY: all callbacks are synchronous and the library owns these symbols.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_recipe_keys(
+    id: i32,
+    visit: Option<api_bridge::containers::VisitWord>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::player_storage::recipe_keys(id, visit?))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_recipe(
+    id: i32,
+    op: i32,
+    length: i32,
+    read: Option<extern "C" fn(i32) -> i32>,
+    decide: Option<extern "C" fn(i32) -> i32>,
+) -> i32 {
+    plugins::ffi(|| {
+        if (op == 1) != decide.is_some() {
+            return None;
+        }
+        let read = read?;
+        let key = plugins::bridge_text(length, 32767, |at| read(at))?;
+        api_bridge::player_storage::recipe(id, op, &key, |notify| {
+            decide.map_or(-1, |callback| callback(i32::from(notify)))
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_respawn(
+    id: i32,
+    visit: Option<api_bridge::containers::VisitWord>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::player_storage::respawn(id, visit?))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_set_respawn(
+    id: i32,
+    dimension: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    yaw: f32,
+    pitch: f32,
+    forced: i32,
+) -> i32 {
+    plugins::ffi(|| {
+        api_bridge::player_storage::set_respawn(id, dimension, [x, y, z], [yaw, pitch], forced)
+    })
+}
+
 // SAFETY: primitive-only arguments.
 #[unsafe(no_mangle)]
 pub extern "C" fn rustolia_plugin_api_world_chunk_generated(dimension: i32, x: i32, z: i32) -> i32 {

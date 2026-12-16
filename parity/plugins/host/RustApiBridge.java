@@ -60,8 +60,9 @@ final class RustApiBridge {
     private final Linker linker = Linker.nativeLinker();
     private final MethodHandle preflight, blockState, blockAt, blockSet, spawnEntity, registry, health;
     private final MethodHandle advancementDefinition, advancementProgress, advancementChange;
+    private final MethodHandle playerRecipe, playerRecipeKeys, playerRespawn, playerSetRespawn;
     private final MethodHandle worldChunkGenerated, worldChunkAsync;
-    private final MethodHandle biome, playerCooldown, decideCooldown, updateInventory;
+    private final MethodHandle biome, playerCooldown, decideInt, updateInventory;
     private final MethodHandle playerState, editPlayerState, playerEffects, editPlayerEffect;
     private final MethodHandle projectedPlayerHealth, damagePlayer, checkMobOwner, setMobHealth, damageMob;
     private final MethodHandle playerVelocity, playerPing, checkPlayerOwner, setPlayerVelocity, swingPlayer;
@@ -95,6 +96,14 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
         advancementChange = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_advancement_change"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        playerRecipe = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_recipe"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
+        playerRecipeKeys = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_recipe_keys"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS));
+        playerRespawn = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_respawn"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS));
+        playerSetRespawn = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_set_respawn"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT));
         worldChunkGenerated = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_world_chunk_generated"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         worldChunkAsync = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_world_chunk_async"),
@@ -103,7 +112,7 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         playerCooldown = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_cooldown"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
-        decideCooldown = MethodHandles.lookup().findVirtual(CooldownDecision.class, "apply",
+        decideInt = MethodHandles.lookup().findVirtual(UnaryDecision.class, "apply",
             READ_BYTE.toMethodType());
         updateInventory = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_update_inventory"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT));
@@ -565,6 +574,67 @@ final class RustApiBridge {
         return result == 1;
     }
 
+    enum RecipeAction { HAS, DISCOVER, UNDISCOVER }
+
+    boolean playerRecipe(int id, RecipeAction action, String key, IntUnaryOperator listener) {
+        var reader = new TextReader(key, null);
+        var decision = listener == null ? null : new UnaryDecision(listener);
+        int status;
+        try (var arena = Arena.ofConfined()) {
+            var read = linker.upcallStub(MethodHandles.insertArguments(readKey.bindTo(reader), 0, 0), READ_BYTE, arena);
+            var decide = decision == null ? MemorySegment.NULL
+                : linker.upcallStub(decideInt.bindTo(decision), READ_BYTE, arena);
+            status = (int) playerRecipe.invokeExact(id, action.ordinal(), reader.first.length, read, decide);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player recipe access failed", error);
+        }
+        if (decision != null && decision.failure != null) {
+            throw new IllegalStateException("Player recipe discover event failed", decision.failure);
+        }
+        if (status < 0) requirePlayerAction(status, "Player recipe book is unavailable");
+        return status == 1;
+    }
+
+    List<String> playerRecipeKeys(int id) {
+        var bytes = readPlayerStorage(playerRecipeKeys, id, "Player recipe book is unavailable");
+        return new String(bytes, StandardCharsets.UTF_8).lines().toList();
+    }
+
+    record RespawnPoint(int dimension, int x, int y, int z, float yaw, float pitch, boolean forced) {}
+
+    RespawnPoint playerRespawn(int id) {
+        var bytes = readPlayerStorage(playerRespawn, id, "Player respawn location is unavailable");
+        if (bytes.length == 0) return null;
+        var input = ByteBuffer.wrap(bytes);
+        return new RespawnPoint(input.get(), input.getInt(), input.getInt(), input.getInt(),
+            input.getFloat(), input.getFloat(), input.get() != 0);
+    }
+
+    void setPlayerRespawn(int id, RespawnPoint point) {
+        int status;
+        try {
+            status = point == null ? (int) playerSetRespawn.invokeExact(id, -1, 0, 0, 0, 0F, 0F, 0)
+                : (int) playerSetRespawn.invokeExact(id, point.dimension(), point.x(), point.y(), point.z(),
+                    point.yaw(), point.pitch(), point.forced() ? 1 : 0);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player respawn edit failed", error);
+        }
+        requirePlayerAction(status, "Player respawn location is unavailable");
+    }
+
+    private byte[] readPlayerStorage(MethodHandle read, int id, String unavailable) {
+        var receiver = new ContainerBytes();
+        int result;
+        try (var arena = Arena.ofConfined()) {
+            var visit = linker.upcallStub(receiveContainer.bindTo(receiver), CONTAINER_WORD, arena);
+            result = (int) read.invokeExact(id, visit);
+        } catch (Throwable error) {
+            throw new IllegalStateException(unavailable, error);
+        }
+        if (result < 0) requirePlayerAction(result, unavailable);
+        return result == 0 ? new byte[0] : Arrays.copyOf(receiver.bytes.array(), result);
+    }
+
     boolean worldChunkGenerated(int dimension, int x, int z) {
         try {
             return (int) worldChunkGenerated.invokeExact(dimension, x, z) == 1;
@@ -1004,11 +1074,11 @@ final class RustApiBridge {
         return result;
     }
 
-    private static final class CooldownDecision {
+    private static final class UnaryDecision {
         final IntUnaryOperator listener;
         Throwable failure;
 
-        CooldownDecision(IntUnaryOperator listener) {
+        UnaryDecision(IntUnaryOperator listener) {
             this.listener = listener;
         }
 
@@ -1024,12 +1094,12 @@ final class RustApiBridge {
 
     int playerCooldown(int id, String group, int ticks, IntUnaryOperator listener) {
         var reader = new TextReader(group, null);
-        var decision = listener == null ? null : new CooldownDecision(listener);
+        var decision = listener == null ? null : new UnaryDecision(listener);
         int result;
         try (var arena = Arena.ofConfined()) {
             var read = linker.upcallStub(MethodHandles.insertArguments(readKey.bindTo(reader), 0, 0), READ_BYTE, arena);
             var decide = decision == null ? MemorySegment.NULL
-                : linker.upcallStub(decideCooldown.bindTo(decision), READ_BYTE, arena);
+                : linker.upcallStub(decideInt.bindTo(decision), READ_BYTE, arena);
             result = (int) playerCooldown.invokeExact(id, ticks, reader.first.length, read, decide);
             if (reader.failure != null) throw reader.failure;
             if (decision != null && decision.failure != null) throw decision.failure;

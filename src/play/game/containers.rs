@@ -1104,11 +1104,15 @@ impl Player {
     }
 
     pub(super) fn refresh_crafting_limit(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        let state = self
+            .recipe_book
+            .as_ref()
+            .map(|book| book.state.lock().unwrap());
         let menu = &mut self.menus.active;
         if let Some(book) = &session.world.recipes
             && menu.crafting_limit(
                 session.client_rules.limited_crafting,
-                self.recipe_book.as_ref().map(|state| &state.known),
+                state.as_ref().map(|state| &state.saved.known),
                 book,
                 session.registry,
             )?
@@ -1331,7 +1335,7 @@ impl Player {
             || self
                 .recipe_book
                 .as_ref()
-                .is_none_or(|state| !state.known.contains(&entry.recipe))
+                .is_none_or(|state| !state.contains(&entry.recipe))
         {
             return Ok(());
         }

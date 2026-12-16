@@ -757,41 +757,53 @@ impl Session<'_> {
             && current
                 .as_ref()
                 .is_none_or(|old| old.dimension != point.dimension || old.pos != point.pos);
-        let mut reply = ControlReply::default();
-        if let Some(provider) = self.controls.cloned() {
-            let id = self.slot.id;
-            let action = PlayerControl::SetSpawn {
-                point: point.clone(),
-                cause,
-                notify,
-            };
-            let callback = move || provider(id, action);
-            reply = if reset {
-                let [x, _, z] = point.pos;
-                Slot::on_region(&self.world.live, ChunkPos::new(x >> 4, z >> 4), callback)?
-            } else {
-                self.slot.on_owner(&self.world.live, callback)?
-            };
-            for text in &reply.messages {
-                self.message(text)?;
-            }
+        let id = self.slot.id;
+        let [x, _, z] = point.pos;
+        let action = PlayerControl::SetSpawn {
+            point: point.clone(),
+            cause,
+            notify,
+        };
+        let controls = self.controls.cloned();
+        let commit = self.slot.spawnpoint_writer();
+        let callback = move || {
+            let reply =
+                controls.map_or_else(ControlReply::default, |provider| provider(id, action));
+            let accepted = !reply.cancelled
+                && reply.spawn.as_ref().is_none_or(|target| {
+                    target.dimension == dimension.id()
+                        && allowed(target.pos.map(f64::from))
+                        && dimension.section_range().contains(&(target.pos[1] >> 4))
+                        && (-180.0..=180.0).contains(&target.rotation[0])
+                        && (-90.0..=90.0).contains(&target.rotation[1])
+                });
+            // A null event location keeps the original proposal, including a reset.
+            let accepted = accepted.then(|| {
+                let point = reply.spawn.or(proposed);
+                commit(point.clone());
+                point
+            });
+            (
+                accepted,
+                reply.spawn_notify.unwrap_or(notify),
+                reply.messages,
+            )
+        };
+        let (accepted, notify, messages) = if self.controls.is_none() {
+            callback()
+        } else if reset {
+            Slot::on_region(&self.world.live, ChunkPos::new(x >> 4, z >> 4), callback)?
+        } else {
+            self.slot.on_owner(&self.world.live, callback)?
+        };
+        for text in &messages {
+            self.message(text)?;
         }
-        if reply.cancelled {
+        let Some(point) = accepted else {
             return Ok(false);
-        }
-        if let Some(target) = &reply.spawn
-            && (target.dimension != dimension.id()
-                || !allowed(target.pos.map(f64::from))
-                || !dimension.section_range().contains(&(target.pos[1] >> 4))
-                || !(-180.0..=180.0).contains(&target.rotation[0])
-                || !(-90.0..=90.0).contains(&target.rotation[1]))
-        {
-            return Ok(false);
-        }
-        // A null final event location keeps the original proposal in
-        // ServerPlayer.setRespawnPosition. For a reset the proposal is None.
-        *current = reply.spawn.or(proposed);
-        if current.is_some() && reply.spawn_notify.unwrap_or(notify) {
+        };
+        *current = point;
+        if current.is_some() && notify {
             self.spawn_notification()?;
         }
         Ok(true)

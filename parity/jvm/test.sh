@@ -131,4 +131,22 @@ YAML
     done
     echo "Live Bukkit advancement events, TCP updates, async chunks and saved reopen passed."
 
+    run="$session/player-storage"
+    mkdir -p "$run"/{config,world}
+    printf '%s\n' 'disable-criterion-trigger: true' >"$run/config/canvas-worlds.yml"
+    export RUSTOLIA_PLUGIN_CRAFTING="$(realpath "${RUSTOLIA_PLUGIN_CRAFTING:-$(dirname "$registry")/crafting.json}")"
+    for phase in 0 1 2; do
+        if ! (
+            cd "$run"
+            unset RUSTOLIA_PLUGIN_GAMEPLAY RUSTOLIA_PLUGIN_SEED RUSTOLIA_PLUGIN_CONFIG
+            export RUSTOLIA_PLUGIN_API_PROBE=player-storage RUSTOLIA_PLUGIN_SAVE="$run/world"
+            java --enable-native-access=ALL-UNNAMED -Drustolia.probe.storagePhase="$phase" \
+                -cp "$cp" PluginLauncher "$native" "$session/paper.jar" "$session/base.jar"
+        ) >"$run/host-$phase.log" 2>&1 || ! grep -q "^RUSTOLIA LIVE RECIPE BOOK AND RESPAWN VERIFIED (phase=$phase)$" "$run/host-$phase.log"; then
+            cat "$run/host-$phase.log" >&2
+            exit 1
+        fi
+    done
+    echo "Live Bukkit recipe discovery, TCP recipe packets and respawn location passed through two saved reopens."
+
 fi

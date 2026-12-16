@@ -13312,5 +13312,47 @@
     "kind": "unit",
     "behavior": "MCTypeRegistry matches all 43 Canvas 26.3 fields, string IDs, datatype classes, declaration order, and exact lookups.",
     "test": "src/dataconverter_core/registry.rs#mc_type_registry_matches_all_canvas_fields_names_and_classes"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/stats/ServerRecipeBook.java",
+    "kind": "integration",
+    "behavior": "A native owner veto leaves the recipe unknown. Approved grants and removals emit exact TCP display entries, including eight map-cloning displays for one parent key. Reopening the native profile retains the oak-planks key and the map-cloning removal.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_player_recipe_and_respawn_storage_over_tcp"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftHumanEntity.java",
+    "kind": "integration",
+    "behavior": "The native bridge exposes a live owner-only recipe snapshot. LiveApiProbe.verifyRecipeBookAndRespawn exercises the six Bukkit methods, validates null and unknown keys, checks immutable snapshots and counts parent keys in collection edits.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_player_recipe_and_respawn_storage_over_tcp"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/event/player/PlayerRecipeDiscoverEvent.java",
+    "kind": "integration",
+    "behavior": "LiveApiProbe.verifyRecipeBookAndRespawn runs the Bukkit event on the player owner, cancels birch planks, checks nested calls and reads during discovery, and decodes the listener-selected notification and highlight bits over TCP.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_player_recipe_and_respawn_storage_over_tcp"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
+    "kind": "integration",
+    "behavior": "Native and Bukkit probes reject off-owner respawn access and preserve block position, rotation and forced state across reopen. The host also verifies the synchronous getter modes and bed aliases, reads a point in another mounted dimension without loading its chunk, and rejects foreign or unloaded worlds in LiveApiProbe.verifyMountedWorlds.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_player_recipe_and_respawn_storage_over_tcp"
+  },
+  {
+    "source": "paper-api/src/main/java/com/destroystokyo/paper/event/player/PlayerSetSpawnEvent.java",
+    "kind": "integration",
+    "behavior": "LiveApiProbe.verifyRecipeBookAndRespawn observes PLUGIN on the owner, vetoes a setter, edits the location and forced flag, and verifies both the enabled TCP notification and suppression with notifyPlayer false. A null setter clears the saved point across reopen.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_player_recipe_and_respawn_storage_over_tcp"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/level/ServerPlayer.java",
+    "kind": "unit",
+    "behavior": "The shared native respawn snapshot retains coordinates and forced state, supports clearing, and refuses edits after the login seals its final snapshot.",
+    "test": "src/play/roster/spawnpoint.rs#spawnpoint_snapshot_keeps_clears_and_seals_the_login"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
+    "kind": "unit",
+    "behavior": "The native player recipe and respawn ABI rejects inactive calls, oversized recipe input and missing decision callbacks.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#player_recipe_and_respawn_abi_rejects_invalid_and_inactive_calls"
   }
 ]

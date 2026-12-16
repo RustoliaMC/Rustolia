@@ -408,6 +408,12 @@ public final class PluginLauncher extends LiveHost {
             Bootstrap.realStdoutPrintln("RUSTOLIA LIVE ADVANCEMENTS AND ASYNC CHUNKS VERIFIED (reopen=" + reopen + ")");
             return;
         }
+        if ("player-storage".equals(System.getenv("RUSTOLIA_PLUGIN_API_PROBE"))) {
+            int phase = Integer.getInteger("rustolia.probe.storagePhase", 0);
+            LiveApiProbe.verifyRecipeBookAndRespawn(this, port, phase);
+            Bootstrap.realStdoutPrintln("RUSTOLIA LIVE RECIPE BOOK AND RESPAWN VERIFIED (phase=" + phase + ")");
+            return;
+        }
         Bootstrap.realStdoutPrintln("RUSTOLIA READY 127.0.0.1:" + port);
         Thread.ofPlatform().name("Rustolia console").daemon(true).start(this::console);
         while (!stop.await(250, TimeUnit.MILLISECONDS)) {

@@ -35,6 +35,7 @@ pub(super) mod presentation;
 mod snow;
 mod splash;
 pub(super) use splash::{PotionDose, Splash};
+mod recipes;
 mod spawnpoint;
 mod warden;
 use super::game::command::mailbox;
@@ -365,6 +366,7 @@ pub(super) struct Peer {
     pub(super) camera: Option<Arc<(i32, Option<crate::play::HitMob>)>>,
     pub(super) waypoint: crate::protocol::waypoint::Icon,
     advancements: Option<Arc<super::game::advancements::LiveProgress>>,
+    recipe_book: Option<Arc<game::recipe_book::LiveBook>>,
     persistent_data: Option<Arc<Mutex<crate::auxiliary::PersistentData>>>,
     scoreboard_tags: Arc<Mutex<crate::auxiliary::EntityTags>>,
     presentation: Arc<presentation::Presentation>,
@@ -1878,6 +1880,7 @@ impl Roster {
                 staged: Arc::downgrade(&staged),
                 pose: None,
                 advancements: None,
+                recipe_book: None,
                 persistent_data: None,
                 scoreboard_tags: Default::default(),
                 camera: None,
