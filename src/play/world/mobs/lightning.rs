@@ -6,12 +6,12 @@ use crate::registry::CollisionBox;
 
 #[derive(Clone)]
 pub(super) struct Bolt {
-    source: LightningSource,
-    cell: Weak<Snapshot>,
+    pub(super) source: LightningSource,
+    pub(super) cell: Weak<Snapshot>,
     life: i32,
     flashes: i32,
     visual_only: bool,
-    effect_only: bool,
+    pub(super) effect_only: bool,
     random: XoroshiroRandomSource,
 }
 

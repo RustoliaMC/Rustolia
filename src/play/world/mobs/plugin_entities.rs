@@ -1,10 +1,12 @@
 use super::*;
+use crate::mobs::Leash;
 
 pub(in crate::play::world) enum Group {
     Mob,
     Stand,
     Boat,
     Shot,
+    Lightning,
 }
 
 fn locate<T>(groups: &HashMap<ChunkPos, T>, matches: impl Fn(&T) -> bool) -> Option<ChunkPos> {
@@ -40,10 +42,277 @@ impl Simulation {
         if let Some(key) = boat {
             return Some((key, Group::Boat));
         }
-        locate(&self.shots.lock().unwrap(), |group| {
+        if let Some(key) = locate(&self.shots.lock().unwrap(), |group| {
             group.iter().any(|flight| flight.shot.id == id)
-        })
-        .map(|key| (key, Group::Shot))
+        }) {
+            return Some((key, Group::Shot));
+        }
+        self.lightning
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|bolt| bolt.source.0 == id && bolt.cell.strong_count() != 0)
+            .map(|bolt| (bolt.source.2.chunk(), Group::Lightning))
+    }
+
+    pub(in crate::play::world) fn plugin_views(&self, id: i32, views: &mut Vec<PluginEntityView>) {
+        let wanted = |entity_id| id == 0 || id == entity_id;
+        let mobs: Vec<_> = self
+            .state
+            .lock()
+            .unwrap()
+            .by_chunk
+            .values()
+            .cloned()
+            .collect();
+        let mut knots = HashMap::new();
+        for mob in mobs
+            .iter()
+            .flat_map(|group| group.iter())
+            .filter(|mob| mob.health > 0.)
+        {
+            if let Some(knot) = mob.leash.and_then(Leash::knot)
+                && wanted(knot.entity)
+            {
+                knots.insert(knot.entity, knot);
+            }
+            if !wanted(mob.id) {
+                continue;
+            }
+            let mut view =
+                PluginEntityView::new(mob.id, mob.uuid, mob.kind.id(), mob.pose, mob.dimensions());
+            view.name.clone_from(&mob.custom_name);
+            view.flags = metadata_flags(
+                mob.name_visible,
+                mob.glowing_tag || mob.effects.get(crate::effects::Kind::Glowing).is_some(),
+                mob.silent,
+                mob.invulnerable,
+            );
+            view.health = Some(mob.health);
+            views.push(view);
+        }
+        for stand in self
+            .stands
+            .lock()
+            .unwrap()
+            .values()
+            .flatten()
+            .filter(|stand| wanted(stand.id) && stand.health > 0.)
+        {
+            let mut view =
+                PluginEntityView::new(stand.id, stand.uuid, armor_stands::ID, stand.pose, [0.; 2]);
+            view.bounds = stand.body();
+            view.name.clone_from(&stand.name);
+            view.flags = metadata_flags(
+                stand.appearance.name_visible,
+                stand.glowing,
+                stand.silent,
+                stand.invulnerable,
+            );
+            view.health = Some(stand.health);
+            views.push(view);
+        }
+        for boat in self.boats.lock().unwrap().values().flatten() {
+            if let Some(knot) = boat.leash.and_then(Leash::knot)
+                && wanted(knot.entity)
+            {
+                knots.insert(knot.entity, knot);
+            }
+            if !wanted(boat.id) {
+                continue;
+            }
+            let mut view = PluginEntityView::new(boat.id, boat.uuid, boat.kind, boat.pose, [0.; 2]);
+            view.bounds = boat.body();
+            view.name = boat.name.as_deref().map(str::to_owned);
+            view.flags = u8::from(boat.name_visible);
+            views.push(view);
+        }
+        for shot in self
+            .shots
+            .lock()
+            .unwrap()
+            .values()
+            .flat_map(|group| group.iter())
+            .map(|flight| &flight.shot)
+            .filter(|shot| wanted(shot.id) && shot.hit.is_none())
+        {
+            views.push(PluginEntityView::new(
+                shot.id,
+                shot.uuid,
+                shot.kind.id(),
+                shot.pose,
+                [0.25; 2],
+            ));
+        }
+        for bolt in self
+            .lightning
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|bolt| wanted(bolt.source.0) && bolt.cell.strong_count() != 0)
+        {
+            let (id, uuid, pose) = bolt.source;
+            let mut view =
+                PluginEntityView::new(id, uuid, "minecraft:lightning_bolt", pose, [0.; 2]);
+            view.flags = u8::from(bolt.effect_only) << 4;
+            views.push(view);
+        }
+        for knot in knots.into_values() {
+            let target = knot.target();
+            let pose = EntityPose {
+                pos: target.pos,
+                ..Default::default()
+            };
+            let mut view = PluginEntityView::new(
+                knot.entity,
+                knot.uuid,
+                "minecraft:leash_knot",
+                pose,
+                [0.; 2],
+            );
+            view.bounds = target.body;
+            views.push(view);
+        }
+        self.plugin_fishing_views(id, views);
+        self.plugin_other_views(id, views);
+    }
+
+    fn plugin_other_views(&self, id: i32, views: &mut Vec<PluginEntityView>) {
+        let wanted = |entity_id| id == 0 || id == entity_id;
+        let mut add = |entity, uuid, kind, pose, size| {
+            if wanted(entity) {
+                views.push(PluginEntityView::new(entity, uuid, kind, pose, size));
+            }
+        };
+        for frame in self.frames.lock().unwrap().values().flatten() {
+            add(frame.id, frame.uuid, frame.kind(), frame.pose(), [0.5; 2]);
+        }
+        for painting in self.paintings.lock().unwrap().values() {
+            add(
+                painting.id,
+                painting.uuid,
+                "minecraft:painting",
+                painting.pose,
+                [1.; 2],
+            );
+        }
+        for cushion in self.cushions.lock().unwrap().values() {
+            add(
+                cushion.id,
+                cushion.uuid,
+                "minecraft:cushion",
+                cushion.pose,
+                [0.75, 0.25],
+            );
+        }
+        for crystal in self.all_crystals() {
+            add(
+                crystal.id,
+                crystal.uuid,
+                "minecraft:end_crystal",
+                crystal.pose,
+                [2.; 2],
+            );
+        }
+        for tnt in self.tnt.lock().unwrap().values().flatten() {
+            add(tnt.id, tnt.uuid, "minecraft:tnt", tnt.pose, [0.98; 2]);
+        }
+        for bullet in self.bullets.lock().unwrap().values().flatten() {
+            add(
+                bullet.id,
+                bullet.uuid,
+                "minecraft:shulker_bullet",
+                bullet.pose,
+                [0.3125; 2],
+            );
+        }
+        for fang in self.fangs.lock().unwrap().iter() {
+            add(
+                fang.id,
+                fang.uuid,
+                "minecraft:evoker_fangs",
+                fang.pose,
+                [0.5, 0.8],
+            );
+        }
+        for fall in self
+            .falls
+            .lock()
+            .unwrap()
+            .values()
+            .flat_map(|group| group.iter())
+        {
+            add(
+                fall.id,
+                fall.uuid,
+                "minecraft:falling_block",
+                fall.pose,
+                [0.98; 2],
+            );
+        }
+        for eye in self
+            .eyes
+            .lock()
+            .unwrap()
+            .values()
+            .flat_map(|group| group.iter())
+        {
+            add(
+                eye.id,
+                eye.uuid,
+                "minecraft:eye_of_ender",
+                eye.pose,
+                [0.25; 2],
+            );
+        }
+        for spawner in self.ominous.lock().unwrap().iter() {
+            add(
+                spawner.id,
+                spawner.uuid,
+                "minecraft:ominous_item_spawner",
+                spawner.pose,
+                [0.25; 2],
+            );
+        }
+        if let Some(dragon) = self
+            .gateway_world
+            .get()
+            .and_then(Weak::upgrade)
+            .and_then(|world| world.dragon())
+            .filter(|dragon| wanted(dragon.id) && dragon.health > 0.)
+        {
+            let mut view = PluginEntityView::new(
+                dragon.id,
+                dragon.uuid,
+                "minecraft:ender_dragon",
+                dragon.pose,
+                [16., 8.],
+            );
+            view.health = Some(dragon.health);
+            views.push(view);
+        }
+        for cloud in self
+            .clouds
+            .lock()
+            .unwrap()
+            .values()
+            .flat_map(|group| group.iter())
+            .filter(|cloud| wanted(cloud.id))
+        {
+            let pose = EntityPose {
+                pos: cloud.pos,
+                ..Default::default()
+            };
+            let mut view = PluginEntityView::new(
+                cloud.id,
+                cloud.uuid,
+                "minecraft:area_effect_cloud",
+                pose,
+                [0.; 2],
+            );
+            view.bounds = cloud.body();
+            views.push(view);
+        }
     }
 
     pub(in crate::play::world) fn plugin_discard(
@@ -86,6 +355,10 @@ impl Simulation {
                 .get_mut(&key)
                 .and_then(|boats| discard(boats, |boat| boat.id == id))
                 .is_some(),
+            Group::Lightning => discard(&mut self.lightning.lock().unwrap(), |bolt| {
+                bolt.source.0 == id && bolt.source.2.chunk() == key
+            })
+            .is_some(),
             Group::Shot => self
                 .shots
                 .lock()
@@ -94,5 +367,90 @@ impl Simulation {
                 .and_then(|shots| discard(Arc::make_mut(shots), |flight| flight.shot.id == id))
                 .is_some(),
         }
+    }
+}
+
+fn metadata_flags(visible: bool, glowing: bool, silent: bool, invulnerable: bool) -> u8 {
+    u8::from(visible)
+        | (u8::from(glowing) << 1)
+        | (u8::from(silent) << 2)
+        | (u8::from(invulnerable) << 3)
+}
+
+impl WorldAccess {
+    /// Update the published entity. Connection trackers diff their metadata
+    /// against this same state, including when viewers start tracking later.
+    pub fn plugin_edit_entity(
+        &self,
+        id: i32,
+        field: u8,
+        name: Option<String>,
+        value: bool,
+    ) -> Result<bool, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        if !TickWorld::is_worker() {
+            return Err(WrongOwner);
+        }
+        let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+        let sim = mobs.get().ok_or(Unavailable)?;
+        let Some((key, group)) = sim.plugin_entity(id) else {
+            return Ok(false);
+        };
+        self.check_plugin_entity_owner(key)?;
+        match group {
+            Group::Mob => {
+                let mut state = sim.state.lock().unwrap();
+                let Some(mob) = state.by_chunk.get_mut(&key).and_then(|group| {
+                    Arc::make_mut(group)
+                        .iter_mut()
+                        .find(|mob| mob.id == id && mob.health > 0.)
+                }) else {
+                    return Ok(false);
+                };
+                match field {
+                    0 => mob.apply_custom_name(name),
+                    1 => mob.name_visible = value,
+                    2 => mob.glowing_tag = value,
+                    3 => mob.silent = value,
+                    4 => mob.invulnerable = value,
+                    _ => return Err(Unavailable),
+                }
+            }
+            Group::Stand => {
+                let mut stands = sim.stands.lock().unwrap();
+                let Some(stand) = stands.get_mut(&key).and_then(|group| {
+                    group
+                        .iter_mut()
+                        .find(|stand| stand.id == id && stand.health > 0.)
+                }) else {
+                    return Ok(false);
+                };
+                match field {
+                    0 => stand.name = name,
+                    1 => stand.appearance.name_visible = value,
+                    2 => stand.glowing = value,
+                    3 => stand.silent = value,
+                    4 => stand.invulnerable = value,
+                    _ => return Err(Unavailable),
+                }
+            }
+            Group::Boat => {
+                let mut boats = sim.boats.lock().unwrap();
+                let Some(boat) = boats
+                    .get_mut(&key)
+                    .and_then(|group| group.iter_mut().find(|boat| boat.id == id))
+                else {
+                    return Ok(false);
+                };
+                match field {
+                    0 => boat.name = name.map(Arc::from),
+                    1 => boat.name_visible = value,
+                    _ => return Err(Unavailable),
+                }
+            }
+            _ => return Err(Unavailable),
+        }
+        Ok(true)
     }
 }

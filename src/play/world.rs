@@ -239,6 +239,40 @@ pub enum PluginBlockError {
     Unavailable,
 }
 
+/// Point-in-time identity and state copied from a resident entity store.
+pub struct PluginEntityView {
+    pub id: i32,
+    pub uuid: [u8; 16],
+    pub kind: &'static str,
+    pub pose: EntityPose,
+    pub bounds: crate::registry::CollisionBox,
+    pub name: Option<String>,
+    pub flags: u8,
+    pub health: Option<f32>,
+    pub item: Option<crate::player_data::Item>,
+}
+
+impl PluginEntityView {
+    fn new(id: i32, uuid: [u8; 16], kind: &'static str, pose: EntityPose, size: [f64; 2]) -> Self {
+        let [x, y, z] = pose.pos;
+        let radius = size[0] * 0.5;
+        Self {
+            id,
+            uuid,
+            kind,
+            pose,
+            bounds: crate::registry::CollisionBox {
+                min: [x - radius, y, z - radius],
+                max: [x + radius, y + size[1], z + radius],
+            },
+            name: None,
+            flags: 0,
+            health: None,
+            item: None,
+        }
+    }
+}
+
 struct PluginContainerEdit {
     slot: Option<usize>,
     update: Option<bool>,
@@ -788,6 +822,70 @@ impl WorldAccess {
             .plugin_position(id, &self.live)
     }
 
+    fn plugin_ground_candidates(&self, id: i32) -> Vec<crate::commands::data::Candidate> {
+        use crate::commands::data::{Candidate, CandidateSink, Selector};
+
+        struct Matches(i32, Vec<Candidate>);
+        impl CandidateSink for Matches {
+            fn include(&mut self, candidate: Candidate) {
+                if self.0 == 0 || self.0 == candidate.id {
+                    self.1.push(candidate);
+                }
+            }
+        }
+        let mut matches = Matches(id, Vec::new());
+        if let Some(ground) = self
+            .ground
+            .upgrade()
+            .as_ref()
+            .and_then(|ground| ground.get())
+        {
+            ground.data_candidates(&Selector::Search(Box::default()), [0.; 3], &mut matches);
+        }
+        matches.1
+    }
+
+    /// Copy published entity state without loading chunks or dispatching to owners.
+    /// ID zero enumerates the resident stores. Positive IDs read one entity.
+    pub fn plugin_entities(&self, id: i32) -> Vec<PluginEntityView> {
+        let mut views = Vec::new();
+        if let Some(sim) = self.mobs.upgrade().as_ref().and_then(|mobs| mobs.get()) {
+            sim.plugin_views(id, &mut views);
+        }
+        if (id != 0 && !views.is_empty()) || id < 0 {
+            return views;
+        }
+        let ground = self.ground.upgrade();
+        let ground = ground.as_ref().and_then(|ground| ground.get());
+        for candidate in self.plugin_ground_candidates(id) {
+            let pose = EntityPose {
+                pos: candidate.pos,
+                ..Default::default()
+            };
+            let is_item = candidate.kind == "minecraft:item";
+            let size = if is_item { [0.25; 2] } else { [0.5; 2] };
+            let mut view =
+                PluginEntityView::new(candidate.id, candidate.uuid, candidate.kind, pose, size);
+            if id != 0
+                && is_item
+                && let Some(ground) = ground
+            {
+                let Some(item) = ground
+                    .hook_items(pose.chunk())
+                    .iter()
+                    .flat_map(|items| items.iter())
+                    .find(|item| item.id() == id && item.uuid() == candidate.uuid)
+                    .and_then(|item| item.item().cloned())
+                else {
+                    continue;
+                };
+                view.item = Some(item);
+            }
+            views.push(view);
+        }
+        views
+    }
+
     /// Discard a live simulation entity on the worker that owns its column.
     pub fn plugin_remove_entity(&self, entity_id: i32) -> Result<bool, PluginBlockError> {
         use PluginBlockError::{Unavailable, WrongOwner};
@@ -800,12 +898,23 @@ impl WorldAccess {
         }
         let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
         let sim = mobs.get().ok_or(Unavailable)?;
-        let Some((key, group)) = sim.plugin_entity(entity_id) else {
-            return Ok(false);
-        };
-        self.guard_chunk(key, "Cannot remove plugin entity async")
+        if let Some((key, group)) = sim.plugin_entity(entity_id) {
+            self.check_plugin_entity_owner(key)?;
+            return Ok(sim.plugin_discard(key, group, entity_id));
+        }
+        if self.plugin_entities(entity_id).is_empty() {
+            Ok(false)
+        } else {
+            Err(Unavailable)
+        }
+    }
+
+    fn check_plugin_entity_owner(&self, key: ChunkPos) -> Result<(), PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+
+        self.guard_chunk(key, "Cannot edit plugin entity async")
             .map_err(|_| WrongOwner)?;
-        if !self.live.owns(key) {
+        if !TickWorld::is_worker() || !self.live.owns(key) {
             return Err(WrongOwner);
         }
         if !self.live.owns_full_columns(std::iter::once(key)) {
@@ -824,7 +933,7 @@ impl WorldAccess {
             .get(&key)
             .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
             .ok_or(Unavailable)?;
-        Ok(sim.plugin_discard(key, group, entity_id))
+        Ok(())
     }
 }
 

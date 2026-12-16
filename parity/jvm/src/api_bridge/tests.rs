@@ -362,6 +362,38 @@ fn spawn_abi_rejects_invalid_arguments_and_inactive_sessions() {
 }
 
 #[test]
+fn entity_view_abi_rejects_invalid_arguments_and_inactive_sessions() {
+    use crate::rustolia_plugin_api_entity_views as views;
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    extern "C" fn unexpected(_: i32, _: i32, _: i64) {
+        std::process::abort();
+    }
+    for (dimension, id) in [(0, 0), (0, 1), (0, -1), (-1, 0)] {
+        assert_eq!(views(dimension, id, Some(unexpected)), -1);
+    }
+    assert_eq!(views(0, 0, None), -1);
+}
+
+#[test]
+fn entity_metadata_abi_rejects_invalid_arguments_and_inactive_sessions() {
+    use crate::rustolia_plugin_api_edit_entity as edit;
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    extern "C" fn invalid_utf8(_: i32) -> i32 {
+        0xff
+    }
+    for (id, field, value) in [(0, 2, 1), (-1, 2, 1), (1, 5, 0), (1, 2, 2), (1, 0, 1)] {
+        assert_eq!(edit(0, id, field, value, None), -1);
+    }
+    for (field, value) in [(0, 32768), (0, 1), (1, 0)] {
+        assert_eq!(edit(0, 1, field, value, Some(invalid_utf8)), -1);
+    }
+    assert_eq!(edit(0, 1, 0, -1, None), -1);
+    assert_eq!(edit(0, 1, 2, 1, None), -1);
+}
+
+#[test]
 fn world_spawn_abi_rejects_inactive_calls() {
     use crate::live::dimensions::rustolia_live_world_set_spawn as set_spawn;
 
@@ -1061,6 +1093,14 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     spawn_sheep([x + 50_000., y, z], 0., 0.),
                 ];
                 let spawned = spawn_sheep(SPAWN, 90., 15.);
+                assert_eq!(
+                    crate::rustolia_plugin_api_entity_views(0, spawned, Some(container_word)),
+                    1
+                );
+                assert_eq!(
+                    crate::rustolia_plugin_api_edit_entity(0, spawned, 2, 1, None),
+                    1
+                );
                 let [x, y, z] = EDIT;
                 let negative_column =
                     (-63..=y).all(|h| block_set(0, x + 2, h, z, cave_air as i32) == 1);
@@ -1246,6 +1286,18 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
             let spawned = outcome.5;
             assert!(spawned > 0, "spawn returned {spawned}");
             assert_eq!(remove(0, spawned), -2);
+            assert_eq!(
+                crate::rustolia_plugin_api_edit_entity(0, spawned, 2, 0, None),
+                -2
+            );
+            assert_eq!(
+                crate::rustolia_plugin_api_entity_views(0, -1, Some(container_word)),
+                -1
+            );
+            assert_eq!(
+                crate::rustolia_plugin_api_entity_views(-1, 0, Some(container_word)),
+                -1
+            );
             assert_eq!(remove(-1, spawned), -1);
             assert_eq!(remove(0, 0), -1);
             assert_eq!(outcome.6, [0, -1, -1, -1, -1, -1, -1, -1, 1, 1, 1, 1, 1]);

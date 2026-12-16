@@ -1,3 +1,4 @@
+import com.google.common.base.Preconditions;
 import io.papermc.paper.world.PaperWorldClock;
 import io.papermc.paper.world.WorldClock;
 import java.lang.foreign.Arena;
@@ -9,14 +10,21 @@ import java.lang.foreign.SegmentAllocator;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
-import java.util.function.Supplier;
+import java.util.UUID;
 import java.util.function.IntUnaryOperator;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.world.clock.WorldClocks;
@@ -37,7 +45,9 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.LightningStrike;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.Pose;
 import org.bukkit.event.world.ClockTimeSkipEvent;
 import org.bukkit.event.world.TimeSkipEvent;
 import org.bukkit.event.weather.LightningStrikeEvent;
@@ -45,6 +55,7 @@ import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
 import org.bukkit.craftbukkit.util.CraftMagicNumbers;
+import org.bukkit.util.BoundingBox;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_DOUBLE;
@@ -61,6 +72,17 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 final class RustWorld {
     private final MethodHandle chunkAt, get, set, action, machine, configFlags;
     private final boolean live;
+    private final HashMap<UUID, EntityReference> entityHandles = new HashMap<>();
+    private final ReferenceQueue<Entity> collectedEntities = new ReferenceQueue<>();
+
+    private static final class EntityReference extends WeakReference<Entity> {
+        final UUID uuid;
+
+        EntityReference(UUID uuid, Entity entity, ReferenceQueue<Entity> collected) {
+            super(entity, collected);
+            this.uuid = uuid;
+        }
+    }
     private volatile int ticketCleanups;
     final World world;
     RuleBridge rules;
@@ -75,18 +97,28 @@ final class RustWorld {
     private final ThreadLocal<ClockSnapshot> skipping = new ThreadLocal<>();
     private static final ThreadLocal<PluginLightning> pluginLightning = new ThreadLocal<>();
 
-    private record PluginLightning(Location at, boolean effect) {}
+    private static final class PluginLightning {
+        final Location at;
+        final boolean effect;
+        UUID uuid;
+
+        PluginLightning(Location at, boolean effect) {
+            this.at = at;
+            this.effect = effect;
+        }
+    }
 
     // The native event callback runs synchronously inside the spawning call.
     static LightningStrikeEvent pluginLightningEvent(LightningStrikeEvent event) {
         var pending = pluginLightning.get();
         if (pending == null || event.getCause() != LightningStrikeEvent.Cause.COMMAND
-            || !pending.at().equals(event.getLightning().getLocation())) {
+            || !pending.at.equals(event.getLightning().getLocation())) {
             return event;
         }
         pluginLightning.remove();
         var bolt = event.getLightning();
-        org.mockito.Mockito.doReturn(pending.effect()).when(bolt).isEffect();
+        pending.uuid = bolt.getUniqueId();
+        org.mockito.Mockito.doReturn(pending.effect).when(bolt).isEffect();
         return new LightningStrikeEvent(event.getWorld(), bolt, LightningStrikeEvent.Cause.CUSTOM);
     }
 
@@ -173,10 +205,39 @@ final class RustWorld {
                 yield result;
             }
             case "getEntity" -> {
-                var entity = org.bukkit.Bukkit.getEntity((java.util.UUID) args[0]);
-                if (entity instanceof org.bukkit.entity.Player player)
+                var uuid = (UUID) args[0];
+                var entity = org.bukkit.Bukkit.getEntity(uuid);
+                if (entity instanceof Player player)
                     yield mounted != null && mounted.contains(dimension, player) ? player : null;
+                if (api != null) {
+                    for (var view : api.entityViews(dimension, 0)) {
+                        if (view.uuid().equals(uuid)) yield entityHandle(view);
+                    }
+                }
                 yield entity != null && entity.getWorld() == proxy ? entity : null;
+            }
+            case "getEntities" -> entityList();
+            case "getLivingEntities" -> entityList().stream()
+                .filter(LivingEntity.class::isInstance).map(LivingEntity.class::cast)
+                .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
+            case "getEntitiesByClass", "getEntitiesByClasses" -> {
+                Class<?>[] classes;
+                if (method.getParameterTypes()[0].isArray()) {
+                    classes = (Class<?>[]) args[0];
+                } else {
+                    Preconditions.checkArgument(args[0] != null, "cls");
+                    classes = new Class<?>[] { (Class<?>) args[0] };
+                }
+                var result = new ArrayList<Entity>();
+                for (var entity : entityList()) {
+                    for (var cls : classes) {
+                        if (cls.isInstance(entity)) {
+                            result.add(entity);
+                            break;
+                        }
+                    }
+                }
+                yield result;
             }
             case "playSound" -> {
                 var origin = method.getParameterTypes()[0];
@@ -208,7 +269,7 @@ final class RustWorld {
                     at.getX(), at.getY(), at.getZ(), at.getYaw(), at.getPitch());
                 if (id == -2) throw new IllegalStateException("Entity spawn requires the destination region owner");
                 if (id <= 0) throw new UnsupportedOperationException("Entity spawn is unavailable");
-                yield spawnedEntity(api, dimension, id, type, at);
+                yield spawnedEntity(id);
             }
             case "createExplosion" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());
@@ -248,7 +309,8 @@ final class RustWorld {
                 boolean effect = method.getName().equals("strikeLightningEffect");
                 int id;
                 var outer = pluginLightning.get();
-                pluginLightning.set(new PluginLightning(at, effect));
+                var pending = new PluginLightning(at, effect);
+                pluginLightning.set(pending);
                 try {
                     id = api.strikeLightning(dimension, at.getX(), at.getY(), at.getZ(), effect);
                 } finally {
@@ -257,7 +319,10 @@ final class RustWorld {
                 }
                 if (id == -2) throw new IllegalStateException("Lightning requires the destination region owner");
                 if (id <= 0) throw new UnsupportedOperationException("Lightning strike is unavailable");
-                yield lightningStrike(id, at, effect);
+                var views = api.entityViews(dimension, id);
+                // Canvas returns the allocated bolt even when the event cancels insertion.
+                var view = views.isEmpty() ? detachedLightning(id, pending) : views.getFirst();
+                yield (LightningStrike) entityHandle(view);
             }
             case "dropItem", "dropItemNaturally" -> {
                 if (!live || args.length != 2) throw new UnsupportedOperationException(method.toString());
@@ -272,11 +337,7 @@ final class RustWorld {
                     PlayerInventoryView.stackPayload(nms));
                 if (id == -2) throw new IllegalStateException("Item drop requires the destination region owner");
                 if (id <= 0) throw new UnsupportedOperationException("Item drop is unavailable");
-                if (natural) {
-                    var position = api.itemPosition(dimension, id);
-                    at.set(position[0], position[1], position[2]);
-                }
-                yield droppedItem(id, at, CraftItemStack.asBukkitCopy(nms));
+                yield (Item) spawnedEntity(id);
             }
             case "getHighestBlockYAt", "getHighestBlockAt" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());
@@ -300,7 +361,28 @@ final class RustWorld {
                 }
                 yield method.getName().equals("getHighestBlockAt") ? block(x, y, z) : y;
             }
-            case "getNearbyEntities", "getNearbyPlayers" -> {
+            case "getNearbyLivingEntities", "getNearbyEntitiesByType" ->
+                InvocationHandler.invokeDefault(proxy, method, args);
+            case "getNearbyEntities" -> {
+                if (!live) throw new UnsupportedOperationException(method.toString());
+                if (method.isDefault()) yield InvocationHandler.invokeDefault(proxy, method, args);
+                BoundingBox bounds;
+                Object filter;
+                if (method.getParameterTypes()[0] == Location.class) {
+                    var center = worldLocation((Location) args[0]);
+                    double x = (double) args[1], y = (double) args[2], z = (double) args[3];
+                    Preconditions.checkArgument(validRadius(x) && validRadius(y) && validRadius(z),
+                        "Radii must be finite and non-negative");
+                    bounds = BoundingBox.of(center, x, y, z);
+                    filter = args[4];
+                } else {
+                    Preconditions.checkArgument(args[0] != null, "BoundingBox cannot be null");
+                    bounds = (BoundingBox) args[0];
+                    filter = args[1];
+                }
+                yield nearbyEntities(bounds, entityFilter(filter));
+            }
+            case "getNearbyPlayers" -> {
                 if (!live || args.length != 4 || !(args[3] instanceof Double z)) {
                     throw new UnsupportedOperationException(method.toString());
                 }
@@ -451,48 +533,167 @@ final class RustWorld {
         return nearby;
     }
 
-    private Entity spawnedEntity(RustApiBridge api, int dimension, int id, EntityType type, Location at) {
-        var removed = new java.util.concurrent.atomic.AtomicBoolean();
-        return adapter(Entity.class, (proxy, method, args) -> switch (method.getName()) {
-            case "remove" -> {
-                if (!removed.get()) {
-                    int result = api.removeEntity(dimension, id);
-                    if (result == -2) throw new IllegalStateException("Entity removal requires the region owner");
-                    if (result < 0) throw new UnsupportedOperationException("Entity removal is unavailable");
-                    removed.set(true);
-                }
-                yield null;
+    @SuppressWarnings("unchecked")
+    private static Predicate<? super Entity> entityFilter(Object filter) {
+        return (Predicate<? super Entity>) filter;
+    }
+
+    private List<Entity> entityList() {
+        var result = new ArrayList<Entity>(world.getPlayers());
+        if (api != null) {
+            for (var view : api.entityViews(dimension, 0)) result.add(entityHandle(view));
+        }
+        return result;
+    }
+
+    private List<Entity> nearbyEntities(BoundingBox area, Predicate<? super Entity> filter) {
+        var result = new ArrayList<Entity>();
+        for (var player : world.getPlayers()) {
+            BoundingBox body;
+            try {
+                var at = player.getLocation();
+                if (at.getWorld() != world) continue;
+                var pose = player.getPose();
+                double radius = pose == Pose.SLEEPING ? 0.1F : 0.3F;
+                double height = switch (pose) {
+                    case SLEEPING -> 0.2F;
+                    case SWIMMING, FALL_FLYING, SPIN_ATTACK -> 0.6F;
+                    case SNEAKING -> 1.5F;
+                    default -> 1.8F;
+                };
+                body = new BoundingBox(at.getX() - radius, at.getY(), at.getZ() - radius,
+                    at.getX() + radius, at.getY() + height, at.getZ() + radius);
+            } catch (IllegalStateException disconnected) {
+                continue;
             }
-            case "isDead" -> removed.get();
-            case "isValid" -> !removed.get();
-            case "getEntityId" -> id;
-            case "getType" -> type;
-            case "getWorld" -> world;
-            case "getLocation" -> entityLocation(at, args);
-            default -> throw new UnsupportedOperationException(method.toString());
-        });
+            if (area.overlaps(body) && (filter == null || filter.test(player))) result.add(player);
+        }
+        for (var view : api.entityViews(dimension, 0)) {
+            if (!area.overlaps(entityBounds(view))) continue;
+            var entity = entityHandle(view);
+            if (filter == null || filter.test(entity)) result.add(entity);
+        }
+        return result;
     }
 
-    private LightningStrike lightningStrike(int id, Location at, boolean effect) {
-        return adapter(LightningStrike.class, (proxy, method, args) -> switch (method.getName()) {
-            case "getEntityId" -> id;
-            case "getType" -> EntityType.LIGHTNING_BOLT;
-            case "getWorld" -> world;
-            case "getLocation" -> entityLocation(at, args);
-            case "isEffect" -> effect;
-            default -> throw new UnsupportedOperationException(method.toString());
-        });
+    private static BoundingBox entityBounds(RustApiBridge.EntityView view) {
+        return new BoundingBox(view.minX(), view.minY(), view.minZ(), view.maxX(), view.maxY(), view.maxZ());
     }
 
-    private Item droppedItem(int id, Location at, ItemStack stack) {
-        return adapter(Item.class, (proxy, method, args) -> switch (method.getName()) {
-            case "getEntityId" -> id;
-            case "getType" -> EntityType.ITEM;
-            case "getWorld" -> world;
-            case "getLocation" -> entityLocation(at, args);
-            case "getItemStack" -> stack.clone();
-            default -> throw new UnsupportedOperationException(method.toString());
-        });
+    private Location entityLocation(RustApiBridge.EntityView view) {
+        return new Location(world, view.x(), view.y(), view.z(), view.yaw(), view.pitch());
+    }
+
+    private Entity spawnedEntity(int id) {
+        var views = api.entityViews(dimension, id);
+        if (views.isEmpty()) throw new IllegalStateException("Spawned entity is unavailable");
+        return entityHandle(views.getFirst());
+    }
+
+    private static RustApiBridge.EntityView detachedLightning(int id, PluginLightning pending) {
+        if (pending.uuid == null) throw new IllegalStateException("Lightning identity is unavailable");
+        double x = pending.at.getX(), y = pending.at.getY(), z = pending.at.getZ();
+        return new RustApiBridge.EntityView(id, pending.uuid, "minecraft:lightning_bolt", pending.effect ? 16 : 0,
+            Float.NaN, x, y, z, 0, 0, x, y, z, x, y, z, null, new byte[0]);
+    }
+
+    private Entity entityHandle(RustApiBridge.EntityView view) {
+        synchronized (entityHandles) {
+            for (EntityReference collected; (collected = (EntityReference) collectedEntities.poll()) != null;) {
+                entityHandles.remove(collected.uuid, collected);
+            }
+            var reference = entityHandles.get(view.uuid());
+            var handle = reference == null ? null : reference.get();
+            if (handle != null && handle.getEntityId() == view.id()) return handle;
+            var type = org.bukkit.Registry.ENTITY_TYPE.get(org.bukkit.NamespacedKey.fromString(view.type()));
+            if (type == null) type = EntityType.UNKNOWN;
+            var entityType = type;
+            Class<? extends Entity> entityClass = type.getEntityClass();
+            if (entityClass == null) entityClass = Entity.class;
+            handle = adapter(entityClass, (proxy, method, args) -> switch (method.getName()) {
+                case "getEntityId" -> view.id();
+                case "getUniqueId" -> view.uuid();
+                case "getType" -> entityType;
+                case "getWorld" -> world;
+                case "isEffect" -> view.flag(4);
+                case "remove" -> {
+                    if (currentEntity(view) != null) {
+                        int result = api.removeEntity(dimension, view.id());
+                        checkEntityWrite(result);
+                    }
+                    yield null;
+                }
+                case "isDead" -> currentEntity(view) == null;
+                case "isValid" -> currentEntity(view) != null;
+                case "getLocation" -> entityLocation(entityLocation(currentOrInitial(view)), args);
+                case "getBoundingBox" -> entityBounds(currentOrInitial(view));
+                case "getHealth" -> {
+                    var current = currentEntity(view);
+                    float health = current == null ? view.health() : current.health();
+                    if (Float.isNaN(health)) throw new UnsupportedOperationException(method.toString());
+                    yield current == null ? 0.0 : (double) health;
+                }
+                case "getItemStack" -> {
+                    var payload = currentOrInitial(view).item();
+                    if (payload.length == 0) throw new IllegalStateException("Live item stack is unavailable");
+                    var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(
+                        io.netty.buffer.Unpooled.wrappedBuffer(payload), CraftRegistry.getMinecraftRegistry());
+                    try {
+                        yield CraftItemStack.asBukkitCopy(net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer));
+                    } finally {
+                        buffer.release();
+                    }
+                }
+                case "customName", "getCustomName", "setCustomName" -> {
+                    if (args == null) {
+                        var name = currentOrInitial(view).customName();
+                        yield method.getName().equals("customName") && name != null ? Component.text(name) : name;
+                    }
+                    String name;
+                    if (args[0] instanceof Component component) {
+                        name = PlainTextComponentSerializer.plainText().serialize(component);
+                    } else {
+                        var legacy = (String) args[0];
+                        var converted = legacy == null ? null : org.bukkit.craftbukkit.util.CraftChatMessage.fromStringOrNull(
+                            legacy.substring(0, Math.min(256, legacy.length())));
+                        name = converted == null ? null : converted.getString();
+                    }
+                    checkEntityWrite(api.editEntity(dimension, view.id(), 0, -1, name));
+                    yield null;
+                }
+                case "isCustomNameVisible" -> currentOrInitial(view).flag(0);
+                case "isGlowing" -> currentOrInitial(view).flag(1);
+                case "isSilent" -> currentOrInitial(view).flag(2);
+                case "isInvulnerable" -> currentOrInitial(view).flag(3);
+                case "setCustomNameVisible", "setGlowing", "setSilent", "setInvulnerable" -> {
+                    int field = switch (method.getName()) {
+                        case "setCustomNameVisible" -> 1;
+                        case "setGlowing" -> 2;
+                        case "setSilent" -> 3;
+                        default -> 4;
+                    };
+                    checkEntityWrite(api.editEntity(dimension, view.id(), field, (boolean) args[0] ? 1 : 0, null));
+                    yield null;
+                }
+                default -> throw new UnsupportedOperationException(method.toString());
+            });
+            entityHandles.put(view.uuid(), new EntityReference(view.uuid(), handle, collectedEntities));
+            return handle;
+        }
+    }
+
+    private RustApiBridge.EntityView currentEntity(RustApiBridge.EntityView initial) {
+        var views = api.entityViews(dimension, initial.id());
+        return !views.isEmpty() && views.getFirst().uuid().equals(initial.uuid()) ? views.getFirst() : null;
+    }
+
+    private RustApiBridge.EntityView currentOrInitial(RustApiBridge.EntityView initial) {
+        return Objects.requireNonNullElse(currentEntity(initial), initial);
+    }
+
+    private static void checkEntityWrite(int status) {
+        if (status == -2) throw new IllegalStateException("Not on entity owner");
+        if (status < 0) throw new UnsupportedOperationException("Entity edit is unavailable");
     }
 
     private Location entityLocation(Location at, Object[] args) {

@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.IntBinaryOperator;
 import org.bukkit.plugin.PluginLoadOrder;
 
@@ -40,6 +41,7 @@ final class RustApiBridge {
     private final MethodHandle receiveEffect, decideEffect;
     private final MethodHandle menuOpen, menuClose, menuWord;
     private final MethodHandle containerRead, containerWrite, receiveContainer;
+    private final MethodHandle entityViews, receiveEntity, editEntity;
     private static final FunctionDescriptor CONTAINER_WORD =
         FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_LONG);
     private static final FunctionDescriptor MENU_WORD = FunctionDescriptor.of(JAVA_LONG, JAVA_INT);
@@ -65,6 +67,10 @@ final class RustApiBridge {
         containerWrite = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_container_write"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT,
                 JAVA_INT, ADDRESS));
+        entityViews = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_entity_views"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        editEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_edit_entity"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         spawnEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_spawn_entity"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_FLOAT, JAVA_FLOAT,
                 JAVA_INT, ADDRESS));
@@ -127,6 +133,7 @@ final class RustApiBridge {
         var lookup = MethodHandles.lookup();
         menuWord = lookup.findStatic(RustApiBridge.class, "menuWord", MENU_WORD.toMethodType()
             .insertParameterTypes(0, byte[].class));
+        receiveEntity = lookup.findVirtual(EntityViews.class, "receive", CONTAINER_WORD.toMethodType());
         receiveContainer = lookup.findVirtual(ContainerBytes.class, "receive", CONTAINER_WORD.toMethodType());
         readDescriptor = lookup.findVirtual(PreflightCallbacks.class, "read", READ_DESCRIPTOR.toMethodType());
         visit = lookup.findVirtual(PreflightCallbacks.class, "visit", VISIT.toMethodType());
@@ -302,6 +309,80 @@ final class RustApiBridge {
     private static void checkContainer(int status) {
         if (status == -2) throw new IllegalStateException("Wrong block owner");
         if (status < 0) throw new IllegalStateException("Unavailable live block inventory");
+    }
+
+    record EntityView(int id, UUID uuid, String type, int flags, float health,
+                      double x, double y, double z, float yaw, float pitch,
+                      double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
+                      String customName, byte[] item) {
+        boolean flag(int bit) { return (flags & (1 << bit)) != 0; }
+    }
+
+    private static final class EntityViews {
+        final List<EntityView> views = new ArrayList<>();
+        final ContainerBytes row = new ContainerBytes();
+        RuntimeException failure;
+
+        void receive(int length, int offset, long word) {
+            if (failure != null) return;
+            try {
+                row.receive(length, offset, word);
+                if (offset + Long.BYTES < length) return;
+                var buf = row.bytes.limit(length);
+                int id = buf.getInt();
+                var uuid = new UUID(buf.getLong(), buf.getLong());
+                int flags = Byte.toUnsignedInt(buf.get());
+                float health = buf.getFloat();
+                double x = buf.getDouble(), y = buf.getDouble(), z = buf.getDouble();
+                double minX = buf.getDouble(), minY = buf.getDouble(), minZ = buf.getDouble();
+                double maxX = buf.getDouble(), maxY = buf.getDouble(), maxZ = buf.getDouble();
+                float yaw = buf.getFloat(), pitch = buf.getFloat();
+                String type = text(buf), name = text(buf);
+                var item = new byte[buf.remaining()];
+                buf.get(item);
+                views.add(new EntityView(id, uuid, type, flags, health, x, y, z, yaw, pitch,
+                    minX, minY, minZ, maxX, maxY, maxZ, name, item));
+            } catch (RuntimeException error) {
+                failure = error;
+            }
+        }
+
+        private static String text(ByteBuffer buf) {
+            int length = buf.getInt();
+            if (length == -1) return null;
+            if (length < 0 || length > buf.remaining()) throw new IllegalStateException("Invalid entity text");
+            var bytes = new byte[length];
+            buf.get(bytes);
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+    }
+
+    List<EntityView> entityViews(int dimension, int id) {
+        var receiver = new EntityViews();
+        try (var arena = Arena.ofConfined()) {
+            var visit = linker.upcallStub(receiveEntity.bindTo(receiver), CONTAINER_WORD, arena);
+            int count = (int) entityViews.invokeExact(dimension, id, visit);
+            if (receiver.failure != null) throw receiver.failure;
+            if (count == -1) return List.of();
+            if (count != receiver.views.size()) throw new IllegalStateException("Invalid entity view count");
+            return receiver.views;
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust entity lookup failed", error);
+        }
+    }
+
+    int editEntity(int dimension, int id, int field, int value, String name) {
+        try (var arena = Arena.ofConfined()) {
+            MemorySegment read = MemorySegment.NULL;
+            if (name != null) {
+                var reader = new TextReader(name, null);
+                value = reader.first.length;
+                read = linker.upcallStub(MethodHandles.insertArguments(readKey.bindTo(reader), 0, 0), READ_BYTE, arena);
+            }
+            return (int) editEntity.invokeExact(dimension, id, field, value, read);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust entity edit failed", error);
+        }
     }
 
     int spawnEntity(int dimension, String entityId, double x, double y, double z, float yaw, float pitch) {

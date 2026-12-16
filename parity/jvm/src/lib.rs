@@ -44,6 +44,30 @@ pub extern "C" fn rustolia_plugin_api_container_write(
     })
 }
 
+/// Stream each entity view to a synchronous word visitor. ID zero enumerates.
+/// SAFETY: this library owns this symbol and never retains the visitor.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_entity_views(
+    dimension: i32,
+    id: i32,
+    visit: Option<api_bridge::containers::VisitWord>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::entities::entity_views(dimension, id, visit?))
+}
+
+/// Mutate entity metadata on its tick owner.
+/// SAFETY: this library owns this symbol and never retains the reader.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_edit_entity(
+    dimension: i32,
+    id: i32,
+    field: i32,
+    value: i32,
+    read: Option<api_bridge::entities::ReadName>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::entities::edit_entity(dimension, id, field, value, read))
+}
+
 /// Spawn a live lightning bolt on the destination's region owner.
 // SAFETY: this library owns this symbol with this primitive-only C ABI.
 #[unsafe(no_mangle)]

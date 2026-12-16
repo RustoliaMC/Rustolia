@@ -11866,5 +11866,35 @@
     "kind": "unit",
     "behavior": "The block container ABIs reject inactive reads and writes and out-of-range slot inputs without invoking any callback.",
     "test": "parity/jvm/src/api_bridge/tests.rs#container_abis_reject_inactive_calls_and_invalid_slots"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "LiveApiProbe checks typed entity and UUID queries, class unions, nearby bounding-box and location predicates, a distant box, dimension isolation, and immediate disappearance after removal.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java",
+    "kind": "integration",
+    "behavior": "LiveApiProbe checks live cow, item and lightning identities, changing cow position and cow removal. It verifies immediate metadata read-back, clear and legacy name calls, and rejects off-owner name and glowing edits.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundSetEntityDataPacket.java",
+    "kind": "integration",
+    "behavior": "LiveApiProbe decodes a tracked cow’s glowing bit, custom name, name visibility and silent flag after plugin edits.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#active_plugin_abi_queries_read_the_joining_players_owner"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/World.java",
+    "kind": "unit",
+    "behavior": "The entity snapshot ABI rejects inactive calls, invalid dimensions and entity IDs, and missing visitor callbacks.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#entity_view_abi_rejects_invalid_arguments_and_inactive_sessions"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/entity/Entity.java",
+    "kind": "unit",
+    "behavior": "The metadata ABI rejects inactive calls, invalid operations and values, oversized names, invalid UTF-8 and missing name readers.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#entity_metadata_abi_rejects_invalid_arguments_and_inactive_sessions"
   }
 ]

@@ -613,6 +613,44 @@ final class LiveApiProbe {
         }
     }
 
+    private static void verifySpawnedMetadata(org.bukkit.entity.Entity cow) {
+        cow.setCustomName("Temporary Name");
+        if (!"Temporary Name".equals(cow.getCustomName())) throw new AssertionError("Legacy name setter failed");
+        cow.customName(null);
+        if (cow.customName() != null) throw new AssertionError("Name clear failed");
+        var bossName = Component.text("Arena Boss");
+        cow.customName(bossName);
+        cow.setCustomNameVisible(true);
+        cow.setGlowing(true);
+        cow.setSilent(true);
+        cow.setInvulnerable(true);
+        CompletableFuture.runAsync(() -> {
+            expectFailureMessage(IllegalStateException.class, "Not on entity owner", () -> cow.setGlowing(false));
+            expectFailureMessage(IllegalStateException.class, "Not on entity owner", () -> cow.setCustomName("Wrong owner"));
+        }).join();
+        if (!bossName.equals(cow.customName()) || !"Arena Boss".equals(cow.getCustomName())
+            || !cow.isCustomNameVisible() || !cow.isGlowing() || !cow.isSilent() || !cow.isInvulnerable()) {
+            throw new AssertionError("Live entity metadata read-back failed");
+        }
+    }
+
+    private static final class SpawnedMetadata {
+        private int seen;
+
+        void read(ClientboundSetEntityDataPacket data) {
+            for (var field : data.packedItems()) {
+                if (field.id() == 0 && field.value() instanceof Byte flags && (flags & 0x40) != 0) seen |= 1;
+                if (field.id() == 2 && field.value() instanceof java.util.Optional<?> name
+                    && name.orElse(null) instanceof net.minecraft.network.chat.Component component
+                    && component.getString().equals("Arena Boss")) seen |= 2;
+                if (field.id() == 3 && Boolean.TRUE.equals(field.value())) seen |= 4;
+                if (field.id() == 4 && Boolean.TRUE.equals(field.value())) seen |= 8;
+            }
+        }
+
+        boolean complete() { return seen == 15; }
+    }
+
     private static final class PotionMetadata {
         private static final int[] FLAGS = {0x40, 0x60, 0x20, 0};
         private int flags;
@@ -729,11 +767,17 @@ final class LiveApiProbe {
         var plugin = host.manager.getPlugin("BridgePaper");
         var listener = new Listener() {};
         var events = new java.util.HashMap<Integer, Boolean>();
+        var cancelledAt = at.clone().add(0, 18, 0);
+        var cancelledUuids = new HashSet<java.util.UUID>();
         host.manager.registerEvent(LightningStrikeEvent.class, listener, EventPriority.NORMAL, (ignored, event) -> {
             var strike = (LightningStrikeEvent) event;
             if (strike.getCause() == LightningStrikeEvent.Cause.CUSTOM && strike.getWorld() == world) {
                 var bolt = strike.getLightning();
                 events.put(bolt.getEntityId(), bolt.isEffect());
+                if (bolt.getLocation().equals(cancelledAt)) {
+                    cancelledUuids.add(bolt.getUniqueId());
+                    strike.setCancelled(true);
+                }
             }
         }, plugin);
         try {
@@ -742,6 +786,16 @@ final class LiveApiProbe {
             var real = world.strikeLightning(realAt);
             checkLightning(effect, at, true);
             checkLightning(real, realAt, false);
+            if (effect.isDead() || !effect.isValid() || world.getEntity(effect.getUniqueId()) != effect
+                || world.getEntity(real.getUniqueId()) != real) {
+                throw new AssertionError("Missing live lightning identity");
+            }
+            var cancelled = world.strikeLightningEffect(cancelledAt);
+            checkLightning(cancelled, cancelledAt, true);
+            if (!cancelledUuids.contains(cancelled.getUniqueId()) || cancelled.isValid()
+                || !cancelled.isDead() || world.getEntity(cancelled.getUniqueId()) != null) {
+                throw new AssertionError("Cancelled lightning became live or lost its identity");
+            }
             if (effect.getEntityId() == real.getEntityId()
                 || !Boolean.TRUE.equals(events.get(effect.getEntityId()))
                 || !Boolean.FALSE.equals(events.get(real.getEntityId()))) {
@@ -1530,14 +1584,18 @@ final class LiveApiProbe {
         verifyBroadcasts(player);
         CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class,
             () -> world.spawnEntity(spawnLocation, EntityType.SHEEP))).join();
-        var sheep = world.spawnEntity(spawnLocation, EntityType.SHEEP);
-        if (sheep.getEntityId() <= 0 || sheep.getType() != EntityType.SHEEP
-            || sheep.getWorld() != world || !spawnLocation.equals(sheep.getLocation())) {
-            throw new AssertionError("Unexpected live sheep handle");
+        var cow = world.spawnEntity(spawnLocation, EntityType.COW);
+        var uuid = cow.getUniqueId();
+        if (!(cow instanceof org.bukkit.entity.Cow) || !(cow instanceof org.bukkit.entity.LivingEntity)
+            || ((org.bukkit.entity.LivingEntity) cow).getHealth() <= 0
+            || uuid == null || world.getEntity(uuid) != cow
+            || cow.getEntityId() <= 0 || cow.getType() != EntityType.COW
+            || cow.getWorld() != world || !spawnLocation.equals(cow.getLocation())) {
+            throw new AssertionError("Unexpected live cow handle");
         }
-        if (sheep.isDead() || !sheep.isValid()) throw new AssertionError("New sheep is not live");
-        CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class, sheep::remove)).join();
-        if (sheep.isDead() || !sheep.isValid()) throw new AssertionError("Off-owner removal changed the sheep");
+        if (cow.isDead() || !cow.isValid()) throw new AssertionError("New cow is not live");
+        CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class, cow::remove)).join();
+        if (cow.isDead() || !cow.isValid()) throw new AssertionError("Off-owner removal changed the cow");
 
         var emeralds = new ItemStack(Material.EMERALD, 2);
         expectFailure(IllegalArgumentException.class, () -> world.dropItem(null, emeralds));
@@ -1557,6 +1615,29 @@ final class LiveApiProbe {
         dropped.getItemStack().setAmount(0);
         verifyExcalibur(dropped.getItemStack());
         expectFailure(UnsupportedOperationException.class, () -> dropped.setItemStack(emeralds));
+        var nearby = org.bukkit.util.BoundingBox.of(spawnLocation, 2, 2, 2);
+        var selected = world.getEntitiesByClasses(Player.class, org.bukkit.entity.Item.class);
+        if (dropped.getUniqueId() == null || world.getEntity(dropped.getUniqueId()) != dropped
+            || !world.getEntities().containsAll(List.of(player, cow, dropped))
+            || !world.getLivingEntities().containsAll(List.of(player, cow))
+            || world.getLivingEntities().contains(dropped)
+            || !List.copyOf(world.getEntitiesByClass(org.bukkit.entity.Cow.class)).equals(List.of(cow))
+            || !selected.containsAll(List.of(player, dropped)) || selected.contains(cow)
+            || !world.getNearbyEntities(nearby).containsAll(List.of(player, cow, dropped))
+            || !List.copyOf(world.getNearbyEntities(nearby, e -> e == dropped)).equals(List.of(dropped))
+            || !List.copyOf(world.getNearbyEntities(spawnLocation, 2, 2, 2, e -> e == cow)).equals(List.of(cow))
+            || !world.getNearbyLivingEntities(spawnLocation, 2, e -> e == cow).contains(cow)
+            || !world.getNearbyEntities(nearby.clone().shift(50_000, 0, 0)).isEmpty()) {
+            throw new AssertionError("Unexpected live world entity queries");
+        }
+        expectFailure(IllegalArgumentException.class, () -> world.getEntitiesByClass((Class<org.bukkit.entity.Entity>) null));
+        for (var otherWorld : worlds.list()) {
+            if (otherWorld == world) continue;
+            if (otherWorld.getEntity(uuid) != null || otherWorld.getEntities().contains(cow)
+                || otherWorld.getNearbyEntities(nearby).contains(cow)) {
+                throw new AssertionError("Entity query crossed dimensions");
+            }
+        }
         var natural = world.dropItemNaturally(spawnLocation, sword);
         verifyExcalibur(natural.getItemStack());
         var scattered = natural.getLocation().subtract(spawnLocation);
@@ -1617,7 +1698,7 @@ final class LiveApiProbe {
             || api.playerHasPermission(Integer.MAX_VALUE, "bridge.paper") >= 0
             || api.playerSendMessage(Integer.MAX_VALUE, MESSAGE) != 0
             || api.playerSendMessage(id, "é".repeat(4097)) >= 0
-            || api.playerSendMessage(id, MESSAGE + " " + sheep.getEntityId() + " " + dropped.getEntityId()
+            || api.playerSendMessage(id, MESSAGE + " " + cow.getEntityId() + " " + dropped.getEntityId()
                 + " " + natural.getEntityId() + " " + bolts[0] + " " + bolts[1] + " " + id) != 1
             || api.playerSetGameMode(Integer.MAX_VALUE, 0) != 0
             || api.playerSetGameMode(id, 4) >= 0
@@ -1685,7 +1766,7 @@ final class LiveApiProbe {
         player.setSaturation(3.5f);
         player.setExhaustion(1.25f);
 
-        // Let the tracker pair the sheep and the owner's mailbox apply the queued edits.
+        // Let the tracker pair the cow and the owner's mailbox apply the queued edits.
         expectFailure(IllegalArgumentException.class, () -> world.setDifficulty(null));
         expectFailure(IllegalStateException.class, () -> world.setDifficulty(Difficulty.HARD));
         host.scheduler.execute(plugin, () -> {
@@ -1696,28 +1777,49 @@ final class LiveApiProbe {
         });
         // The joining player is registered for world effects after the join callback.
         player.getScheduler().runDelayed(plugin, task -> {
-            inventory.setItem(0, sword);
             verifyExplosions(host, player.getLocation());
         }, null, 5);
-        player.getScheduler().runDelayed(plugin, task -> {
-            verifyExcalibur(inventory.getItem(0));
-            if (player.getHealth() != 14.0 || player.getFoodLevel() != 12
-                || player.getSaturation() != 3.5f || player.getExhaustion() != 1.25f) {
-                throw new AssertionError("Player getters did not reflect the vitals edits");
+        // Give viewers time to pair the mob before testing metadata updates.
+        player.getScheduler().runDelayed(plugin, task -> verifySpawnedMetadata(cow), null, 8);
+        // The connection drains the bounded mailbox independently of region callbacks.
+        int[] attempts = {100};
+        boolean[] wroteSword = {false};
+        player.getScheduler().runAtFixedRate(plugin, task -> {
+            if (--attempts[0] == 0) {
+                task.cancel();
+                throw new AssertionError("Timed out waiting for player mailbox edits");
             }
+            if (player.getHealth() != 14.0 || player.getFoodLevel() != 12
+                || player.getSaturation() != 3.5f || player.getExhaustion() != 1.25f) return;
+            if (!wroteSword[0]) {
+                inventory.setItem(0, sword);
+                wroteSword[0] = true;
+                return;
+            }
+            var held = inventory.getItem(0);
+            if (held == null) return;
+            verifyExcalibur(held);
+            task.cancel();
             if (player.getAllowFlight() || player.isFlying() || player.getFireTicks() > 0
                 || player.getRemainingAir() != 410 || player.getMaximumAir() != 300) {
                 throw new AssertionError("Flight and exposure getters did not reflect the applied edits");
             }
-            sheep.remove();
-            if (!sheep.isDead() || sheep.isValid()) throw new AssertionError("Removed sheep is still live");
-            sheep.remove();
+            if (spawnLocation.equals(cow.getLocation())) {
+                throw new AssertionError("Cow location did not follow the simulation");
+            }
+            cow.remove();
+            if (!cow.isDead() || cow.isValid() || world.getEntity(uuid) != null
+                || world.getEntities().contains(cow) || !world.getEntitiesByClass(org.bukkit.entity.Cow.class).isEmpty()
+                || world.getNearbyEntities(nearby).contains(cow)) {
+                throw new AssertionError("Removed cow is still visible to world queries");
+            }
+            cow.remove();
             if (!world.getBlockAt(BLAST.getX(), BLAST.getY(), BLAST.getZ()).getType().isAir()
                 || !world.getBlockAt(BLAST.getX() + 1, BLAST.getY(), BLAST.getZ()).getType().isAir()) {
                 throw new AssertionError("Explosion edits did not persist in the live column");
             }
             net.minecraft.server.Bootstrap.realStdoutPrintln("RUSTOLIA LIVE API VERIFIED");
-        }, null, 20);
+        }, null, 15, 1);
     }
 
     private static void verifySavedExplosion(Path regionPath) throws java.io.IOException {
@@ -1814,7 +1916,7 @@ final class LiveApiProbe {
             var destroyedBlocks = new HashSet<BlockPos>();
             var blastItems = new HashSet<Integer>();
             var fullDrops = new HashSet<net.minecraft.world.item.Item>();
-            int sheepId = -1, droppedId = -1, naturalId = -1;
+            int cowId = -1, droppedId = -1, naturalId = -1;
             int effectId = -1, strikeId = -1, playerId = -1;
             var itemSpawns = new HashSet<Integer>();
             var swordDrops = new HashSet<Integer>();
@@ -1822,11 +1924,13 @@ final class LiveApiProbe {
             var lightningSpawns = new HashSet<Integer>();
             var broadcasts = new HashSet<String>();
             var expectedBroadcasts = Set.of(BROADCAST, COMPONENT_BROADCAST, PERMITTED_BROADCAST, LEGACY_BROADCAST);
-            var sheepSpawns = new HashSet<Integer>();
-            var sheepRemovals = new HashSet<Integer>();
+            var cowSpawns = new HashSet<Integer>();
+            var cowRemovals = new HashSet<Integer>();
+            var cowMetadata = new java.util.HashMap<Integer, SpawnedMetadata>();
             var spawnUpdates = new ArrayList<LevelData.RespawnData>();
             boolean commandError = false;
-            while (!changedMode || !oak || !birch || !cleared || !vitals || !hard || !sheepRemovals.contains(sheepId)
+            while (!changedMode || !oak || !birch || !cleared || !vitals || !hard || !cowRemovals.contains(cowId)
+                || !cowMetadata.containsKey(cowId) || !cowMetadata.get(cowId).complete()
                 || !itemSpawns.contains(droppedId) || !itemSpawns.contains(naturalId)
                 || !swordSlot || !swordDrops.contains(droppedId) || !swordDrops.contains(naturalId)
                 || !lightningSpawns.contains(effectId) || !lightningSpawns.contains(strikeId)
@@ -1842,6 +1946,9 @@ final class LiveApiProbe {
                     && slot.getContainerId() == 0 && slot.getSlot() == 36 && slot.getItem().is(Items.DIAMOND_SWORD)) {
                     verifyExcalibur(slot.getItem());
                     swordSlot = true;
+                }
+                if (packet instanceof ClientboundSetEntityDataPacket data && cowSpawns.contains(data.id())) {
+                    cowMetadata.computeIfAbsent(data.id(), ignored -> new SpawnedMetadata()).read(data);
                 }
                 if (packet instanceof ClientboundSetEntityDataPacket data && itemSpawns.contains(data.id())) {
                     for (var field : data.packedItems()) {
@@ -1921,8 +2028,8 @@ final class LiveApiProbe {
                         }
                     }
                 }
-                if (packet instanceof ClientboundAddEntityPacket add && add.getType() == EntityTypes.SHEEP && add.getId() > 0) {
-                    sheepSpawns.add(add.getId());
+                if (packet instanceof ClientboundAddEntityPacket add && add.getType() == EntityTypes.COW && add.getId() > 0) {
+                    cowSpawns.add(add.getId());
                 }
                 if (packet instanceof ClientboundAddEntityPacket add && add.getType() == EntityTypes.ITEM && add.getId() > 0) {
                     itemSpawns.add(add.getId());
@@ -1937,7 +2044,7 @@ final class LiveApiProbe {
                 }
                 if (packet instanceof ClientboundRemoveEntitiesPacket gone) {
                     for (int removed : gone.entityIds()) {
-                        if (sheepSpawns.contains(removed)) sheepRemovals.add(removed);
+                        if (cowSpawns.contains(removed)) cowRemovals.add(removed);
                     }
                 }
                 if (packet instanceof ClientboundSetHealthPacket health
@@ -1962,7 +2069,7 @@ final class LiveApiProbe {
                     commandError |= message.equals(COMMAND_ERROR);
                     if (message.startsWith(MESSAGE + " ")) {
                         var ids = message.substring(MESSAGE.length() + 1).split(" ");
-                        sheepId = Integer.parseInt(ids[0]);
+                        cowId = Integer.parseInt(ids[0]);
                         droppedId = Integer.parseInt(ids[1]);
                         naturalId = Integer.parseInt(ids[2]);
                         effectId = Integer.parseInt(ids[3]);
@@ -1987,7 +2094,7 @@ final class LiveApiProbe {
                     else throw new AssertionError("Unexpected live slot update " + stack);
                 }
                 // Let the join edits drain before issuing another batch to the owner.
-                if (!motionCommandSent && vitals && sheepRemovals.contains(sheepId)) {
+                if (!motionCommandSent && vitals && cowRemovals.contains(cowId)) {
                     client.command(PLAYER_STATE_COMMAND);
                     motionCommandSent = true;
                 }

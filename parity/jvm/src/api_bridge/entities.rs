@@ -52,6 +52,96 @@ pub fn remove_live_entity(dimension: i32, id: i32) -> Result<bool, PluginBlockEr
     world.plugin_remove_entity(id)
 }
 
+pub(crate) fn entity_views(
+    dimension: i32,
+    id: i32,
+    visit: super::containers::VisitWord,
+) -> Option<i32> {
+    if id < 0 {
+        return None;
+    }
+    let live = crate::plugins::live_access()?;
+    let world = live.dimension(dimension)?;
+    let views = world.plugin_entities(id);
+    for view in &views {
+        let mut bytes = Vec::new();
+        bytes.extend(view.id.to_be_bytes());
+        bytes.extend(view.uuid);
+        bytes.push(view.flags);
+        bytes.extend(view.health.unwrap_or(f32::NAN).to_be_bytes());
+        for value in view
+            .pose
+            .pos
+            .into_iter()
+            .chain(view.bounds.min)
+            .chain(view.bounds.max)
+        {
+            bytes.extend(value.to_be_bytes());
+        }
+        for value in view.pose.rotation {
+            bytes.extend(value.to_be_bytes());
+        }
+        bytes.extend((view.kind.len() as i32).to_be_bytes());
+        bytes.extend(view.kind.as_bytes());
+        match &view.name {
+            Some(name) => {
+                bytes.extend((name.len() as i32).to_be_bytes());
+                bytes.extend(name.as_bytes());
+            }
+            None => bytes.extend((-1_i32).to_be_bytes()),
+        }
+        if let Some(item) = &view.item {
+            let mut stack = Vec::new();
+            if rustolia::menu::write_stack(&mut stack, &live.registry, Some(item)).is_ok() {
+                bytes.extend(stack);
+            }
+        }
+        let length = i32::try_from(bytes.len()).ok()?;
+        for (index, chunk) in bytes.chunks(8).enumerate() {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            visit(length, (index * 8) as i32, i64::from_be_bytes(word));
+        }
+    }
+    i32::try_from(views.len()).ok()
+}
+
+pub(crate) type ReadName = extern "C" fn(i32) -> i32;
+
+pub(crate) fn edit_entity(
+    dimension: i32,
+    id: i32,
+    field: i32,
+    value: i32,
+    read: Option<ReadName>,
+) -> Option<i32> {
+    if id <= 0 {
+        return None;
+    }
+    let name = match (field, value, read) {
+        (0, -1, None) | (1..=4, 0..=1, None) => None,
+        (0, 0..=32767, Some(read)) => {
+            let bytes = (0..value)
+                .map(|offset| u8::try_from(read(offset)))
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            Some(String::from_utf8(bytes).ok()?)
+        }
+        _ => return None,
+    };
+    let live = crate::plugins::live_access()?;
+    let world = live.dimension(dimension)?;
+    // Event previews may borrow the same simulation column.
+    if crate::live::in_event_frame() {
+        return None;
+    }
+    match world.plugin_edit_entity(id, field as u8, name, value == 1) {
+        Ok(changed) => Some(i32::from(changed)),
+        Err(PluginBlockError::WrongOwner) => Some(-2),
+        Err(PluginBlockError::Unavailable) => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PlayerHandle {
     pub(crate) id: i32,

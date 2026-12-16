@@ -57,6 +57,27 @@ fn in_range(a: Point, b: Point) -> bool {
         <= 32. * 32.
 }
 
+impl Simulation {
+    pub(super) fn plugin_fishing_views(&self, id: i32, views: &mut Vec<PluginEntityView>) {
+        for hook in self
+            .hooks
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|hook| hook.cell.strong_count() > 0 && (id == 0 || hook.bobber.id == id))
+        {
+            let bobber = &hook.bobber;
+            views.push(PluginEntityView::new(
+                bobber.id,
+                bobber.uuid,
+                "minecraft:fishing_bobber",
+                bobber.pose,
+                [0.25; 2],
+            ));
+        }
+    }
+}
+
 impl World {
     pub(in crate::play) fn bobbers<'a>(&self, area: impl Into<TrackingView<'a>>) -> Vec<Bobber> {
         let view = area.into();
