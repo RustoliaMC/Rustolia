@@ -13138,5 +13138,65 @@
     "kind": "unit",
     "behavior": "WireHandler propagates power, discovers oriented roots, depowers loops across chunks, merges callbacks, and orders block and shape notifications.",
     "test": "src/world_subsystems/alternate_current.rs#wire_handler_orders_block_notifications_by_flow_and_shapes_by_vanilla_order"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftServer.java",
+    "kind": "integration",
+    "behavior": "The live registry bridge lists advancement IDs, returns the named definition and its criteria and display wire data, and reports unknown IDs as absent.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_advancement_progress_and_async_chunks_over_tcp"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/advancement/CraftAdvancement.java",
+    "kind": "integration",
+    "behavior": "The native lookup projects the named advancement criterion and the pinned positioned definition used by the Bukkit adapter.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_advancement_progress_and_async_chunks_over_tcp"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
+    "kind": "integration",
+    "behavior": "Player progress reads and edits reject a foreign thread and observe live progress on the player owner.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_advancement_progress_and_async_chunks_over_tcp"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/advancement/CraftAdvancementProgress.java",
+    "kind": "integration",
+    "behavior": "The owner can award and revoke a known criterion, read its timestamp and completion, and reopen both awarded and revoked state from the native player store.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_advancement_progress_and_async_chunks_over_tcp"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/PlayerAdvancements.java",
+    "kind": "unit",
+    "behavior": "The synchronous grant decision sees a tentative timestamp and completion. Cancellation discards the date and leaves no packet, reward, or save work pending.",
+    "test": "src/play/game/advancements.rs#cancelled_advancement_grant_discards_tentative_progress"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/server/PlayerAdvancements.java",
+    "kind": "integration",
+    "behavior": "The native owner invokes the criterion and completion hooks in order, honors a cancelled grant, and loads saved awards before persisting a later revocation.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_advancement_progress_and_async_chunks_over_tcp"
+  },
+  {
+    "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundUpdateAdvancementsPacket.java",
+    "kind": "integration",
+    "behavior": "A real TCP login receives the positioned definitions and awarded criterion timestamp, then receives an update for the later revocation.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_advancement_progress_and_async_chunks_over_tcp"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "unit",
+    "behavior": "A native async request completes on its chunk owner with a published column, declines to generate an absent column when disabled, and reloads a saved column after reopening.",
+    "test": "src/play/world/tests.rs#plugin_chunk_load_publishes_on_owner_and_reopens_saved_column"
+  },
+  {
+    "source": "paper-server/src/main/java/org/bukkit/craftbukkit/CraftWorld.java",
+    "kind": "integration",
+    "behavior": "An off-region bridge caller receives null for ungenerated terrain with generation disabled, and a live chunk for generated and subsequently saved terrain. Completion runs on the destination owner.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#live_advancement_progress_and_async_chunks_over_tcp"
+  },
+  {
+    "source": "paper-api/src/main/java/org/bukkit/World.java",
+    "kind": "unit",
+    "behavior": "The async chunk ABI rejects inactive sessions and invalid flag and completion tokens.",
+    "test": "parity/jvm/src/api_bridge/tests.rs#advancement_and_async_chunk_abis_reject_inactive_sessions"
   }
 ]

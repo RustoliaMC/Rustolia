@@ -243,3 +243,33 @@ pub(crate) fn world_chunk_ticket_rows(
     }
     Some(0)
 }
+
+pub(crate) fn world_chunk_generated(dimension: i32, x: i32, z: i32) -> Option<i32> {
+    let live = crate::plugins::live_access()?;
+    let world = live.dimension(dimension)?;
+    Some(i32::from(
+        ticket_position(x, z).is_some_and(|pos| world.is_chunk_generated(pos)),
+    ))
+}
+
+pub(crate) fn world_chunk_async(
+    dimension: i32,
+    x: i32,
+    z: i32,
+    flags: i32,
+    token: i64,
+    complete: extern "C" fn(i64, i32),
+) -> Option<i32> {
+    if !(0..=3).contains(&flags) || token <= 0 {
+        return None;
+    }
+    let pos = ticket_position(x, z)?;
+    let live = crate::plugins::live_access()?;
+    let world = live.dimension(dimension)?;
+    world
+        .load_chunk_async(pos, flags & 1 != 0, flags & 2 != 0, move |loaded| {
+            complete(token, i32::from(loaded));
+        })
+        .ok()?;
+    Some(1)
+}

@@ -73,6 +73,14 @@ pub struct Definition {
 }
 
 impl Definition {
+    pub fn wire_definition(&self) -> &[u8] {
+        &self.wire
+    }
+
+    pub fn announces(&self) -> bool {
+        self.announcement.is_some()
+    }
+
     pub(crate) fn complete(&self, progress: &[Option<i64>]) -> bool {
         self.requirements
             .iter()
@@ -171,6 +179,31 @@ fn bytes(hex: &str) -> io::Result<Vec<u8>> {
 }
 
 impl Advancements {
+    #[cfg(test)]
+    pub(crate) fn single_test_definition() -> Self {
+        let id = "test:advancement";
+        Self {
+            nodes: vec![Definition {
+                id: id.into(),
+                parent: None,
+                name: Tag::String(id.into()),
+                name_plain: id.into(),
+                criteria: vec!["criterion".into()],
+                hidden: Some(false),
+                parent_index: None,
+                wire: Vec::new(),
+                announcement: None,
+                experience: 0,
+                recipes: Vec::new(),
+                attached: true,
+                requirements: vec![vec![0]],
+                enabled: true,
+            }],
+            index: HashMap::from([(id.into(), 0)]),
+            ..Self::default()
+        }
+    }
+
     pub fn definitions(&self) -> impl Iterator<Item = &Definition> {
         self.nodes.iter().filter(|entry| entry.enabled)
     }

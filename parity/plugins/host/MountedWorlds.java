@@ -30,7 +30,10 @@ final class MountedWorlds {
     private final MethodHandle mask, player, owns;
 
     private final RustApiBridge api;
-    private final MemorySegment completeUnload;
+    private final MemorySegment completeUnload, completeChunk;
+    private final AtomicLong nextChunk = new AtomicLong();
+    private final ConcurrentHashMap<Long, Consumer<Boolean>> pendingChunks = new ConcurrentHashMap<>();
+
     private final AtomicLong nextUnload = new AtomicLong();
     private final ConcurrentHashMap<Long, Consumer<WorldUnloadResult>> unloading = new ConcurrentHashMap<>();
     private final IdentityHashMap<Plugin, Integer> ticketIds = new IdentityHashMap<>();
@@ -57,6 +60,8 @@ final class MountedWorlds {
         try {
             var method = MethodHandles.lookup().findVirtual(MountedWorlds.class, "completeUnload", descriptor.toMethodType());
             completeUnload = linker.upcallStub(method.bindTo(this), descriptor, arena);
+            var chunk = MethodHandles.lookup().findVirtual(MountedWorlds.class, "completeChunk", descriptor.toMethodType());
+            completeChunk = linker.upcallStub(chunk.bindTo(this), descriptor, arena);
         } catch (ReflectiveOperationException error) {
             throw new IllegalStateException(error);
         }
@@ -83,6 +88,29 @@ final class MountedWorlds {
     private static WorldUnloadResult unloadResult(int code) {
         var results = WorldUnloadResult.values();
         return code >= 0 && code < results.length ? results[code] : WorldUnloadResult.FAIL_UNKNOWN;
+    }
+
+    void chunkAsync(int dimension, int x, int z, boolean gen, boolean urgent, Consumer<Boolean> complete) {
+        long token = nextChunk.incrementAndGet();
+        pendingChunks.put(token, complete);
+        boolean accepted = false;
+        try {
+            accepted = api.worldChunkAsync(dimension, x, z, gen, urgent, token, completeChunk);
+        } finally {
+            if (!accepted) completeChunk(token, 0);
+        }
+    }
+
+    private void completeChunk(long token, int loaded) {
+        var callback = pendingChunks.remove(token);
+        if (callback != null) {
+            // Exceptions must never cross an FFM upcall boundary.
+            try {
+                callback.accept(loaded == 1);
+            } catch (Throwable error) {
+                org.bukkit.Bukkit.getLogger().log(java.util.logging.Level.SEVERE, "Async chunk callback failed", error);
+            }
+        }
     }
 
     private void completeUnload(long token, int code) {

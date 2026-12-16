@@ -1236,7 +1236,7 @@ final class CommandBridge {
             if (action == 158) {
                 if (length < 4 || length > 8192) return 0;
                 sender.set(player);
-                line(AdvancementEvents.dispatch(player, rawInput(length), length));
+                line(AdvancementEvents.dispatch(host.advancements, player, rawInput(length), length));
                 return 1;
             }
             if (action == 144) {

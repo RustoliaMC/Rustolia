@@ -1,5 +1,6 @@
 //! Connection-side input is staged for the entity owner. Other clients only
 //! observe poses published by the scheduler on the entity's current region.
+mod advancements;
 mod camera;
 mod channels;
 mod cloud;
@@ -363,6 +364,7 @@ pub(super) struct Peer {
     pub pose: Option<(Pose, RegionId)>,
     pub(super) camera: Option<Arc<(i32, Option<crate::play::HitMob>)>>,
     pub(super) waypoint: crate::protocol::waypoint::Icon,
+    advancements: Option<Arc<super::game::advancements::LiveProgress>>,
     persistent_data: Option<Arc<Mutex<crate::auxiliary::PersistentData>>>,
     scoreboard_tags: Arc<Mutex<crate::auxiliary::EntityTags>>,
     presentation: Arc<presentation::Presentation>,
@@ -1875,6 +1877,7 @@ impl Roster {
                 entity: entity.clone(),
                 staged: Arc::downgrade(&staged),
                 pose: None,
+                advancements: None,
                 persistent_data: None,
                 scoreboard_tags: Default::default(),
                 camera: None,

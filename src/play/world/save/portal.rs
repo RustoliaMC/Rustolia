@@ -7,7 +7,10 @@ use std::collections::HashSet;
 pub(in crate::play::world) type PortalFiles = HashMap<(i32, i32), Option<RegionFile>>;
 
 impl Save {
-    pub(super) fn open_region(&self, region: RegionPos) -> io::Result<Option<RegionFile>> {
+    pub(in crate::play::world) fn open_region(
+        &self,
+        region: RegionPos,
+    ) -> io::Result<Option<RegionFile>> {
         let path = self.directory.join(region.name());
         match path.symlink_metadata() {
             Ok(info) if info.is_file() => RegionFile::open(&self.directory, region).map(Some),

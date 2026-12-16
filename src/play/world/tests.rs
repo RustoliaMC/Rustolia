@@ -1166,3 +1166,39 @@ fn viewers_receive_a_block_update_even_when_all_light_inputs_match() {
     }
     executor.shutdown().unwrap();
 }
+
+#[test]
+fn plugin_chunk_load_publishes_on_owner_and_reopens_saved_column() -> io::Result<()> {
+    let directory = TestDir::new();
+    let pos = ChunkPos::new(-51, 70);
+    let missing = ChunkPos::new(-52, 70);
+    for reopen in [false, true] {
+        let (world, executor) = World::open(&directory.0, TickRate::default())?;
+        let world = Arc::new(world);
+        world.weak.set(Arc::downgrade(&world)).unwrap();
+        let access = world.access();
+        let request = |pos, generate| -> io::Result<(bool, bool, bool)> {
+            let (send, recv) = mpsc::channel();
+            let owner = access.clone();
+            access.load_chunk_async(pos, generate, true, move |loaded| {
+                let _ = send.send((
+                    loaded,
+                    owner.scheduler().owns(pos),
+                    owner.owned_chunk(pos).is_some(),
+                ));
+            })?;
+            recv.recv_timeout(Duration::from_secs(12))
+                .map_err(io::Error::other)
+        };
+        assert_eq!(access.is_chunk_generated(pos), reopen);
+        assert!(!access.is_chunk_loaded(pos.x, pos.z));
+        assert_eq!(request(missing, false)?, (false, true, false));
+        assert!(!access.is_chunk_generated(missing));
+        assert_eq!(request(pos, !reopen)?, (true, true, true));
+        assert!(access.is_chunk_generated(pos));
+        world.stop_streaming()?;
+        world.save_chunks()?;
+        executor.shutdown().expect("chunk owner shutdown");
+    }
+    Ok(())
+}

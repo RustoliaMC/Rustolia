@@ -59,6 +59,8 @@ final class RustApiBridge {
 
     private final Linker linker = Linker.nativeLinker();
     private final MethodHandle preflight, blockState, blockAt, blockSet, spawnEntity, registry, health;
+    private final MethodHandle advancementDefinition, advancementProgress, advancementChange;
+    private final MethodHandle worldChunkGenerated, worldChunkAsync;
     private final MethodHandle biome, playerCooldown, decideCooldown, updateInventory;
     private final MethodHandle playerState, editPlayerState, playerEffects, editPlayerEffect;
     private final MethodHandle projectedPlayerHealth, damagePlayer, checkMobOwner, setMobHealth, damageMob;
@@ -87,6 +89,16 @@ final class RustApiBridge {
         FunctionDescriptor.ofVoid(JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE);
 
     RustApiBridge(SymbolLookup symbols) throws ReflectiveOperationException {
+        advancementDefinition = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_advancement_definition"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
+        advancementProgress = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_advancement_progress"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
+        advancementChange = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_advancement_change"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        worldChunkGenerated = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_world_chunk_generated"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        worldChunkAsync = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_world_chunk_async"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, ADDRESS));
         biome = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_biome"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         playerCooldown = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_cooldown"),
@@ -504,6 +516,69 @@ final class RustApiBridge {
             return result == 0 ? rows : List.of();
         } catch (Throwable error) {
             throw new IllegalStateException(error);
+        }
+    }
+
+    byte[] advancementDefinition(String key) {
+        return readAdvancement(-1, key);
+    }
+
+    List<String> advancementKeys() {
+        var bytes = advancementDefinition(null);
+        return bytes == null || bytes.length == 0 ? List.of()
+            : List.of(new String(bytes, StandardCharsets.UTF_8).split("\n"));
+    }
+
+    byte[] advancementProgress(int id, String key) {
+        return readAdvancement(id, key);
+    }
+
+    private byte[] readAdvancement(int id, String key) {
+        var receiver = new ContainerBytes();
+        var reader = key == null ? null : new TextReader(key, null);
+        int result;
+        try (var arena = Arena.ofConfined()) {
+            var visit = linker.upcallStub(receiveContainer.bindTo(receiver), CONTAINER_WORD, arena);
+            var read = reader == null ? MemorySegment.NULL :
+                linker.upcallStub(MethodHandles.insertArguments(readKey.bindTo(reader), 0, 0), READ_BYTE, arena);
+            int length = reader == null ? 0 : reader.first.length;
+            result = id < 0 ? (int) advancementDefinition.invokeExact(length, read, visit)
+                : (int) advancementProgress.invokeExact(id, length, read, visit);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust advancement read failed", error);
+        }
+        if (id >= 0 && result < 0) requirePlayerAction(result, "Player advancement progress is unavailable");
+        if (result < 0) return null;
+        return result == 0 ? new byte[0] : Arrays.copyOf(receiver.bytes.array(), result);
+    }
+
+    boolean changeAdvancement(int id, String key, String criterion, boolean grant) {
+        var reader = new TextReader(key, criterion);
+        int result;
+        try (var arena = Arena.ofConfined()) {
+            var read = linker.upcallStub(readKey.bindTo(reader), READ_KEY, arena);
+            result = (int) advancementChange.invokeExact(id, grant ? 1 : 0, reader.first.length, reader.second.length, read);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust advancement change failed", error);
+        }
+        if (result < 0) requirePlayerAction(result, "Player advancement progress is unavailable");
+        return result == 1;
+    }
+
+    boolean worldChunkGenerated(int dimension, int x, int z) {
+        try {
+            return (int) worldChunkGenerated.invokeExact(dimension, x, z) == 1;
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust chunk generation check failed", error);
+        }
+    }
+
+    boolean worldChunkAsync(int dimension, int x, int z, boolean gen, boolean urgent, long token, MemorySegment complete) {
+        int flags = (gen ? 1 : 0) | (urgent ? 2 : 0);
+        try {
+            return (int) worldChunkAsync.invokeExact(dimension, x, z, flags, token, complete) == 1;
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust async chunk request failed", error);
         }
     }
 

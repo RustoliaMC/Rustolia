@@ -1505,6 +1505,10 @@ impl LocalServer {
         })
     }
 
+    pub fn advancements(&self) -> Option<Arc<crate::advancements::Advancements>> {
+        self.worlds.levels.first()?.settings.advancements.clone()
+    }
+
     pub fn world_access(&self) -> WorldAccess {
         self.world.access()
     }

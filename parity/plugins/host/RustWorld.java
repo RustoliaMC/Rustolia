@@ -549,6 +549,22 @@ final class RustWorld {
                 if (args.length != 2) throw new UnsupportedOperationException(method.toString());
                 yield chunk((int) args[0], (int) args[1]);
             }
+            case "getChunkAtAsync", "getChunkAtAsyncUrgently" -> {
+                requireLive();
+                if (method.isDefault()) yield InvocationHandler.invokeDefault(proxy, method, args);
+                int x = (int) args[0];
+                int z = (int) args[1];
+                @SuppressWarnings("unchecked")
+                var callback = (java.util.function.Consumer<? super Chunk>) args[4];
+                Preconditions.checkArgument(callback != null, "callback cannot be null");
+                mounted.chunkAsync(dimension, x, z, (boolean) args[2], (boolean) args[3],
+                    loaded -> callback.accept(loaded ? chunkView(x, z) : null));
+                yield null;
+            }
+            case "isChunkGenerated" -> {
+                requireLive();
+                yield api.worldChunkGenerated(dimension, (int) args[0], (int) args[1]);
+            }
             case "isChunkLoaded" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());
                 if (args.length == 2) yield api.worldChunkLoaded(dimension, (int) args[0], (int) args[1]);
@@ -1105,7 +1121,7 @@ final class RustWorld {
     }
 
     private void requireLive() {
-        if (!live) throw new UnsupportedOperationException("Chunk tickets require a live world");
+        if (!live) throw new UnsupportedOperationException("This operation requires a live world");
     }
 
     private boolean addPluginChunkTicket(int x, int z, Plugin plugin) {

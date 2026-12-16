@@ -33,6 +33,7 @@ abstract class LiveHost {
     private final MemorySegment client, edit, tasks, lifecycle, finish, buckets, signals;
     final SymbolLookup symbols;
     final RustApiBridge api;
+    final LiveAdvancements advancements;
     final EntityTypeConversion entityTypes;
     final RustScheduler scheduler;
     final RustWorld blocks;
@@ -45,6 +46,7 @@ abstract class LiveHost {
         var linker = Linker.nativeLinker();
         symbols = SymbolLookup.libraryLookup(library, arena);
         api = new RustApiBridge(symbols);
+        advancements = new LiveAdvancements(api);
         entityTypes = new EntityTypeConversion(api);
         callbackWorld = linker.downcallHandle(symbols.findOrThrow("rustolia_live_callback_dimension"),
             FunctionDescriptor.of(JAVA_INT));

@@ -49,7 +49,9 @@ impl World {
             .filter(|pos| !windows.iter().any(|w| w.visible.contains_key(pos)))
             .collect();
         let generate = match activation {
-            Activation::Tile { generate } | Activation::View { generate } => generate,
+            Activation::Tile { generate }
+            | Activation::View { generate }
+            | Activation::Plugin { generate, .. } => generate,
             Activation::Forced => true,
         };
         if permit.is_some_and(|p| !p.load(wanted.len(), generate)) {

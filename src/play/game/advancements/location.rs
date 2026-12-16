@@ -68,7 +68,7 @@ impl Player {
             let progress = self.advancements.as_mut().unwrap();
             if targets
                 .iter()
-                .all(|&target| progress.completed.contains(&target.0) || progress.granted(target))
+                .all(|&target| progress.completed(target.0) || progress.granted(target))
             {
                 continue;
             }

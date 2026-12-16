@@ -5279,3 +5279,340 @@ fn live_biomes_item_cooldowns_and_inventory_refresh_over_tcp() -> std::io::Resul
     })();
     result.and(fs::remove_dir_all(root))
 }
+
+#[test]
+fn advancement_and_async_chunk_abis_reject_inactive_sessions() {
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    extern "C" fn read(_: i32) -> i32 {
+        i32::from(b'x')
+    }
+    extern "C" fn invalid(_: i32, _: i32) -> i32 {
+        -1
+    }
+    extern "C" fn visit(_: i32, _: i32, _: i64) {}
+    extern "C" fn complete(_: i64, _: i32) {}
+    use crate::*;
+    assert_eq!(
+        rustolia_plugin_api_advancement_definition(0, None, Some(visit)),
+        -1
+    );
+    assert_eq!(
+        rustolia_plugin_api_advancement_definition(1, None, Some(visit)),
+        -1
+    );
+    assert_eq!(
+        rustolia_plugin_api_advancement_progress(1, 1, Some(read), Some(visit)),
+        -1
+    );
+    assert_eq!(
+        rustolia_plugin_api_advancement_change(1, 1, 1, 1, Some(invalid)),
+        -1
+    );
+    assert_eq!(rustolia_plugin_api_world_chunk_generated(0, 0, 0), -1);
+    assert_eq!(
+        rustolia_plugin_api_world_chunk_async(0, 0, 0, 0, 1, Some(complete)),
+        -1
+    );
+    assert_eq!(
+        rustolia_plugin_api_world_chunk_async(0, 0, 0, 4, 1, Some(complete)),
+        -1
+    );
+    assert_eq!(
+        rustolia_plugin_api_world_chunk_async(0, 0, 0, 0, 0, Some(complete)),
+        -1
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned Canvas registry and advancement snapshots"]
+fn live_advancement_progress_and_async_chunks_over_tcp() -> std::io::Result<()> {
+    use crate::{
+        api_bridge::advancements as api, rustolia_plugin_api_world_chunk_async as load,
+        rustolia_plugin_api_world_chunk_generated as generated,
+    };
+    use rustolia::{
+        advancements::Advancements,
+        play::{AdvancementDecision, LocalServer, PlaySettings, PlayerEventKind},
+        protocol::Connection,
+        protocol_game::{PacketReader, WireCodec},
+    };
+    use std::{fs, io, net::TcpStream, path::PathBuf};
+
+    const ROOT: &str = "minecraft:story/root";
+    const CHILD: &str = "minecraft:story/mine_stone";
+    const POS: ChunkPos = ChunkPos::new(-48, 65);
+    const EMPTY: ChunkPos = ChunkPos::new(78, 92);
+    static CHUNKS: Mutex<Option<mpsc::Sender<(i64, bool, bool)>>> = Mutex::new(None);
+    extern "C" fn chunk_done(token: i64, loaded: i32) {
+        let pos = if token == 2 { EMPTY } else { POS };
+        if let Some(out) = CHUNKS.lock().unwrap().as_ref() {
+            let _ = out.send((token, loaded == 1, scheduling::owns(0, pos)));
+        }
+    }
+    thread_local! {
+        static BYTES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+    extern "C" fn collect(length: i32, at: i32, word: i64) {
+        BYTES.with_borrow_mut(|bytes| {
+            bytes.resize(length as usize, 0);
+            let offset = at as usize;
+            let count = (bytes.len() - offset).min(8);
+            bytes[offset..offset + count].copy_from_slice(&word.to_be_bytes()[..count]);
+        });
+    }
+    extern "C" fn visit(_: i64, _: i64) {}
+    fn progress(id: i32, key: &str, done: bool) {
+        assert_eq!(api::progress(id, key, collect), Some(9));
+        BYTES.with_borrow(|bytes| {
+            assert_eq!(bytes[0], u8::from(done));
+            let time = i64::from_be_bytes(bytes[1..].try_into().unwrap());
+            assert_eq!(time > 0, done);
+        });
+    }
+    fn receive_change(
+        client: &mut Connection<TcpStream>,
+        tree: &Advancements,
+        key: &str,
+        awarded: bool,
+    ) -> io::Result<()> {
+        loop {
+            let packet = client.receive()?;
+            if packet.id != 133 {
+                continue;
+            }
+            let mut body = PacketReader::new(&packet.payload, None)?;
+            let _reset = bool::read(&mut body)?;
+            for _ in 0..body.var_int()? {
+                let before = body.remaining();
+                let at = packet.payload.len() - before;
+                let id = body.string(32767)?;
+                let wire = tree.get(&id).unwrap().wire_definition();
+                assert!(packet.payload[at..].starts_with(wire));
+                body.take(wire.len() - (before - body.remaining()))?;
+            }
+            for _ in 0..body.var_int()? {
+                let removed = body.string(32767)?;
+                if removed == key && !awarded {
+                    return Ok(());
+                }
+            }
+            let mut matched = false;
+            for _ in 0..body.var_int()? {
+                let id = body.string(32767)?;
+                for _ in 0..body.var_int()? {
+                    let criterion = body.string(32767)?;
+                    let granted = bool::read(&mut body)?;
+                    if granted {
+                        assert!(i64::read(&mut body)? > 0);
+                    }
+                    if id == key {
+                        assert!(tree.get(key).unwrap().criteria.contains(&criterion));
+                        matched |= granted == awarded;
+                    }
+                }
+            }
+            bool::read(&mut body)?;
+            body.finish()?;
+            if matched {
+                return Ok(());
+            }
+        }
+    }
+
+    let _serial = LIVE_API_TEST.lock().unwrap();
+    let registry_path = std::env::var_os("RUSTOLIA_PLUGIN_REGISTRY").map_or_else(
+        || {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(rustolia::registry::VANILLA_SNAPSHOT)
+        },
+        PathBuf::from,
+    );
+    let advancement_path = std::env::var_os("RUSTOLIA_PLUGIN_ADVANCEMENTS").map_or_else(
+        || registry_path.with_file_name("advancements.json"),
+        PathBuf::from,
+    );
+    let registry = Arc::new(RegistrySnapshot::load(registry_path)?);
+    let tree = Arc::new(Advancements::load(advancement_path, &registry)?);
+    let dir = std::env::temp_dir().join(format!(
+        "rustolia-live-advancement-chunks-{}",
+        std::process::id()
+    ));
+    fs::create_dir(&dir)?;
+    let outcome = (|| -> io::Result<()> {
+        for login in 0..3 {
+            let reopen = login != 0;
+            let (send, joined) = mpsc::channel();
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let recorded = events.clone();
+            let server = LocalServer::with_settings(
+                &dir,
+                0,
+                registry.clone(),
+                PlaySettings {
+                    threshold: -1,
+                    advancements: Some(tree.clone()),
+                    advancement_events: Some(Arc::new(move |id, key, criterion| {
+                        if key != ROOT && key != CHILD {
+                            return AdvancementDecision::Default;
+                        }
+                        assert!(
+                            crate::plugins::live_access()
+                                .unwrap()
+                                .players
+                                .owns_entity(id)
+                        );
+                        let mut events = recorded.lock().unwrap();
+                        let cancel = key == CHILD && events.is_empty();
+                        events.push((key.to_owned(), criterion.map(str::to_owned)));
+                        if cancel {
+                            AdvancementDecision::Cancel
+                        } else {
+                            AdvancementDecision::Default
+                        }
+                    })),
+                    player_events: Some(Arc::new(move |event| {
+                        if event.kind == PlayerEventKind::Join {
+                            send.send((event.id, event.chunk)).unwrap();
+                        }
+                    })),
+                    ..PlaySettings::default()
+                },
+            )?;
+            let registration = crate::live::register_server(
+                &server,
+                registry.clone(),
+                visit,
+                (&rustolia::config::ServerConfig::default()).into(),
+                None,
+            )
+            .unwrap();
+            let checked = (|| -> io::Result<()> {
+                let (chunk_send, chunk_receive) = mpsc::channel();
+                *CHUNKS.lock().unwrap() = Some(chunk_send);
+                let wait_chunk = |expected| -> io::Result<()> {
+                    assert_eq!(
+                        chunk_receive
+                            .recv_timeout(Duration::from_secs(10))
+                            .map_err(io::Error::other)?,
+                        expected
+                    );
+                    Ok(())
+                };
+                assert_eq!(generated(0, POS.x, POS.z), i32::from(reopen));
+                assert_eq!(generated(0, EMPTY.x, EMPTY.z), 0);
+                assert_eq!(load(0, EMPTY.x, EMPTY.z, 0, 2, Some(chunk_done)), 1);
+                wait_chunk((2, false, true))?;
+                assert_eq!(
+                    load(
+                        0,
+                        POS.x,
+                        POS.z,
+                        if reopen { 0 } else { 3 },
+                        1,
+                        Some(chunk_done)
+                    ),
+                    1
+                );
+                wait_chunk((1, true, true))?;
+                assert_eq!(generated(0, POS.x, POS.z), 1);
+
+                assert!(api::definitions(None, collect).unwrap() > 0);
+                BYTES.with_borrow(|bytes| {
+                    assert!(
+                        std::str::from_utf8(bytes)
+                            .unwrap()
+                            .lines()
+                            .any(|key| key == CHILD)
+                    );
+                });
+                let length = api::definitions(Some(CHILD), collect).unwrap();
+                BYTES.with_borrow(|bytes| {
+                    assert_eq!(bytes.len(), length as usize);
+                    let mut row = PacketReader::new(bytes, None).unwrap();
+                    assert!(bool::read(&mut row).unwrap());
+                    assert_eq!(row.var_int().unwrap(), 1);
+                    assert_eq!(row.string(32767).unwrap(), "get_stone");
+                    assert_eq!(
+                        row.take(row.remaining()).unwrap(),
+                        tree.get(CHILD).unwrap().wire_definition()
+                    );
+                });
+                assert_eq!(api::definitions(Some("missing:test"), collect), None);
+
+                let mut client = connect_live_fixture(server.address(), "AdvancementApi")?;
+                let (id, chunk) = joined
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(io::Error::other)?;
+                assert_eq!(api::progress(id, CHILD, collect), Some(-2));
+                assert_eq!(api::change(id, CHILD, "get_stone", true), Some(-2));
+                let scheduler = server.world_access().scheduler();
+                let on_owner = |step: fn(i32)| -> io::Result<()> {
+                    let (send, recv) = mpsc::channel();
+                    scheduler
+                        .schedule(chunk, 1, None, move |_, _| {
+                            step(id);
+                            let _ = send.send(());
+                        })
+                        .map_err(io::Error::other)?;
+                    recv.recv_timeout(Duration::from_secs(5))
+                        .map_err(io::Error::other)
+                };
+                if login == 2 {
+                    on_owner(|id| {
+                        progress(id, ROOT, true);
+                        progress(id, CHILD, false);
+                    })?;
+                    receive_change(&mut client, &tree, ROOT, true)?;
+                    assert!(events.lock().unwrap().is_empty());
+                } else if login == 1 {
+                    on_owner(|id| {
+                        progress(id, ROOT, true);
+                        progress(id, CHILD, true);
+                    })?;
+                    receive_change(&mut client, &tree, CHILD, true)?;
+                    on_owner(|id| {
+                        assert_eq!(api::change(id, CHILD, "get_stone", false), Some(1));
+                        assert_eq!(api::change(id, CHILD, "get_stone", false), Some(0));
+                        progress(id, CHILD, false);
+                    })?;
+                    receive_change(&mut client, &tree, CHILD, false)?;
+                    assert!(events.lock().unwrap().is_empty());
+                } else {
+                    on_owner(|id| {
+                        progress(id, CHILD, false);
+                        assert_eq!(api::change(id, CHILD, "missing", true), Some(0));
+                        assert_eq!(api::change(id, CHILD, "get_stone", true), Some(0));
+                        progress(id, CHILD, false);
+                        assert_eq!(api::change(id, CHILD, "get_stone", true), Some(1));
+                        assert_eq!(api::change(id, ROOT, "crafting_table", true), Some(1));
+                        progress(id, CHILD, true);
+                    })?;
+                    receive_change(&mut client, &tree, CHILD, true)?;
+                    let events = events.lock().unwrap();
+                    let rows = events
+                        .iter()
+                        .map(|(key, criterion)| (key.as_str(), criterion.as_deref()))
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        rows,
+                        [
+                            (CHILD, Some("get_stone")),
+                            (CHILD, Some("get_stone")),
+                            (CHILD, None),
+                            (ROOT, Some("crafting_table")),
+                            (ROOT, None)
+                        ]
+                    );
+                }
+                Ok(())
+            })();
+            *CHUNKS.lock().unwrap() = None;
+            let stopped = server.shutdown();
+            drop(registration);
+            checked.and(stopped)?;
+        }
+        Ok(())
+    })();
+    outcome.and(fs::remove_dir_all(dir))
+}

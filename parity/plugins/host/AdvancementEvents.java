@@ -7,41 +7,34 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.ComponentSerialization;
-import net.minecraft.resources.Identifier;
-import net.minecraft.server.ServerAdvancementManager;
+import org.bukkit.NamespacedKey;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerAdvancementDoneEvent;
 
 final class AdvancementEvents {
-    // Load only after the launcher publishes the complete reloadable registries.
-    private static final class Definitions {
-        static final ServerAdvancementManager MANAGER =
-            new ServerAdvancementManager(CraftRegistry.getMinecraftRegistry());
-    }
-
-    static String dispatch(Player player, byte[] bytes, int length) {
+    static String dispatch(LiveAdvancements advancements, Player player, byte[] bytes, int length) {
         var input = ByteBuffer.wrap(bytes, 0, length);
         int action = Byte.toUnsignedInt(input.get());
         int size = Short.toUnsignedInt(input.getShort());
         if (size == 0 || size > input.remaining()) return "cancel";
-        var id = Identifier.parse(new String(bytes, 3, size, StandardCharsets.UTF_8));
-        var holder = Definitions.MANAGER.get(id);
-        if (holder == null) return "cancel";
+        var id = NamespacedKey.fromString(new String(bytes, 3, size, StandardCharsets.UTF_8));
+        var advancement = advancements.get(id);
+        if (advancement == null) return "cancel";
         if (action == 0) {
             String criterion = new String(bytes, 3 + size, length - size - 3, StandardCharsets.UTF_8);
-            if (!holder.value().criteria().containsKey(criterion)) return "cancel";
-            var grant = new PlayerAdvancementCriterionGrantEvent(player, holder.toBukkit(), criterion);
+            if (!advancement.getCriteria().contains(criterion)) return "cancel";
+            var grant = new PlayerAdvancementCriterionGrantEvent(player, advancement, criterion);
             return grant.callEvent() ? "default" : "cancel";
         }
         if (action != 1 || size + 3 != length) return "cancel";
-        var original = holder.value().display()
-            .filter(display -> display.announceToChat())
-            .map(display -> PaperAdventure.asAdventure(
-                display.type().createAnnouncement(holder, ((CraftPlayer)player).getHandle())))
-            .orElse(null);
-        var event = new PlayerAdvancementDoneEvent(player, holder.toBukkit(), original);
+        var display = advancement.getDisplay();
+        var original = display != null && display.doesAnnounceToChat()
+            ? PaperAdventure.asAdventure(display.handle().type().createAnnouncement(
+                advancement.holder, ((CraftPlayer) player).getHandle()))
+            : null;
+        var event = new PlayerAdvancementDoneEvent(player, advancement, original);
         event.callEvent();
         if (event.message() == null) return "cancel";
         if (event.message().equals(original)) return "default";

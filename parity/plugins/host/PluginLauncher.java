@@ -115,6 +115,9 @@ public final class PluginLauncher extends LiveHost {
         when(server.getVersion()).thenReturn(nameWithVersion);
         doAnswer(call -> { stop.countDown(); return null; }).when(server).shutdown();
         doReturn(online).when(server).getOnlinePlayers();
+        doAnswer(call -> advancements.get(call.getArgument(0)))
+            .when(server).getAdvancement(nullable(org.bukkit.NamespacedKey.class));
+        when(server.advancementIterator()).thenAnswer(call -> advancements.iterator());
         doAnswer(call -> {
             String name = call.getArgument(0);
             if (name == null) throw new IllegalArgumentException("name cannot be null");
@@ -187,6 +190,8 @@ public final class PluginLauncher extends LiveHost {
         commands.packs.attach(player, id);
         LifeEvents.attach(player);
         statistics.attach(player, id);
+        doAnswer(call -> advancements.progress(id, call.getArgument(0)))
+            .when(player).getAdvancementProgress(nullable(org.bukkit.advancement.Advancement.class));
         warnings.attach(player, id);
         teleports.attach(player, id);
         when(player.getScheduler()).thenReturn(tasks);
@@ -395,6 +400,12 @@ public final class PluginLauncher extends LiveHost {
         if ("worlds".equals(System.getenv("RUSTOLIA_PLUGIN_API_PROBE"))) {
             LiveApiProbe.verifyMountedWorlds(this, port);
             Bootstrap.realStdoutPrintln("RUSTOLIA LIVE WORLD LIFECYCLE VERIFIED");
+            return;
+        }
+        if ("advancements".equals(System.getenv("RUSTOLIA_PLUGIN_API_PROBE"))) {
+            boolean reopen = Boolean.getBoolean("rustolia.probe.advancementReopen");
+            LiveApiProbe.verifyAdvancementsAndAsyncChunks(this, port, reopen);
+            Bootstrap.realStdoutPrintln("RUSTOLIA LIVE ADVANCEMENTS AND ASYNC CHUNKS VERIFIED (reopen=" + reopen + ")");
             return;
         }
         Bootstrap.realStdoutPrintln("RUSTOLIA READY 127.0.0.1:" + port);

@@ -84,8 +84,15 @@ impl TrackingView<'_> {
     }
 }
 
+type PluginChunkWork = Box<dyn FnOnce(Option<&World>) + Send>;
+
+enum Work {
+    Terrain(Request),
+    Plugin(PluginChunkWork),
+}
+
 pub(super) struct Worker {
-    input: mpsc::SyncSender<Request>,
+    input: mpsc::SyncSender<Work>,
     joins: Vec<JoinHandle<()>>,
     stopped: Arc<AtomicBool>,
     tiles: HashMap<ChunkPos, Weak<Mutex<()>>>,
@@ -96,7 +103,7 @@ impl Worker {
         let count = thread::available_parallelism()
             .map(|n| (n.get() / 4).clamp(2, 4))
             .unwrap_or(2);
-        let (input, queue) = mpsc::sync_channel::<Request>(64);
+        let (input, queue) = mpsc::sync_channel::<Work>(64);
         let queue = Arc::new(Mutex::new(queue));
         let mut pool = Self {
             input,
@@ -112,7 +119,19 @@ impl Worker {
                     loop {
                         // Release the receiver before preparing a tile.
                         let request = queue.lock().unwrap().recv();
-                        let Ok(request) = request else { break };
+                        let Ok(work) = request else { break };
+                        let request = match work {
+                            Work::Terrain(request) => request,
+                            Work::Plugin(work) => {
+                                let world = level.upgrade();
+                                work(
+                                    world
+                                        .as_deref()
+                                        .filter(|_| !stopped.load(Ordering::Acquire)),
+                                );
+                                continue;
+                            }
+                        };
                         let cancelled = || {
                             request.cancelled.load(Ordering::Acquire)
                                 || stopped.load(Ordering::Acquire)
@@ -384,6 +403,9 @@ impl World {
             return Err(invalid("terrain request outside the lighting halo"));
         }
         let mut slot = self.stream_worker.lock().unwrap();
+        if self.streaming_closed.load(Ordering::Acquire) {
+            return Ok(None);
+        }
         if slot.is_none() {
             *slot = Some(Worker::start(Arc::downgrade(self))?);
         }
@@ -406,7 +428,7 @@ impl World {
             reply,
             cancelled: cancelled.clone(),
         };
-        match pool.input.try_send(request) {
+        match pool.input.try_send(Work::Terrain(request)) {
             Ok(()) => Ok(Some(Job {
                 center,
                 generate,
@@ -421,12 +443,32 @@ impl World {
         }
     }
 
+    pub(super) fn queue_plugin_chunk(
+        self: &Arc<Self>,
+        work: impl FnOnce(Option<&World>) + Send + 'static,
+    ) -> io::Result<()> {
+        self.mount
+            .while_active(|| {
+                let mut slot = self.stream_worker.lock().unwrap();
+                if self.streaming_closed.load(Ordering::Acquire) {
+                    return Err(io::Error::other("terrain worker is closed"));
+                }
+                if slot.is_none() {
+                    *slot = Some(Worker::start(Arc::downgrade(self))?);
+                }
+                slot.as_ref()
+                    .unwrap()
+                    .input
+                    .try_send(Work::Plugin(Box::new(work)))
+                    .map_err(|error| io::Error::other(error.to_string()))
+            })
+            .unwrap_or_else(|| Err(io::Error::other("world is unloading")))
+    }
+
     pub(in crate::play) fn stop_streaming(&self) -> io::Result<()> {
-        let mut slot = self.stream_worker.lock().unwrap();
-        if let Some(pool) = slot.take() {
-            pool.stop()?;
-        }
-        Ok(())
+        self.streaming_closed.store(true, Ordering::Release);
+        let pool = self.stream_worker.lock().unwrap().take();
+        pool.map_or(Ok(()), Worker::stop)
     }
 
     fn current_column(&self, pos: ChunkPos) -> Option<Published> {

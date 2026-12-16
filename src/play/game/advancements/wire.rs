@@ -4,13 +4,13 @@ const SELECT_TAB: u32 = 87;
 const UPDATE_ADVANCEMENTS: u32 = 133;
 pub(in crate::play::game) const SEEN: u32 = 51;
 
-impl Progress {
+impl State {
     // AdvancementVisibilityEvaluator includes completed descendants' full ancestry
     // and looks up two generations from unfinished nodes unless HIDE intervenes.
-    fn visibility(&self) -> HashSet<usize> {
-        let mut depth = vec![0_u8; self.tree.nodes.len()];
+    fn visibility(&self, tree: &Advancements) -> HashSet<usize> {
+        let mut depth = vec![0_u8; tree.nodes.len()];
         let mut visible = HashSet::new();
-        for (index, node) in self.tree.nodes.iter().enumerate() {
+        for (index, node) in tree.nodes.iter().enumerate() {
             if !node.attached {
                 continue;
             }
@@ -27,7 +27,7 @@ impl Progress {
                 visible.insert(index);
             }
         }
-        for (index, node) in self.tree.nodes.iter().enumerate().rev() {
+        for (index, node) in tree.nodes.iter().enumerate().rev() {
             if visible.contains(&index)
                 && let Some(parent) = node.parent_index
             {
@@ -37,14 +37,14 @@ impl Progress {
         visible
     }
 
-    fn flush(&mut self, conn: &mut Socket, show: bool) -> io::Result<()> {
+    fn packet(&mut self, tree: &Advancements, show: bool) -> Option<Vec<u8>> {
         if !self.layout_changed && self.pending.is_empty() {
-            return Ok(());
+            return None;
         }
         let mut added = Vec::new();
         let mut removed = Vec::new();
         if std::mem::take(&mut self.layout_changed) {
-            let visible = self.visibility();
+            let visible = self.visibility(tree);
             added.extend(visible.difference(&self.visible).copied());
             removed.extend(self.visible.difference(&visible).copied());
             self.pending.extend(added.iter().copied());
@@ -53,9 +53,9 @@ impl Progress {
         self.pending.retain(|index| self.visible.contains(index));
         let first = std::mem::take(&mut self.first);
         if self.pending.is_empty() && added.is_empty() && removed.is_empty() {
-            return Ok(());
+            return None;
         }
-        let nodes = &self.tree.nodes;
+        let nodes = &tree.nodes;
         added.sort_unstable_by(|&a, &b| nodes[a].id.cmp(&nodes[b].id));
         let mut body = vec![u8::from(first)];
         put_varint(&mut body, added.len());
@@ -83,7 +83,7 @@ impl Progress {
             }
         }
         body.push(u8::from(show));
-        conn.send(UPDATE_ADVANCEMENTS, &body)
+        Some(body)
     }
 }
 
@@ -93,8 +93,17 @@ impl Player {
         session: &mut Session<'_>,
         show: bool,
     ) -> io::Result<()> {
-        if let Some(progress) = &mut self.advancements {
-            progress.flush(session.conn, show)?;
+        if let Some(progress) = &self.advancements {
+            let tree = progress.tree.clone();
+            let live = progress.live.clone();
+            let rewards = std::mem::take(&mut live.state.lock().unwrap().rewards);
+            for (index, decision) in rewards {
+                self.complete_advancement(session, &tree.nodes[index], decision)?;
+            }
+            let packet = live.state.lock().unwrap().packet(&tree, show);
+            if let Some(packet) = packet {
+                session.conn.send(UPDATE_ADVANCEMENTS, &packet)?;
+            }
         }
         Ok(())
     }

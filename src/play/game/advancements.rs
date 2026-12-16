@@ -1,10 +1,9 @@
-//! PlayerAdvancements. Changes are committed on the player's connection loop
-//! before executing completion rewards or publishing messages to other peers.
+//! Player advancement state shared by the entity owner and its connection.
 use super::*;
 use crate::advancements::{Advancements, Definition, Target};
 use crate::nbt::Tag;
 use serde_json::Value;
-use std::cell::Cell;
+use std::collections::VecDeque;
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,19 +15,32 @@ pub(super) use wire::SEEN;
 
 pub(super) struct Progress {
     tree: Arc<Advancements>,
+    pub(in crate::play) live: Arc<LiveProgress>,
+    selected: Option<usize>,
+    entered_nether: Option<[f64; 3]>,
+    structure: Option<location::Start>,
+}
+
+pub(in crate::play) struct LiveProgress {
+    tree: Arc<Advancements>,
+    state: Mutex<State>,
+    events: Option<AdvancementEvents>,
+}
+
+#[derive(Default)]
+struct State {
     obtained: HashMap<usize, Vec<Option<i64>>>,
     completed: HashSet<usize>,
     visible: HashSet<usize>,
     pending: HashSet<usize>,
     layout_changed: bool,
     first: bool,
-    selected: Option<usize>,
-    entered_nether: Option<[f64; 3]>,
-    structure: Option<location::Start>,
+    granting: HashMap<Target, i64>,
+    rewards: VecDeque<(usize, AdvancementDecision)>,
     original: Value,
-    source: Cell<Option<[u8; 32]>>,
+    source: Option<[u8; 32]>,
     writable: bool,
-    dirty: Cell<bool>,
+    dirty: bool,
 }
 
 impl Progress {
@@ -36,8 +48,18 @@ impl Progress {
         self.tree
             .index
             .get(id)
-            .is_some_and(|i| self.completed.contains(i))
+            .is_some_and(|i| self.live.state.lock().unwrap().completed.contains(i))
     }
+    fn granted(&self, target: Target) -> bool {
+        self.live.state.lock().unwrap().granted(target)
+    }
+
+    fn completed(&self, index: usize) -> bool {
+        self.live.state.lock().unwrap().completed.contains(&index)
+    }
+}
+
+impl State {
     fn granted(&self, (i, at): Target) -> bool {
         self.obtained
             .get(&i)
@@ -45,19 +67,13 @@ impl Progress {
     }
 
     // Keep empty progress in memory for revocations until the next save.
-    fn record(&mut self, (i, at): Target, grant: bool) -> bool {
-        let node = &self.tree.nodes[i];
+    fn record(&mut self, node: &Definition, (i, at): Target, awarded: Option<i64>) -> bool {
         let progress = self
             .obtained
             .entry(i)
             .or_insert_with(|| vec![None; node.criteria.len()]);
-        progress[at] = grant.then(|| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as i64
-        });
-        self.dirty.set(true);
+        progress[at] = awarded;
+        self.dirty = true;
         self.pending.insert(i);
         let now_done = node.complete(progress);
         let changed = if now_done {
@@ -67,6 +83,103 @@ impl Progress {
         };
         self.layout_changed |= changed;
         changed && now_done
+    }
+}
+
+impl LiveProgress {
+    pub(in crate::play) fn snapshot(&self, key: &str) -> Option<(bool, Vec<Option<i64>>)> {
+        let &index = self.tree.index.get(key)?;
+        let state = self.state.lock().unwrap();
+        let mut times = state
+            .obtained
+            .get(&index)
+            .cloned()
+            .unwrap_or_else(|| vec![None; self.tree.nodes[index].criteria.len()]);
+        for (at, time) in times.iter_mut().enumerate() {
+            if let Some(granting) = state.granting.get(&(index, at)) {
+                *time = Some(*granting);
+            }
+        }
+        Some((self.tree.nodes[index].complete(&times), times))
+    }
+
+    pub(in crate::play) fn plugin_change(
+        &self,
+        id: i32,
+        key: &str,
+        criterion: &str,
+        grant: bool,
+    ) -> bool {
+        let Some(&index) = self.tree.index.get(key) else {
+            return false;
+        };
+        let Some(at) = self.tree.nodes[index]
+            .criteria
+            .iter()
+            .position(|name| name == criterion)
+        else {
+            return false;
+        };
+        let Some(done) = self.change(id, (index, at), grant) else {
+            return false;
+        };
+        if let Some(decision) = done {
+            self.state
+                .lock()
+                .unwrap()
+                .rewards
+                .push_back((index, decision));
+        }
+        true
+    }
+
+    // All edits run on the entity owner. A listener may inspect progress or
+    // change another criterion while a grant is being decided.
+    fn change(&self, id: i32, target: Target, grant: bool) -> Option<Option<AdvancementDecision>> {
+        let node = &self.tree.nodes[target.0];
+        self.tree.get(&node.id)?;
+        let mut state = self.state.lock().unwrap();
+        if state.granted(target) == grant || state.granting.contains_key(&target) {
+            return None;
+        }
+        let awarded = grant.then(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64
+        });
+        if let Some(time) = awarded
+            && self.events.is_some()
+        {
+            state.granting.insert(target, time);
+            drop(state);
+            let reservation = GrantReservation(self, target);
+            let decision = self.event(id, &node.id, Some(&node.criteria[target.1]));
+            drop(reservation);
+            if matches!(decision, AdvancementDecision::Cancel) {
+                return None;
+            }
+            state = self.state.lock().unwrap();
+        }
+        let done = state.record(node, target, awarded);
+        drop(state);
+        Some(done.then(|| self.event(id, &node.id, None)))
+    }
+
+    fn event(&self, id: i32, key: &str, criterion: Option<&str>) -> AdvancementDecision {
+        self.events
+            .as_ref()
+            .map_or(AdvancementDecision::Default, |event| {
+                event(id, key, criterion)
+            })
+    }
+}
+
+struct GrantReservation<'a>(&'a LiveProgress, Target);
+
+impl Drop for GrantReservation<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().granting.remove(&self.1);
     }
 }
 
@@ -91,7 +204,7 @@ impl Player {
             };
             return self.change_criterion(session, (i, at), grant);
         }
-        if grant && progress.completed.contains(&i) {
+        if grant && progress.completed(i) {
             return Ok(false);
         }
         let mut changed = false;
@@ -113,16 +226,24 @@ impl Player {
         if progress.granted(target) == grant {
             return Ok(false);
         }
-        let tree = progress.tree.clone();
-        let node = &tree.nodes[target.0];
-        if !tree.index.contains_key(&node.id) {
+        let live = progress.live.clone();
+        let id = session.slot.id;
+        let edit = if grant && live.events.is_some() {
+            if session.player_details {
+                session.slot.refresh_details(self.details());
+            }
+            session
+                .slot
+                .on_owner(&session.world.live, move || live.change(id, target, true))?
+        } else {
+            live.change(id, target, grant)
+        };
+        let Some(completion) = edit else {
             return Ok(false);
-        }
-        if grant && !self.advancement_criterion(session, &node.id, &node.criteria[target.1])? {
-            return Ok(false);
-        }
-        if self.advancements.as_mut().unwrap().record(target, grant) {
-            self.complete_advancement(session, node)?;
+        };
+        if let Some(decision) = completion {
+            let tree = self.advancements.as_ref().unwrap().tree.clone();
+            self.complete_advancement(session, &tree.nodes[target.0], decision)?;
         }
         Ok(true)
     }
@@ -131,10 +252,13 @@ impl Player {
         &mut self,
         session: &mut Session<'_>,
         node: &Definition,
+        decision: AdvancementDecision,
     ) -> io::Result<()> {
-        let announce = self.advancement_done(session, &node.id, node.announcement.is_some())?;
-        // A reward may grant a recipe, triggering a second completion.
-        let customized = self.take_advancement_message();
+        let (announce, customized) = match decision {
+            AdvancementDecision::Default => (node.announcement.is_some(), None),
+            AdvancementDecision::Cancel => (false, None),
+            AdvancementDecision::Message(bytes) => (true, Some(bytes)),
+        };
         if node.experience != 0 {
             if let Some(level) = self.experience.award(node.experience) {
                 self.level_up_sound(session, level)?;
@@ -177,7 +301,7 @@ impl Player {
             if self
                 .advancements
                 .as_ref()
-                .is_some_and(|progress| !progress.completed.contains(&target.0))
+                .is_some_and(|progress| !progress.completed(target.0))
             {
                 self.change_criterion(session, target, true)?;
             }
@@ -256,4 +380,31 @@ impl Player {
         }
         Ok(())
     }
+}
+
+#[test]
+fn cancelled_advancement_grant_discards_tentative_progress() {
+    use std::sync::{OnceLock, Weak};
+    let observed: Arc<OnceLock<Weak<LiveProgress>>> = Arc::default();
+    let listener = observed.clone();
+    let live = Arc::new(LiveProgress {
+        tree: Arc::new(Advancements::single_test_definition()),
+        state: Mutex::default(),
+        events: Some(Arc::new(move |_, key, criterion| {
+            let live = listener.get().unwrap().upgrade().unwrap();
+            let (done, times) = live.snapshot(key).unwrap();
+            assert!(done);
+            assert!(times[0].is_some());
+            assert!(!live.plugin_change(1, key, "criterion", true));
+            assert_eq!(criterion, Some("criterion"));
+            AdvancementDecision::Cancel
+        })),
+    });
+    observed.set(Arc::downgrade(&live)).unwrap();
+    assert!(!live.plugin_change(1, "test:advancement", "criterion", true));
+    assert_eq!(live.snapshot("test:advancement"), Some((false, vec![None])));
+    let state = live.state.lock().unwrap();
+    assert!(state.pending.is_empty());
+    assert!(state.rewards.is_empty());
+    assert!(!state.dirty);
 }

@@ -563,3 +563,75 @@ pub extern "C" fn rustolia_plugin_api_admission_entries(
 ) -> i32 {
     plugins::ffi(|| api_bridge::admission::entries(kind, visit?))
 }
+
+// SAFETY: primitive arguments and synchronous read/visit callbacks.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_advancement_definition(
+    length: i32,
+    read: Option<extern "C" fn(i32) -> i32>,
+    visit: Option<extern "C" fn(i32, i32, i64)>,
+) -> i32 {
+    plugins::ffi(|| {
+        let key = if length == 0 {
+            None
+        } else {
+            let read = read?;
+            Some(plugins::bridge_text(length, 32767, |at| read(at))?)
+        };
+        api_bridge::advancements::definitions(key.as_deref(), visit?)
+    })
+}
+
+// SAFETY: primitive arguments and synchronous read/visit callbacks.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_advancement_progress(
+    id: i32,
+    length: i32,
+    read: Option<extern "C" fn(i32) -> i32>,
+    visit: Option<extern "C" fn(i32, i32, i64)>,
+) -> i32 {
+    plugins::ffi(|| {
+        let read = read?;
+        let key = plugins::bridge_text(length, 32767, |at| read(at))?;
+        api_bridge::advancements::progress(id, &key, visit?)
+    })
+}
+
+// SAFETY: primitive arguments and a synchronous input callback.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_advancement_change(
+    id: i32,
+    grant: i32,
+    key_len: i32,
+    criterion_len: i32,
+    read: Option<extern "C" fn(i32, i32) -> i32>,
+) -> i32 {
+    plugins::ffi(|| {
+        if !matches!(grant, 0 | 1) {
+            return None;
+        }
+        let read = read?;
+        let key = plugins::bridge_text(key_len, 32767, |at| read(0, at))?;
+        let criterion = plugins::bridge_text(criterion_len, 32767, |at| read(1, at))?;
+        api_bridge::advancements::change(id, &key, &criterion, grant == 1)
+    })
+}
+
+// SAFETY: primitive-only arguments.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_world_chunk_generated(dimension: i32, x: i32, z: i32) -> i32 {
+    plugins::ffi(|| api_bridge::world::world_chunk_generated(dimension, x, z))
+}
+
+// SAFETY: the host retains the completion callback until all terrain and region workers join.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_world_chunk_async(
+    dimension: i32,
+    x: i32,
+    z: i32,
+    flags: i32,
+    token: i64,
+    complete: Option<extern "C" fn(i64, i32)>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::world::world_chunk_async(dimension, x, z, flags, token, complete?))
+}

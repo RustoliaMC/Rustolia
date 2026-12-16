@@ -9,8 +9,7 @@ use crate::protocol_game::{ServerboundPingRequestPacket, WireCodec};
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-mod advancement_events;
-mod advancements;
+pub(super) mod advancements;
 mod attack;
 mod attributes;
 mod beds;
@@ -304,7 +303,6 @@ struct Session<'a> {
     payloads: Vec<crate::protocol::custom::Payload>,
     channels_ready: bool,
     pack_required: bool,
-    advancement_events: Option<&'a AdvancementEvents>,
     controls: Option<&'a PlayerControls>,
     permissions: Option<&'a PlayerPermissions>,
     containers: &'a crate::config::PurpurContainers,
@@ -398,7 +396,6 @@ impl<'a> Session<'a> {
             payloads: Vec::new(),
             channels_ready: false,
             pack_required: false,
-            advancement_events: settings.advancement_events.as_ref(),
             controls: settings.controls.as_ref(),
             permissions: settings.player_permissions.as_ref(),
             containers: &settings.purpur_containers,
@@ -542,7 +539,6 @@ pub(super) fn allowed([x, y, z]: [f64; 3]) -> bool {
 }
 
 struct Player {
-    advancement_message: std::cell::Cell<Option<Vec<u8>>>,
     stats: statistics::Statistics,
     random: crate::random::XoroshiroRandomSource,
     abilities: PlayerAbilities,
@@ -588,7 +584,6 @@ struct Player {
 impl Default for Player {
     fn default() -> Self {
         Self {
-            advancement_message: Default::default(),
             stats: Default::default(),
             random: crate::random::XoroshiroRandomSource::new(0),
             abilities: PlayerAbilities::new(GameMode::Creative),
@@ -1082,6 +1077,9 @@ pub(super) fn run(
     slot.set_latency(keepalive.latency_ms());
     let mut last_action = Instant::now();
     let (mut player, mut data) = Player::load_from(world, profile, settings, registry, saved)?;
+    if let Some(progress) = &player.advancements {
+        slot.attach_advancements(progress.live.clone());
+    }
     slot.attach_persistent_data(player.persistent_data.clone());
     slot.attach_tags(player.scoreboard_tags.clone(), player.experience.level);
     slot.remember_waypoint(&player.waypoint);

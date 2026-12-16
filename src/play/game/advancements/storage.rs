@@ -12,35 +12,48 @@ impl Progress {
         settings: &PlaySettings,
     ) -> Option<Self> {
         let tree = settings.advancements.as_ref()?.clone();
-        let mut result = Self {
-            tree,
-            source: Cell::new(None),
+        let mut state = State {
             original: json!({}),
             writable: !settings.statistics.disable_advancement_saving,
-            dirty: Cell::new(false),
-            obtained: HashMap::new(),
-            completed: HashSet::new(),
-            visible: HashSet::new(),
-            pending: HashSet::new(),
             first: true,
             layout_changed: true,
-            selected: None,
-            entered_nether: data.entered_nether(),
-            structure: None,
+            ..State::default()
         };
-        if let Err(error) = result.read(store, profile.id) {
+        if let Err(error) = state.read(&tree, store, profile.id) {
             eprintln!(
                 "Preserving unreadable advancements for {}: {error}",
                 profile.name
             );
-            result.writable = false;
+            state.writable = false;
         }
-        Some(result)
+        Some(Self {
+            live: Arc::new(LiveProgress {
+                tree: tree.clone(),
+                state: Mutex::new(state),
+                events: settings.advancement_events.clone(),
+            }),
+            tree,
+            selected: None,
+            entered_nether: data.entered_nether(),
+            structure: None,
+        })
     }
 
-    fn read(&mut self, store: &PlayerStore, uuid: [u8; 16]) -> io::Result<()> {
+    pub(in crate::play::game) fn save(&self, store: &PlayerStore, uuid: [u8; 16]) {
+        let mut state = self.live.state.lock().unwrap();
+        if state.writable
+            && state.dirty
+            && let Err(error) = state.write(&self.tree, store, uuid)
+        {
+            eprintln!("Failed to save player advancements: {error}");
+        }
+    }
+}
+
+impl State {
+    fn read(&mut self, tree: &Advancements, store: &PlayerStore, uuid: [u8; 16]) -> io::Result<()> {
         let Some(bytes) = store.load_advancements(uuid)? else {
-            self.dirty.set(true);
+            self.dirty = true;
             return Ok(());
         };
         let root: Value = serde_json::from_slice(&bytes)?;
@@ -56,7 +69,7 @@ impl Progress {
         let mut obtained = HashMap::new();
         let mut completed = HashSet::new();
         for (id, row) in entries {
-            let Some(&index) = self.tree.index.get(id) else {
+            let Some(&index) = tree.index.get(id) else {
                 continue;
             };
             if !row.is_object() || row.get("done").is_some_and(|flag| !flag.is_boolean()) {
@@ -68,7 +81,7 @@ impl Progress {
             let criteria = criteria
                 .as_object()
                 .ok_or_else(|| invalid("invalid advancement criteria"))?;
-            let node = &self.tree.nodes[index];
+            let node = &tree.nodes[index];
             let mut times = vec![None; node.criteria.len()];
             for (i, key) in node.criteria.iter().enumerate() {
                 let Some(value) = criteria.get(key) else {
@@ -93,25 +106,21 @@ impl Progress {
         self.obtained = obtained;
         self.completed = completed;
         self.original = root;
-        self.source.set(Some(sha256(&bytes)));
+        self.source = Some(sha256(&bytes));
         Ok(())
     }
 
-    pub(in crate::play::game) fn save(&self, store: &PlayerStore, uuid: [u8; 16]) {
-        if !self.writable || !self.dirty.get() {
-            return;
-        }
-        if let Err(error) = self.write(store, uuid) {
-            eprintln!("Failed to save player advancements: {error}");
-        }
-    }
-
-    fn write(&self, store: &PlayerStore, uuid: [u8; 16]) -> io::Result<()> {
+    fn write(
+        &mut self,
+        tree: &Advancements,
+        store: &PlayerStore,
+        uuid: [u8; 16],
+    ) -> io::Result<()> {
         let mut root = self.original.clone();
         root["DataVersion"] = crate::chunk::DATA_VERSION.into();
         // Retain unknown advancements, extension fields and unrecognized criteria.
         for (&index, times) in &self.obtained {
-            let node = &self.tree.nodes[index];
+            let node = &tree.nodes[index];
             let row = &mut root[&node.id];
             row["done"] = self.completed.contains(&index).into();
             for (key, time) in node.criteria.iter().zip(times) {
@@ -134,9 +143,9 @@ impl Progress {
             }
         }
         let bytes = serde_json::to_vec(&root)?;
-        store.save_advancements(uuid, self.source.get(), &bytes)?;
-        self.source.set(Some(sha256(&bytes)));
-        self.dirty.set(false);
+        store.save_advancements(uuid, self.source, &bytes)?;
+        self.source = Some(sha256(&bytes));
+        self.dirty = false;
         Ok(())
     }
 }

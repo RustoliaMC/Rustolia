@@ -287,6 +287,7 @@ pub(super) struct LiveAccess {
     pub(super) permissions: Option<rustolia::play::PlayerPermissions>,
     pub(super) rules: [Option<rustolia::play::GameRuleAccess>; 3],
     pub(super) registry: Arc<RegistrySnapshot>,
+    pub(super) advancements: Option<Arc<rustolia::advancements::Advancements>>,
     pub(super) host_config: crate::api_bridge::services::HostConfig,
 }
 
@@ -927,6 +928,7 @@ pub(super) fn register_server(
             world: server.world_access(),
             worlds: dimensions::mounts(server),
             unload: server.world_unload_access(),
+            advancements: server.advancements(),
             tickets: regions::Tickets::new(server),
             teleports: teleports::Completions::default(),
             players: server.player_entities(),
@@ -952,6 +954,23 @@ fn load_gameplay(
     }
 
     // Direct FFM hosts supply individual paths and may have a different working directory.
+    let advancements = std::env::var_os("RUSTOLIA_PLUGIN_ADVANCEMENTS")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            let sibling = std::env::var_os("RUSTOLIA_PLUGIN_REGISTRY")
+                .map(std::path::PathBuf::from)
+                .map(|path| path.with_file_name("advancements.json"));
+            let bundled = std::path::PathBuf::from(rustolia::advancements::VANILLA_ADVANCEMENTS);
+            sibling
+                .into_iter()
+                .chain([bundled])
+                .find(|path| path.is_file())
+        });
+    settings.advancements = advancements
+        .map(|path| rustolia::advancements::Advancements::load(path, registry).map(Arc::new))
+        .transpose()
+        .inspect_err(|err| eprintln!("Live advancements load failed: {err}"))
+        .ok()?;
     settings.map_colors = std::env::var_os("RUSTOLIA_PLUGIN_MAP_COLORS")
         .map(|path| rustolia::maps::colors::Colors::load(path, registry).map(Arc::new))
         .transpose()

@@ -114,4 +114,21 @@ YAML
     fi
     echo "Mounted world unload, plugin chunk tickets and force-loads passed."
 
+    export RUSTOLIA_PLUGIN_ADVANCEMENTS="$(realpath "${RUSTOLIA_PLUGIN_ADVANCEMENTS:-$(dirname "$registry")/advancements.json}")"
+    run="$session/advancements"
+    mkdir -p "$run"/{config,world}
+    for reopen in false true; do
+        if ! (
+            cd "$run"
+            unset RUSTOLIA_PLUGIN_GAMEPLAY RUSTOLIA_PLUGIN_SEED RUSTOLIA_PLUGIN_CONFIG
+            export RUSTOLIA_PLUGIN_API_PROBE=advancements RUSTOLIA_PLUGIN_SAVE="$run/world"
+            java --enable-native-access=ALL-UNNAMED -Drustolia.probe.advancementReopen="$reopen" \
+                -cp "$cp" PluginLauncher "$native" "$session/paper.jar" "$session/base.jar"
+        ) >"$run/host-$reopen.log" 2>&1 || ! grep -q "^RUSTOLIA LIVE ADVANCEMENTS AND ASYNC CHUNKS VERIFIED (reopen=$reopen)$" "$run/host-$reopen.log"; then
+            cat "$run/host-$reopen.log" >&2
+            exit 1
+        fi
+    done
+    echo "Live Bukkit advancement events, TCP updates, async chunks and saved reopen passed."
+
 fi

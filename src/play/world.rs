@@ -92,6 +92,7 @@ mod signs;
 mod simulation;
 mod tiles;
 pub(super) use signs::{SignAction, SignEditor};
+mod plugin_chunks;
 mod sleep;
 pub(in crate::play) mod streaming;
 pub(in crate::play) use streaming::TrackingView;
@@ -1166,14 +1167,24 @@ enum RequestMode {
     View,
     Commit,
     FullTile,
+    FullColumn(crate::queue::Priority),
     Resident,
 }
 
 #[derive(Clone, Copy)]
 enum Activation {
-    View { generate: bool },
+    View {
+        generate: bool,
+    },
     Forced,
-    Tile { generate: bool },
+    Plugin {
+        generate: bool,
+        fresh: bool,
+        priority: crate::queue::Priority,
+    },
+    Tile {
+        generate: bool,
+    },
 }
 
 struct Request {
@@ -1323,6 +1334,7 @@ pub(super) struct World {
     datapacks: Arc<RwLock<DataPacks>>,
     biome_updates: Arc<fill::BiomeUpdates>,
     stream_worker: Mutex<Option<streaming::Worker>>,
+    streaming_closed: AtomicBool,
     simulation_loader: simulation::Loader,
     pub effects: Arc<openers::Effects>,
     pub spawn_protection: Option<SpawnProtection>,
@@ -1806,6 +1818,9 @@ impl World {
                     }
                     let ours = match job.mode {
                         RequestMode::Resident => live.owns(job.center),
+                        RequestMode::FullColumn(_) => {
+                            live.owns_full_columns(std::iter::once(job.center))
+                        }
                         RequestMode::FullTile => live.owns_full_columns(grid(job.center)),
                         RequestMode::View | RequestMode::Commit => owns_view(live, job.center),
                     };
@@ -1860,6 +1875,7 @@ impl World {
                 datapacks: Arc::new(RwLock::new(datapacks.into())),
                 biome_updates: Default::default(),
                 stream_worker: Default::default(),
+                streaming_closed: AtomicBool::new(false),
                 simulation_loader: Default::default(),
                 effects,
                 spawn_protection: None,
@@ -2150,7 +2166,10 @@ impl World {
             }),
         });
         drop(pending);
-        if matches!(mode, RequestMode::Commit | RequestMode::FullTile) {
+        if matches!(
+            mode,
+            RequestMode::Commit | RequestMode::FullTile | RequestMode::FullColumn(_)
+        ) {
             let live = Arc::downgrade(&self.live);
             let queue = self.requests.clone();
             let key = self.data_key.clone();
@@ -2158,17 +2177,21 @@ impl World {
             // The ordinary tick path still services this request if the
             // scheduler is saturated or the owner is being split. Both
             // paths must remove the job under the same lock before running.
+            let priority = match mode {
+                RequestMode::FullColumn(priority) => priority,
+                _ => crate::queue::Priority::Normal,
+            };
             let _ = self.live.queue_task_with_data(
                 center,
                 crate::queue::QueueKind::Chunk,
-                crate::queue::Priority::Normal,
+                priority,
                 move |mut data| {
-                    if !live.upgrade().is_some_and(|live| {
-                        if mode == RequestMode::FullTile {
-                            live.owns_full_columns(grid(center))
-                        } else {
-                            owns_view(&live, center)
+                    if !live.upgrade().is_some_and(|live| match mode {
+                        RequestMode::FullTile => live.owns_full_columns(grid(center)),
+                        RequestMode::FullColumn(_) => {
+                            live.owns_full_columns(std::iter::once(center))
                         }
+                        _ => owns_view(&live, center),
                     }) {
                         return;
                     }
@@ -2366,6 +2389,7 @@ impl World {
         let mode = match activation {
             Activation::View { .. } | Activation::Forced => RequestMode::View,
             Activation::Tile { .. } => RequestMode::FullTile,
+            Activation::Plugin { priority, .. } => RequestMode::FullColumn(priority),
         };
         self.dispatch(center, mode, move |chunks| {
             if let Some(sim) = residents.get() {
@@ -2409,12 +2433,14 @@ impl World {
                     liquid,
                     watchers: Vec::new(),
                 });
-                if fresh_poi {
+                if fresh_poi || matches!(activation, Activation::Plugin { fresh: true, .. }) {
                     dirty.mark(pos, loaded);
                 }
             }
             let mut visible = HashMap::new();
-            for pos in grid(center) {
+            let columns = grid(center)
+                .filter(|&pos| !matches!(activation, Activation::Plugin { .. }) || pos == center);
+            for pos in columns {
                 let value = chunks
                     .get_mut(&pos)
                     .ok_or_else(|| invalid("missing activated column"))?;
@@ -2428,7 +2454,8 @@ impl World {
                 }
             }
             drop(index);
-            if let Some((liquid, ground, live)) = promotion
+            if !matches!(activation, Activation::Plugin { .. })
+                && let Some((liquid, ground, live)) = promotion
                 && let (Some(flow), Some(ground)) = (liquid.get(), ground.get())
             {
                 flow.promote(&live, chunks, ground, center, activation)?;

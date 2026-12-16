@@ -3169,6 +3169,10 @@ final class LiveApiProbe {
                     || server.getWorld(endId) != null || server.getWorlds().contains(end)) {
                     throw new AssertionError("Successful unload did not retire the world");
                 }
+                if (end.getChunkAtAsync(20, 20, true).get(15, java.util.concurrent.TimeUnit.SECONDS) != null
+                    || end.isChunkGenerated(20, 20)) {
+                    throw new AssertionError("The retired world exposed terrain through a retained API handle");
+                }
                 expectFailureMessage(NullPointerException.class, "Unknown world with name " + endName,
                     () -> server.unloadWorldAsync(endName, true, ignored -> {}));
             } finally {
@@ -3360,6 +3364,218 @@ final class LiveApiProbe {
             throw new AssertionError("Inventory refresh did not preserve the cursor, slots and state ID");
         }
         client.click(0, refreshed.stateId(), 44, 0, ContainerInput.PICKUP);
+    }
+
+    private static final NamespacedKey ADVANCEMENT_ROOT = NamespacedKey.minecraft("story/root");
+    private static final NamespacedKey ADVANCEMENT_CHILD = NamespacedKey.minecraft("story/mine_stone");
+
+    static void verifyAdvancementsAndAsyncChunks(LiveHost host, int port, boolean reopen) throws Exception {
+        var server = Bukkit.getServer();
+        var world = host.worlds.world(0);
+        var plugin = host.manager.getPlugin("BridgePaper");
+        var root = server.getAdvancement(ADVANCEMENT_ROOT);
+        var child = server.getAdvancement(ADVANCEMENT_CHILD);
+        expectFailure(IllegalArgumentException.class, () -> server.getAdvancement(null));
+        if (root == null || child == null || server.getAdvancement(NamespacedKey.minecraft("missing/probe")) != null
+            || !child.getKey().equals(ADVANCEMENT_CHILD) || !child.getCriteria().equals(List.of("get_stone"))
+            || !child.getParent().getKey().equals(ADVANCEMENT_ROOT) || !child.getRoot().getKey().equals(ADVANCEMENT_ROOT)
+            || root.getParent() != null || child.getDisplay() == null || !child.getDisplay().doesAnnounceToChat()
+            || child.getDisplay().icon().getType() != Material.WOODEN_PICKAXE) {
+            throw new AssertionError("Live advancement tree and display mismatch");
+        }
+        var iterator = server.advancementIterator();
+        boolean found = false;
+        while (iterator.hasNext()) found |= iterator.next().getKey().equals(ADVANCEMENT_CHILD);
+        if (!found) throw new AssertionError("Live advancement missing from iterator");
+        expectFailure(UnsupportedOperationException.class, iterator::remove);
+
+        int x = -48, z = 65, missing = 78;
+        if (world.isChunkGenerated(x, z) != reopen || world.isChunkLoaded(x, z)
+            || world.isChunkGenerated(missing, z)) throw new AssertionError("Incorrect initial chunk state");
+        var absent = new CompletableFuture<org.bukkit.Chunk>();
+        onGlobal(host, plugin, () -> world.getChunkAtAsync(missing, z, false)
+            .whenComplete((chunk, error) -> {
+                if (error == null) absent.complete(chunk);
+                else absent.completeExceptionally(error);
+            }));
+        if (absent.get(15, java.util.concurrent.TimeUnit.SECONDS) != null || world.isChunkGenerated(missing, z)) {
+            throw new AssertionError("Non-generating request created a chunk");
+        }
+        var generated = new CompletableFuture<org.bukkit.Chunk>();
+        server.getAsyncScheduler().runNow(plugin, task -> {
+            try {
+                if (Bukkit.isOwnedByCurrentRegion(world, x, z)) throw new AssertionError("Async caller owned target");
+                world.getChunkAtAsync(x, z, !reopen, true, chunk -> {
+                    try {
+                        if (chunk == null || !Bukkit.isOwnedByCurrentRegion(world, x, z) || !chunk.isLoaded()
+                            || chunk.getX() != x || chunk.getZ() != z || chunk.getWorld() != world
+                            || !world.isChunkGenerated(x, z)
+                            || chunk.getBlock(0, 63, 0).getType().isAir()) {
+                            throw new AssertionError("Async region callback did not expose a live generated chunk " + chunk);
+                        }
+                        generated.complete(chunk);
+                    } catch (Throwable error) {
+                        generated.completeExceptionally(error);
+                    }
+                });
+            } catch (Throwable error) {
+                generated.completeExceptionally(error);
+            }
+        });
+        var chunk = generated.get(15, java.util.concurrent.TimeUnit.SECONDS);
+        var location = new Location(world, (x << 4) + 0.5, 64, (z << 4) + 0.5);
+        var block = location.getBlock();
+        for (var future : List.of(world.getChunkAtAsync(x, z), world.getChunkAtAsync(x, z, false),
+            world.getChunkAtAsync(location), world.getChunkAtAsync(location, false), world.getChunkAtAsync(block),
+            world.getChunkAtAsync(block, false), world.getChunkAtAsyncUrgently(location, false))) {
+            if (!chunk.equals(future.get(15, java.util.concurrent.TimeUnit.SECONDS))) {
+                throw new AssertionError("Chunk overload targeted a different column");
+            }
+        }
+        var callback = new CompletableFuture<org.bukkit.Chunk>();
+        world.getChunkAtAsync(block, (World.ChunkLoadCallback) callback::complete);
+        if (!chunk.equals(callback.get(15, java.util.concurrent.TimeUnit.SECONDS))) {
+            throw new AssertionError("Legacy chunk callback targeted a different column");
+        }
+
+        // The client has its own JVM because Paper's delayed registries
+        // can only be published once in each process.
+        var probe = java.nio.file.Files.createTempDirectory("rustolia-advancement-client");
+        var received = probe.resolve("received");
+        var executable = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        var client = new ProcessBuilder(executable, "-cp", System.getProperty("java.class.path"),
+            LiveApiProbe.class.getName(), Integer.toString(port), reopen ? "advancements-reopen" : "advancements",
+            received.toString()).inheritIO().start();
+        try {
+            awaitWorldState(() -> server.getOnlinePlayers().stream().anyMatch(p -> p.getName().equals("AdvancementApi")),
+                "Advancement player did not join");
+            var player = server.getOnlinePlayers().stream().filter(p -> p.getName().equals("AdvancementApi")).findFirst().orElseThrow();
+            expectFailure(IllegalStateException.class, () -> player.getAdvancementProgress(child));
+            if (!world.isChunkLoaded(2, 2) || !world.isChunkGenerated(2, 2)
+                || world.getChunkAtAsync(2, 2, false).get(15, java.util.concurrent.TimeUnit.SECONDS) == null) {
+                throw new AssertionError("The player's loaded chunk was unavailable to the async API");
+            }
+            var progress = new CompletableFuture<org.bukkit.advancement.AdvancementProgress>();
+            var foreign = new CompletableFuture<org.bukkit.Chunk>();
+            var listener = new Listener() {};
+            var calls = new ArrayList<String>();
+            host.manager.registerEvent(com.destroystokyo.paper.event.player.PlayerAdvancementCriterionGrantEvent.class,
+                listener, EventPriority.NORMAL, (ignored, raw) -> {
+                    var event = (com.destroystokyo.paper.event.player.PlayerAdvancementCriterionGrantEvent) raw;
+                    if (!event.getAdvancement().getKey().equals(ADVANCEMENT_CHILD)) return;
+                    if (event.getPlayer() != player || !Bukkit.isOwnedByCurrentRegion(player)
+                        || !event.getCriterion().equals("get_stone")
+                        || event.getAdvancementProgress().getDateAwarded("get_stone") == null) {
+                        throw new AssertionError("Criterion event was not on the player owner");
+                    }
+                    event.setCancelled(calls.isEmpty());
+                    calls.add("grant");
+                }, plugin);
+            host.manager.registerEvent(org.bukkit.event.player.PlayerAdvancementDoneEvent.class, listener,
+                EventPriority.NORMAL, (ignored, raw) -> {
+                    var event = (org.bukkit.event.player.PlayerAdvancementDoneEvent) raw;
+                    if (!event.getAdvancement().getKey().equals(ADVANCEMENT_CHILD)) return;
+                    if (event.getPlayer() != player || event.message() == null
+                        || !player.getAdvancementProgress(event.getAdvancement()).isDone()) {
+                        throw new AssertionError("Done event did not expose completed live progress");
+                    }
+                    calls.add("done");
+                }, plugin);
+            try {
+                player.getScheduler().run(plugin, task -> {
+                    try {
+                        if (Bukkit.isOwnedByCurrentRegion(world, x, z)) throw new AssertionError("Expected a foreign region");
+                        world.getChunkAtAsync(x, z, false, foreign::complete);
+                        expectFailure(IllegalArgumentException.class, () -> player.getAdvancementProgress(null));
+                        var state = player.getAdvancementProgress(child);
+                        var rootState = player.getAdvancementProgress(root);
+                        if (state.getAdvancement() != child || state.isDone() || rootState.isDone() != reopen
+                            || !state.getRemainingCriteria().equals(List.of("get_stone"))
+                            || state.getDateAwarded(null) != null || state.getDateAwarded("missing") != null
+                            || state.awardCriteria(null) || state.revokeCriteria(null) || state.awardCriteria("missing")) {
+                            throw new AssertionError("Initial or reopened progress mismatch");
+                        }
+                        if (!reopen && (state.awardCriteria("get_stone") || state.isDone()
+                            || !state.awardCriteria("get_stone") || !state.isDone() || state.awardCriteria("get_stone")
+                            || !rootState.awardCriteria("crafting_table")
+                            || !state.getAwardedCriteria().equals(List.of("get_stone"))
+                            || state.getDateAwarded("get_stone") == null || !state.getRemainingCriteria().isEmpty()
+                            || !calls.equals(List.of("grant", "grant", "done")))) {
+                            throw new AssertionError("Cancelled or completed advancement progress mismatch " + calls);
+                        }
+                        progress.complete(state);
+                    } catch (Throwable error) {
+                        progress.completeExceptionally(error);
+                    }
+                }, () -> progress.completeExceptionally(new AssertionError("Player retired")));
+                var state = progress.get(15, java.util.concurrent.TimeUnit.SECONDS);
+                if (!chunk.equals(foreign.get(15, java.util.concurrent.TimeUnit.SECONDS))) {
+                    throw new AssertionError("Foreign region did not get the target chunk");
+                }
+                expectFailure(IllegalStateException.class, state::isDone);
+                expectFailure(IllegalStateException.class, () -> state.awardCriteria("get_stone"));
+                expectFailure(IllegalStateException.class, () -> state.revokeCriteria("get_stone"));
+                awaitWorldState(() -> java.nio.file.Files.isRegularFile(received) || !client.isAlive(),
+                    "Advancement packet did not reach the TCP client");
+                if (!client.isAlive()) throw new AssertionError("Advancement client stopped before revocation check");
+                if (!reopen) {
+                    var revoked = new CompletableFuture<Void>();
+                    player.getScheduler().run(plugin, task -> {
+                        try {
+                            if (!state.revokeCriteria("get_stone") || state.revokeCriteria("get_stone")
+                                || state.isDone() || state.getDateAwarded("get_stone") != null) {
+                                throw new AssertionError("Live advancement revocation failed");
+                            }
+                            revoked.complete(null);
+                        } catch (Throwable error) {
+                            revoked.completeExceptionally(error);
+                        }
+                    }, () -> revoked.completeExceptionally(new AssertionError("Player retired")));
+                    revoked.get(15, java.util.concurrent.TimeUnit.SECONDS);
+                } else if (host.api.playerSendMessage(player.getEntityId(), "advancement reopen complete") != 1) {
+                    throw new AssertionError("Could not signal the reopened client");
+                }
+                if (!client.waitFor(20, java.util.concurrent.TimeUnit.SECONDS) || client.exitValue() != 0) {
+                    throw new AssertionError("Advancement TCP client did not verify the update");
+                }
+            } finally {
+                HandlerList.unregisterAll(listener);
+            }
+        } finally {
+            if (client.isAlive()) client.destroyForcibly().waitFor();
+            java.nio.file.Files.deleteIfExists(received);
+            java.nio.file.Files.delete(probe);
+        }
+    }
+
+    private static void joinAdvancementProbe(int port, boolean reopen, Path received) throws Exception {
+        try (var socket = new Socket()) {
+            var client = new LocalClient(socket, port, "AdvancementApi", null);
+            client.accept(client.join(new Vec3(40.5, 64, 40.5)));
+            awaitAdvancementPacket(client, reopen ? ADVANCEMENT_ROOT : ADVANCEMENT_CHILD,
+                reopen ? "crafting_table" : "get_stone", true);
+            java.nio.file.Files.createFile(received);
+            if (!reopen) {
+                awaitAdvancementPacket(client, ADVANCEMENT_CHILD, "get_stone", false);
+            } else {
+                while (true) {
+                    if (client.receivePlayPacket() instanceof ClientboundSystemChatPacket chat
+                        && chat.content().getString().equals("advancement reopen complete")) break;
+                }
+            }
+        }
+    }
+
+    private static void awaitAdvancementPacket(LocalClient client, NamespacedKey key, String criterion, boolean granted)
+            throws Exception {
+        var id = net.minecraft.resources.Identifier.parse(key.asString());
+        while (true) {
+            if (!(client.receivePlayPacket() instanceof net.minecraft.network.protocol.game.ClientboundUpdateAdvancementsPacket update)) continue;
+            if (!granted && update.removed().contains(id)) return;
+            var progress = update.progress().get(id);
+            if (progress != null && progress.getCriterion(criterion) != null
+                && progress.getCriterion(criterion).isDone() == granted) return;
+        }
     }
 
     static void verify(LiveHost host, Player player) {
@@ -3754,6 +3970,10 @@ final class LiveApiProbe {
         }
         if (args.length == 2 && args[1].equals("worlds")) {
             joinMountedWorld(Integer.parseInt(args[0]));
+            return;
+        }
+        if (args.length == 3 && (args[1].equals("advancements") || args[1].equals("advancements-reopen"))) {
+            joinAdvancementProbe(Integer.parseInt(args[0]), args[1].equals("advancements-reopen"), Path.of(args[2]));
             return;
         }
         boolean setup = args.length == 2 && args[1].equals("setup");
