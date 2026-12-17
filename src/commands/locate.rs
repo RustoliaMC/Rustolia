@@ -4,6 +4,8 @@ use super::{Command, CommandError, UNKNOWN, stopwatch_id};
 
 pub(crate) const BIOME: &str = "minecraft:worldgen/biome";
 
+pub(crate) const POI: &str = "minecraft:point_of_interest_type";
+
 pub(super) fn parse(args: &str, origin: [f64; 3]) -> Result<Command, CommandError> {
     let (kind, key) = args.split_once(' ').ok_or(UNKNOWN)?;
     let id = key.strip_prefix('#').unwrap_or(key);
@@ -24,6 +26,7 @@ pub(super) fn parse(args: &str, origin: [f64; 3]) -> Result<Command, CommandErro
             biome: name,
             origin,
         }),
+        "poi" => Ok(Command::LocatePoi { poi: name, origin }),
         _ => Err(UNKNOWN),
     }
 }
@@ -243,3 +246,107 @@ pub(super) const TAGS: &[(&str, &[&str])] = &[
         ],
     ),
 ];
+
+pub(crate) const POI_BLOCKS: &[(&str, &str)] = &[
+    ("armorer", "blast_furnace"),
+    ("bee_nest", "bee_nest"),
+    ("beehive", "beehive"),
+    ("butcher", "smoker"),
+    ("cartographer", "cartography_table"),
+    ("cleric", "brewing_stand"),
+    ("farmer", "composter"),
+    ("fisherman", "barrel"),
+    ("fletcher", "fletching_table"),
+    ("home", "_bed"),
+    ("leatherworker", "cauldron"),
+    ("librarian", "lectern"),
+    ("lightning_rod", "lightning_rod"),
+    ("lodestone", "lodestone"),
+    ("mason", "stonecutter"),
+    ("meeting", "bell"),
+    ("nether_portal", "nether_portal"),
+    ("shepherd", "loom"),
+    ("test_instance", "test_instance_block"),
+    ("toolsmith", "smithing_table"),
+    ("weaponsmith", "grindstone"),
+];
+
+pub(crate) fn poi_types(
+    name: &str,
+    registry: &super::RegistrySnapshot,
+) -> Option<Vec<&'static str>> {
+    let Some(tag) = name.strip_prefix('#') else {
+        return POI_BLOCKS.iter().find_map(|&(kind, _)| {
+            (name.strip_prefix("minecraft:") == Some(kind)).then_some(vec![kind])
+        });
+    };
+    if let Some(ids) = registry.tag_ids(POI, tag).ok().flatten() {
+        return Some(
+            POI_BLOCKS
+                .iter()
+                .filter_map(|&(kind, _)| {
+                    registry
+                        .id(POI, &format!("minecraft:{kind}"))
+                        .is_some_and(|id| ids.contains(&id))
+                        .then_some(kind)
+                })
+                .collect(),
+        );
+    }
+    let matches: fn(&str) -> bool = match tag {
+        "minecraft:acquirable_job_site" => |kind| {
+            !matches!(
+                kind,
+                "home"
+                    | "meeting"
+                    | "bee_nest"
+                    | "beehive"
+                    | "lightning_rod"
+                    | "lodestone"
+                    | "nether_portal"
+                    | "test_instance"
+            )
+        },
+        "minecraft:village" => |kind| {
+            !matches!(
+                kind,
+                "bee_nest"
+                    | "beehive"
+                    | "lightning_rod"
+                    | "lodestone"
+                    | "nether_portal"
+                    | "test_instance"
+            )
+        },
+        "minecraft:bee_home" => |kind| matches!(kind, "bee_nest" | "beehive"),
+        _ => return None,
+    };
+    Some(
+        POI_BLOCKS
+            .iter()
+            .filter_map(|&(kind, _)| matches(kind).then_some(kind))
+            .collect(),
+    )
+}
+
+#[test]
+fn poi_parses_bare_ids_and_tags_without_changing_other_locate_forms() {
+    let registry = crate::registry::terrain_registry(&[]);
+    assert!(matches!(parse("poi meeting", [-0.1, 65.9, 1.]).unwrap(),
+        Command::LocatePoi { poi, origin: [-1, 65, 1] } if poi == "minecraft:meeting"));
+    assert!(matches!(parse("poi #village", [0.; 3]).unwrap(),
+        Command::LocatePoi { poi, .. } if poi == "#minecraft:village"));
+    assert!(matches!(
+        parse("biome plains", [0.; 3]).unwrap(),
+        Command::LocateBiome { .. }
+    ));
+    assert!(matches!(
+        parse("structure village_plains", [0.; 3]).unwrap(),
+        Command::Locate { .. }
+    ));
+    assert!(parse("poi #", [0.; 3]).is_err());
+    assert_eq!(
+        poi_types("#minecraft:bee_home", &registry),
+        Some(vec!["bee_nest", "beehive"])
+    );
+}

@@ -831,3 +831,107 @@ pub struct MaceImpact {
     pub impact_position: Vec3,
     pub extra_landing_particles: bool,
 }
+
+/// The live inventory uses NBT ItemStackTemplate values for loaded ammunition.
+pub(crate) mod charged {
+    use crate::nbt::{Compound, Tag};
+    use crate::player_data::Item;
+    use crate::protocol::invalid;
+    use std::io;
+
+    pub(crate) const INTANGIBLE: &str = "minecraft:intangible_projectile";
+
+    pub(crate) fn accepts(id: &str) -> bool {
+        matches!(
+            id,
+            "minecraft:arrow"
+                | "minecraft:spectral_arrow"
+                | "minecraft:tipped_arrow"
+                | "minecraft:firework_rocket"
+        )
+    }
+
+    pub(crate) fn read(weapon: &Item) -> io::Result<Vec<(Item, bool)>> {
+        let Some(tag) = weapon.components().get(Item::CHARGED_ARROW) else {
+            return Ok(Vec::new());
+        };
+        let Tag::List(entries) = tag else {
+            return Err(invalid("invalid charged projectiles"));
+        };
+        if weapon.id != "minecraft:crossbow" || entries.len() > 3 {
+            return Err(invalid("invalid crossbow charge"));
+        }
+        entries
+            .iter()
+            .map(|entry| {
+                let Tag::Compound(fields) = entry else {
+                    return Err(invalid("invalid charged projectile"));
+                };
+                let mut fields = fields.clone();
+                let intangible = match fields.get_mut("components") {
+                    Some(Tag::Compound(components)) => match components.remove(INTANGIBLE) {
+                        None => false,
+                        Some(Tag::Compound(value)) if value.is_empty() => true,
+                        Some(_) => return Err(invalid("invalid intangible projectile")),
+                    },
+                    _ => false,
+                };
+                let projectile = Item::parse(&fields)?;
+                if projectile.count != 1 || !accepts(&projectile.id) {
+                    return Err(invalid("invalid crossbow ammunition"));
+                }
+                Ok((projectile, intangible))
+            })
+            .collect()
+    }
+
+    pub(crate) fn write(weapon: &Item, ammo: &[(Item, bool)]) -> io::Result<Item> {
+        let Tag::Compound(mut fields) = weapon.compound(None) else {
+            unreachable!()
+        };
+        let mut components = weapon.components().clone();
+        if ammo.is_empty() {
+            components.remove(Item::CHARGED_ARROW);
+        } else {
+            let entries = ammo
+                .iter()
+                .map(|(item, intangible)| {
+                    let Tag::Compound(mut template) = item.compound(None) else {
+                        unreachable!()
+                    };
+                    template.remove("count");
+                    if *intangible {
+                        let mut patch = item.components().clone();
+                        patch.insert(INTANGIBLE, Tag::Compound(Compound::new()));
+                        template.insert("components", Tag::Compound(patch));
+                    }
+                    Tag::Compound(template)
+                })
+                .collect();
+            components.insert(Item::CHARGED_ARROW, Tag::List(entries));
+        }
+        fields.insert("components", Tag::Compound(components));
+        Item::parse(&fields)
+    }
+
+    pub(crate) fn angles(count: usize) -> &'static [f32] {
+        match count {
+            1 => &[0.],
+            2 => &[-5., 5.],
+            3 => &[0., -10., 10.],
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn wear(ammo: &[(Item, bool)]) -> u32 {
+        if ammo.len() > 1
+            || ammo
+                .first()
+                .is_some_and(|(item, _)| item.id == "minecraft:firework_rocket")
+        {
+            3
+        } else {
+            1
+        }
+    }
+}

@@ -155,6 +155,48 @@ pub(super) fn notify(
     Ok(())
 }
 
+pub(super) fn grow(p: &mut Patch<'_>, from: Pos, direction: usize) -> io::Result<()> {
+    let to = offset(from, direction);
+    let Some(old) = p.block(to) else {
+        return Ok(());
+    };
+    if *old.name() == ID && downward(&old) != (direction == 0) {
+        let Some(source) = p.block(from).filter(|state| *state.name() == ID) else {
+            return Ok(());
+        };
+        let merged_target = old.with_property("thickness", MERGED);
+        let merged_source = source.with_property("thickness", MERGED);
+        if let (Some(target), Some(source)) = (
+            fire::spread_proposal(p, from, to, merged_target),
+            fire::spread_proposal(p, from, from, merged_source),
+        ) && p.set(to, target)?
+        {
+            p.set(from, source)?;
+        }
+    } else if p.registry.is_air(&old) {
+        let tip = BlockState::new(ID)
+            .with_property(
+                "vertical_direction",
+                if direction == 0 { "down" } else { "up" },
+            )
+            .with_property("thickness", "tip")
+            .with_property("waterlogged", "false");
+        if let Some(approved) = fire::spread_proposal(p, from, to, tip)
+            && p.set(to, approved)?
+        {
+            let mut at = from;
+            while let Some(state) = p
+                .block(at)
+                .filter(|s| *s.name() == ID && downward(s) == (direction == 0))
+            {
+                refresh(p, at, &state)?;
+                at = offset(at, direction ^ 1);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn refresh(p: &mut Patch<'_>, pos: Pos, state: &BlockState) -> io::Result<()> {
     if let Some(next) = update(p.registry, &p.terrain[&cell(pos)], pos, state)
         && p.registry.block_id(&next) != p.registry.block_id(state)

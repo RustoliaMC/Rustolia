@@ -45,7 +45,7 @@ impl Furnace {
             || !matches!(root.get("keepPacked"), None | Some(Tag::Byte(0)))
             || root
                 .get("components")
-                .is_some_and(|v| !matches!(v,Tag::Compound(fields) if fields.is_empty()))
+                .is_some_and(|v| !matches!(v, Tag::Compound(fields) if fields.is_empty()))
         {
             return Err(invalid("unsupported locked, packed or patched furnace"));
         }
@@ -148,4 +148,48 @@ impl Furnace {
         .into_iter()
         .collect())
     }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn populated_java_furnace_retains_foreign_block_entity_fields() -> io::Result<()> {
+    use crate::chunk::BlockState;
+    use crate::region::ChunkPos;
+    use crate::storage::flat_chunk;
+
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let mut chunk = flat_chunk(ChunkPos::new(0, 0));
+    let [x, y, z] = [1, 64, 1];
+    chunk
+        .set_block(x, y, z, BlockState::new("minecraft:furnace"))
+        .map_err(io::Error::other)?;
+    let mut fields = chunk.into_nbt();
+    let mut furnace = Furnace::new(FurnaceKind::Furnace);
+    furnace.slots[0] = Some(Item::parse(&crate::nbt::snbt::compound(
+        r#"{id:"minecraft:iron_ore",count:2,components:{"minecraft:custom_data":{marker:[L;2L,3L]}}}"#,
+    ).map_err(io::Error::other)?)?);
+    let mut saved = furnace.to_nbt([x, y, z], &registry)?;
+    saved.insert("example:counter", Tag::Long(37));
+    fields.insert("block_entities", Tag::List(vec![Tag::Compound(saved)]));
+    let mut chunk = crate::chunk::ChunkData::from_nbt(fields).map_err(io::Error::other)?;
+    let tables = Furnaces::load(VANILLA_FURNACES, &registry)?;
+    assert!(
+        chunk
+            .copied_furnace([x, y, z], &registry, &tables)
+            .is_some()
+    );
+    let mut opened = chunk.furnace(x, y, z, &registry)?;
+    assert_eq!(opened.slots[0], furnace.slots[0]);
+    opened.cooking = 3;
+    chunk.set_furnace(x, y, z, &opened, &registry)?;
+    let saved = chunk.into_nbt().remove("block_entities").unwrap();
+    let Tag::List(records) = saved else {
+        panic!("missing block entities")
+    };
+    let [Tag::Compound(saved)] = records.as_slice() else {
+        panic!("missing furnace")
+    };
+    assert_eq!(saved.get("example:counter"), Some(&Tag::Long(37)));
+    assert_eq!(saved.get("cooking_time_spent"), Some(&Tag::Int(3)));
+    Ok(())
 }

@@ -1,7 +1,11 @@
 //! Execute redirects change the source used to resolve coordinates. They
 //! never transfer the source player's permissions to a named player.
-use super::{PlayerLocation, Roster, World, allowed, mailbox, team};
+use super::{Player, PlayerLocation, Roster, Session, World, allowed, mailbox, targets, team};
+use crate::commands::execute::{
+    Anchor, Condition, Facing, Relation, Score, ScoreCheck, Teleport, TeleportDestination,
+};
 use crate::commands::execute::{Context, Destination, Execute, Run};
+use crate::commands::{Command, CommandSet, data::Selector};
 use crate::level::BuiltinDimension;
 use mailbox::Action;
 use team::{Reply, argument_error, string};
@@ -23,7 +27,7 @@ pub(in crate::play) enum Resolved {
     ForceLoad(BuiltinDimension, [f64; 3], crate::commands::ForceLoad),
 }
 
-pub(in crate::play) fn resolve(
+pub(super) fn resolve(
     world: &World,
     roster: &Roster,
     sender: Option<(&str, PlayerLocation)>,
@@ -39,6 +43,15 @@ pub(in crate::play) fn resolve_rotated(
     rotation: [f32; 2],
     command: Execute,
 ) -> Result<Resolved, Reply> {
+    let mut command = command;
+    if let Run::Command { input, .. } = &command.run {
+        let registry = world
+            .registry
+            .as_deref()
+            .ok_or_else(|| team::failure("Missing registry"))?;
+        command.run = crate::commands::execute::legacy_run(CommandSet::all(), input, registry)
+            .map_err(|error| team::failure(error.to_string()))?;
+    }
     resolve_source(world, roster, None, rotation, command)
 }
 
@@ -103,6 +116,24 @@ fn resolve_source(
                 origin[2] *= scale;
                 level = next;
             }
+            Context::Positioned(pos) => origin = pos.resolve(origin, rotation, 0.),
+            Context::Rotated(angles) => rotation = angles.resolve(rotation),
+            Context::Align(axes) => {
+                for (i, align) in axes.into_iter().enumerate() {
+                    if align {
+                        origin[i] = origin[i].floor();
+                    }
+                }
+            }
+            Context::Anchored(_) => {}
+            Context::Facing(Facing::Position(pos)) => {
+                rotation = look_at(origin, pos.resolve(origin, rotation, 0.));
+            }
+            _ => {
+                return Err(team::failure(
+                    "Execute modifier is unavailable for this source",
+                ));
+            }
         }
     }
 
@@ -162,6 +193,11 @@ fn resolve_source(
             return Ok(Resolved::Spawn(
                 level,
                 super::spawnpoint::Change::Personal(Some(target), pos, angles.resolve(rotation)),
+            ));
+        }
+        Run::Command { .. } | Run::Test => {
+            return Err(team::failure(
+                "Execute command is unavailable for this source",
             ));
         }
         Run::SetWorldSpawn(location) => {
@@ -229,4 +265,811 @@ fn resolve_source(
         }
     };
     Ok(Resolved::Teleport(target, action))
+}
+
+use std::io;
+
+pub(super) const MAX_FORKS: usize = 256;
+pub(super) const MAX_WORK: usize = MAX_FORKS * 64;
+
+#[derive(Clone)]
+pub(super) struct Source {
+    pub level: BuiltinDimension,
+    pub pos: [f64; 3],
+    pub rotation: [f32; 2],
+    pub actor: Option<targets::Target>,
+    anchor: Anchor,
+}
+
+impl Source {
+    pub(super) fn player(player: &Player, session: &Session<'_>) -> Self {
+        let mut source = Self {
+            level: session.world.dimension(),
+            pos: player.pose.pos,
+            rotation: player.pose.rotation,
+            actor: None,
+            anchor: Anchor::Feet,
+        };
+        let mut actor = None;
+        Selector::SelfPlayer.consider(
+            &mut actor,
+            source.pos,
+            source.pos,
+            session.slot.id,
+            session.slot.profile_id,
+            "minecraft:player",
+            Some(&session.slot.name),
+        );
+        source.actor = actor.map(|actor| targets::Target {
+            actor,
+            player: Some(session.slot.name.clone()),
+            dimension: source.level,
+        });
+        source
+    }
+
+    pub(super) fn id(&self) -> Option<i32> {
+        self.actor.as_ref().map(|e| e.actor.id)
+    }
+
+    pub(super) fn name(&self) -> Option<&str> {
+        self.actor.as_ref()?.player.as_deref()
+    }
+
+    pub(super) fn world<'a>(&self, session: &Session<'a>) -> Option<&'a World> {
+        session.resolve_world(self.level.id())
+    }
+
+    fn eye_offset(&self, session: &Session<'_>) -> f64 {
+        if self.anchor == Anchor::Feet {
+            return 0.;
+        }
+        self.actor
+            .as_ref()
+            .map_or(0., |actor| eye_height(session, actor))
+    }
+
+    fn anchored(&self, session: &Session<'_>) -> [f64; 3] {
+        let mut pos = self.pos;
+        pos[1] += self.eye_offset(session);
+        pos
+    }
+
+    pub(super) fn select(
+        &self,
+        session: &Session<'_>,
+        raw: &str,
+        players: bool,
+    ) -> Vec<targets::Target> {
+        let mut tail = raw;
+        let Ok(selector) = Selector::read_entities(&mut tail, true) else {
+            return Vec::new();
+        };
+        if !tail.is_empty() {
+            return Vec::new();
+        }
+        self.select_arg(session, &selector, players)
+    }
+
+    fn select_arg(
+        &self,
+        session: &Session<'_>,
+        selector: &Selector,
+        players: bool,
+    ) -> Vec<targets::Target> {
+        let Some(world) = self.world(session) else {
+            return Vec::new();
+        };
+        if matches!(selector, Selector::SelfPlayer) {
+            return self
+                .actor
+                .iter()
+                .filter(|actor| !players || actor.player.is_some())
+                .cloned()
+                .collect();
+        }
+        targets::select_in(
+            session.worlds,
+            world,
+            &session.slot.roster,
+            self.id(),
+            self.pos,
+            selector,
+            players,
+        )
+    }
+
+    fn one(&self, session: &Session<'_>, raw: &str) -> Option<targets::Target> {
+        self.select(session, raw, false).into_iter().next()
+    }
+
+    fn rotation_of(&self, session: &Session<'_>, actor: &targets::Target) -> [f32; 2] {
+        if actor.player.is_some() {
+            session
+                .slot
+                .roster
+                .selector_state(actor.actor.id, actor.actor.uuid)
+                .map_or([0.; 2], |(_, _, rotation, _)| rotation)
+        } else {
+            session
+                .resolve_world(actor.dimension.id())
+                .and_then(|world| world.selector_properties(actor.actor))
+                .map_or([0.; 2], |(rotation, _, _)| rotation)
+        }
+    }
+
+    fn point(&self, session: &Session<'_>, facing: &Facing) -> Option<[f64; 3]> {
+        match facing {
+            Facing::Position(position) => {
+                Some(position.resolve(self.pos, self.rotation, self.eye_offset(session)))
+            }
+            Facing::Entity(raw, anchor) => self
+                .one(session, raw)
+                .map(|target| anchor_pos(session, &target, *anchor)),
+        }
+    }
+
+    fn check(&self, session: &Session<'_>, condition: &Condition) -> Result<bool, Reply> {
+        Ok(match condition {
+            Condition::Entity(raw) => self.one(session, raw).is_some(),
+            Condition::Dimension(id) => {
+                if session.resolve_world(id).is_none() {
+                    return Err(invalid_dimension(id));
+                }
+                self.level.id() == id
+            }
+            Condition::Score(left, right) => {
+                let Some(left) = self.score(session, left) else {
+                    return Ok(false);
+                };
+                match right {
+                    ScoreCheck::Matches(lo, hi) => (*lo..=*hi).contains(&left),
+                    ScoreCheck::Compare(op, right) => {
+                        self.score(session, right)
+                            .is_some_and(|right| match op.as_str() {
+                                "<" => left < right,
+                                "<=" => left <= right,
+                                "=" => left == right,
+                                ">=" => left >= right,
+                                ">" => left > right,
+                                _ => false,
+                            })
+                    }
+                }
+            }
+            Condition::Block(position, test) => {
+                let world = self
+                    .world(session)
+                    .ok_or_else(|| invalid_dimension(self.level.id()))?;
+                let pos = position
+                    .clone()
+                    .resolve(self.pos)
+                    .map_err(|error| team::failure(error.to_string()))?;
+                let state = loaded_block(session, world, pos).ok_or_else(|| {
+                    argument_error(
+                        "argument.pos.unloaded",
+                        vec![],
+                        "That position is not loaded".into(),
+                    )
+                })?;
+                let name = state.name().to_string_lossy();
+                test.name.as_ref().map_or_else(
+                    || {
+                        session
+                            .registry
+                            .id("minecraft:block", &name)
+                            .is_some_and(|id| test.ids.contains(&id))
+                    },
+                    |expected| expected == &name,
+                ) && test
+                    .properties
+                    .iter()
+                    .all(|(key, value)| state.property(key).is_some_and(|p| *p == value.as_str()))
+                    && test.data.as_ref().is_none_or(|data| {
+                        let data = data.clone();
+                        world
+                            .block_data(pos, move |actual| {
+                                Ok(Selector::matches_compound(data, actual.clone()))
+                            })
+                            .unwrap_or(false)
+                    })
+            }
+        })
+    }
+
+    fn score(&self, session: &Session<'_>, score: &Score) -> Option<i32> {
+        let board = session.time.objectives();
+        if score.holder.starts_with('@') {
+            let actor = self.one(session, &score.holder)?;
+            let holder = actor
+                .player
+                .unwrap_or_else(|| crate::play::operators::format_uuid(actor.actor.uuid));
+            board.score(&holder, &score.objective)
+        } else {
+            board.score(&score.holder, &score.objective)
+        }
+    }
+}
+
+fn invalid_dimension(id: &str) -> Reply {
+    argument_error(
+        "argument.dimension.invalid",
+        vec![string(id)],
+        format!("Unknown dimension '{id}'"),
+    )
+}
+
+fn loaded_block(
+    session: &Session<'_>,
+    world: &World,
+    [x, y, z]: [i32; 3],
+) -> Option<crate::chunk::BlockState> {
+    let key = crate::region::ChunkPos::new(x >> 4, z >> 4);
+    if std::ptr::eq(world, session.world)
+        && let Some(state) = session.view.block([x, y, z])
+    {
+        return Some(state);
+    }
+    if world.access().is_chunk_loaded(key.x, key.z) {
+        return world
+            .spread_chunk(key)
+            .ok()
+            .flatten()?
+            .block(x, y, z)
+            .cloned();
+    }
+    None
+}
+
+fn eye_height(session: &Session<'_>, target: &targets::Target) -> f64 {
+    if target.player.is_some() {
+        return session
+            .slot
+            .roster
+            .entities_for(target.dimension)
+            .state(target.actor.id)
+            .map_or(1.62, |state| state.eye_height);
+    }
+    session
+        .resolve_world(target.dimension.id())
+        .and_then(|world| {
+            let [x, _, z] = target.actor.pos.map(|value| value.floor() as i32);
+            let groups = world.mob_snapshot(crate::region::ChunkPos::new(x >> 4, z >> 4));
+            if let Some(mob) = groups
+                .iter()
+                .flat_map(|group| group.iter())
+                .find(|mob| mob.id == target.actor.id && mob.uuid == target.actor.uuid)
+            {
+                return Some(mob.eyes()[1] - mob.pose.pos[1]);
+            }
+            world
+                .selector_properties(target.actor)
+                .map(|(_, size, _)| size[1] * 0.85)
+        })
+        .unwrap_or(0.)
+}
+
+fn anchor_pos(session: &Session<'_>, target: &targets::Target, anchor: Anchor) -> [f64; 3] {
+    let mut pos = target.actor.pos;
+    if anchor == Anchor::Eyes {
+        pos[1] += eye_height(session, target);
+    }
+    pos
+}
+
+fn look_at(from: [f64; 3], to: [f64; 3]) -> [f32; 2] {
+    let [x, y, z] = std::array::from_fn(|i| to[i] - from[i]);
+    normalize([
+        (z.atan2(x).to_degrees() - 90.) as f32,
+        -y.atan2(x.hypot(z)).to_degrees() as f32,
+    ])
+}
+
+fn normalize([yaw, pitch]: [f32; 2]) -> [f32; 2] {
+    let yaw = yaw % 360.;
+    let yaw = if yaw >= 180. {
+        yaw - 360.
+    } else if yaw < -180. {
+        yaw + 360.
+    } else {
+        yaw
+    };
+    [yaw, pitch.clamp(-90., 90.)]
+}
+
+fn related(
+    session: &Session<'_>,
+    actor: &targets::Target,
+    relation: Relation,
+) -> Vec<targets::Target> {
+    let Some(world) = session.resolve_world(actor.dimension.id()) else {
+        return Vec::new();
+    };
+    let [x, _, z] = actor.actor.pos.map(|p| p.floor() as i32);
+    let center = crate::region::ChunkPos::new(x >> 4, z >> 4);
+    let id = actor.actor.id;
+    let groups = world.mob_snapshot(center);
+    let mobs = || groups.iter().flat_map(|mobs| mobs.iter());
+    let mob = mobs().find(|mob| mob.id == id && mob.uuid == actor.actor.uuid);
+    let boats = world.boat_snapshot(center);
+    let boat = boats
+        .iter()
+        .find(|boat| boat.id == id && boat.uuid == actor.actor.uuid);
+    let passengers = || {
+        if let Some(boat) = boat {
+            boat.passengers()
+        } else {
+            mob.into_iter()
+                .flat_map(|mob| mob.rider_ids().into_iter().flatten())
+                .collect()
+        }
+    };
+    let mut uuid = None;
+    let ids = match relation {
+        Relation::Passengers => passengers(),
+        Relation::Controller => passengers().into_iter().take(1).collect(),
+        Relation::Leasher => mob
+            .and_then(|mob| mob.leash_holder())
+            .or_else(|| boat.and_then(|boat| boat.leash.and_then(|leash| leash.holder)))
+            .into_iter()
+            .collect(),
+        Relation::Attacker => {
+            if actor.player.is_some() {
+                uuid = session
+                    .slot
+                    .roster
+                    .entities_for(actor.dimension)
+                    .owner_threat(id, world.time.as_ref().map_or(0, |time| time.game_time()))
+                    .map(|(_, uuid)| uuid);
+            }
+            mob.and_then(|mob| mob.attacker).into_iter().collect()
+        }
+        Relation::Target => mob
+            .and_then(|mob| mob.brain.swell_target.or(mob.brain.johnny_prey))
+            .into_iter()
+            .collect(),
+        Relation::Owner | Relation::Origin => {
+            if relation == Relation::Owner {
+                uuid = mob.and_then(|mob| mob.wolf.owner.or(mob.brain.vex.owner));
+            }
+            world
+                .shot_snapshot(center)
+                .into_iter()
+                .find(|shot| shot.id == id && shot.uuid == actor.actor.uuid)
+                .map(|shot| shot.owner)
+                .into_iter()
+                .collect()
+        }
+        Relation::Vehicle => mob
+            .and_then(|mob| mob.brain.cart.or(mob.brain.mob_mount))
+            .or_else(|| {
+                boats
+                    .iter()
+                    .find(|boat| boat.passengers().contains(&id))
+                    .map(|boat| boat.id)
+            })
+            .or_else(|| {
+                mobs()
+                    .find(|mount| mount.rider_ids().contains(&Some(id)))
+                    .map(|mount| mount.id)
+            })
+            .into_iter()
+            .collect(),
+    };
+    if ids.is_empty() && uuid.is_none() {
+        return Vec::new();
+    }
+    let mut candidates = targets::select_in(
+        session.worlds,
+        world,
+        &session.slot.roster,
+        None,
+        actor.actor.pos,
+        &Selector::all_entities(),
+        false,
+    );
+    candidates.retain(|candidate| candidate.dimension == actor.dimension);
+    let mut selected = Vec::new();
+    for id in ids {
+        if let Some(candidate) = candidates.iter().find(|candidate| candidate.actor.id == id) {
+            selected.push(candidate.clone());
+        }
+    }
+    if let Some(uuid) = uuid
+        && let Some(candidate) = candidates
+            .into_iter()
+            .find(|candidate| candidate.actor.uuid == uuid)
+    {
+        selected.push(candidate);
+    }
+    selected
+}
+
+pub(super) fn sources(
+    session: &Session<'_>,
+    source: Source,
+    contexts: &[Context],
+    budget: &mut usize,
+) -> Result<Vec<Source>, Reply> {
+    let limit = || team::failure("Execute fork limit exceeded");
+    let mut current = vec![source];
+    for context in contexts {
+        let mut next = Vec::new();
+        for mut source in current {
+            *budget = budget.checked_sub(1).ok_or_else(limit)?;
+            let forks = match context {
+                Context::As(raw)
+                | Context::At(raw)
+                | Context::PositionedAs(raw)
+                | Context::RotatedAs(raw)
+                | Context::Facing(Facing::Entity(raw, _)) => {
+                    Some(source.select(session, raw, false))
+                }
+                Context::On(relation) => Some(
+                    source
+                        .actor
+                        .as_ref()
+                        .map_or_else(Vec::new, |actor| related(session, actor, *relation)),
+                ),
+                _ => None,
+            };
+            if let Some(forks) = forks {
+                if next.len() + forks.len() > MAX_FORKS {
+                    return Err(limit());
+                }
+                for target in forks {
+                    let mut branch = source.clone();
+                    match context {
+                        Context::As(_) | Context::On(_) => branch.actor = Some(target),
+                        Context::At(_) => {
+                            branch.pos = target.actor.pos;
+                            branch.rotation = source.rotation_of(session, &target);
+                            branch.level = target.dimension;
+                        }
+                        Context::PositionedAs(_) => branch.pos = target.actor.pos,
+                        Context::RotatedAs(_) => {
+                            branch.rotation = source.rotation_of(session, &target)
+                        }
+                        Context::Facing(Facing::Entity(_, anchor)) => {
+                            branch.rotation = look_at(
+                                source.anchored(session),
+                                anchor_pos(session, &target, *anchor),
+                            );
+                        }
+                        _ => unreachable!(),
+                    }
+                    next.push(branch);
+                }
+                continue;
+            }
+            match context {
+                Context::In(id) => {
+                    let Some(world) = session.resolve_world(id) else {
+                        return Err(invalid_dimension(id));
+                    };
+                    let level = world.dimension();
+                    let scale = source.level.coordinate_scale() / level.coordinate_scale();
+                    source.pos[0] *= scale;
+                    source.pos[2] *= scale;
+                    source.level = level;
+                }
+                Context::Positioned(position) => {
+                    source.pos =
+                        position.resolve(source.pos, source.rotation, source.eye_offset(session));
+                    source.anchor = Anchor::Feet;
+                }
+                Context::Rotated(rotation) => source.rotation = rotation.resolve(source.rotation),
+                Context::Align(axes) => {
+                    for (i, align) in axes.iter().enumerate() {
+                        if *align {
+                            source.pos[i] = source.pos[i].floor();
+                        }
+                    }
+                }
+                Context::Anchored(anchor) => source.anchor = *anchor,
+                Context::Facing(Facing::Position(position)) => {
+                    let point =
+                        position.resolve(source.pos, source.rotation, source.eye_offset(session));
+                    source.rotation = look_at(source.anchored(session), point);
+                }
+                Context::Check { unless, condition } => {
+                    if source.check(session, condition)? == *unless {
+                        continue;
+                    }
+                }
+                _ => unreachable!(),
+            }
+            next.push(source);
+        }
+        current = next;
+    }
+    Ok(current)
+}
+
+pub(super) fn teleport(
+    player: &mut Player,
+    session: &mut Session<'_>,
+    source: &Source,
+    request: Teleport,
+) -> io::Result<()> {
+    let recipients = request.target.as_deref().map_or_else(
+        || source.actor.iter().cloned().collect(),
+        |target| source.select(session, target, false),
+    );
+    if recipients.is_empty() {
+        return session.command_reply(mailbox::missing_entity());
+    }
+    let destination = match &request.destination {
+        TeleportDestination::Entity(raw) => {
+            let Some(target) = source.one(session, raw) else {
+                return session.command_reply(mailbox::missing_entity());
+            };
+            (
+                target.player.clone(),
+                target.dimension,
+                target.actor.pos,
+                Some(source.rotation_of(session, &target)),
+                None,
+            )
+        }
+        TeleportDestination::Position(pos, rotation, facing) => {
+            let point = pos.resolve(source.pos, source.rotation, source.eye_offset(session));
+            let focus = if let Some(facing) = facing {
+                let Some(focus) = source.point(session, facing) else {
+                    return session.command_reply(mailbox::missing_entity());
+                };
+                Some(focus)
+            } else {
+                None
+            };
+            (
+                None,
+                source.level,
+                point,
+                rotation.as_ref().map(|r| r.resolve(source.rotation)),
+                focus,
+            )
+        }
+    };
+    let (label, level, pos, rotation, focus) = destination;
+    if !allowed(pos) {
+        return session.command_reply(argument_error(
+            "commands.teleport.invalidPosition",
+            vec![],
+            "Invalid position for teleport".into(),
+        ));
+    }
+    let mut accepted = 0;
+    for target in recipients {
+        let to = PlayerLocation {
+            pos,
+            rotation: normalize(if let Some(focus) = focus {
+                let mut from = pos;
+                if source.anchor == Anchor::Eyes {
+                    from[1] += eye_height(session, &target);
+                }
+                look_at(from, focus)
+            } else {
+                rotation.unwrap_or_else(|| source.rotation_of(session, &target))
+            }),
+        };
+        if let Some(name) = target.player {
+            if session
+                .slot
+                .roster
+                .selector_state(target.actor.id, target.actor.uuid)
+                .is_none()
+            {
+                continue;
+            }
+            player.target_command(session, &name, Action::Teleport(label.clone(), level, to))?;
+            accepted += 1;
+        } else if let Some(world) = session.resolve_world(target.dimension.id())
+            && world.access().plugin_entity_teleport_async(
+                target.actor.id,
+                target.actor.uuid,
+                level,
+                crate::auxiliary::EntityPose {
+                    pos,
+                    rotation: to.rotation,
+                    ..Default::default()
+                },
+                |_| {},
+            )
+        {
+            accepted += 1;
+        }
+    }
+    if accepted == 0 {
+        return session.command_reply(team::failure("Could not teleport any targets"));
+    }
+    session.command_result = Some(accepted);
+    Ok(())
+}
+
+pub(super) fn is_fork(context: &Context) -> bool {
+    matches!(
+        context,
+        Context::As(_)
+            | Context::At(_)
+            | Context::PositionedAs(_)
+            | Context::RotatedAs(_)
+            | Context::Facing(Facing::Entity(..))
+            | Context::On(_)
+            | Context::Check { .. }
+    )
+}
+
+/// Resolve self references in the commands that take a legacy player name.
+pub(super) fn bind_actor(
+    mut command: Command,
+    source: &Source,
+    session: &Session<'_>,
+) -> Result<Command, Reply> {
+    use crate::commands::{
+        BossBarCommand, BossBarOption, ScoreboardCommand, TeamCommand, data::Accessor, item, loot,
+        view,
+    };
+    if source.id() == Some(session.slot.id) {
+        return Ok(command);
+    }
+    let entity = |selector: &mut Selector| -> Result<(), Reply> {
+        if matches!(selector, Selector::SelfPlayer) || selector.current_only() {
+            let selected = source.select_arg(session, selector, false);
+            let target = selected.first().ok_or_else(mailbox::missing_entity)?;
+            *selector = Selector::Uuid(target.actor.uuid);
+        }
+        Ok(())
+    };
+    let block_or_entity = |target: &mut item::Target| -> Result<(), Reply> {
+        if let item::Target::Entity(selector) = target {
+            entity(selector)?;
+        }
+        Ok(())
+    };
+    let bind = |name: &mut String| -> Result<(), Reply> {
+        if name == "@s" {
+            *name = source
+                .name()
+                .ok_or_else(mailbox::missing_player)?
+                .to_owned();
+        }
+        Ok(())
+    };
+    let optional = |name: &mut Option<String>| -> Result<(), Reply> {
+        if let Some(name) = name {
+            bind(name)?;
+        } else {
+            *name = Some(
+                source
+                    .name()
+                    .ok_or_else(mailbox::missing_player)?
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    };
+    match &mut command {
+        Command::Attribute(request) => entity(&mut request.target)?,
+        Command::EntityTag(request) => entity(&mut request.targets)?,
+        Command::Data(request) => {
+            if let Accessor::Entity(selector) = &mut request.target {
+                entity(selector)?;
+            }
+        }
+        Command::Harm(request) => {
+            entity(&mut request.targets)?;
+            for selector in [&mut request.direct, &mut request.cause]
+                .into_iter()
+                .flatten()
+            {
+                entity(selector)?;
+            }
+        }
+        Command::View(request) => {
+            entity(&mut request.targets)?;
+            match &mut request.action {
+                view::Action::Ride(Some(selector))
+                | view::Action::Facing(selector, _)
+                | view::Action::Spectate(Some(selector)) => entity(selector)?,
+                _ => {}
+            }
+        }
+        Command::Item(request) => {
+            block_or_entity(&mut request.target)?;
+            if let item::Source::From(target, ..) = &mut request.source {
+                block_or_entity(target)?;
+            }
+        }
+        Command::Loot(request) => {
+            if let loot::Source::Kill(selector) = &mut request.source {
+                entity(selector)?;
+            }
+            match &mut request.destination {
+                loot::Destination::Replace(target, ..) => block_or_entity(target)?,
+                loot::Destination::Give(target) => entity(&mut target.0)?,
+                _ => {}
+            }
+        }
+        Command::GameModeTargets(_, target) => entity(&mut target.0)?,
+        Command::Clear { target, .. }
+        | Command::Effect { target, .. }
+        | Command::Enchant { target, .. }
+        | Command::Experience { target, .. }
+        | Command::TellRaw { target, .. }
+        | Command::Title { target, .. }
+        | Command::Recipe { target, .. }
+        | Command::Advancement { target, .. } => bind(target)?,
+        Command::SpawnPoint { target, .. }
+        | Command::Sound { target, .. }
+        | Command::RegionBar { target, .. }
+        | Command::Team(TeamCommand::Join(_, target)) => optional(target)?,
+        Command::Team(TeamCommand::Leave(target)) => bind(target)?,
+        Command::BossBar(BossBarCommand::Set(_, BossBarOption::Players(Some(target)))) => {
+            bind(target)?
+        }
+        Command::Scoreboard(action) => {
+            let holder = |name: &mut String| -> Result<(), Reply> {
+                if name == "@s" {
+                    let actor = source.actor.as_ref().ok_or_else(mailbox::missing_entity)?;
+                    *name = actor
+                        .player
+                        .clone()
+                        .unwrap_or_else(|| crate::play::operators::format_uuid(actor.actor.uuid));
+                }
+                Ok(())
+            };
+            match action {
+                ScoreboardCommand::ListPlayers(Some(name))
+                | ScoreboardCommand::Get(name, _)
+                | ScoreboardCommand::Set(name, ..)
+                | ScoreboardCommand::AddScore(name, ..)
+                | ScoreboardCommand::RemoveScore(name, ..)
+                | ScoreboardCommand::Reset(name, _)
+                | ScoreboardCommand::Enable(name, _) => holder(name)?,
+                ScoreboardCommand::Operation(left, _, _, right, _) => {
+                    holder(left)?;
+                    holder(right)?;
+                }
+                _ => {}
+            }
+        }
+        Command::GameMode(mode) => {
+            let name = source
+                .name()
+                .ok_or_else(mailbox::missing_player)?
+                .to_owned();
+            return Ok(Command::GameModeTargets(
+                *mode,
+                Box::new(crate::commands::PlayerSelector(Selector::Player(name))),
+            ));
+        }
+        _ => {}
+    }
+    Ok(command)
+}
+
+#[test]
+fn facing_uses_minecraft_yaw_and_pitch() {
+    assert_eq!(look_at([0.; 3], [0., 0., 10.]), [0., 0.]);
+    assert_eq!(look_at([0.; 3], [10., 0., 0.]), [-90., 0.]);
+    assert_eq!(look_at([0.; 3], [0., -10., 0.])[1], 90.);
+    assert_eq!(look_at([0.; 3], [0., 10., 0.])[1], -90.);
+    assert_eq!(normalize([450., 135.]), [90., 90.]);
+}
+
+#[test]
+fn fork_detection_includes_filters_and_entity_facing() {
+    assert!(is_fork(&Context::As("@a".into())));
+    assert!(is_fork(&Context::At("@e[type=pig]".into())));
+    assert!(is_fork(&Context::Facing(Facing::Entity(
+        "@a".into(),
+        Anchor::Eyes
+    ))));
+    assert!(is_fork(&Context::Check {
+        unless: true,
+        condition: Condition::Dimension("minecraft:the_nether".into()),
+    }));
+    assert!(!is_fork(&Context::Anchored(Anchor::Eyes)));
+    assert!(!is_fork(&Context::Align([true, false, true])));
 }

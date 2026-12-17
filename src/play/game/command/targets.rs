@@ -21,10 +21,24 @@ pub(in crate::play) fn select(
     origin: [f64; 3],
     selector: &Selector,
 ) -> Vec<Target> {
+    select_in(Some(worlds), world, roster, sender, origin, selector, false)
+}
+
+pub(super) fn select_in(
+    worlds: Option<&Worlds>,
+    world: &World,
+    roster: &Roster,
+    sender: Option<i32>,
+    origin: [f64; 3],
+    selector: &Selector,
+    players: bool,
+) -> Vec<Target> {
     let mut actors = Vec::new();
     let mut owners = HashMap::new();
     let current = selector.current_only() || matches!(selector, Selector::SelfPlayer);
+    let mut current_is_player = false;
     for player in roster.snapshots() {
+        current_is_player |= sender == Some(player.id);
         if (current && sender != Some(player.id))
             || (selector.world_limited() && world.dimension() != player.dimension)
         {
@@ -47,28 +61,50 @@ pub(in crate::play) fn select(
             );
         }
     }
-    if !selector.players_only() {
-        for mounted in worlds.active_levels() {
-            let level = &mounted.world;
+    let levels = || {
+        worlds
+            .into_iter()
+            .flat_map(Worlds::active_levels)
+            .map(|mount| mount.world.as_ref())
+            .chain(worlds.is_none().then_some(world))
+    };
+    let current_entity = selector.current_only() && !current_is_player;
+    if !players && (!selector.players_only() || current_entity) {
+        for level in levels() {
             if selector.world_limited() && level.dimension() != world.dimension() {
                 continue;
             }
             let start = actors.len();
             level.data_candidates(selector, origin, &mut actors);
             level.other_candidates(selector, origin, &mut actors);
+            if current {
+                let mut end = start;
+                while end < actors.len() {
+                    if Some(actors[end].id) == sender {
+                        end += 1;
+                    } else {
+                        actors.swap_remove(end);
+                    }
+                }
+            }
             for actor in &actors[start..] {
                 owners.insert((actor.id, actor.uuid), (level.dimension(), None));
             }
         }
     }
     if let Some(tests) = selector.conditions() {
-        let primary = worlds.primary();
+        let primary = worlds.map_or(world, |worlds| worlds.primary().as_ref());
         let time = primary.time.as_ref();
         let board = time
             .filter(|_| tests.scores.is_some())
             .map(|t| t.objectives());
         let teams = time.filter(|_| !tests.teams.is_empty()).map(|t| t.teams());
         let registry = primary.registry.as_deref();
+        let advancements = tests
+            .advancements
+            .as_ref()
+            .filter(|tests| !tests.is_empty())
+            .and_then(|_| primary.active_advancements());
         let types: Vec<_> = tests
             .type_tags
             .iter()
@@ -120,16 +156,18 @@ pub(in crate::play) fn select(
                     return false;
                 }
             }
-            let Some(mount) = worlds.get(*dimension) else {
+            let Some(level) = levels().find(|level| level.dimension() == *dimension) else {
                 return false;
             };
             let (rotation, size, tags) = if player.is_some() {
-                let Some((mode, level, rotation, tags)) =
+                let Some((mode, xp_level, rotation, tags)) =
                     roster.selector_state(actor.id, actor.uuid)
                 else {
                     return false;
                 };
-                if tests.level.is_some_and(|(lo, hi)| level < lo || level > hi)
+                if tests
+                    .level
+                    .is_some_and(|(lo, hi)| xp_level < lo || xp_level > hi)
                     || tests
                         .modes
                         .iter()
@@ -137,13 +175,42 @@ pub(in crate::play) fn select(
                 {
                     return false;
                 }
+                if let Some(tests) = &tests.advancements
+                    && !tests.is_empty()
+                {
+                    let Some(catalog) = advancements.as_ref() else {
+                        return false;
+                    };
+                    let entities = roster.entities_for(*dimension);
+                    let id = actor.id;
+                    let [x, _, z] = actor.pos.map(|p| p.floor() as i32);
+                    let chunk = crate::region::ChunkPos::new(x >> 4, z >> 4);
+                    let checks = tests.clone();
+                    let catalog = catalog.clone();
+                    if !crate::play::roster::Slot::on_region(&level.live, chunk, move || {
+                        checks.iter().all(|(key, check)| {
+                            let Some(definition) = catalog.get(key) else {
+                                return false;
+                            };
+                            entities.plugin_advancement_progress(id, key).is_ok_and(
+                                |(complete, times)| {
+                                    check.matches(complete, &definition.criteria, &times)
+                                },
+                            )
+                        })
+                    })
+                    .unwrap_or(false)
+                    {
+                        return false;
+                    }
+                }
                 let tags = tags.lock().unwrap().clone();
                 let entities = roster.entities_for(*dimension);
                 if !tests.nbt.is_empty() {
                     use crate::nbt::{Compound, Tag};
                     let mut data = Compound::new();
                     tags.write(&mut data);
-                    data.insert("XpLevel", Tag::Int(level));
+                    data.insert("XpLevel", Tag::Int(xp_level));
                     data.insert("playerGameType", Tag::Int(i32::from(mode.id())));
                     data.insert(
                         "Pos",
@@ -194,13 +261,13 @@ pub(in crate::play) fn select(
                 };
                 (rotation, dimensions, tags)
             } else {
-                if tests.level.is_some() || !tests.modes.is_empty() {
+                if tests.level.is_some() || !tests.modes.is_empty() || tests.advancements.is_some()
+                {
                     return false;
                 }
                 if !tests.nbt.is_empty() {
                     let filter = selector.clone();
-                    if !mount
-                        .world
+                    if !level
                         .access_data(*actor, move |data| {
                             Ok(filter.matches_nbt(crate::nbt::Tag::Compound(data.clone())))
                         })
@@ -209,7 +276,7 @@ pub(in crate::play) fn select(
                         return false;
                     }
                 }
-                let Some(properties) = mount.world.selector_properties(*actor) else {
+                let Some(properties) = level.selector_properties(*actor) else {
                     return false;
                 };
                 properties

@@ -5,8 +5,8 @@
 //!
 //! This is a subset of the pinned command tree. It uses an unsigned greedy
 //! string for local /say and a literal day timeline. /team and /scoreboard
-//! accept @s. /clear, /enchant, /experience and /give accept @s or an online
-//! player name. /spawnpoint, /bossbar, /effect and /regionbar also accept @a.
+//! accept @s. /clear, /enchant and /experience accept @s or an online
+//! player name. /give and /teleport use entity selectors.
 //! Local coordinates are supported for /summon.
 
 pub mod admin;
@@ -17,6 +17,8 @@ mod border;
 mod bossbar;
 pub mod particle;
 pub mod random;
+pub use block::SetBlockMode;
+pub(crate) use block::strict_fill;
 pub use border::BorderCommand;
 mod clear;
 #[path = "console/data.rs"]
@@ -253,6 +255,7 @@ pub enum Command {
         target: Option<String>,
         destination: String,
     },
+    TeleportTargets(execute::Teleport),
     Spawn,
     SpawnPoint {
         target: Option<String>,
@@ -370,7 +373,17 @@ pub enum Command {
         pos: [i32; 3],
         state: BlockState,
     },
+    SetBlockWith {
+        pos: [i32; 3],
+        state: BlockState,
+        mode: SetBlockMode,
+        data: Option<Box<crate::nbt::Compound>>,
+    },
     Seed,
+    LocatePoi {
+        poi: String,
+        origin: [i32; 3],
+    },
     LocateBiome {
         biome: String,
         origin: [i32; 3],
@@ -483,17 +496,6 @@ impl CommandSet {
 
     pub const fn contains(self, kind: CommandKind) -> bool {
         self.0 & (1 << kind as u32) != 0
-            && (!matches!(kind, CommandKind::Execute)
-                || self.0
-                    & ((1 << CommandKind::Teleport as u32)
-                        | (1 << CommandKind::SpawnPoint as u32)
-                        | (1 << CommandKind::SetWorldSpawn as u32)
-                        | (1 << CommandKind::Clone as u32)
-                        | (1 << CommandKind::Fill as u32)
-                        | (1 << CommandKind::FillBiome as u32)
-                        | (1 << CommandKind::Place as u32)
-                        | (1 << CommandKind::ForceLoad as u32))
-                    != 0)
     }
 
     /// Built-in names stay reserved even when currently filtered out.
@@ -536,7 +538,7 @@ impl CommandSet {
                 "/effect <clear|give> [targets] [effect] [seconds|infinite] [amplifier] [hideParticles]",
             ),
             (Enchant, "/enchant <@s|player> <enchantment> [level]"),
-            (Execute, "/execute [as <player>|at <player>|in <dimension>] ... run <tp|spawnpoint|setworldspawn|forceload|fill|fillbiome|place|clone> ..."),
+            (Execute, "/execute [<modifier>|<condition>] ... run <command>"),
             (
                 Experience,
                 "/experience <add|set|query> <@s|player> [amount] [points|levels]",
@@ -553,12 +555,12 @@ impl CommandSet {
             (SaveAll, "/save-all [flush]"),
             (Version, "/version"),
             (GameRule, "/gamerule <rule> [value]"),
-            (Give, "/give <player|@s> <item> [count]"),
+            (Give, "/give <targets> <item> [count]"),
             (Help, "/help"),
             (Item, "/item <replace|fill|override|modify> <entity|block> <target> <slots> ..."),
             (List, "/list [uuids]"),
             (Locate, "/locate structure <structure>"),
-            (Locate, "/locate biome <biome>"),
+            (Locate, "/locate (biome|poi) <id|#tag>"),
             (Loot, "/loot <give|insert|replace|spawn> <target> ... <fish|loot|kill|mine> ..."),
             (Emote, "/me <action>"),
             (TeamMessage, "/teammsg <message>"),
@@ -606,7 +608,7 @@ impl CommandSet {
             (Say, "/say <message>"),
             (Scoreboard, "/scoreboard <objectives|players> ..."),
             (Seed, "/seed"),
-            (SetBlock, "/setblock <x> <y> <z> <block>"),
+            (SetBlock, "/setblock <x> <y> <z> <block>[{nbt}] [replace|destroy|keep|strict]"),
             (
                 SetWorldSpawn,
                 "/setworldspawn [<x> <y> <z> [<yaw> <pitch>]]",
@@ -674,11 +676,26 @@ impl CommandSet {
         origin: [f64; 3],
         registry: &RegistrySnapshot,
     ) -> Result<Command, DispatchError<'a>> {
+        self.parse_bounded(input, origin, registry, 0)
+    }
+
+    fn parse_bounded<'a>(
+        self,
+        input: &'a str,
+        origin: [f64; 3],
+        registry: &RegistrySnapshot,
+        depth: usize,
+    ) -> Result<Command, DispatchError<'a>> {
+        if depth >= execute::MAX_DEPTH {
+            return Err(CommandError("Command nesting limit exceeded").into());
+        }
         let body = input.strip_prefix('/').unwrap_or(input);
         let (root, args) = body.split_once(' ').unwrap_or((body, ""));
-        // Player packets already enforce 256 UTF-16 units. Keep the longer
-        // SNBT command available to console and command-block sources.
-        let limit = if root == "summon" { 32_767 } else { 256 };
+        let limit = if root == "summon" {
+            32_767
+        } else {
+            crate::protocol_game::ServerboundCommandSuggestionPacket::COMMAND_LIMIT
+        };
         if body.encode_utf16().count() > limit || body.contains(['\n', '\r', '\0']) {
             return Err(CommandError("Invalid command text").into());
         }
@@ -710,7 +727,7 @@ impl CommandSet {
                 let action = vanilla::parse_return(args)?;
                 if let vanilla::Return::Run(nested) = &action {
                     let nested = nested.strip_prefix("minecraft:").unwrap_or(nested);
-                    self.parse_for_dispatch(nested, origin, registry)
+                    self.parse_bounded(nested, origin, registry, depth + 1)
                         .map_err(|error| error.plain())?;
                 }
                 Ok(Command::Return(action))
@@ -864,44 +881,10 @@ impl CommandSet {
                 }
             }
             CommandKind::Execute if !body.ends_with(' ') => {
-                execute::parse(self, args, origin, registry)
+                return execute::parse(self, args, origin, registry, depth);
             }
-            CommandKind::Teleport => {
-                let (target, destination) = args
-                    .split_once(' ')
-                    .map_or((None, args), |(target, dest)| (Some(target), dest));
-                if target.is_none_or(give::target_name) && give::target_name(destination) {
-                    return Ok(Command::TeleportTo {
-                        target: target.map(str::to_owned),
-                        destination: destination.into(),
-                    });
-                }
-                if target.is_some_and(|name| name != "@s" && give::target_name(name))
-                    && args.split(' ').count() == 4
-                {
-                    return execute::teleport(args, origin, Vec::new()).map_err(Into::into);
-                }
-                // Locate's coordinate link suggests /tp @s <x> ~ <z>.
-                let location = args.strip_prefix("@s ").unwrap_or(args);
-                let (point, tail) = coordinates(location, origin, false)?;
-                if !tail.is_empty() {
-                    return Err(UNKNOWN.into());
-                }
-                Ok(Command::Teleport(point))
-            }
-            CommandKind::SetBlock => {
-                let (point, state) = coordinates(args, origin, true)?;
-                if point
-                    .iter()
-                    .any(|&v| v.floor() < i32::MIN as f64 || v.floor() > i32::MAX as f64)
-                {
-                    return Err(COORDINATES.into());
-                }
-                Ok(Command::SetBlock {
-                    pos: point.map(|v| v.floor() as i32),
-                    state: block::parse(state, registry)?,
-                })
-            }
+            CommandKind::Teleport => execute::teleport(args, origin),
+            CommandKind::SetBlock => block::set(args, origin, registry),
             CommandKind::TimeQuery | CommandKind::TimeSet => self.parse_time(args),
             CommandKind::Stopwatch => parse_stopwatch(args),
             CommandKind::Trigger => scoreboard::trigger(args),

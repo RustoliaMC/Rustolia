@@ -1,6 +1,6 @@
 //! AbstractVillager saves Offers. Villager saves the game clock of the last
 //! restock and today's count. Customer leases and the last day checked are
-//! transient. Refuse unsupported price predicates instead of losing them.
+//! transient. The mob NBT overlay retains fields outside the offer codec.
 use super::*;
 
 fn int(fields: &Compound, key: &str, default: i32) -> io::Result<i32> {
@@ -8,6 +8,14 @@ fn int(fields: &Compound, key: &str, default: i32) -> io::Result<i32> {
         None => Ok(default),
         Some(&Tag::Int(n)) => Ok(n),
         _ => Err(invalid("invalid trade integer")),
+    }
+}
+
+fn flag(fields: &Compound, key: &str, default: bool) -> io::Result<bool> {
+    match fields.get(key) {
+        None => Ok(default),
+        Some(&Tag::Byte(value @ (0 | 1))) => Ok(value != 0),
+        _ => Err(invalid("invalid trade flag")),
     }
 }
 
@@ -64,11 +72,16 @@ impl Offer {
                 None => 0.,
                 _ => return Err(invalid("invalid villager price multiplier")),
             },
-            reward_exp: fields.get("rewardExp") != Some(&Tag::Byte(0)),
-            ignore_discounts: fields.get("Paper.IgnoreDiscounts") == Some(&Tag::Byte(1)),
+            reward_exp: flag(fields, "rewardExp", true)?,
+            ignore_discounts: flag(fields, "Paper.IgnoreDiscounts", false)?,
         };
-        if &offer.write() != tag {
-            return Err(invalid("unsupported merchant offer data"));
+        if offer.max_uses <= 0
+            || offer.uses < 0
+            || offer.xp < 0
+            || !offer.multiplier.is_finite()
+            || offer.multiplier < 0.
+        {
+            return Err(invalid("invalid merchant price, stock or XP"));
         }
         Ok(offer)
     }
@@ -78,10 +91,11 @@ impl Trades {
     pub(crate) fn load(fields: &Compound) -> io::Result<Self> {
         let offers: Option<Arc<[Offer]>> = match fields.get("Offers") {
             None => None,
-            Some(Tag::Compound(offers)) if offers.is_empty() => Some(Arc::from([])),
-            Some(Tag::Compound(offers)) if offers.len() == 1 => {
-                let Some(Tag::List(rows)) = offers.get("Recipes") else {
-                    return Err(invalid("invalid villager offer list"));
+            Some(Tag::Compound(offers)) => {
+                let rows = match offers.get("Recipes") {
+                    None => &[][..],
+                    Some(Tag::List(rows)) => rows.as_slice(),
+                    Some(_) => return Err(invalid("invalid villager offer list")),
                 };
                 if rows.len() > 256 {
                     return Err(invalid("too many villager offers"));
@@ -126,4 +140,38 @@ impl Trades {
             fields.insert("Offers", Tag::Compound(list));
         }
     }
+}
+
+#[test]
+fn java_trade_retains_foreign_fields_and_explicit_defaults() -> io::Result<()> {
+    let pose = crate::auxiliary::EntityPose::default();
+    let mob = crate::mobs::Mob::new(1, crate::mobs::Kind::Villager, pose, false)?;
+    let mut fields = mob.save();
+    let extras = crate::nbt::snbt::compound(
+        r#"{Offers:{example:"table",Recipes:[{buy:{id:"minecraft:wheat",count:20,example:"cost"},sell:{id:"minecraft:emerald",count:1,components:{"example:patch":{marker:2L}}},uses:0,maxUses:4,rewardExp:1b,example:"recipe"}]}}"#,
+    ).map_err(io::Error::other)?;
+    fields.insert("Offers", extras.get("Offers").unwrap().clone());
+    let mut restored = crate::mobs::Mob::load(2, &fields)?;
+    assert_eq!(restored.save().get("Offers"), fields.get("Offers"));
+    Arc::make_mut(restored.villager.trades.offers.as_mut().unwrap())[0].uses = 1;
+    let updated = restored.save();
+    let Some(Tag::Compound(offers)) = updated.get("Offers") else {
+        panic!("missing offers")
+    };
+    let Some(Tag::List(rows)) = offers.get("Recipes") else {
+        panic!("missing recipes")
+    };
+    let [Tag::Compound(recipe)] = rows.as_slice() else {
+        panic!("missing recipe")
+    };
+    assert_eq!(recipe.get("uses"), Some(&Tag::Int(1)));
+    assert_eq!(recipe.get("example"), Some(&Tag::String("recipe".into())));
+    assert_eq!(offers.get("example"), Some(&Tag::String("table".into())));
+    let Some(Tag::Compound(sell)) = recipe.get("sell") else {
+        panic!("missing result")
+    };
+    assert!(
+        matches!(sell.get("components"), Some(Tag::Compound(patch)) if patch.get("example:patch").is_some())
+    );
+    Ok(())
 }

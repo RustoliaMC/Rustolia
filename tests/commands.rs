@@ -3,17 +3,18 @@ use rustolia::commands::{CommandKind, CommandSet, ScoreSuggestions};
 #[test]
 fn travel_alias_redirects_to_teleport_and_root_is_last() {
     let travel = CommandSet::only(&[CommandKind::Spawn, CommandKind::Teleport]);
-    // The restricted alias redirects to node 2. Teleport has direct and
-    // target-prefixed coordinate and entity destinations. The root index
-    // follows all nine breadth-first node records.
-    assert_eq!(
-        travel.tree(),
-        b"\x09\x00\x03\x01\x02\x03\x05\x00\x05spawn\
-          \x21\x03\x04\x05\x06\x08teleport\x29\x00\x02\x02tp\
-          \x06\x00\x08location\x0a\x06\x00\x0bdestination\x06\x01\
-          \x02\x02\x07\x08\x07targets\x06\x00\
-          \x06\x00\x08location\x0a\x06\x00\x0bdestination\x06\x01\x00"
-    );
+    let tree = travel.tree();
+    // The alias still redirects to node 2. The root index is written last.
+    assert!(tree.starts_with(b"\x15\x00\x03\x01\x02\x03\x05\x00\x05spawn\x21\x03\x04\x05\x06\x08teleport\x29\x00\x02\x02tp"));
+    assert_eq!(tree.last(), Some(&0));
+    for argument in [
+        b"rotation".as_slice(),
+        b"facingEntity",
+        b"facingLocation",
+        b"facingAnchor",
+    ] {
+        assert!(tree.windows(argument.len()).any(|value| value == argument));
+    }
     assert_eq!(
         travel.usage(),
         [

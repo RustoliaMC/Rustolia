@@ -125,12 +125,16 @@ impl Device<'_> {
                 )
             })
         };
-        let player = sim.players.offer_equipment(live, &request, |id| {
-            allow(DispenseAction::Equip {
-                item: request.item.clone(),
-                target: PlateEntity::Player(id),
+        let player = if request.item.id == CHEST {
+            None
+        } else {
+            sim.players.offer_equipment(live, &request, |id| {
+                allow(DispenseAction::Equip {
+                    item: request.item.clone(),
+                    target: PlateEntity::Player(id),
+                })
             })
-        });
+        };
         let outcome = if player.is_some() {
             player
         } else {

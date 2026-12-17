@@ -18,6 +18,7 @@ pub(super) fn eligible(state: &BlockState) -> bool {
         || *state.name() == "minecraft:lava"
         || *state.name() == "minecraft:nether_portal"
         || *state.name() == super::dripstone::POINTED
+        || *state.name() == super::amethyst::BUDDING
         || *state.name() == "minecraft:snow"
         || *state.name() == super::turtle::EGGS
         || *state.name() == super::DRIED_GHAST

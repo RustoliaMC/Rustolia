@@ -680,7 +680,36 @@ impl CommandSet {
                 }
             }
             Some(CommandKind::Locate) => match args.split_once(' ') {
-                None => Candidates::prefix(input, args, ["structure", "biome"]),
+                None => Candidates::prefix(input, args, ["structure", "biome", "poi"]),
+                Some(("poi", rest)) if !rest.contains(' ') => {
+                    let mut result = Candidates::resources(
+                        input,
+                        rest,
+                        super::locate::POI_BLOCKS
+                            .iter()
+                            .map(|&(id, _)| format!("minecraft:{id}"))
+                            .collect::<Vec<_>>()
+                            .iter()
+                            .map(String::as_str),
+                    );
+                    result.values.extend(
+                        [
+                            "#minecraft:acquirable_job_site",
+                            "#minecraft:bee_home",
+                            "#minecraft:village",
+                        ]
+                        .into_iter()
+                        .filter(|id| {
+                            id.starts_with(rest)
+                                || id.strip_prefix("#minecraft:").is_some_and(|path| {
+                                    rest.strip_prefix('#')
+                                        .is_some_and(|rest| path.starts_with(rest))
+                                })
+                        })
+                        .map(str::to_owned),
+                    );
+                    result
+                }
                 Some(("biome", rest)) if !rest.contains(' ') => {
                     suggest_biome(input, rest, registry, true)
                 }
@@ -740,22 +769,20 @@ impl CommandSet {
             Some(CommandKind::Difficulty) => {
                 Candidates::prefix(input, args, DIFFICULTIES.map(|(name, _)| name))
             }
-            Some(CommandKind::Give) => match args.split_once(' ') {
-                None => Candidates::resources(
-                    input,
-                    args,
-                    players.iter().map(String::as_str).chain(["@s"]),
-                ),
-                Some((target, name)) if super::give::target_name(target) && name.contains('[') => {
+            Some(CommandKind::Give) => {
+                let Ok((_, name)) = super::execute::target_prefix(args, true) else {
+                    return suggest_targets(input, args, players);
+                };
+                if !args.ends_with(' ') && name.is_empty() {
+                    suggest_targets(input, args, players)
+                } else if name.contains('[') {
                     item_components(input, name, registry)
-                }
-                Some((target, name))
-                    if super::give::target_name(target) && !name.contains([' ', '[', '{']) =>
-                {
+                } else if !name.contains([' ', '{']) {
                     suggest_items(input, name, registry, &[])
+                } else {
+                    Candidates::default()
                 }
-                _ => Candidates::default(),
-            },
+            }
             Some(CommandKind::GameRule) => match args.split_once(' ') {
                 None => Candidates::prefix(
                     input,
@@ -879,55 +906,9 @@ impl CommandSet {
                 | CommandKind::SpawnPoint),
             ) => {
                 if kind == CommandKind::Teleport {
-                    let names = |remaining| {
-                        Candidates::resources(
-                            input,
-                            remaining,
-                            players
-                                .iter()
-                                .map(String::as_str)
-                                .chain(["@a", "@e", "@n", "@p", "@r", "@s"]),
-                        )
-                    };
-                    if let Some((target, remaining)) = args.split_once(' ') {
-                        if target.parse::<f64>().is_ok()
-                            && !players.iter().any(|name| name.eq_ignore_ascii_case(target))
-                        {
-                            return Candidates::default();
-                        }
-                        if super::give::target_name(target)
-                            && !remaining.contains(' ')
-                            && (target.parse::<f64>().is_err()
-                                || players.iter().any(|p| p.eq_ignore_ascii_case(target)))
-                        {
-                            let mut result = names(remaining);
-                            if remaining.is_empty() {
-                                result
-                                    .values
-                                    .extend(["~", "~ ~", "~ ~ ~"].map(String::from));
-                            }
-                            return result;
-                        }
-                    } else {
-                        let mut result = names(args);
-                        if args.is_empty() {
-                            result
-                                .values
-                                .extend(["~", "~ ~", "~ ~ ~"].map(String::from));
-                            return result;
-                        }
-                        if args.parse::<f64>().is_err() && !args.starts_with(['~', '^']) {
-                            return result;
-                        }
-                    }
+                    return suggest_teleport(input, args, players);
                 }
-                let args = if kind == CommandKind::Teleport
-                    && let Some((target, coordinates)) = args.split_once(' ')
-                    && super::give::target_name(target)
-                    && target.parse::<f64>().is_err()
-                {
-                    coordinates
-                } else if kind == CommandKind::SpawnPoint {
+                let args = if kind == CommandKind::SpawnPoint {
                     let Some((target, pos)) = args.split_once(' ') else {
                         return Candidates::resources(
                             input,
@@ -986,6 +967,16 @@ impl CommandSet {
                     && args.splitn(4, ' ').nth(3).is_some()
                     && let Ok((_, state)) = coordinates(args, [0.; 3], true)
                 {
+                    if let Ok((raw, _, mode)) = block::input(state)
+                        && (state.ends_with(' ') || !mode.is_empty())
+                        && block::parse(raw, registry).is_ok()
+                    {
+                        return Candidates::prefix(
+                            input,
+                            mode,
+                            ["replace", "destroy", "keep", "strict"],
+                        );
+                    }
                     return suggest_block(input, state, registry);
                 }
                 suggest_position(input, args, block)
@@ -1002,47 +993,42 @@ impl CommandSet {
         players: &[String],
         dimensions: &[crate::level::BuiltinDimension],
     ) -> Candidates {
-        loop {
+        const STEPS: &[&str] = &[
+            "run",
+            "as",
+            "at",
+            "in",
+            "positioned",
+            "rotated",
+            "align",
+            "anchored",
+            "facing",
+            "on",
+            "if",
+            "unless",
+        ];
+        for _ in 0..64 {
             let Some((step, rest)) = args.split_once(' ') else {
-                return Candidates::prefix(input, args, ["run", "as", "at", "in"]);
+                return Candidates::prefix(input, args, STEPS.iter().copied());
             };
             if step == "run" {
-                let Some((root, _)) = rest.split_once(' ') else {
+                let rest = rest.strip_prefix("minecraft:").unwrap_or(rest);
+                let Some((root, tail)) = rest.split_once(' ') else {
                     return Candidates::prefix(
                         input,
                         rest,
-                        [
-                            "tp",
-                            "teleport",
-                            "spawnpoint",
-                            "setworldspawn",
-                            "forceload",
-                            "fill",
-                            "fillbiome",
-                            "place",
-                            "clone",
-                        ]
-                        .into_iter()
-                        .filter(|root| self.root_kind(root).is_some()),
+                        super::tree::ROOTS
+                            .iter()
+                            .copied()
+                            .filter(|root| self.root_kind(root).is_some()),
                     );
                 };
-                if !matches!(
-                    root,
-                    "tp" | "teleport"
-                        | "spawnpoint"
-                        | "setworldspawn"
-                        | "forceload"
-                        | "fill"
-                        | "fillbiome"
-                        | "place"
-                        | "clone"
-                ) {
-                    return Candidates::default();
+                if self.root_kind(root) == Some(CommandKind::Execute) {
+                    args = tail;
+                    continue;
                 }
-                if self.contains(CommandKind::Clone)
-                    && let Some(args) = rest.strip_prefix("clone ")
-                {
-                    return suggest_clone(input, args, registry, dimensions);
+                if self.root_kind(root) == Some(CommandKind::Clone) {
+                    return suggest_clone(input, tail, registry, dimensions);
                 }
                 let mut result = self.complete(
                     rest,
@@ -1058,28 +1044,70 @@ impl CommandSet {
                 result.start += input.len() - rest.len();
                 return result;
             }
-            let Some((value, tail)) = rest.split_once(' ') else {
-                return match step {
-                    "as" | "at" => Candidates::resources(
+            let mut tail = args;
+            if super::execute::context_prefix(&mut tail, registry).is_ok()
+                && (!tail.is_empty() || args.ends_with(' '))
+            {
+                args = tail;
+                continue;
+            }
+            return match step {
+                "as" | "at" => suggest_targets(input, rest, players),
+                "in" => {
+                    Candidates::resources(input, rest, dimensions.iter().map(|level| level.id()))
+                }
+                "anchored" => Candidates::prefix(input, rest, ["eyes", "feet"]),
+                "on" => Candidates::prefix(
+                    input,
+                    rest,
+                    super::execute::RELATIONS.iter().map(|&(name, _)| name),
+                ),
+                "align" => {
+                    Candidates::prefix(input, rest, ["x", "xy", "xyz", "xz", "y", "yz", "z"])
+                }
+                "positioned" | "rotated" if rest.starts_with("as ") => {
+                    suggest_targets(input, &rest[3..], players)
+                }
+                "positioned" | "facing" if rest.is_empty() => {
+                    let literal = if step == "positioned" { "as" } else { "entity" };
+                    Candidates::prefix(input, rest, [literal, "~ ~ ~", "^ ^ ^"])
+                }
+                "positioned" => suggest_position(input, rest, false),
+                "rotated" => Candidates::prefix(input, rest, ["as", "~", "~ ~"]),
+                "facing" => suggest_facing(input, rest, players),
+                "if" | "unless" => match rest.split_once(' ') {
+                    None => {
+                        Candidates::prefix(input, rest, ["block", "dimension", "entity", "score"])
+                    }
+                    Some(("entity", target)) => suggest_targets(input, target, players),
+                    Some(("dimension", dimension)) => Candidates::resources(
                         input,
-                        rest,
-                        players.iter().map(String::as_str).chain(["@s"]),
-                    ),
-                    "in" => Candidates::resources(
-                        input,
-                        rest,
+                        dimension,
                         dimensions.iter().map(|level| level.id()),
                     ),
+                    Some(("block", pos)) => {
+                        if let Ok((_, filter)) = super::execute::BlockPosition::parse(pos)
+                            && pos.splitn(4, ' ').nth(3).is_some()
+                        {
+                            suggest_filter(input, filter, registry)
+                        } else {
+                            suggest_position(input, pos, true)
+                        }
+                    }
+                    Some(("score", score)) => match score.split(' ').collect::<Vec<_>>().as_slice()
+                    {
+                        [holder] => suggest_targets(input, holder, players),
+                        [_, _, op] => {
+                            Candidates::prefix(input, op, ["<", "<=", "=", ">=", ">", "matches"])
+                        }
+                        _ => Candidates::default(),
+                    },
                     _ => Candidates::default(),
-                };
+                },
+                _ => Candidates::default(),
             };
-            match step {
-                "as" | "at" if super::give::target_name(value) => {}
-                "in" if !value.is_empty() && super::stopwatch_id(value).is_some() => {}
-                _ => return Candidates::default(),
-            }
-            args = tail;
         }
+        Candidates::default()
     }
 
     fn suggest_time(self, input: &str, args: &str) -> Candidates {
@@ -2200,6 +2228,71 @@ fn suggest_clone(
         _ => return Candidates::default(),
     };
     Candidates::prefix(input, mode, ["force", "move", "normal"])
+}
+
+fn suggest_targets(input: &str, arg: &str, players: &[String]) -> Candidates {
+    Candidates::resources(
+        input,
+        arg,
+        players
+            .iter()
+            .map(String::as_str)
+            .chain(["@a", "@e", "@n", "@p", "@r", "@s"]),
+    )
+}
+
+fn suggest_facing(input: &str, rest: &str, players: &[String]) -> Candidates {
+    if let Some(entity) = rest.strip_prefix("entity ") {
+        if let Ok((_, tail)) = super::execute::target_prefix(entity, true)
+            && (!tail.is_empty() || entity.ends_with(' '))
+        {
+            return Candidates::prefix(input, tail, ["eyes", "feet"]);
+        }
+        return suggest_targets(input, entity, players);
+    }
+    if rest.is_empty() || "entity".starts_with(rest) {
+        Candidates::prefix(input, rest, ["entity", "~ ~ ~", "^ ^ ^"])
+    } else {
+        suggest_position(input, rest, false)
+    }
+}
+
+fn suggest_teleport(input: &str, args: &str, players: &[String]) -> Candidates {
+    let coordinate = |word: &str| word.starts_with(['~', '^']) || word.parse::<f64>().is_ok();
+    let first = args.split(' ').next().unwrap_or("");
+    let rest = if coordinate(first) {
+        args
+    } else if let Ok((_, tail)) = super::execute::target_prefix(args, true)
+        && (!tail.is_empty() || args.ends_with(' '))
+    {
+        tail
+    } else {
+        let mut result = suggest_targets(input, args, players);
+        if args.is_empty() {
+            result.values.extend(["~ ~ ~", "^ ^ ^"].map(String::from));
+        }
+        return result;
+    };
+    if rest.is_empty() || !coordinate(rest.split(' ').next().unwrap_or("")) {
+        let mut result = suggest_targets(input, rest, players);
+        if rest.is_empty() {
+            result.values.extend(["~ ~ ~", "^ ^ ^"].map(String::from));
+        }
+        return result;
+    }
+    if rest.splitn(4, ' ').nth(3).is_none() {
+        return suggest_position(input, rest, false);
+    }
+    let tail = rest
+        .splitn(4, ' ')
+        .nth(3)
+        .unwrap_or("")
+        .trim_start_matches(' ');
+    if let Some(facing) = tail.strip_prefix("facing ") {
+        suggest_facing(input, facing, players)
+    } else {
+        Candidates::prefix(input, tail, ["facing", "~", "~ ~"])
+    }
 }
 
 fn suggest_position(input: &str, args: &str, block: bool) -> Candidates {

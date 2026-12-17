@@ -87,12 +87,26 @@ fn distance(raw: &str) -> io::Result<(f64, f64)> {
 }
 
 impl Selector {
+    pub(crate) fn integer_interval(text: &str) -> io::Result<(i32, i32)> {
+        integer_interval(text)
+    }
+
+    pub(crate) fn merge_compound(target: &mut super::Compound, patch: &super::Compound) -> bool {
+        super::merge(target, patch)
+    }
+
+    pub(crate) fn matches_compound(expected: super::Compound, actual: super::Compound) -> bool {
+        super::path::matches_tag(&Tag::Compound(expected), &Tag::Compound(actual))
+    }
+
     pub(crate) fn read(rest: &mut &str) -> io::Result<Self> {
         Self::read_entities(rest, false)
     }
 
     pub(crate) fn read_entities(rest: &mut &str, multiple: bool) -> io::Result<Self> {
-        let options = rest.starts_with('@') && rest.as_bytes().get(2) == Some(&b'[');
+        let options = rest.starts_with('@')
+            && rest.is_char_boundary(2)
+            && rest.as_bytes().get(2) == Some(&b'[');
         let raw = if options {
             let input = *rest;
             let raw = &input[..2];
@@ -147,6 +161,14 @@ impl Selector {
                 let end = value.find('}').ok_or_else(|| invalid(USAGE))?;
                 args = value[end + 1..].trim_start();
                 &value[1..end]
+            } else if key == "advancements" {
+                if filter.tests.advancements.is_some() {
+                    return Err(invalid(USAGE));
+                }
+                let (tests, tail) = advancement_options(value)?;
+                filter.tests.advancements = Some(tests);
+                args = tail.trim_start();
+                ""
             } else if key == "nbt" {
                 let (tag @ Tag::Compound(_), tail) = snbt::prefix(value)? else {
                     return Err(invalid(USAGE));
@@ -177,6 +199,7 @@ impl Selector {
                     limited = true;
                 }
                 "nbt" => {}
+                "advancements" if value.is_empty() && filter.tests.advancements.is_some() => {}
                 "scores" if filter.tests.scores.is_none() => {
                     let mut scores = Vec::new();
                     for pair in value.split_terminator(',').filter(|v| !v.trim().is_empty()) {
@@ -340,6 +363,7 @@ impl Selector {
             Self::Search(f) => {
                 f.current
                     || f.players
+                    || f.tests.advancements.is_some()
                     || f.tests.level.is_some()
                     || !f.tests.modes.is_empty()
                     || matches!(&f.kind,Some((false,id)) if id=="minecraft:player")
@@ -461,6 +485,80 @@ fn wrap_degrees(angle: f32) -> f32 {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AdvancementTest {
+    Complete(bool),
+    Criteria(Vec<(String, bool)>),
+}
+
+fn advancement_options(mut input: &str) -> io::Result<(Vec<(String, AdvancementTest)>, &str)> {
+    input = input.strip_prefix('{').ok_or_else(|| invalid(USAGE))?;
+    let mut tests = Vec::new();
+    loop {
+        input = input.trim_start();
+        if let Some(tail) = input.strip_prefix('}') {
+            return Ok((tests, tail));
+        }
+        let (raw, tail) = input.split_once('=').ok_or_else(|| invalid(USAGE))?;
+        let id = super::super::stopwatch_id(raw.trim())
+            .filter(|id| !id.ends_with(':'))
+            .ok_or_else(|| invalid(USAGE))?;
+        let tail = tail.trim_start();
+        let test = if let Some(criteria) = tail.strip_prefix('{') {
+            let (criteria, tail) = criteria.split_once('}').ok_or_else(|| invalid(USAGE))?;
+            input = tail.trim_start();
+            let mut values = Vec::new();
+            for entry in criteria.trim().split_terminator(',') {
+                let (key, value) = entry.split_once('=').ok_or_else(|| invalid(USAGE))?;
+                let key = key.trim();
+                if key.is_empty() || key.contains(['{', '}', '[', ']', ' ']) {
+                    return Err(invalid(USAGE));
+                }
+                values.push((
+                    key.to_owned(),
+                    value.trim().parse::<bool>().map_err(|_| invalid(USAGE))?,
+                ));
+            }
+            AdvancementTest::Criteria(values)
+        } else {
+            let end = tail.find([',', '}']).ok_or_else(|| invalid(USAGE))?;
+            input = &tail[end..];
+            AdvancementTest::Complete(
+                tail[..end]
+                    .trim()
+                    .parse::<bool>()
+                    .map_err(|_| invalid(USAGE))?,
+            )
+        };
+        tests.push((id, test));
+        if let Some(tail) = input.strip_prefix(',') {
+            input = tail;
+        } else if !input.starts_with('}') {
+            return Err(invalid(USAGE));
+        }
+    }
+}
+
+impl AdvancementTest {
+    pub(crate) fn matches(
+        &self,
+        complete: bool,
+        criteria: &[String],
+        times: &[Option<i64>],
+    ) -> bool {
+        match self {
+            Self::Complete(wanted) => complete == *wanted,
+            Self::Criteria(tests) => tests.iter().all(|(key, wanted)| {
+                criteria
+                    .iter()
+                    .position(|name| name == key)
+                    .and_then(|index| times.get(index))
+                    .is_some_and(|time| time.is_some() == *wanted)
+            }),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Conditions {
     pub delta: [Option<f64>; 3],
@@ -470,6 +568,7 @@ pub(crate) struct Conditions {
     pub tags: Vec<(bool, String)>,
     pub teams: Vec<(bool, String)>,
     pub scores: Option<Vec<(String, (i32, i32))>>,
+    pub advancements: Option<Vec<(String, AdvancementTest)>>,
     pub type_tags: Vec<(bool, String)>,
     pub nbt: Vec<(bool, Tag)>,
 }
@@ -523,5 +622,36 @@ impl Selector {
             .nbt
             .iter()
             .all(|(neg, expected)| super::path::matches_tag(expected, &actual) != *neg)
+    }
+}
+
+#[test]
+fn advancement_selector_keeps_nested_criteria_and_following_arguments() {
+    let mut input =
+        "@a[advancements={story/root=true,story/mine_stone={get_stone=false}},limit=2] diamond 1";
+    let selector = Selector::read_entities(&mut input, true).unwrap();
+    assert_eq!(input, "diamond 1");
+    let tests = selector
+        .conditions()
+        .unwrap()
+        .advancements
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        tests[0],
+        (
+            "minecraft:story/root".into(),
+            AdvancementTest::Complete(true)
+        )
+    );
+    assert!(tests[1].1.matches(false, &["get_stone".into()], &[None]));
+    assert!(!tests[1].1.matches(true, &["get_stone".into()], &[Some(1)]));
+    for mut malformed in [
+        "@a[advancements={story/root=maybe}]",
+        "@a[advancements={story/root={foo=true}]",
+        "@a[advancements={},advancements={}]",
+        "@é[limit=1]",
+    ] {
+        assert!(Selector::read_entities(&mut malformed, true).is_err());
     }
 }

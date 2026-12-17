@@ -39,6 +39,7 @@ pub(super) mod wither;
 pub(super) use wither::WitherBlocks;
 mod dried_ghast;
 pub(in crate::play) use dried_ghast::ID as DRIED_GHAST;
+mod amethyst;
 pub(super) mod dripleaf;
 mod dripstone;
 mod effects;
@@ -1019,7 +1020,9 @@ pub(super) fn tick(
                 frost::melt(staged, pos, &state)?;
             } else if *state.name() == dripstone::POINTED {
                 let timers = &mut chunks.get_mut(&key).unwrap().farm.timers;
-                dripstone::random_tick(staged, pos, random, timers);
+                dripstone::random_tick(staged, pos, random, timers)?;
+            } else if *state.name() == amethyst::BUDDING {
+                amethyst::random_tick(staged, pos, random)?;
             } else if *state.name() == "minecraft:nether_portal" {
                 if let Some(chunk) = staged.terrain.get(&key)
                     && let Some(mob) = sim.portal_spawn(pos, chunk, random)?

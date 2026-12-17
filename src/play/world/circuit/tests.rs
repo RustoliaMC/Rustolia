@@ -1824,3 +1824,98 @@ fn door_owner_rechecks_both_halves_and_drops_once() -> io::Result<()> {
     executor.shutdown().unwrap();
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "uses the assembled block registry"]
+fn mounted_java_sticky_piston_extends_and_retracts() -> io::Result<()> {
+    use crate::storage::{Compression, RegionChunk, RegionFile, replace_inline};
+
+    let root = tempfile::tempdir()?;
+    let region = super::super::tests::java_world(root.path());
+    let lever = [-9, 64, 8];
+    let base = [-8, 64, 8];
+    let front = [-7, 64, 8];
+    let target = [-6, 64, 8];
+    let center = chunk(base);
+    let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    let mut data = RegionFile::open(&region, center.into())?
+        .read_chunk(center)?
+        .unwrap();
+    let stone = BlockState::new("minecraft:stone");
+    for ([x, y, z], state) in [
+        ([-9, 63, 8], stone.clone()),
+        (lever, floor("minecraft:lever")),
+        (base, crate::redstone::piston::body(true, 5, false)),
+        (front, stone),
+    ] {
+        data.set_block(x, y, z, state).map_err(io::Error::other)?;
+    }
+    replace_inline(
+        &region,
+        RegionChunk {
+            chunk: center,
+            timestamp: 125,
+            compression: Compression::Gzip,
+            bytes: &crate::nbt::write_file(&data.into_nbt()).map_err(io::Error::other)?,
+        },
+    )?;
+
+    let mount = crate::level::MountedJava::primary(root.path())?;
+    let (mut world, executor) = World::open_java(mount, &settings)?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    world.install_circuit(false, 1_000_000, None);
+    let roster = Roster::default();
+    world.install_mobs(root.path(), registry, roster.entities(), &settings, false)?;
+    let (view, _) = world.watch(center)?;
+    let control = world.live.control(center).unwrap();
+    control.post(crate::tick::Action::Pause).unwrap();
+    world.call(center, |_| ())?;
+    world.call(center, |_| ())?;
+    assert!(control.is_frozen());
+    let settle = || -> io::Result<()> {
+        let live = world.live.clone();
+        let circuit = world.circuit.clone();
+        let mobs = world.mobs.clone();
+        let ground = world.ground.clone();
+        world.call(center, move |chunks| {
+            let power = circuit.get().unwrap();
+            let sim = mobs.get().unwrap();
+            let ground = ground.get().unwrap();
+            power.piston_events(chunks, &live, sim, ground)?;
+            for tick in 0..3 {
+                power.piston_motion(chunks, &live, sim, ground, tick)?;
+            }
+            Ok(())
+        })?
+    };
+    interact(&world, &view, lever);
+    settle()?;
+    assert_eq!(property(&view, base, "extended"), "true");
+    assert_eq!(*view.block(front).unwrap().name(), "minecraft:piston_head");
+    assert_eq!(*view.block(target).unwrap().name(), "minecraft:stone");
+    interact(&world, &view, lever);
+    settle()?;
+    assert_eq!(property(&view, base, "extended"), "false");
+    assert_eq!(*view.block(front).unwrap().name(), "minecraft:stone");
+    assert_eq!(*view.block(target).unwrap().name(), "minecraft:air");
+    world.save_chunks()?;
+    let saved = RegionFile::open(&region, center.into())?
+        .read_chunk(center)?
+        .unwrap();
+    assert_eq!(
+        saved.block(front[0], front[1], front[2]),
+        view.block(front).as_ref()
+    );
+    drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
+}

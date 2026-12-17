@@ -7,6 +7,7 @@ use crate::redstone::DIRECTIONS;
 use crate::thrown::Thrown;
 use golem::wither::SKULL;
 
+mod brush;
 mod equipment;
 pub(in crate::play) use equipment::Wear;
 
@@ -30,6 +31,7 @@ const MEAL: &str = "minecraft:bone_meal";
 const WAX: &str = "minecraft:honeycomb";
 const FUEL: &str = "minecraft:glowstone";
 const PUMPKIN: &str = "minecraft:carved_pumpkin";
+const BRUSH: &str = "minecraft:brush";
 const SHEARS: &str = "minecraft:shears";
 const FLINT: &str = "minecraft:flint_and_steel";
 const TNT: &str = mobs::tnt::ID;
@@ -81,6 +83,7 @@ pub(in crate::play::world) fn supported(item: &Item, registry: &RegistrySnapshot
                 | GLASS
                 | POTION
                 | SHEARS
+                | BRUSH
                 | PUMPKIN
                 | TNT
                 | FLINT
@@ -435,6 +438,9 @@ impl Device<'_> {
             return Ok(Outcome::Handled);
         };
         let stack = self.slots[self.slot].as_ref().unwrap();
+        if stack.id == BRUSH {
+            return self.brush(sim, chunks, ground, power, live);
+        }
         if equipment::can_dispense(stack, &sim.registry)
             && (!matches!(stack.id.as_str(), PUMPKIN | SKULL) || !sim.registry.is_air(&old))
         {
