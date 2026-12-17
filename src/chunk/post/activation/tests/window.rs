@@ -359,3 +359,187 @@ fn edge_mushroom_needs_only_its_marked_owner_and_adds_no_tick() {
     assert!(ChunkData::stage_terrain_window(&[&data], &plan, map).is_err());
     assert_eq!(data.block_revision(), 0);
 }
+
+fn dry_lichen(mask: u8) -> crate::registry::BlockState {
+    let mut properties: Vec<_> = ["west", "east", "north", "south", "down", "up"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, face)| (face.to_owned(), (mask & (1 << i) != 0).to_string()))
+        .collect();
+    properties.push(("waterlogged".into(), "false".into()));
+    properties.sort_unstable();
+    crate::registry::BlockState {
+        name: "minecraft:glow_lichen".into(),
+        properties,
+    }
+}
+
+fn lichen_block(mask: u8) -> BlockState {
+    let shape = dry_lichen(mask);
+    let mut block = BlockState::new(shape.name.as_str());
+    for (key, value) in shape.pairs() {
+        block = block.with_property(key, value);
+    }
+    block
+}
+
+#[test]
+fn dry_lichen_accepts_only_strict_nonempty_subsets_or_air() {
+    use super::super::window::lichen_loss;
+
+    let air = crate::registry::BlockState {
+        name: "minecraft:air".into(),
+        properties: vec![],
+    };
+    let mut accepted = 0;
+    for before in 1..64 {
+        let source = dry_lichen(before);
+        assert_eq!(lichen_loss(&source, &air).unwrap(), None);
+        for after in 0..64 {
+            let candidate = lichen_loss(&source, &dry_lichen(after));
+            if after != 0 && before != after && after & !before == 0 {
+                assert_eq!(candidate.unwrap(), Some(lichen_block(after)));
+                accepted += 1;
+            } else {
+                assert!(
+                    candidate.is_err(),
+                    "invalid lichen change {before} to {after}"
+                );
+            }
+        }
+    }
+    assert_eq!(accepted, 602);
+    let mut wet = dry_lichen(2);
+    wet.properties
+        .iter_mut()
+        .find(|(key, _)| key == "waterlogged")
+        .unwrap()
+        .1 = "true".into();
+    let mut missing = dry_lichen(2);
+    missing.properties.pop();
+    let mut duplicated = dry_lichen(2);
+    duplicated.properties[0].0 = "east".into();
+    let mut malformed = dry_lichen(2);
+    malformed.properties[0].1 = "no".into();
+    let mut other = dry_lichen(2);
+    other.name = "minecraft:stone".into();
+    for bad in [wet, missing, duplicated, malformed, other, dry_lichen(0)] {
+        assert!(lichen_loss(&bad, &air).is_err());
+        assert!(lichen_loss(&dry_lichen(34), &bad).is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires local 26.3 registry"]
+fn dry_lichen_edge_and_duplicate_mark_preserve_partial_light_and_clear_full_loss() {
+    use crate::{
+        level::BuiltinDimension,
+        registry::{RegistrySnapshot, VANILLA_SNAPSHOT},
+    };
+    use std::sync::Arc;
+
+    // The structured 26.3 witness has the same two marks on its eastern
+    // border. Support reads belong to the provider's immutable neighborhood.
+    const EAST_ONLY: [i32; 3] = [16367, -26, 16460];
+    const EAST_UP: [i32; 3] = [16367, -30, 16460];
+    let reg = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT).unwrap());
+    let mut data = image(ChunkPos::new(1022, 1028), &[], &[]);
+    data.bind_live_blocks(BuiltinDimension::Overworld, reg.clone());
+    data.set_block(
+        16367,
+        -29,
+        16460,
+        BlockState::new("minecraft:polished_tuff"),
+    )
+    .unwrap();
+    data.set_block(16367, -26, 16460, lichen_block(2)).unwrap();
+    data.set_block(16367, -30, 16460, lichen_block(34)).unwrap();
+    let mut data = ChunkData::from_nbt(data.into_nbt()).unwrap();
+    data.bind_live_blocks(BuiltinDimension::Overworld, reg.clone());
+    data.set_section_light(-2, Some(vec![119; 2048]), Some(vec![255; 2048]))
+        .unwrap();
+    data.mark_lit();
+    let set_marks = |data: &mut ChunkData, values: &[i16]| {
+        let Tag::List(rows) = data.fields.get_mut("PostProcessing").unwrap() else {
+            unreachable!()
+        };
+        rows[2] = Tag::List(values.iter().copied().map(Tag::Short).collect());
+    };
+    set_marks(&mut data, &[0xc2f, 0xc2f]);
+    let map = |id: StateId| match id.get() {
+        0 => reg.default_block_state("minecraft:air"),
+        1..=63 => reg.block_id(&lichen_block(id.get() as u8)),
+        64 => reg.block_id(&lichen_block(32).with_property("waterlogged", "true")),
+        65 => reg.default_block_state("minecraft:stone"),
+        66 => Some(u32::MAX),
+        _ => None,
+    };
+    let trim = Change {
+        position: EAST_UP,
+        before: StateId::new(34),
+        after: StateId::new(32),
+    };
+    let remove = Change {
+        position: EAST_ONLY,
+        before: StateId::new(2),
+        after: StateId::new(0),
+    };
+    let plan = |changes| Transition {
+        changes,
+        queues: Plan::default(),
+    };
+    let stage = |data: &ChunkData, transition: &Transition| {
+        ChunkData::stage_terrain_window(&[data], transition, map)
+    };
+    let before = data.to_nbt();
+    let reduced = stage(&data, &plan(vec![trim])).unwrap();
+    let one = &reduced[0];
+    assert!(one.is_lit());
+    assert_eq!(one.block_revision(), 1);
+    assert_eq!(one.block_light(16367, -30, 16460), Some(7));
+    assert_eq!(one.sky_light(16367, -30, 16460), Some(15));
+    assert_eq!(one.fields.get("Heightmaps"), data.fields.get("Heightmaps"));
+    assert_eq!(one.block(16367, -30, 16460), Some(&lichen_block(32)));
+    assert!(one.terrain_rows_empty());
+    assert!(one.block_ticks().unwrap().is_empty() && one.fluid_ticks().unwrap().is_empty());
+
+    assert!(stage(&data, &plan(vec![trim, trim])).is_err());
+    assert!(stage(&data, &plan(vec![remove])).is_err()); // the east-only cell is unmarked
+    for id in [1, 34, 35, 64, 65, 66, 67] {
+        let invalid = Change {
+            after: StateId::new(id),
+            ..trim
+        };
+        assert!(stage(&data, &plan(vec![invalid])).is_err());
+    }
+    let stale = Change {
+        before: StateId::new(2),
+        ..trim
+    };
+    assert!(stage(&data, &plan(vec![stale])).is_err());
+    let mut wet = plan(vec![trim]);
+    wet.queues.attempts = 1;
+    wet.queues.ticks.push(tick(Kind::Water, EAST_UP, 0));
+    assert!(stage(&data, &wet).is_err());
+    assert_eq!(data.to_nbt(), before);
+
+    set_marks(&mut data, &[0xc6f, 0xc2f, 0xc2f]);
+    assert!(stage(&data, &plan(vec![trim, remove])).is_err());
+    data.apply_terrain_transition(&plan(vec![remove, trim]), map)
+        .unwrap();
+    assert_eq!(data.block_revision(), 2);
+    assert!(!data.is_lit());
+    assert!(data.block_light(16367, -30, 16460).is_none());
+    assert!(data.terrain_rows_empty());
+    assert!(data.block_ticks().unwrap().is_empty() && data.fluid_ticks().unwrap().is_empty());
+    let saved = ChunkData::from_nbt(data.into_nbt()).unwrap();
+    assert_eq!(
+        saved.block(16367, -26, 16460),
+        Some(&BlockState::new("minecraft:air"))
+    );
+    assert_eq!(saved.block(16367, -30, 16460), Some(&lichen_block(32)));
+    assert_eq!(
+        saved.heightmap("WORLD_SURFACE", 16367, 16460, 384).unwrap(),
+        Some(-28)
+    );
+}

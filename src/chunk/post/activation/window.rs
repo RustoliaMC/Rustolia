@@ -5,6 +5,7 @@ use super::{
     StateId, Tag, Tick, invalid, io, saved_tick,
 };
 use crate::registry;
+use std::collections::BTreeMap;
 
 type Pos = [i32; 3];
 type Key = (Kind, Pos);
@@ -20,6 +21,7 @@ struct Window<'a> {
 struct Writes {
     bubbles: BTreeSet<Pos>,
     removals: BTreeSet<Pos>,
+    reduced_lichen: BTreeMap<Pos, BlockState>,
     // A face callback can schedule an unmarked neighbor. A later visit to
     // an already written segment can schedule both block and fluid ticks.
     callbacks: BTreeSet<Key>,
@@ -44,13 +46,22 @@ pub(super) fn stage(
     let mut output = window.queues(plan, &writes)?;
     for change in changes {
         let [x, y, z] = change.position;
+        let data = &mut output[window.destination(change.position)?];
+        if let Some(state) = writes.reduced_lichen.get(&change.position) {
+            // Surviving dry lichen retains the same light and height predicates.
+            // A complete removal goes through set_block below instead.
+            data.at_mut(x, y, z)
+                .and_then(|section| section.replace_block(x, y, z, state))
+                .map_err(io::Error::other)?;
+            data.block_revision = data.block_revision.wrapping_add(1);
+            continue;
+        }
         let name = if writes.removals.contains(&change.position) {
             "minecraft:air"
         } else {
             "minecraft:bubble_column"
         };
-        output[window.destination(change.position)?]
-            .set_block(x, y, z, BlockState::new(name))
+        data.set_block(x, y, z, BlockState::new(name))
             .map_err(io::Error::other)?;
     }
     for chunk in &mut output {
@@ -112,7 +123,7 @@ impl<'a> Window<'a> {
             .ok_or_else(|| invalid("terrain destination outside window"))
     }
 
-    /// Match bases and removals to marks across the entire supplied order.
+    /// Match bases and known-shape edits to marks in the supplied order.
     /// A mark seen before its column forms cannot authorize a later revisit.
     fn writes(
         &self,
@@ -175,6 +186,18 @@ impl<'a> Window<'a> {
             return Err(invalid("stale terrain replacement"));
         }
         let after = map(change.after).ok_or_else(|| invalid("missing terrain mapping"))?;
+        if state.name == "minecraft:glow_lichen" {
+            if !first || writes.removals.contains(&pos) || writes.reduced_lichen.contains_key(&pos)
+            {
+                return Err(invalid("unmarked or repeated lichen replacement"));
+            }
+            if let Some(reduced) = verified_lichen(registry, before, after)? {
+                writes.reduced_lichen.insert(pos, reduced);
+            } else {
+                writes.removals.insert(pos);
+            }
+            return Ok(false);
+        }
         if matches!(
             state.name.as_str(),
             "minecraft:brown_mushroom" | "minecraft:red_mushroom"
@@ -265,6 +288,11 @@ impl<'a> Window<'a> {
             }
             previous = Some(tick.order);
             let slot = self.destination(tick.position)?;
+            if writes.removals.contains(&tick.position)
+                || writes.reduced_lichen.contains_key(&tick.position)
+            {
+                return Err(invalid("unexpected tick for known-shape edit"));
+            }
             let key = (tick.kind, tick.position);
             let notified = writes.callbacks.contains(&key);
             if !notified && (self.passive[slot] || tick.kind == Kind::BubbleColumn) {
@@ -316,6 +344,84 @@ fn state_at(data: &ChunkData, [x, y, z]: Pos) -> io::Result<(u32, &registry::Blo
 
 fn source_water(state: &registry::BlockState) -> bool {
     state.name == "minecraft:water" && state.pairs().any(|pair| pair == ("level", "0"))
+}
+
+fn verified_lichen(
+    registry: &registry::RegistrySnapshot,
+    before: u32,
+    after: u32,
+) -> io::Result<Option<BlockState>> {
+    let original = registry
+        .block_state(before)
+        .ok_or_else(|| invalid("unknown lichen source"))?;
+    let target = registry
+        .block_state(after)
+        .ok_or_else(|| invalid("unknown lichen target"))?;
+    let old = registry
+        .block_metadata(before)
+        .ok_or_else(|| invalid("unknown lichen metadata"))?;
+    let new = registry
+        .block_metadata(after)
+        .ok_or_else(|| invalid("unknown lichen metadata"))?;
+    if old.has_fluid || new.has_fluid || old.is_air {
+        return Err(invalid("invalid dry lichen metadata"));
+    }
+    let Some(reduced) = lichen_loss(original, target)? else {
+        if registry.default_block_state("minecraft:air") != Some(after) || !new.is_air {
+            return Err(invalid("invalid dry lichen removal"));
+        }
+        return Ok(None);
+    };
+    if new.is_air
+        || old.blocks_motion != new.blocks_motion
+        || old.blocks_motion_no_leaves != new.blocks_motion_no_leaves
+        || old.propagates_skylight_down != new.propagates_skylight_down
+        || !old.same_light(new)
+        || registry.block_id(&reduced) != Some(after)
+    {
+        return Err(invalid("incompatible dry lichen metadata"));
+    }
+    Ok(Some(reduced))
+}
+
+fn dry_faces(state: &registry::BlockState) -> Option<u8> {
+    const FACES: [&str; 6] = ["west", "east", "north", "south", "down", "up"];
+    if state.name != "minecraft:glow_lichen"
+        || state.properties.len() != 7
+        || !state.pairs().any(|pair| pair == ("waterlogged", "false"))
+    {
+        return None;
+    }
+    let mut mask = 0;
+    for (index, face) in FACES.into_iter().enumerate() {
+        match state.pairs().find(|&(key, _)| key == face)?.1 {
+            "true" => mask |= 1 << index,
+            "false" => {}
+            _ => return None,
+        }
+    }
+    (mask != 0).then_some(mask)
+}
+
+/// The provider checks the supporting neighbors on its complete read set.
+/// Here the registry must prove strict face loss without a fluid transition.
+pub(super) fn lichen_loss(
+    before: &registry::BlockState,
+    after: &registry::BlockState,
+) -> io::Result<Option<BlockState>> {
+    let attached = dry_faces(before).ok_or_else(|| invalid("invalid dry lichen source"))?;
+    if after.name == "minecraft:air" && after.properties.is_empty() {
+        return Ok(None);
+    }
+    let retained = dry_faces(after).ok_or_else(|| invalid("invalid dry lichen target"))?;
+    if retained == attached || retained & !attached != 0 {
+        return Err(invalid("expected strict dry lichen face loss"));
+    }
+    let mut block = BlockState::new(after.name.as_str());
+    for (key, value) in after.pairs() {
+        block = block.with_property(key, value);
+    }
+    Ok(Some(block))
 }
 
 fn ordinary_tick(data: &ChunkData, tick: &Tick) -> io::Result<bool> {

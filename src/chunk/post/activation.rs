@@ -122,8 +122,10 @@ impl ChunkData {
 
     /// Prepare fresh replacements in the same order as the planner's columns.
     /// A cross-border callback belongs to its destination, even if its source
-    /// was visited first. The owner must publish all results together, after
-    /// rechecking all read dependencies (including light and the read border).
+    /// was visited first. The provider must verify attachment support on the
+    /// original read neighborhood. A missing input is never evidence of a
+    /// lost face. The owner must recheck all read dependencies, including
+    /// light and the read border, before publishing the results together.
     pub(crate) fn stage_terrain_window(
         inputs: &[&Self],
         transition: &Transition,
