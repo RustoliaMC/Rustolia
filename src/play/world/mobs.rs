@@ -1721,6 +1721,7 @@ impl Simulation {
                             || trading;
                         let (input, jump, strike) = if resting_or_ordered_to_sit
                             || mob.wolf.teleport.is_some()
+                            || matches!(mob.kind, Kind::Giant | Kind::Mannequin)
                         {
                             ([0.; 2], false, None)
                         } else if mob.kind == Kind::Wither {
@@ -1753,6 +1754,7 @@ impl Simulation {
                         } else if matches!(
                             mob.kind,
                             Kind::Evoker
+                                | Kind::Illusioner
                                 | Kind::Pillager
                                 | Kind::Vindicator
                                 | Kind::Vex
@@ -2065,7 +2067,12 @@ impl Simulation {
                             sentries.animate(&mut mob, &mut lid_boxes);
                         } else if mob.kind == Kind::Vex {
                             illagers.fly(&mut mob);
-                        } else if sleeping {
+                        } else if sleeping
+                            || mob
+                                .mannequin
+                                .as_deref()
+                                .is_some_and(crate::mobs::Mannequin::immovable)
+                        {
                             mob.pose.motion = [0.; 3];
                         } else {
                             for &(strip, delta) in &lid_pushes {
@@ -2120,7 +2127,9 @@ impl Simulation {
                         if mob.kind == Kind::Ravager {
                             ravagers.tick(self, &mut mob);
                         }
-                        if mob.kind != Kind::Shulker && mob.phantom.is_none() {
+                        if !matches!(mob.kind, Kind::Shulker | Kind::Mannequin)
+                            && mob.phantom.is_none()
+                        {
                             mob.turn_body(source.pose.pos);
                         }
                         if mob.kind == Kind::Breeze
@@ -2735,6 +2744,7 @@ impl Simulation {
                     | Kind::Pillager
                     | Kind::Vindicator
                     | Kind::Evoker
+                    | Kind::Illusioner
                     | Kind::WitherSkeleton
                     | Kind::Zombie
                     | Kind::ZombieVillager

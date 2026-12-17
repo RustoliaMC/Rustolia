@@ -18,7 +18,7 @@ impl Mob {
     pub(crate) fn armed_archer(&self) -> bool {
         matches!(
             self.kind,
-            Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched
+            Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::Illusioner
         ) && !self.brain.bow.unarmed
     }
 
@@ -31,13 +31,28 @@ impl Mob {
         filter: &TargetFilter<'_>,
     ) -> (([f32; 2], bool, Option<Strike>), Option<Target>) {
         let select = self.ticks <= 1 || self.ticks.wrapping_add(self.id) & 1 == 0;
-        let Some((target, seen)) = self.ranged_target(registry, block, players, select, filter)
-        else {
-            self.brain.bow.drawing = 0;
-            self.brain.bow.strafing = 0;
-            self.brain.bow.sight = 0;
-            self.brain.bow.cooldown = 0;
-            self.brain.pursuing = false;
+        let target = self.ranged_target(registry, block, players, select, filter);
+        self.bow_attack_target(registry, block, players, target, hard)
+    }
+
+    pub(crate) fn reset_bow(&mut self) {
+        self.brain.bow.drawing = 0;
+        self.brain.bow.strafing = 0;
+        self.brain.bow.sight = 0;
+        self.brain.bow.cooldown = 0;
+        self.brain.pursuing = false;
+    }
+
+    pub(crate) fn bow_attack_target(
+        &mut self,
+        registry: &RegistrySnapshot,
+        block: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        players: &[Target],
+        target: Option<(Target, bool)>,
+        hard: bool,
+    ) -> (([f32; 2], bool, Option<Strike>), Option<Target>) {
+        let Some((target, seen)) = target else {
+            self.reset_bow();
             return (self.steer(registry, block, players, None), None);
         };
         self.brain.pursuing = true;
@@ -51,7 +66,8 @@ impl Mob {
             goal.sight = 0;
         }
         goal.sight = goal.sight.saturating_add(if seen { 1 } else { -1 });
-        const RADIUS_SQ: f64 = 15. * 15.;
+        const BOW_RANGE: f64 = Illusioner::BOW_GOAL.2 as f64;
+        const RADIUS_SQ: f64 = BOW_RANGE * BOW_RANGE;
         if distance <= RADIUS_SQ && goal.sight >= 20 {
             self.brain.path.clear();
             self.brain.target = None;
@@ -78,6 +94,7 @@ impl Mob {
                 goal.cooldown = match (self.kind, hard) {
                     (Kind::Bogged | Kind::Parched, true) => 50,
                     (Kind::Bogged | Kind::Parched, false) => 70,
+                    (Kind::Illusioner, _) => Illusioner::BOW_GOAL.1 as u8,
                     (_, true) => 20,
                     (_, false) => 40,
                 };
@@ -143,4 +160,50 @@ impl Mob {
         self.brain.random = random.state().seed;
         pitch
     }
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn illusioner_bow_draw_releases_and_uses_twenty_tick_cooldown() -> std::io::Result<()> {
+    use crate::chunk_wire::ChunkIds;
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let air = registry
+        .block_id(&crate::chunk::BlockState::new("minecraft:air"))
+        .unwrap();
+    let stone = registry
+        .block_id(&crate::chunk::BlockState::new("minecraft:stone"))
+        .unwrap();
+    let block = |_: i32, y: i32, _: i32| Some(if y < 64 { stone } else { air });
+    let mut mob = Mob::new(
+        1,
+        Kind::Illusioner,
+        crate::auxiliary::EntityPose {
+            pos: [0.5, 64., 0.5],
+            grounded: true,
+            ..Default::default()
+        },
+        false,
+    )?;
+    let target = Target {
+        id: 2,
+        pos: [6.5, 64., 0.5],
+        eye: 65.62,
+        body: Kind::Mannequin.body([6.5, 64., 0.5]),
+        vulnerable: true,
+        lures: 0,
+        tempt_range: 0.,
+    };
+    let mut releases = Vec::new();
+    for tick in 1..=62 {
+        mob.ticks = tick;
+        let (step, shot) =
+            mob.bow_attack_target(&registry, &block, &[], Some((target, true)), false);
+        assert!(step.2.is_none());
+        if let Some(shot) = shot {
+            assert_eq!(shot.id, target.id);
+            releases.push(tick);
+        }
+    }
+    assert_eq!(releases, [21, 61]);
+    Ok(())
 }

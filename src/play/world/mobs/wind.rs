@@ -331,39 +331,10 @@ impl Simulation {
         // Use the preexisting ground population, never the drops created by
         // this blast. Keep damage and death rewards in one checkpoint.
         let _publication = self.rewards.read().unwrap();
-        let skull = if let BlastSource::Creeper { powered: true, .. } = blast
-            && self.clock.rules().mob_drops
-        {
-            // VanillaChargedCreeperExplosionLoot emits at most one eligible
-            // head. Husk and Stray are not part of the pin's exact type list.
-            let head = impacts.iter().find_map(|impact| {
-                let mob = &impact.mob;
-                if mob.health > 0. {
-                    return None;
-                }
-                Some((
-                    mob.pose.pos,
-                    match mob.kind {
-                        Kind::Zombie => "minecraft:zombie_head",
-                        Kind::Skeleton => "minecraft:skeleton_skull",
-                        Kind::WitherSkeleton => "minecraft:wither_skeleton_skull",
-                        Kind::Creeper => "minecraft:creeper_head",
-                        _ => return None,
-                    },
-                ))
-            });
-            if let Some((pos, name)) = head {
-                ground.prepare(
-                    chunks,
-                    ground::Source::Mob(pos),
-                    vec![crate::player_data::Item::new(name, 1)?],
-                )?
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
-        };
+        let mut skulls = creeper_blast::SkullDrop::new(
+            matches!(blast, BlastSource::Creeper { powered: true, .. })
+                && self.clock.rules().mob_drops,
+        );
         // DamageSources.explosion distinguishes an attributed blast by
         // both direct and indirect sources. Anchors have a dedicated type.
         let cause = match blast {
@@ -387,6 +358,7 @@ impl Simulation {
         self.publish_shattered(ground, shattered);
         decorations.publish(self, chunks, ground);
         let mut roses = Vec::new();
+        let mut skull = None;
         self.publish_area_deaths(
             chunks,
             ground,
@@ -395,13 +367,21 @@ impl Simulation {
                 || matches!(blast, BlastSource::Fireball { shot, .. } if shot.player())
                 || matches!(blast, BlastSource::Tnt { source, .. } if source.player > 0),
             |victim| {
+                if let Some(item) = skulls.take(victim.kind) {
+                    skull = Some((victim.pose.pos, item));
+                }
                 if blast.wither() {
                     roses.push(victim.clone());
                 }
             },
         )?;
-        if !skull.is_empty() {
-            ground.publish(skull);
+        if let Some((pos, item)) = skull {
+            let drops = ground.prepare(
+                chunks,
+                ground::Source::Mob(pos),
+                vec![crate::player_data::Item::new(item, 1)?],
+            )?;
+            ground.publish(drops);
         }
         drop(_publication);
         for victim in &roses {

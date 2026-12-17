@@ -22,9 +22,13 @@ impl Mob {
     pub(crate) fn native_attribute(&self, key: Key) -> Option<Native> {
         let mut native = match key {
             Key::MaxHealth => Native::new(f64::from(self.base_health())),
+            Key::Follow if self.kind == Kind::Mannequin => return None,
             Key::Follow => Native::new(self.kind.follow_range()),
             Key::Reinforcement if self.kind.zombie() => Native::new(0.),
             Key::Tempt if self.kind == Kind::HappyGhast => Native::new(16.),
+            Key::Camera if self.kind == Kind::Giant => {
+                Native::new(crate::entity_combat_vehicles::monster::Giant::CAMERA_DISTANCE)
+            }
             Key::Camera if self.kind == Kind::HappyGhast => Native::new(8.),
             Key::FlyingSpeed if self.kind == Kind::HappyGhast => Native::new(0.05),
             Key::Tempt

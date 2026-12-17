@@ -479,6 +479,9 @@ impl World {
         )?;
         let tile = Arc::new(tile);
         let mut cache = tiles.lock().unwrap();
+        if let Some(active) = cache.get(&center).and_then(Weak::upgrade) {
+            return Ok(active);
+        }
         if cache.len().is_multiple_of(64) {
             cache.retain(|_, old| old.strong_count() > 0);
         }
@@ -504,8 +507,8 @@ impl Shared {
     }
 }
 
-// MutexGuard is thread-affine. The reservation worker retains file stripes
-// and overlapping leases until the coordinator drops the acknowledgement.
+// The reservation worker retains its thread-affine file guards and
+// overlapping leases through owner installation.
 enum LoadEvent {
     Changed,
     Retry,
@@ -561,7 +564,6 @@ fn maintain(
             scope.spawn(|| reservation_worker(&level, &state, &queue, &completions));
         }
         coordinate(&level, &state, &events, &input, workers);
-        // Release acknowledgements before joining workers that own stripes.
         drop(events);
         drop(input);
     });
@@ -617,6 +619,9 @@ fn coordinate(
                     });
                     if matches!(result, Ok(true)) {
                         next.retry_at = None;
+                    } else if matches!(&result, Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+                    {
+                        next.retry_at = Some(Instant::now() + Duration::from_millis(50));
                     } else if limited {
                         blocked.insert(
                             Arc::as_ptr(&request.budget),
@@ -641,7 +646,14 @@ fn coordinate(
             .iter_mut()
             .filter(|(center, _)| !in_flight.contains_key(center))
             .collect();
-        candidates.sort_unstable_by_key(|(center, request)| (request.distance, **center));
+        candidates.sort_unstable_by_key(|(center, request)| {
+            // Prefer independent halos when a worker is already busy. The
+            // remaining slots can still stage adjacent tiles in parallel.
+            let overlaps = in_flight
+                .keys()
+                .any(|p| p.x.abs_diff(center.x).max(p.z.abs_diff(center.z)) <= 4);
+            (overlaps, request.distance, **center)
+        });
         let mut retry = None;
         for (&center, request) in candidates {
             if tiles.contains_key(&center) && request.retry_at.is_none() {
@@ -668,14 +680,8 @@ fn coordinate(
                 retry = None;
                 break;
             }
-            // Adjacent reservations would load and charge for the same halo.
-            // Leave them pending while independent work uses the other lanes.
-            if in_flight
-                .keys()
-                .any(|p| p.x.abs_diff(center.x).max(p.z.abs_diff(center.z)) <= 4)
-            {
-                continue;
-            }
+            // Only the exact center needs to be unique. Adjacent tiles can
+            // stage together and subscribe to the same owner publications.
             if input.send((center, request.clone())).is_err() {
                 return;
             }

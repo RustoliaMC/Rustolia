@@ -100,3 +100,84 @@ impl Simulation {
         Ok(true)
     }
 }
+
+/// The charged-creeper root chooses one fixed item table by victim type.
+const SKULL_TABLE: &str = "minecraft:charged_creeper/root";
+
+static SKULL_LOOT: std::sync::LazyLock<HashMap<String, String>> = std::sync::LazyLock::new(|| {
+    use crate::data_worldgen_loot::{Pack, Registry, definitions};
+    let mut tables: HashMap<_, _> = definitions(Pack::Vanilla, Registry::LootTable)
+        .filter_map(Result::ok)
+        .filter(|entry| entry.key.id.path().starts_with("charged_creeper/"))
+        .map(|entry| (entry.key.id.to_string(), entry.value))
+        .collect();
+    let root = tables
+        .remove(SKULL_TABLE)
+        .expect("built-in charged-creeper loot");
+    root["pools"][0]["entries"][0]["children"]
+        .as_array()
+        .expect("charged-creeper loot alternatives")
+        .iter()
+        .map(|entry| {
+            let kind = entry["condition"]["predicate"]["minecraft:entity_type"]
+                .as_str()
+                .expect("charged-creeper victim type");
+            let table = entry["value"].as_str().expect("charged-creeper item table");
+            let item = tables[table]["pools"][0]["entries"][0]["name"]
+                .as_str()
+                .expect("charged-creeper item");
+            (kind.to_owned(), item.to_owned())
+        })
+        .collect()
+});
+
+/// This gate lives for exactly one detonation and consumes only eligible deaths.
+pub(super) struct SkullDrop(bool);
+
+impl SkullDrop {
+    pub(super) fn new(powered: bool) -> Self {
+        Self(powered)
+    }
+
+    pub(super) fn take(&mut self, victim: Kind) -> Option<&'static str> {
+        if !self.0 {
+            return None;
+        }
+        let item = SKULL_LOOT.get(victim.id())?;
+        self.0 = false;
+        Some(item)
+    }
+}
+
+#[test]
+fn charged_creeper_resolves_all_head_tables_and_consumes_only_one_death() {
+    let victims = [
+        (Kind::Skeleton, "minecraft:skeleton_skull"),
+        (Kind::Zombie, "minecraft:zombie_head"),
+        (Kind::Creeper, "minecraft:creeper_head"),
+        (Kind::WitherSkeleton, "minecraft:wither_skeleton_skull"),
+        (Kind::Piglin, "minecraft:piglin_head"),
+    ];
+    for (first, name) in victims {
+        let mut charged = SkullDrop::new(true);
+        assert_eq!(charged.take(Kind::Husk), None);
+        assert_eq!(charged.take(first), Some(name));
+        for (kind, _) in victims {
+            assert_eq!(charged.take(kind), None);
+        }
+    }
+}
+
+#[test]
+fn uncharged_creeper_has_no_head_drop() {
+    let mut uncharged = SkullDrop::new(false);
+    for kind in [
+        Kind::Skeleton,
+        Kind::Zombie,
+        Kind::Creeper,
+        Kind::WitherSkeleton,
+        Kind::Piglin,
+    ] {
+        assert_eq!(uncharged.take(kind), None);
+    }
+}

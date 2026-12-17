@@ -147,7 +147,7 @@ impl Goals<'_> {
         self.sim.play_sound(sound, 5, mob.pose.pos, 1., 1.);
     }
 
-    fn approve(&self, mob: &Mob, chunks: &Chunks) -> bool {
+    pub(super) fn approve(&self, mob: &Mob, chunks: &Chunks) -> bool {
         let Some(handler) = &self.sim.spell_events else {
             return true;
         };
@@ -164,6 +164,8 @@ impl Goals<'_> {
             SUMMON => "SUMMON_VEX",
             FANGS => "FANGS",
             WOLOLO => "WOLOLO",
+            4 => "DISAPPEAR",
+            5 => "BLINDNESS",
             _ => return false,
         };
         let chunk = chunk.chunk.read().unwrap().clone();

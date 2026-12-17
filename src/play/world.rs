@@ -1600,11 +1600,29 @@ pub(super) struct World {
     pub(super) reload: Arc<reload::LiveConfig>,
     pub(super) spawn_limits: Option<Arc<super::limits::WorldLimits>>,
     distances: Option<Arc<distances::Distances>>,
-    // Each file has a single writer. Acquire these in order for windows
-    // crossing a file boundary. No tick worker takes any of these locks.
-    files: [Mutex<()>; 32],
+    // Acquire stripes in order when crossing a file boundary. No tick
+    // worker takes these locks.
+    files: [FileStripe; 32],
     windows: Mutex<HashMap<ChunkPos, Weak<Window>>>,
     next: AtomicU32,
+}
+
+#[derive(Default)]
+struct FileStripe(RwLock<()>);
+
+impl FileStripe {
+    fn read(&self) -> std::sync::LockResult<std::sync::RwLockReadGuard<'_, ()>> {
+        self.0.read()
+    }
+
+    fn try_read(&self) -> std::sync::TryLockResult<std::sync::RwLockReadGuard<'_, ()>> {
+        self.0.try_read()
+    }
+
+    // Existing edit and checkpoint transactions need exclusive access.
+    fn lock(&self) -> std::sync::LockResult<std::sync::RwLockWriteGuard<'_, ()>> {
+        self.0.write()
+    }
 }
 
 fn reward_random() -> io::Result<crate::random::XoroshiroRandomSource> {
@@ -2673,8 +2691,7 @@ impl World {
         else {
             return Ok(None);
         };
-        // A concurrent first subscriber may have finished while we waited
-        // for the same file stripes. It alone attaches the owner callbacks.
+        // Reuse a window published while this reservation was being prepared.
         if let Some(window) = existing() {
             return Ok(Some(window));
         }
@@ -2700,6 +2717,9 @@ impl World {
         let window = Arc::new(window);
         {
             let mut windows = self.windows.lock().unwrap();
+            if let Some(active) = windows.get(&center).and_then(Weak::upgrade) {
+                return Ok(Some(active));
+            }
             windows.retain(|_, active| active.strong_count() > 0);
             windows.insert(center, Arc::downgrade(&window));
         }
