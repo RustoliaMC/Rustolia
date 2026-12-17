@@ -119,7 +119,7 @@ impl Ore {
             grid,
             random,
             origin,
-            |grid, x, z| grid.ocean_floor(x, z),
+            |grid, x, z| grid.ocean_floor_wg(x, z),
             |grid, random, p| {
                 let before = grid.stats.blocks;
                 self.replace(grid, random, p);

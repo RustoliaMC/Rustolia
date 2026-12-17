@@ -279,7 +279,7 @@ impl Placement {
                 let found = (start - 32..=start).rev().find(|&y| {
                     y - 5 >= grid.decorator.min_y && !grid.state([x, y, z]).plant.air_tag
                 })?;
-                if found > grid.ocean_floor(x, z) - 5 {
+                if found > grid.ocean_floor_wg(x, z) - 5 {
                     return None;
                 }
                 found
@@ -320,7 +320,7 @@ impl Placement {
                 let top = if motion {
                     grid.motion_blocking(x, z)
                 } else {
-                    grid.ocean_floor(x, z)
+                    grid.ocean_floor_wg(x, z)
                 };
                 if top <= grid.decorator.min_y || !filter.matches(grid, [x, top + dy, z]) {
                     return None;
@@ -374,9 +374,37 @@ impl Rule {
 }
 
 type FeatureTarget = (DecoratedVolume, Vec<GeneratedNest>);
-type CarvedLoader<'a> = dyn FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>> + 'a;
+type CarvedLoader<'a, I> = dyn FnMut(i32, i32) -> io::Result<I> + 'a;
+type GenerationFloor = Arc<[i16; 256]>;
+type TerrainInput = (Arc<CarvedVolume>, Option<GenerationFloor>);
 
 impl TerrainDecorator {
+    /// Fresh CrabGen inputs retain the absolute, first-available OCEAN_FLOOR_WG
+    /// heights from the end of terrain generation, X fastest. Cache the pair
+    /// together so eviction or an overlapping request cannot split the input.
+    pub(crate) fn decorate_crabgen_rect(
+        &self,
+        nw: ChunkPos,
+        size: [usize; 2],
+        load: impl FnMut(i32, i32) -> io::Result<(Arc<CarvedVolume>, GenerationFloor)>,
+        registry: &crate::registry::RegistrySnapshot,
+        terrain: &crate::terrain::TerrainSampler,
+    ) -> io::Result<Vec<FeatureTarget>> {
+        OreDecorator::replay_rect(nw, size, load, |target, load, scratch| {
+            self.0.replay_window(
+                target.x,
+                target.z,
+                |x, z| load(x, z).map(|(volume, floor)| (volume, Some(floor))),
+                Some(DecorationContext {
+                    registry,
+                    terrain,
+                    structures: None,
+                }),
+                scratch,
+            )
+        })
+    }
+
     pub(crate) fn decorate_feature_rect(
         &self,
         nw: ChunkPos,
@@ -440,11 +468,15 @@ impl OreDecorator {
     // target therefore starts with its own pristine 5x5 window and replays
     // its own nine sources. Share the immutable input tile and recycle the
     // other 24 mutable chunk buffers as each target is extracted.
-    fn replay_rect<T>(
+    fn replay_rect<T, I: Clone>(
         nw: ChunkPos,
         [width, depth]: [usize; 2],
-        mut load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
-        mut replay: impl FnMut(ChunkPos, &mut CarvedLoader<'_>, &mut Vec<CarvedVolume>) -> io::Result<T>,
+        mut load: impl FnMut(i32, i32) -> io::Result<I>,
+        mut replay: impl FnMut(
+            ChunkPos,
+            &mut CarvedLoader<'_, I>,
+            &mut Vec<CarvedVolume>,
+        ) -> io::Result<T>,
     ) -> io::Result<Vec<T>> {
         let mut inputs = HashMap::new();
         let mut load = |x, z| {
@@ -452,7 +484,7 @@ impl OreDecorator {
                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::hash_map::Entry::Vacant(entry) => entry.insert(load(x, z)?),
             };
-            Ok(Arc::clone(slot))
+            Ok(slot.clone())
         };
         let mut scratch = Vec::with_capacity(25);
         let mut results = Vec::with_capacity(width * depth);
@@ -469,6 +501,23 @@ impl OreDecorator {
         cx: i32,
         cz: i32,
         mut load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
+        context: Option<DecorationContext<'_, '_>>,
+        volumes: &mut Vec<CarvedVolume>,
+    ) -> io::Result<FeatureTarget> {
+        self.replay_window(
+            cx,
+            cz,
+            |x, z| load(x, z).map(|volume| (volume, None)),
+            context,
+            volumes,
+        )
+    }
+
+    fn replay_window(
+        &self,
+        cx: i32,
+        cz: i32,
+        mut load: impl FnMut(i32, i32) -> io::Result<TerrainInput>,
         mut context: Option<DecorationContext<'_, '_>>,
         volumes: &mut Vec<CarvedVolume>,
     ) -> io::Result<FeatureTarget> {
@@ -478,7 +527,7 @@ impl OreDecorator {
             return Err(invalid("ore decoration target outside world bounds"));
         }
         if self.features.is_empty() && context.as_ref().is_none_or(|c| c.structures.is_none()) {
-            let volume = Arc::unwrap_or_clone(load(cx, cz)?);
+            let volume = Arc::unwrap_or_clone(load(cx, cz)?.0);
             self.validate(&volume.cells, &volume.biomes)?;
             return Ok((
                 DecoratedVolume::target(volume, DecorationReport::default(), cx, cz),
@@ -486,9 +535,11 @@ impl OreDecorator {
             ));
         }
         volumes.reserve(25 - volumes.len());
+        let mut floors = Vec::new();
         for (row, z) in (cz - 2..=cz + 2).enumerate() {
             for (column, x) in (cx - 2..=cx + 2).enumerate() {
-                let input = load(x, z)?;
+                let (input, floor) = load(x, z)?;
+                floors.extend(floor);
                 if let Some(volume) = volumes.get_mut(row * 5 + column) {
                     input.copy_into(volume);
                 } else {
@@ -497,13 +548,14 @@ impl OreDecorator {
             }
         }
         if let Some(pass) = context.as_mut().and_then(|c| c.structures.as_deref_mut()) {
-            pass.prepare_templates(volumes, &mut load)?;
+            pass.prepare_templates(volumes, &mut |x, z| load(x, z).map(|input| input.0))?;
         }
         let mut chunks = volumes
             .iter_mut()
             .map(CarvedVolume::as_decoration_chunk)
             .collect::<Vec<_>>();
-        let mut report = self.run_grid(cx - 2, cz - 2, 5, &mut chunks, context)?;
+        let mut report =
+            self.run_grid_with_floors(cx - 2, cz - 2, 5, &mut chunks, context, &floors)?;
         let mut nests = std::mem::take(&mut report.nests);
         nests.retain(|nest| nest.pos[0] >> 4 == cx && nest.pos[2] >> 4 == cz);
         Ok((
@@ -580,6 +632,28 @@ impl OreDecorator {
         chunks: &mut [DecorationChunk<'_>],
         context: Option<DecorationContext<'_, '_>>,
     ) -> io::Result<DecorationReport> {
+        self.run_grid_with_floors(nw_x, nw_z, width, chunks, context, &[])
+    }
+
+    fn run_grid_with_floors(
+        &self,
+        nw_x: i32,
+        nw_z: i32,
+        width: usize,
+        chunks: &mut [DecorationChunk<'_>],
+        context: Option<DecorationContext<'_, '_>>,
+        floors: &[GenerationFloor],
+    ) -> io::Result<DecorationReport> {
+        if !floors.is_empty()
+            && (floors.len() != chunks.len()
+                || floors.iter().any(|map| {
+                    map.iter().any(|&y| {
+                        !(self.min_y..=self.min_y + self.height as i32).contains(&i32::from(y))
+                    })
+                }))
+        {
+            return Err(invalid("inconsistent terrain generation floors"));
+        }
         if width < 3 || !chunks.len().is_multiple_of(width) || chunks.len() / width < 3 {
             return Err(invalid(
                 "ore decoration requires a rectangular grid with a border",
@@ -633,6 +707,7 @@ impl OreDecorator {
             center: 0,
             region_random: None,
             village_writes: None,
+            generation_floors: floors,
             floor: [[i16::MIN; 256]; 9],
         };
         if let Some(pass) = structures.as_deref_mut() {
@@ -681,6 +756,8 @@ pub(in crate::terrain) struct Grid<'a, 'b> {
     // Only active inside a village feature pool element. The grid still
     // owns all writes reaching neighboring source and destination chunks.
     village_writes: Option<Vec<([i32; 3], u32)>>,
+    // X-fast like chunks. Existing non-CrabGen loaders supply no snapshots.
+    generation_floors: &'a [GenerationFloor],
     floor: [[i16; 256]; 9],
 }
 
@@ -836,8 +913,17 @@ impl Grid<'_, '_> {
         relative / self.width * 3 + relative % self.width
     }
 
-    // OCEAN_FLOOR_WG stores first available Y. Vanilla ore replacements
-    // leave this heightmap unchanged. Springs invalidate changed columns.
+    // Icebergs placed before ores can raise the live floor. Reading it for
+    // an ore's early exit changes every later attempt in the feature stream.
+    fn ocean_floor_wg(&mut self, x: i32, z: i32) -> i32 {
+        if self.generation_floors.is_empty() {
+            return self.ocean_floor(x, z);
+        }
+        let (chunk, column) = self.column(x, z);
+        i32::from(self.generation_floors[chunk][column])
+    }
+
+    // Live OCEAN_FLOOR. Writes invalidate the affected column in this cache.
     fn ocean_floor(&mut self, x: i32, z: i32) -> i32 {
         let (chunk, column) = self.column(x, z);
         let slot = self.slot(chunk);

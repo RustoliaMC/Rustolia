@@ -251,6 +251,7 @@ impl TerrainDecorator {
             center: 4,
             region_random: Some(XoroshiroRandomSource::new(site.seed)),
             village_writes: None,
+            generation_floors: &[],
             floor: [[i16::MIN; 256]; 9],
         };
         if !action(&mut grid, plan)? || !grid.crystals.is_empty() {

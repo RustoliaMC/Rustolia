@@ -151,14 +151,10 @@ impl LiveTerrain {
             {
                 marks.insert(pos, Arc::clone(&input.marks));
             }
-            Ok(Arc::clone(&input.volume))
+            Ok((Arc::clone(&input.volume), Arc::clone(&input.floor)))
         };
-        let targets = features.decorate_feature_rect(
-            nw,
-            size,
-            load,
-            Some((&host.registry, host.sampler.inner())),
-        )?;
+        let targets =
+            features.decorate_crabgen_rect(nw, size, load, &host.registry, host.sampler.inner())?;
         if targets.len() != size[0] * size[1] || marks.len() != targets.len() {
             return Err(io::Error::other("incomplete CrabGen terrain window"));
         }

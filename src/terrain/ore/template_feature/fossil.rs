@@ -94,7 +94,7 @@ impl Fossil {
         let (x0, z0) = (x - width / 2, z - depth / 2);
         for u in x0..x0 + width {
             for v in z0..z0 + depth {
-                y = y.min(grid.ocean_floor(u, v));
+                y = y.min(grid.ocean_floor_wg(u, v));
             }
         }
         y = (y - 15 - random.next_bounded(10)).max(grid.decorator.min_y + 10);

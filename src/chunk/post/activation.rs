@@ -3,8 +3,11 @@
 //! calling these helpers. A saved column may have the same tags as a new one.
 
 use super::{ChunkData, DATA_VERSION, DONE, Tag, field_int, field_string};
-use crate::{fluids::FluidKind, protocol::invalid};
-use crabgen_engine::activation_263::{Kind, Plan, Tick};
+use crate::{chunk::BlockState, chunk_wire::ChunkIds, fluids::FluidKind, protocol::invalid};
+use crabgen_engine::{
+    StateId,
+    activation_263::{Change, Kind, Plan, Tick, Transition},
+};
 use std::{collections::BTreeSet, io};
 
 #[cfg(test)]
@@ -100,19 +103,137 @@ impl ChunkData {
         Some(pending)
     }
 
+    /// Keep saved ticks and terrain edits in one transaction. The provider
+    /// translates engine state IDs with the same table used for generation.
+    pub(crate) fn apply_terrain_transition(
+        &mut self,
+        transition: &Transition,
+        map: impl Fn(StateId) -> Option<u32>,
+    ) -> io::Result<()> {
+        if transition.changes.is_empty() {
+            return self.apply_terrain_plan(&transition.queues);
+        }
+        let replacement = BlockState::new("minecraft:bubble_column");
+        let callbacks = self.bubble_callbacks(&transition.changes, &replacement, map)?;
+        let mut staged = self.clone();
+        staged.apply_terrain_queues(&transition.queues, transition.changes.len(), |position| {
+            callbacks.contains(&position)
+        })?;
+        for change in &transition.changes {
+            let [x, y, z] = change.position;
+            staged
+                .set_block(x, y, z, replacement.clone())
+                .map_err(io::Error::other)?;
+        }
+        *self = staged;
+        Ok(())
+    }
+
+    /// A downward column starts at a marked source directly above magma.
+    /// Its remaining writes must follow immediately, one block upward at a
+    /// time. Only water-bearing face neighbors can add unmarked fluid ticks.
+    fn bubble_callbacks(
+        &self,
+        changes: &[Change],
+        replacement: &BlockState,
+        map: impl Fn(StateId) -> Option<u32>,
+    ) -> io::Result<BTreeSet<[i32; 3]>> {
+        if changes.len() > MAX_MARKS {
+            return Err(invalid("too many bubble column changes"));
+        }
+        let registry = self
+            .live_blocks
+            .as_ref()
+            .ok_or_else(|| invalid("unbound terrain"))?
+            .registry();
+        let water = registry
+            .block_state_id("minecraft:water", &[("level", "0")])
+            .ok_or_else(|| invalid("missing source water"))?;
+        let bubble = registry
+            .block_state_id("minecraft:bubble_column", &[("drag", "true")])
+            .ok_or_else(|| invalid("missing downward bubble column"))?;
+        let magma = registry
+            .default_block_state("minecraft:magma_block")
+            .ok_or_else(|| invalid("missing magma block"))?;
+        if registry.block_id(replacement) != Some(bubble) {
+            return Err(invalid("unexpected bubble column default"));
+        }
+        let id = |[x, y, z]: [i32; 3]| registry.block_id(self.block(x, y, z)?);
+        let mut marks = self
+            .fluid_post_positions()
+            .ok_or_else(|| invalid("missing terrain marks"))?
+            .into_iter();
+        let mut written = BTreeSet::new();
+        let mut callbacks = BTreeSet::new();
+        let mut continuation = false;
+        for (index, change) in changes.iter().enumerate() {
+            let [x, y, z] = change.position;
+            if !(1..15).contains(&(x & 15))
+                || !(1..15).contains(&(z & 15))
+                || !(-63..319).contains(&y)
+                || !written.insert(change.position)
+                || id(change.position) != Some(water)
+                || map(change.before) != Some(water)
+                || map(change.after) != Some(bubble)
+                || self
+                    .find_block_entity_id(change.position, "minecraft:water")?
+                    .is_some()
+            {
+                return Err(invalid("invalid bubble column replacement"));
+            }
+            if !continuation
+                && (id([x, y - 1, z]) != Some(magma) || !marks.any(|p| p == change.position))
+            {
+                return Err(invalid("unmarked or unsupported bubble column base"));
+            }
+            let above = [x, y + 1, z];
+            continuation = id(above) == Some(water);
+            if continuation
+                != changes
+                    .get(index + 1)
+                    .is_some_and(|next| next.position == above)
+            {
+                return Err(invalid("incomplete or disordered bubble column"));
+            }
+            for at in [
+                [x - 1, y, z],
+                [x + 1, y, z],
+                [x, y, z - 1],
+                [x, y, z + 1],
+                [x, y - 1, z],
+                above,
+            ] {
+                let neighbor = id(at).ok_or_else(|| invalid("missing bubble column neighbor"))?;
+                if neighbor == water || neighbor == bubble {
+                    callbacks.insert(at);
+                }
+            }
+        }
+        Ok(callbacks)
+    }
+
     /// Preserve original entries, including extra fields and signed delays.
     /// Do not touch the snapshot until the last addition has validated.
     pub(crate) fn apply_terrain_plan(&mut self, plan: &Plan) -> io::Result<()> {
+        self.apply_terrain_queues(plan, 0, |_| false)
+    }
+
+    fn apply_terrain_queues(
+        &mut self,
+        plan: &Plan,
+        changes: usize,
+        callback: impl Fn([i32; 3]) -> bool,
+    ) -> io::Result<()> {
         let marks = self
             .terrain_marks()
             .ok_or_else(|| invalid("invalid terrain marks"))?;
         let mut pending = self
             .terrain_tick_keys()
             .ok_or_else(|| invalid("invalid terrain tick queue"))?;
-        // Each marked block can attempt scheduling once per face. Rejected
-        // requests leave gaps in the relative order of accepted requests.
+        // Each mark and change can schedule at most once per face.
+        // Rejected attempts leave gaps in the order of accepted requests.
         let count = marks.iter().map(Vec::len).sum::<usize>();
-        if plan.attempts as usize > 6 * count {
+        if plan.attempts as usize > 6 * (count + changes) {
             return Err(invalid("too many terrain tick attempts"));
         }
         let mut sources = marks.iter().enumerate().flat_map(|(index, row)| {
@@ -135,7 +256,8 @@ impl ChunkData {
                 continue;
             }
             let packed = (x & 15) | ((y & 15) << 4) | ((z & 15) << 8);
-            if !sources.any(|source| source == (y >> 4, packed)) {
+            let notified = tick.kind == Kind::Water && callback(tick.position);
+            if !notified && !sources.any(|source| source == (y >> 4, packed)) {
                 return Err(invalid("terrain tick does not follow its source marks"));
             }
             let queue = match tick.kind {

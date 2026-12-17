@@ -53,7 +53,11 @@ impl Aquatic {
                 [0; 3]
             };
             let (x, z) = (x + dx, z + dz);
-            let y = grid.ocean_floor(x, z);
+            let y = if matches!(self.plant, Plant::Coral(_)) {
+                grid.ocean_floor_wg(x, z)
+            } else {
+                grid.ocean_floor(x, z)
+            };
             let pos = [x, y, z];
             if y > grid.decorator.min_y && biomes[grid.biome(pos)] {
                 placed |= self.at(grid, random, pos);

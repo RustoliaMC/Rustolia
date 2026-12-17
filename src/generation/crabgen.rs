@@ -22,6 +22,7 @@ pub(super) type Marks = [Vec<u16>; 24];
 pub(super) struct Inputs {
     pub volume: Arc<CarvedVolume>,
     pub marks: Arc<Marks>,
+    pub floor: Arc<[i16; 256]>,
 }
 
 pub(super) struct Provider {
@@ -116,12 +117,14 @@ impl Provider {
         };
         let plan = self
             .activation
-            .plan([pos.x, pos.z], &marks, read, |kind, at| {
+            .transition([pos.x, pos.z], &marks, read, |kind, at| {
                 pending.contains(&(kind, at))
             })
             .ok()?;
         let mut updated = (**data).clone();
-        updated.apply_terrain_plan(&plan).ok()?;
+        updated
+            .apply_terrain_transition(&plan, |id| self.states.get(usize::from(id.get())).copied())
+            .ok()?;
         Some(updated)
     }
 
@@ -170,7 +173,21 @@ impl Request<'_> {
                 updates.push(chunk.updates[i]);
             }
         }
+        // Heightmaps are X-fast and relative to the bottom of the
+        // Overworld. Store the first available Y, including empty columns.
+        let floor = result
+            .heights
+            .get(crabgen_engine::Kind::OceanFloor)
+            .relative();
+        let mut absolute = [-64_i16; 256];
+        for (y, &height) in absolute.iter_mut().zip(floor) {
+            if usize::from(height) > HEIGHT {
+                return Err(invalid("CrabGen ocean floor outside dimension"));
+            }
+            *y += i16::try_from(height).map_err(invalid)?;
+        }
         Ok(Inputs {
+            floor: Arc::new(absolute),
             volume: Arc::new(CarvedVolume {
                 cells: SurfaceChunk { states, updates },
                 biomes: self.provider.convert(result.quarts.sections()),

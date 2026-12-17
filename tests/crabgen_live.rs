@@ -48,11 +48,54 @@ mod parallel;
 enum Arrival {
     Solo,
     Frozen,
+    Bubbles,
     NeighborLeaves,
 }
 
+impl Arrival {
+    fn center(self) -> ChunkPos {
+        match self {
+            Self::Bubbles => ChunkPos::new(1026, 1023),
+            _ => TARGET,
+        }
+    }
+
+    fn spawn(self) -> [f64; 3] {
+        let pos = self.center();
+        [
+            f64::from(pos.x * 16) + 0.5,
+            PLAYER[1],
+            f64::from(pos.z * 16) + 0.5,
+        ]
+    }
+
+    fn marker(self) -> [i32; 3] {
+        let pos = self.center();
+        [pos.x * 16 + 8, EDIT[1], pos.z * 16 + 8]
+    }
+
+    fn paused(self) -> bool {
+        matches!(self, Self::Frozen | Self::Bubbles)
+    }
+
+    fn check(self, chunk: &rustolia::chunk::ChunkData) {
+        match self {
+            Self::Frozen => check_activation(chunk),
+            Self::Bubbles => bubbles::verify(chunk),
+            _ => {}
+        }
+    }
+}
+
+#[path = "crabgen_live/bubbles.rs"]
+mod bubbles;
+
 // Keep the world spawn far from the test, so it cannot warm up the target.
 fn write_fixture(world: &Path) -> io::Result<Vec<u8>> {
+    write_at(world, PLAYER)
+}
+
+fn write_at(world: &Path, spawn: [f64; 3]) -> io::Result<Vec<u8>> {
     fs::create_dir_all(world.join("players/data"))?;
     fs::create_dir(world.join("region"))?;
     let generation = [
@@ -80,7 +123,7 @@ fn write_fixture(world: &Path) -> io::Result<Vec<u8>> {
     let path = world.join("level.dat");
     metadata.write_new(&path)?;
 
-    write_player(world, "Tester", PLAYER)?;
+    write_player(world, "Tester", spawn)?;
     fs::read(path)
 }
 
@@ -219,10 +262,10 @@ fn marker_state(payload: &[u8]) -> usize {
     marker.unwrap()
 }
 
-fn confirm_spawn(peer: &mut Peer, payload: &[u8]) -> io::Result<()> {
+fn confirm_spawn(peer: &mut Peer, payload: &[u8], spawn: [f64; 3]) -> io::Result<()> {
     let mut coords = payload;
     varint(&mut coords);
-    for (index, expected) in PLAYER.iter().enumerate() {
+    for (index, expected) in spawn.iter().enumerate() {
         let start = index * 8;
         assert_eq!(
             f64::from_be_bytes(coords[start..start + 8].try_into().unwrap()),
@@ -257,9 +300,14 @@ fn capture_chunk(
     Ok(())
 }
 
-fn join(server: &LocalServer, expected: u32, dir: Option<&Path>) -> io::Result<Peer> {
+fn join(
+    server: &LocalServer,
+    expected: u32,
+    dir: Option<&Path>,
+    arrival: Arrival,
+) -> io::Result<Peer> {
     let start = Instant::now();
-    receive_join(connect(server)?, expected, dir, start)
+    receive_join(connect(server)?, expected, dir, start, arrival)
 }
 
 fn receive_join(
@@ -267,7 +315,9 @@ fn receive_join(
     expected: u32,
     dir: Option<&Path>,
     start: Instant,
+    arrival: Arrival,
 ) -> io::Result<Peer> {
+    let target = arrival.center();
     let mut accepted = false;
     let mut batch = None;
     let mut seen = false;
@@ -281,14 +331,14 @@ fn receive_join(
                 let data = &packet.payload;
                 let x = i32::from_be_bytes(data[..4].try_into().unwrap());
                 let z = i32::from_be_bytes(data[4..8].try_into().unwrap());
-                if ChunkPos::new(x, z) == TARGET {
+                if ChunkPos::new(x, z) == target {
                     assert!(!seen, "duplicate target packet");
                     seen = true;
                     let received = start.elapsed();
                     assert_eq!(marker_state(data), expected as usize);
                     capture(dir, "client.46.bin", data)?;
                     eprintln!(
-                        "Login to {TARGET:?} packet {received:?}, {} bytes, marker {expected}",
+                        "Login to {target:?} packet {received:?}, {} bytes, marker {expected}",
                         data.len()
                     );
                 }
@@ -302,7 +352,7 @@ fn receive_join(
             }
             73 => {
                 assert!(!accepted, "duplicate spawn");
-                confirm_spawn(&mut peer, &packet.payload)?;
+                confirm_spawn(&mut peer, &packet.payload, arrival.spawn())?;
                 accepted = true;
             }
             45 => peer.send(28, &packet.payload)?,
@@ -364,10 +414,10 @@ fn wait_for_pose(server: &LocalServer, peer: &mut Peer, expected: [f64; 3]) -> i
     Ok(())
 }
 
-fn tick_report(server: &LocalServer, phase: &str) {
+fn tick_report(server: &LocalServer, phase: &str, target: ChunkPos) {
     let live = server.world_access().scheduler();
-    assert!(live.ticket_level(TARGET) <= ENTITY_TICKING_LEVEL);
-    if let Some(m) = live.region_metrics(TARGET) {
+    assert!(live.ticket_level(target) <= ENTITY_TICKING_LEVEL);
+    if let Some(m) = live.region_metrics(target) {
         eprintln!(
             "{phase} target region tick {}, 5s window {:.2} TPS, {:.3} ms/tick, {:.2}% busy",
             m.tick,
@@ -378,9 +428,10 @@ fn tick_report(server: &LocalServer, phase: &str) {
     }
 }
 
-fn cross_boundary(server: &LocalServer, peer: &mut Peer) -> io::Result<()> {
-    for x in [PLAYER[0] - 1.0, PLAYER[0]] {
-        let to = [x, PLAYER[1], PLAYER[2]];
+fn cross_boundary(server: &LocalServer, peer: &mut Peer, arrival: Arrival) -> io::Result<()> {
+    let player = arrival.spawn();
+    for x in [player[0] - 1.0, player[0]] {
+        let to = [x, player[1], player[2]];
         let mut payload = Vec::new();
         for v in to {
             payload.extend_from_slice(&v.to_be_bytes());
@@ -390,7 +441,7 @@ fn cross_boundary(server: &LocalServer, peer: &mut Peer) -> io::Result<()> {
         peer.send(30, &payload)?;
         wait_for_pose(server, peer, to)?;
         eprintln!("Movement to x={x} confirmed in {:?}", start.elapsed());
-        tick_report(server, "Moved");
+        tick_report(server, "Moved", arrival.center());
     }
     Ok(())
 }
@@ -479,25 +530,30 @@ fn check_resident(
     arrival: Arrival,
 ) -> io::Result<()> {
     let access = server.world_access();
-    assert!(access.is_chunk_loaded(TARGET.x, TARGET.z));
-    assert!(access.is_chunk_generated(TARGET));
+    assert!(access.is_chunk_loaded(arrival.center().x, arrival.center().z));
+    assert!(access.is_chunk_generated(arrival.center()));
     let (send, recv) = mpsc::channel();
     let live = access.scheduler();
     let _task = live
-        .queue_or_execute(TARGET, Priority::Normal, move || {
-            let before = access.owned_chunk(TARGET);
-            let written = edit.map(|state| access.plugin_set_block(EDIT, state));
-            let after = access.owned_chunk(TARGET);
-            let _ = send.send((access.scheduler().owns(TARGET), before, written, after));
+        .queue_or_execute(arrival.center(), Priority::Normal, move || {
+            let before = access.owned_chunk(arrival.center());
+            let written = edit.map(|state| access.plugin_set_block(arrival.marker(), state));
+            let after = access.owned_chunk(arrival.center());
+            let _ = send.send((
+                access.scheduler().owns(arrival.center()),
+                before,
+                written,
+                after,
+            ));
         })
         .unwrap();
     let (owned, before, written, after) = recv.recv_timeout(TIMEOUT).unwrap();
     assert!(owned);
     let chunk = before.expect("published player column");
-    assert_eq!(chunk.pos(), TARGET);
+    assert_eq!(chunk.pos(), arrival.center());
     assert_eq!(chunk.data_version(), 5023);
     assert_eq!(*chunk.status(), "minecraft:full");
-    let [x, y, z] = EDIT;
+    let [x, y, z] = arrival.marker();
     assert_eq!(
         *chunk.block(x, y, z).unwrap().name(),
         if edit.is_some() { "minecraft:air" } else { GEM }
@@ -505,9 +561,7 @@ fn check_resident(
     assert_eq!(written, edit.map(|_| Ok(true)));
     assert_eq!(*after.unwrap().block(x, y, z).unwrap().name(), GEM);
     capture_chunk(dir, "owner.nbt", &chunk)?;
-    if matches!(arrival, Arrival::Frozen) {
-        check_activation(&chunk);
-    }
+    arrival.check(&chunk);
     Ok(())
 }
 
@@ -521,20 +575,20 @@ fn play(
     let access = server.world_access();
     let before = access.crabgen_metrics().expect("mounted CrabGen provider");
     assert_eq!(access.seed(), Some(SEED));
-    assert!(!access.is_chunk_loaded(TARGET.x, TARGET.z));
-    assert_eq!(access.is_chunk_generated(TARGET), !cold);
-    if matches!(arrival, Arrival::Frozen) {
+    assert!(!access.is_chunk_loaded(arrival.center().x, arrival.center().z));
+    assert_eq!(access.is_chunk_generated(arrival.center()), !cold);
+    if arrival.paused() {
         // Keep an otherwise inaccessible holder alive just to control its
         // region clock. Only player demand can generate and publish terrain.
         let live = access.scheduler();
-        live.load(TARGET).unwrap();
-        live.control(TARGET)
+        live.load(arrival.center()).unwrap();
+        live.control(arrival.center())
             .unwrap()
             .post(rustolia::tick::Action::Pause)
             .unwrap();
         let (send, recv) = mpsc::channel();
         let _task = live
-            .schedule(TARGET, 1, Some(1), move |task, tick| {
+            .schedule(arrival.center(), 1, Some(1), move |task, tick| {
                 if !tick.runs_game_elements {
                     task.cancel();
                     let _ = send.send(());
@@ -542,16 +596,16 @@ fn play(
             })
             .unwrap();
         recv.recv_timeout(TIMEOUT).unwrap();
-        assert!(!access.is_chunk_loaded(TARGET.x, TARGET.z));
+        assert!(!access.is_chunk_loaded(arrival.center().x, arrival.center().z));
         assert_eq!(access.crabgen_metrics(), Some(before));
     }
     let expected = if cold { "minecraft:air" } else { GEM };
     let expected = registry.default_block_state(expected).unwrap();
     let mut peer = match (arrival, cold) {
         (Arrival::NeighborLeaves, true) => departure::join_survivor(server, expected)?,
-        _ => join(server, expected, dir)?,
+        _ => join(server, expected, dir, arrival)?,
     };
-    wait_for_pose(server, &mut peer, PLAYER)?;
+    wait_for_pose(server, &mut peer, arrival.spawn())?;
     let delivered = access.crabgen_metrics().expect("live CrabGen provider");
     eprintln!("Player demand, cold={cold}: {before:?} -> {delivered:?}");
     if cold {
@@ -559,9 +613,13 @@ fn play(
         assert!(delivered.decorated_chunks > before.decorated_chunks);
         assert!(delivered.peak_workers > 0);
     }
-    tick_report(server, if cold { "Cold" } else { "Rejoined" });
+    tick_report(
+        server,
+        if cold { "Cold" } else { "Rejoined" },
+        arrival.center(),
+    );
     if let Some(path) = dir {
-        capture_window(server, path, TARGET)?;
+        capture_window(server, path, arrival.center())?;
     }
     check_resident(
         server,
@@ -570,7 +628,7 @@ fn play(
         arrival,
     )?;
     if cold {
-        cross_boundary(server, &mut peer)?;
+        cross_boundary(server, &mut peer, arrival)?;
     }
 
     let drain = Instant::now();
@@ -605,7 +663,7 @@ fn player_round_trip(arrival: Arrival, output: Option<&Path>) -> io::Result<()> 
     let root = tempfile::tempdir()?;
     let world = root.path().join("world");
     let region = world.join("region");
-    let level_bytes = write_fixture(&world)?;
+    let level_bytes = write_at(&world, arrival.spawn())?;
     if let Arrival::NeighborLeaves = arrival {
         write_player(&world, "Leaver", [PLAYER[0] - 1.0, PLAYER[1], PLAYER[2]])?;
     }
@@ -636,28 +694,34 @@ fn player_round_trip(arrival: Arrival, output: Option<&Path>) -> io::Result<()> 
             },
         )?;
         if cold {
-            assert!(!region.join(RegionPos::from(TARGET).name()).try_exists()?);
+            assert!(
+                !region
+                    .join(RegionPos::from(arrival.center()).name())
+                    .try_exists()?
+            );
         }
         let result = play(&server, &registry, cold, phase.as_deref(), arrival);
-        if matches!(arrival, Arrival::Frozen) {
-            server.world_access().scheduler().unload(TARGET).unwrap();
+        if arrival.paused() {
+            server
+                .world_access()
+                .scheduler()
+                .unload(arrival.center())
+                .unwrap();
         }
         let shutdown = server.shutdown();
         result?;
         shutdown?;
 
-        let mut file = RegionFile::open(&region, TARGET.into())?;
-        let chunk = file.read_chunk(TARGET)?.expect("saved terrain");
-        let [x, y, z] = EDIT;
-        assert_eq!(chunk.pos(), TARGET);
+        let mut file = RegionFile::open(&region, arrival.center().into())?;
+        let chunk = file.read_chunk(arrival.center())?.expect("saved terrain");
+        let [x, y, z] = arrival.marker();
+        assert_eq!(chunk.pos(), arrival.center());
         assert_eq!(chunk.data_version(), 5023);
         assert_eq!(*chunk.status(), "minecraft:full");
         assert_eq!(*chunk.block(x, y, z).unwrap().name(), GEM);
         assert_eq!(fs::read(world.join("level.dat"))?, level_bytes);
         capture_chunk(phase.as_deref(), "persisted.nbt", &chunk)?;
-        if matches!(arrival, Arrival::Frozen) {
-            check_activation(&chunk);
-        }
+        arrival.check(&chunk);
     }
     Ok(())
 }

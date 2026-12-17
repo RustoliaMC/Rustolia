@@ -71,3 +71,67 @@ fn submerged_disk_marks_two_blocks_above_each_column() {
         assert_eq!(above, [x, 15, z]);
     }
 }
+
+#[test]
+fn a_later_disk_uses_the_frozen_floor_below_new_ice() {
+    let mut sample = decorator();
+    sample.min_y = -16;
+    sample.states[2].motion = false;
+    sample.states[2].water = true;
+    let mut underwater = volume();
+    for column in underwater.cells.states.as_chunks_mut::<16>().0 {
+        column[8..].fill(2);
+    }
+    let disk = |target, replacement| {
+        Feature::Disk(Disk {
+            min_radius: 0,
+            max_radius: 0,
+            half_height: 0,
+            target: Predicate::Block(0, vec![target]),
+            rules: vec![],
+            fallback: replacement,
+        })
+    };
+    // The fixed write stands in for the iceberg directly above the later
+    // placement. For this seed step 6, index 31 chooses local X=12, Z=13.
+    let placed = &mut sample.features[0];
+    placed.count = Count::Fixed(1);
+    placed.placement = Placement::Heightmap {
+        motion: false,
+        dy: -1,
+        filter: Predicate::Block(0, vec![1]),
+    };
+    placed.kind = disk(1, 0);
+    sample.features.insert(
+        0,
+        Placed {
+            step: 2,
+            index: 0,
+            biomes: vec![true, false],
+            count: Count::Fixed(1),
+            placement: Placement::Fixed([-4, -5, -19]),
+            kind: disk(2, 1),
+        },
+    );
+    let column = 13 * 16 + 12;
+    let run = |maps: &[GenerationFloor]| {
+        let mut volumes = vec![underwater.clone(); 9];
+        let mut chunks = volumes
+            .iter_mut()
+            .map(CarvedVolume::as_decoration_chunk)
+            .collect::<Vec<_>>();
+        sample.run_grid_with_floors(-2, -3, 3, &mut chunks, None, maps)?;
+        Ok::<_, io::Error>(
+            volumes.swap_remove(4).cells.states[column * 16..column * 16 + 16].to_vec(),
+        )
+    };
+    let mut maps = vec![Arc::new([-16; 256]); 9];
+    Arc::make_mut(&mut maps[4])[column] = -8;
+    let frozen = run(&maps).unwrap();
+    assert_eq!((frozen[7], frozen[11]), (0, 1));
+    let legacy = run(&[]).unwrap();
+    assert_eq!((legacy[7], legacy[11]), (1, 0));
+    assert!(run(&maps[..8]).is_err());
+    Arc::make_mut(&mut maps[4])[column] = 1;
+    assert!(run(&maps).is_err());
+}

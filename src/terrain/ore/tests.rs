@@ -79,6 +79,36 @@ fn overlapping_veins_are_repeatable_and_never_written_to_cache() {
 }
 
 #[test]
+fn an_ore_above_the_generation_floor_skips_all_sphere_draws() {
+    let mut sample = decorator();
+    sample.min_y = -16;
+    let placed = &mut sample.features[0];
+    placed.count = Count::Fixed(1);
+    placed.placement = Placement::Fixed([-4, -4, -19]);
+    let Feature::Ore(ore) = &mut placed.kind else {
+        unreachable!()
+    };
+    ore.size = 4;
+    ore.discard = 0.;
+    let draws = |floor| {
+        let mut volumes = vec![volume(); 9];
+        let mut chunks = volumes
+            .iter_mut()
+            .map(CarvedVolume::as_decoration_chunk)
+            .collect::<Vec<_>>();
+        let maps = vec![Arc::new([floor; 256]); 9];
+        sample
+            .run_grid_with_floors(-2, -3, 3, &mut chunks, None, &maps)
+            .unwrap()
+            .stats
+            .random_draws
+    };
+    // Geometry starts at -4 - 2 - ceil(4/16 + 0.5) = -7. The equality
+    // boundary accepts four nextDouble draws from the counted stream.
+    assert_eq!(draws(-7), draws(-8) + 8);
+}
+
+#[test]
 fn validate_whole_grid_before_first_source_writes() {
     let sample = decorator();
     let mut grid = vec![volume(); 20];

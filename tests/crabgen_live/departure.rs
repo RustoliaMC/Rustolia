@@ -51,7 +51,7 @@ pub(super) fn join_survivor(server: &LocalServer, expected: u32) -> io::Result<P
         start.elapsed()
     );
 
-    let mut peer = receive_join(survivor, expected, None, start)?;
+    let mut peer = receive_join(survivor, expected, None, start, Arrival::NeighborLeaves)?;
     while roster.get(first).is_some() {
         assert!(start.elapsed() < TIMEOUT, "departed login still reserved");
         pump(&mut peer, Duration::from_millis(20))?;

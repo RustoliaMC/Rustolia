@@ -1,5 +1,7 @@
 //! Resolve terrain marks off the owner on a complete fresh neighborhood.
-//! Only tick queues and marks may change. No block, light or client edits.
+//! Each result is local to one chunk. Interior bubble columns have the
+//! same light and height predicates as the water they replace. No visible
+//! client or adjacent chunk sees a partial installation.
 
 use super::{Activation, ChunkData, ChunkPos, Chunks, Dirty, World, save};
 use std::{collections::HashMap, sync::Arc};

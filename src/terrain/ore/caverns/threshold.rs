@@ -121,7 +121,7 @@ impl Threshold {
                 )
             }
         };
-        if pos[1] > grid.ocean_floor(pos[0], pos[2]) - offset || !biomes[grid.biome(pos)] {
+        if pos[1] > grid.ocean_floor_wg(pos[0], pos[2]) - offset || !biomes[grid.biome(pos)] {
             return false;
         }
         match self {
@@ -180,6 +180,12 @@ fn magma(
                     .all(|(q, face)| cover[grid.state_id(q) as usize] & (1 << face) != 0)
                 {
                     grid.set(p, block);
+                    // Java 26.3 marks the cell above each magma placement,
+                    // including solids and repeated locations. At this point
+                    // the covering state may still change during decoration.
+                    if !grid.generation_floors.is_empty() && yy < 319 {
+                        grid.post_processing.push([xx, yy + 1, zz]);
+                    }
                     placed = true;
                 }
             }

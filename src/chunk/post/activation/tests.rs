@@ -1,5 +1,5 @@
 use super::*;
-use crate::{chunk::BlockState, region::ChunkPos};
+use crate::region::ChunkPos;
 
 const LOW: [i32; 3] = [-16, -64, 32];
 const MID: [i32; 3] = [-14, 0, 37];
@@ -231,4 +231,227 @@ fn bound_registry_allows_unrelated_saved_block_ticks() {
         Tag::String("minecraft:unknown".into()),
     )]);
     assert!(data.terrain_tick_keys().is_none());
+}
+
+// Engine-local IDs deliberately differ from the host's registry.
+const SOURCE: StateId = StateId::new(17);
+const DRAG: StateId = StateId::new(22);
+const BASE: [i32; 3] = [-8, -63, 40];
+const TOP: [i32; 3] = [-8, -62, 40];
+
+fn column() -> Transition {
+    // Two sources over magma surrounded by still water. Each write notifies
+    // four horizontal neighbors and one vertical water-bearing neighbor.
+    let neighbors = [
+        [-9, -63, 40],
+        [-7, -63, 40],
+        [-8, -63, 39],
+        [-8, -63, 41],
+        TOP,
+        [-9, -62, 40],
+        [-7, -62, 40],
+        [-8, -62, 39],
+        [-8, -62, 41],
+        BASE,
+    ];
+    Transition {
+        changes: [BASE, TOP]
+            .map(|position| Change {
+                position,
+                before: SOURCE,
+                after: DRAG,
+            })
+            .to_vec(),
+        queues: Plan {
+            attempts: 10,
+            ticks: neighbors
+                .into_iter()
+                .zip(0..)
+                .map(|(at, order)| tick(Kind::Water, at, order))
+                .collect(),
+        },
+    }
+}
+
+#[test]
+fn transitions_without_changes_preserve_strict_mark_checks() {
+    let mut data = sample();
+    let mut plan = Transition::default();
+    plan.queues.attempts = 1;
+    plan.queues.ticks.push(tick(Kind::Water, [-13, 0, 37], 0));
+    let before = data.to_nbt();
+    assert!(data.apply_terrain_transition(&plan, |_| None).is_err());
+    assert!(data.apply_terrain_transition(&column(), |_| None).is_err());
+    assert_eq!(data.to_nbt(), before);
+    plan.queues.ticks[0].position = MID;
+    data.apply_terrain_transition(&plan, |_| panic!("unexpected mapping"))
+        .unwrap();
+    assert_eq!(
+        data.fluid_ticks().unwrap(),
+        [saved_tick(&plan.queues.ticks[0])]
+    );
+}
+
+fn bound_column() -> (ChunkData, impl Fn(StateId) -> Option<u32> + Copy) {
+    use crate::{
+        level::BuiltinDimension,
+        registry::{RegistrySnapshot, VANILLA_SNAPSHOT},
+    };
+    let mut data = ChunkData::new_flat(
+        ChunkPos::new(-1, 2),
+        -4,
+        24,
+        &[
+            (1, BlockState::new("minecraft:magma_block")),
+            (1, BlockState::new("minecraft:water")),
+            (
+                1,
+                BlockState::new("minecraft:water").with_property("level", "0"),
+            ),
+        ],
+        "minecraft:plains",
+    )
+    .unwrap();
+    let mut rows = vec![Tag::List(Vec::new()); SECTIONS];
+    rows[0] = Tag::List(vec![Tag::Short(0x818)]);
+    data.fields.insert("PostProcessing", Tag::List(rows));
+    data.set_section_light(-4, Some(vec![17; 2048]), Some(vec![255; 2048]))
+        .unwrap();
+    data.mark_lit();
+    let registry = RegistrySnapshot::load(VANILLA_SNAPSHOT).unwrap();
+    let water = registry
+        .block_state_id("minecraft:water", &[("level", "0")])
+        .unwrap();
+    let drag = registry
+        .block_state_id("minecraft:bubble_column", &[("drag", "true")])
+        .unwrap();
+    data.bind_live_blocks(BuiltinDimension::Overworld, registry.into());
+    (data, move |id| match id {
+        SOURCE => Some(water),
+        DRAG => Some(drag),
+        _ => None,
+    })
+}
+
+#[test]
+#[ignore = "requires local 26.3 registry"]
+fn downward_column_and_water_neighbors_survive_save_together() {
+    let (mut data, map) = bound_column();
+    let mut transition = column();
+    let old = change(
+        saved_tick(&transition.queues.ticks.remove(1)),
+        "t",
+        Tag::Int(-9),
+    );
+    data.set_fluid_ticks(vec![old.clone()]);
+    let mut expected = vec![old];
+    expected.extend(transition.queues.ticks.iter().map(saved_tick));
+    assert!(data.is_lit());
+    data.apply_terrain_transition(&transition, map).unwrap();
+    assert_eq!(data.block_revision(), 2);
+    assert!(!data.is_lit());
+    assert!(data.block_light(-8, -63, 40).is_none());
+    assert!(data.sky_light(-8, -63, 40).is_none());
+    assert!(data.apply_terrain_transition(&transition, map).is_err());
+    let saved = ChunkData::from_nbt(data.into_nbt()).unwrap();
+    for [x, y, z] in [BASE, TOP] {
+        assert_eq!(
+            saved.block(x, y, z),
+            Some(&BlockState::new("minecraft:bubble_column"))
+        );
+    }
+    assert_eq!(
+        saved.heightmap("WORLD_SURFACE", -8, 40, 384).unwrap(),
+        Some(-61)
+    );
+    assert_eq!(
+        saved.heightmap("OCEAN_FLOOR", -8, 40, 384).unwrap(),
+        Some(-63)
+    );
+    assert_eq!(saved.fluid_ticks().unwrap(), expected);
+    assert!(saved.block_ticks().unwrap().is_empty());
+    assert!(saved.fluid_post_positions().is_none());
+    assert!(saved.block_entities().unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "requires local 26.3 registry"]
+fn rejects_stale_mappings_broken_columns_and_unrelated_callbacks_atomically() {
+    let (mut data, map) = bound_column();
+    let before = data.to_nbt();
+    let mut transition = column();
+    assert!(
+        data.apply_terrain_transition(&transition, |_| None)
+            .is_err()
+    );
+    // The same marks and mapping cannot authorize an edit on flowing water.
+    let mut stale = data.clone();
+    stale
+        .set_block(
+            BASE[0],
+            BASE[1],
+            BASE[2],
+            BlockState::new("minecraft:water").with_property("level", "1"),
+        )
+        .unwrap();
+    let mut stale = ChunkData::from_nbt(stale.into_nbt()).unwrap();
+    stale.live_blocks = data.live_blocks.clone();
+    let stale_before = stale.to_nbt();
+    assert!(stale.apply_terrain_transition(&transition, map).is_err());
+    assert_eq!(stale.to_nbt(), stale_before);
+    assert!(
+        data.apply_terrain_transition(&transition, |id| map(if id == SOURCE {
+            DRAG
+        } else {
+            SOURCE
+        }))
+        .is_err()
+    );
+    transition.changes[1].after = SOURCE;
+    assert!(data.apply_terrain_transition(&transition, map).is_err());
+    transition.changes[1].after = DRAG;
+    transition.changes[1].before = DRAG;
+    assert!(data.apply_terrain_transition(&transition, map).is_err());
+    for position in [
+        BASE,
+        [-16, -63, 40],
+        [-8, -64, 40],
+        [-8, 319, 40],
+        [-7, -62, 40],
+    ] {
+        let mut transition = column();
+        transition.changes[1].position = position;
+        assert!(data.apply_terrain_transition(&transition, map).is_err());
+    }
+    let mut missing = column();
+    missing.changes.truncate(1);
+    assert!(data.apply_terrain_transition(&missing, map).is_err());
+    for bad in [
+        tick(Kind::Water, [-9, -62, 39], 9),
+        tick(Kind::Water, [-8, -64, 40], 9),
+        tick(Kind::Gravel, [-9, -62, 40], 9),
+        tick(Kind::Water, [-9, -62, 40], 8),
+    ] {
+        let mut invalid = column();
+        invalid.queues.ticks[9] = bad;
+        assert!(data.apply_terrain_transition(&invalid, map).is_err());
+    }
+    assert_eq!(data.to_nbt(), before);
+    assert_eq!(data.block_revision(), 0);
+    let occupied = Tag::Compound(
+        [
+            ("id", Tag::String("minecraft:chest".into())),
+            ("x", Tag::Int(TOP[0])),
+            ("y", Tag::Int(TOP[1])),
+            ("z", Tag::Int(TOP[2])),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    data.fields
+        .insert("block_entities", Tag::List(vec![occupied]));
+    let before = data.to_nbt();
+    assert!(data.apply_terrain_transition(&column(), map).is_err());
+    assert_eq!(data.to_nbt(), before);
+    assert!(data.is_lit());
 }
