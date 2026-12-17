@@ -707,7 +707,18 @@ fn dry_anchor_destroys_and_ignites_while_waterlogging_protects_terrain() {
         let pos = ChunkPos::new(2, 2);
         let mut file = RegionFile::open(dir.path(), pos.into()).unwrap();
         let chunk = file.read_chunk(pos).unwrap().unwrap();
-        assert_eq!(*chunk.block(40, 64, 42).unwrap().name(), "minecraft:air");
+        let anchor = chunk.block(40, 64, 42).unwrap();
+        let anchor_name = anchor.name().to_string_lossy();
+        if wet {
+            // Water from the adjacent waterlogged stairs may already flow into
+            // the cleared anchor cell before shutdown stops ticking.
+            assert!(
+                matches!(anchor_name.as_str(), "minecraft:air" | "minecraft:water"),
+                "unexpected anchor cell after wet blast: {anchor_name}"
+            );
+        } else {
+            assert_eq!(anchor_name, "minecraft:air");
+        }
         if wet {
             assert_eq!(
                 *chunk
