@@ -455,3 +455,27 @@ the same 81 input columns. The center 25 outputs contain blocks, quart
 biomes and requests for block ticks before activation. Compare each
 replay against both stock saves. These observations cannot establish
 the live ordering of a different request.
+
+## Mounted block and fluid updates
+
+Use the [stock control](https://github.com/RustoliaMC/CrabGen/blob/36e13523c743f15b9e62cb9e9eb2cff60a27241e/docs/project/scheduled-ticks-26.3.md)
+to distinguish a generation request from its later dispatch. With
+the local Java registry, fluid snapshot and generation cache in place,
+run the ignored test on a disposable primary Java mount.
+
+```sh
+cargo test --locked --release -p rustolia --lib mounted_generated_ticks -- --ignored --nocapture --test-threads=1
+```
+
+The test prepares three block and three fluid requests with CrabGen,
+then replaces the lower bubble quietly before mounting. The owner is
+paused for explicit simulation passes. In-place Java water and bubble
+block requests wait for a dispatcher with fluid notifications and for
+the immediate writer neighborhood to clear. The test checks the
+resulting water and outlet, then closes and reopens the save to detect
+duplicate effects. Ordinary detached copies remain outside this path.
+
+The current guard retains mounted sand and gravel requests, including
+two over stone which stock consumes at tick 2. The control covers a
+supported floor only. Keep falling-entity behavior and additional
+block callbacks open until their execution is verified.

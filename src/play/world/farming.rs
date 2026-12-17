@@ -535,6 +535,15 @@ impl<'a> Patch<'a> {
                 }
             }
         }
+        Self::with_terrain(sim, ground, terrain, writing)
+    }
+
+    fn with_terrain(
+        sim: &'a mobs::Simulation,
+        ground: &'a ground::Ground,
+        terrain: HashMap<ChunkPos, Arc<ChunkData>>,
+        writing: HashSet<ChunkPos>,
+    ) -> Self {
         let live = sim.reload.current();
         Self {
             sim,
@@ -793,6 +802,43 @@ impl Scheduled<'_> {
     ) -> io::Result<()> {
         let mut patch = Patch::new(self.sim, chunks, ground);
         for (pos, expected) in ticks {
+            if matches!(expected, bubble::WATER | bubble::COLUMN)
+                && let Some(loaded) = chunks.get(&cell(pos))
+                && loaded.copied
+            {
+                // The mounted callback reads one vertical line, independent
+                // of the ordinary farm patch. Read at dispatch so an earlier
+                // tick can make this request stale.
+                if loaded.editable
+                    && power.allows_chunk(loaded)
+                    && loaded.writing.strong_count() == 0
+                    && let Some(flow) = self.flow
+                {
+                    let data = loaded.chunk.read().unwrap().clone();
+                    let [x, y, z] = pos;
+                    let Some(state) = data.block(x, y, z).filter(|s| *s.name() == expected) else {
+                        continue;
+                    };
+                    let state = state.clone();
+                    let mut column = Patch::with_terrain(
+                        self.sim,
+                        ground,
+                        HashMap::from([(cell(pos), data)]),
+                        HashSet::new(),
+                    );
+                    bubble::tick(&mut column, pos, &state)?;
+                    if !column.batch.edits.is_empty() {
+                        column.finish(chunks)?.publish(
+                            self.sim,
+                            chunks,
+                            ground,
+                            Some(flow),
+                            Some(power),
+                        )?;
+                    }
+                }
+                continue;
+            }
             if expected == crate::chunk::heart::ID {
                 patch
                     .finish(chunks)?

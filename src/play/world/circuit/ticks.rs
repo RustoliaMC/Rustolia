@@ -121,6 +121,7 @@ struct Container {
     updates: Vec<Update>,
     ready: Vec<Ready>,
     future: bool,
+    awaiting_dispatcher: bool,
 }
 
 impl Container {
@@ -135,7 +136,7 @@ impl Container {
         let mut snapshot = loaded.chunk.write().unwrap();
         let entries = snapshot.block_ticks().map_err(io::Error::other)?;
         let mut saved = Vec::with_capacity(entries.len());
-        let mut active = false;
+        let mut active = self.awaiting_dispatcher;
         let orders = &mut loaded.circuit.orders;
         for (index, (entry, update)) in entries.iter().zip(self.updates).enumerate() {
             if matches!(update, Update::Remove) {
@@ -195,19 +196,50 @@ impl Simulation {
 }
 
 impl TickIndex {
+    #[cfg(test)]
     pub(super) fn collect(
+        &mut self,
+        chunks: &mut Chunks,
+        dirty: &Dirty,
+        keys: Vec<ChunkPos>,
+        limit: usize,
+    ) -> io::Result<Vec<Tick>> {
+        self.collect_for_world(chunks, dirty, keys, limit, false)
+    }
+
+    pub(super) fn collect_for_world(
         &mut self,
         chunks: &mut Chunks,
         dirty: &Dirty,
         mut keys: Vec<ChunkPos>,
         limit: usize,
+        mounted_bubbles: bool,
     ) -> io::Result<Vec<Tick>> {
+        // A vertical bubble edit also asks the fluid simulation to notify
+        // adjacent cells. Match its one-chunk write fence, including dormant
+        // holders, before detaching or aging a mounted block request.
+        let mut blocked = HashSet::new();
+        if mounted_bubbles {
+            for (key, loaded, _) in chunks.clocks() {
+                if loaded.writing.strong_count() != 0 {
+                    for dz in -1..=1 {
+                        for dx in -1..=1 {
+                            blocked.insert(ChunkPos::new(
+                                key.x.saturating_add(dx),
+                                key.z.saturating_add(dz),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         self.sync(chunks, |loaded| loaded.circuit.registration);
         keys.sort_by_key(|key| (key.z, key.x));
         let mut containers = HashMap::new();
         let mut eligible = HashMap::new();
         for &key in &keys {
-            if let Some(container) = chunks.get_mut(&key).unwrap().advance(key, true)? {
+            let bubbles = mounted_bubbles && !blocked.contains(&key);
+            if let Some(container) = chunks.get_mut(&key).unwrap().advance(key, true, bubbles)? {
                 self.add(key);
                 if !container.ready.is_empty() {
                     eligible.insert(key, container.head());
@@ -230,7 +262,7 @@ impl TickIndex {
                 if loaded.editable
                     && !loaded.copied
                     && loaded.writing.strong_count() == 0
-                    && let Some(container) = loaded.advance(key, false)?
+                    && let Some(container) = loaded.advance(key, false, false)?
                 {
                     container.publish(loaded, dirty)?;
                 }
@@ -364,7 +396,12 @@ impl Loaded {
         Ok(())
     }
 
-    fn advance(&mut self, key: ChunkPos, ticking: bool) -> io::Result<Option<Container>> {
+    fn advance(
+        &mut self,
+        key: ChunkPos,
+        ticking: bool,
+        mounted_bubbles: bool,
+    ) -> io::Result<Option<Container>> {
         self.circuit.unpacked |= ticking;
         self.circuit.advance_clock();
         if self.circuit.active == Some(false) {
@@ -375,9 +412,26 @@ impl Loaded {
         let mut ready = Vec::new();
         let mut updates = Vec::new();
         let mut future = false;
+        let mut awaiting_dispatcher = false;
         let pending = self.circuit.pending_count();
         for (index, entry) in entries.iter().enumerate().skip(pending) {
             if let Some(mut tick) = Tick::read(key, entry) {
+                if self.copied {
+                    // No mounted falling-entity lifecycle. Keep the original
+                    // records in place even if a different tick is due.
+                    if matches!(tick.name.as_str(), "minecraft:sand" | "minecraft:gravel") {
+                        continue;
+                    }
+                    if !mounted_bubbles
+                        && matches!(
+                            tick.name.as_str(),
+                            "minecraft:water" | "minecraft:bubble_column"
+                        )
+                    {
+                        awaiting_dispatcher = true;
+                        continue;
+                    }
+                }
                 if updates.is_empty() {
                     self.circuit.ensure_orders(entries.len());
                     updates.resize(entries.len(), Update::Preserve);
@@ -396,8 +450,10 @@ impl Loaded {
             }
         }
         if updates.is_empty() {
-            self.circuit.active = Some(false);
-            self.circuit.registration = None;
+            if !awaiting_dispatcher {
+                self.circuit.active = Some(false);
+                self.circuit.registration = None;
+            }
             return Ok(None);
         }
         // ScheduledTick.DRAIN_ORDER, reversed so pop() takes the earliest.
@@ -406,7 +462,8 @@ impl Loaded {
             key,
             updates,
             ready,
-            future,
+            future: future || awaiting_dispatcher,
+            awaiting_dispatcher,
         }))
     }
 }

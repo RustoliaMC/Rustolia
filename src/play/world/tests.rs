@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
 mod copied_heightmaps;
+#[cfg(any(windows, target_os = "linux"))]
+mod crabgen_ticks;
 mod farm_reload;
 mod fire_schedule;
 mod lava_ignition;

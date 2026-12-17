@@ -343,7 +343,7 @@ impl World {
 }
 
 impl Simulation {
-    fn allows_chunk(&self, loaded: &Loaded) -> bool {
+    pub(super) fn allows_chunk(&self, loaded: &Loaded) -> bool {
         !loaded.copied || self.in_place_java
     }
 
@@ -1648,7 +1648,13 @@ impl Simulation {
     ) -> io::Result<()> {
         // Collect all due blocks before applying any. A lamp scheduled
         // by a button release must keep its full four ticks of delay.
-        let due = index.collect(chunks, &self.dirty, keys, ticks::MAX_TICKS)?;
+        let due = index.collect_for_world(
+            chunks,
+            &self.dirty,
+            keys,
+            ticks::MAX_TICKS,
+            self.in_place_java && farming.as_ref().is_some_and(|farm| farm.flow.is_some()),
+        )?;
         for tick in &due {
             if let Some(ty) = pending(&tick.name) {
                 chunks
