@@ -100,6 +100,10 @@ On player movement, an old view can provide immutable neighbors. A
 previously visible target can receive a queue-only update when it still
 holds the original generated image, the same publication is resident,
 no unsaved write is pending and both queues are idle before unpacking.
+A concurrent light publication can replace neighboring images. When
+an image in the read set changes on the same holder, the worker plans
+again from the visible snapshots at most once. The owner still checks
+all nine identities. A changed target loses its fresh-image eligibility.
 The owner discards any idle fluid cache so the revised saved ticks load
 together. Active queues and visible changes requiring client updates
 remain deferred. This does not retroactively activate saved worlds.

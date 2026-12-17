@@ -77,22 +77,32 @@ impl Batch {
         else {
             return Ok(());
         };
-        let mut sources = Images::new();
-        let mut retained = HashMap::new();
-        for (&pos, publication) in visible {
-            if let Ok(image) = publication.read()
-                && image.has_live_blocks()
-            {
-                sources.insert(pos, Arc::clone(&image));
-                retained.insert(pos, Arc::downgrade(publication));
+        // A send tile may publish light between planning and the owner turn.
+        // Rebuild from the new images once, off-owner. Further churn defers
+        // activation. A successful target has lost its fresh-image identity
+        // and cannot receive a second queue on the retry.
+        for _ in 0..2 {
+            let mut sources = Images::new();
+            let mut retained = HashMap::new();
+            for (&pos, publication) in visible {
+                if let Ok(image) = publication.read()
+                    && image.has_live_blocks()
+                {
+                    sources.insert(pos, Arc::clone(&image));
+                    retained.insert(pos, Arc::downgrade(publication));
+                }
+            }
+            let batch = Self::plan(generator, center, sources, retained);
+            if batch.replacements.is_empty() {
+                break;
+            }
+            let dirty = world.dirty.clone();
+            let changed = world.call(center, move |chunks| batch.install(chunks, &dirty))?;
+            if !changed {
+                break;
             }
         }
-        let batch = Self::plan(generator, center, sources, retained);
-        if batch.replacements.is_empty() {
-            return Ok(());
-        }
-        let dirty = world.dirty.clone();
-        world.call(center, move |chunks| batch.install(chunks, &dirty))
+        Ok(())
     }
 
     fn plan(
@@ -146,10 +156,13 @@ impl Batch {
 
     /// One owner turn and one existing Dirty publication guard. Validate
     /// every read set before replacing the first image, since they overlap.
-    pub(super) fn install(mut self, chunks: &mut Chunks, dirty: &Dirty) {
+    /// Return true if an unchanged holder acquired a different image in
+    /// the read set of a retained target. Never install from the stale set.
+    pub(super) fn install(mut self, chunks: &mut Chunks, dirty: &Dirty) -> bool {
         if self.replacements.is_empty() {
-            return;
+            return false;
         }
+        let mut changed = false;
         self.sources.retain(|pos, original| {
             chunks.get(pos).is_some_and(|loaded| {
                 loaded.editable
@@ -158,10 +171,17 @@ impl Batch {
                         || loaded.liquid.is_none() && loaded.circuit.registration.is_none(),
                         |held| held.as_ptr() == Arc::as_ptr(&loaded.chunk),
                     )
-                    && loaded
-                        .chunk
-                        .read()
-                        .is_ok_and(|current| Arc::ptr_eq(&current, original))
+                    && loaded.chunk.read().is_ok_and(|current| {
+                        if Arc::ptr_eq(&current, original) {
+                            return true;
+                        }
+                        if self.retained.contains_key(pos)
+                            && neighbors(*pos).any(|p| self.replacements.contains_key(&p))
+                        {
+                            changed = true;
+                        }
+                        false
+                    })
             })
         });
         for (pos, updated) in self.replacements {
@@ -197,6 +217,7 @@ impl Batch {
                 dirty.mark(pos, loaded);
             }
         }
+        changed
     }
 }
 
@@ -238,8 +259,25 @@ mod tests {
             let mut stale = batch();
             let east = ChunkPos::new(CENTER.x + 1, CENTER.z);
             stale.retained.insert(east, Arc::downgrade(&original));
-            stale.install(chunks, &dirty);
+            assert!(!stale.install(chunks, &dirty));
             unchanged();
+
+            // Same holder and same block states, but the adjacent stream
+            // published a new image between planning and installation.
+            let east_holder = chunks[&east].chunk.clone();
+            let earlier = sources[&east].clone();
+            let newer = Arc::new((*earlier).clone());
+            *east_holder.write().unwrap() = newer.clone();
+            assert!(batch().install(chunks, &dirty));
+            unchanged();
+            let mut retry = batch();
+            retry.sources.insert(east, newer);
+            let retry_dirty = Dirty::default();
+            assert!(!retry.install(chunks, &retry_dirty));
+            assert!(Arc::ptr_eq(&publication.read().unwrap(), &updated));
+            assert!(retry_dirty.pending(CENTER).is_some());
+            *east_holder.write().unwrap() = earlier;
+            *publication.write().unwrap() = before.clone();
 
             let writer = chunks.get_mut(&CENTER).unwrap().begin_write();
             batch().install(chunks, &dirty);
