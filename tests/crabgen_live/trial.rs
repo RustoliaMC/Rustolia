@@ -65,6 +65,7 @@ fn check_vault(chunk: &ChunkData) {
         entity.get("id"),
         Some(&Tag::String("minecraft:vault".into()))
     );
+    assert_eq!(entity.get("keepPacked"), Some(&Tag::Byte(0)));
     let config = compound(entity, "config");
     assert_eq!(
         compound(config, "key_item").get("id"),

@@ -67,7 +67,17 @@ impl Pending {
                 }
                 _ => match here.name {
                     "minecraft:sand" | "minecraft:red_sand" | "minecraft:gravel" => (true, false),
-                    "minecraft:water" | "minecraft:lava" => (false, here.source || other.source),
+                    "minecraft:mangrove_roots" => (false, here.source),
+                    "minecraft:water" | "minecraft:lava" => {
+                        let bubble = here.name == "minecraft:water"
+                            && here.source
+                            && other.pos[1] < here.pos[1]
+                            && matches!(
+                                other.name,
+                                "minecraft:magma_block" | "minecraft:soul_sand"
+                            );
+                        (bubble, here.source || other.source)
+                    }
                     _ => continue,
                 },
             };
@@ -157,6 +167,60 @@ mod tests {
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].pos, far.pos);
         assert!(fluids.is_empty());
+    }
+
+    #[test]
+    fn wet_root_requests_coalesce_on_either_side_of_a_face() {
+        let mut pending = Pending::default();
+        let mut blocks = Vec::new();
+        let mut fluids = Vec::new();
+        let root = Side {
+            name: "minecraft:mangrove_roots",
+            distance: None,
+            ..LEAF
+        };
+        pending.enqueue([root, LOG], &mut blocks, &mut fluids);
+        assert!(fluids.is_empty());
+        let wet = Side {
+            source: true,
+            ..root
+        };
+        pending.enqueue([LOG, wet], &mut blocks, &mut fluids);
+        pending.enqueue([wet, LOG], &mut blocks, &mut fluids);
+        assert!(blocks.is_empty());
+        assert_eq!(fluids, [SpringTick::immediate(wet.pos, wet.state)]);
+    }
+
+    #[test]
+    fn water_over_bubble_support_uses_both_proto_queues() {
+        let water = Side {
+            name: "minecraft:water",
+            distance: None,
+            source: true,
+            ..LEAF
+        };
+        for name in ["minecraft:magma_block", "minecraft:soul_sand"] {
+            let side = Side {
+                name,
+                distance: None,
+                ..LOG
+            };
+            let below = Side {
+                pos: [-1, 64, 0],
+                ..side
+            };
+            let mut pending = Pending::default();
+            let mut blocks = Vec::new();
+            let mut fluids = Vec::new();
+            pending.enqueue([side, water], &mut blocks, &mut fluids);
+            assert!(blocks.is_empty());
+            pending.enqueue([water, below], &mut blocks, &mut fluids);
+            assert_eq!(fluids, [SpringTick::immediate(water.pos, water.state)]);
+            assert_eq!(blocks.len(), 1);
+            assert_eq!(blocks[0].id, water.name);
+            assert_eq!(blocks[0].pos, water.pos);
+            assert_eq!(blocks[0].delay, 0);
+        }
     }
 
     #[test]

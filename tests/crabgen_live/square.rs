@@ -4,8 +4,11 @@
 //! optionally crops the 32×32 square to a smaller side, starting at (1008,1008).
 //! CRABGEN_SQUARE_SEED_ZERO_263=1 selects a seed-zero square around the origin.
 //! Side 32 spans -16..=15 and side 3 captures -2..=0 in a single owner turn.
-use super::{PLAYER, SEED, TIMEOUT, capture_chunk, write_configured};
+//! CRABGEN_SQUARE_STRUCTURES_263=1 enables structures for either seed. Set
+//! RUSTOLIA_DATA_DIR when template snapshots are outside target/registry.
+use super::{Arrival, PLAYER, SEED, TIMEOUT, capture_chunk, write_configured};
 use rustolia::{
+    generation::TerrainMetrics,
     play::{DedicatedWorld, LocalServer, PlaySettings, WorldAccess},
     properties::ServerProperties,
     region::ChunkPos,
@@ -14,6 +17,7 @@ use rustolia::{
     ticket::ENTITY_TICKING_LEVEL,
 };
 use std::{
+    collections::BTreeSet,
     env, fs, io,
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
@@ -26,6 +30,15 @@ struct Square {
     low: i32,
     side: i32,
     seed: i64,
+    structures: bool,
+}
+
+fn flag(key: &str) -> bool {
+    match env::var_os(key) {
+        None => false,
+        Some(value) if value == "1" => true,
+        _ => panic!("set {key}=1 or leave it unset"),
+    }
 }
 
 impl Square {
@@ -34,18 +47,16 @@ impl Square {
             v.to_str().unwrap().parse::<i32>().expect("square side")
         });
         assert!((1..=32).contains(&side));
-        match env::var_os("CRABGEN_SQUARE_SEED_ZERO_263") {
-            None => Self {
-                low: 1008,
-                side,
-                seed: SEED,
-            },
-            Some(value) if value == "1" => Self {
-                low: -(side + 1) / 2,
-                side,
-                seed: 0,
-            },
-            _ => panic!("set CRABGEN_SQUARE_SEED_ZERO_263=1 or leave it unset"),
+        let (low, seed) = if flag("CRABGEN_SQUARE_SEED_ZERO_263") {
+            (-(side + 1) / 2, 0)
+        } else {
+            (1008, SEED)
+        };
+        Self {
+            low,
+            side,
+            seed,
+            structures: flag("CRABGEN_SQUARE_STRUCTURES_263"),
         }
     }
 }
@@ -163,6 +174,30 @@ fn window(
     Ok(written)
 }
 
+fn check_starts(square: Square, pass: i32, metrics: TerrainMetrics) {
+    if !square.structures {
+        assert_eq!(metrics.structure_owners, 0);
+        assert_eq!(metrics.structure_starts, 0);
+        return;
+    }
+    // Each forced 5×5 window requires a radius-eight start neighborhood
+    // around every target. Count overlaps once. Other terrain inputs,
+    // cache evictions and templates can all increase the observed count.
+    let required = centers(square, pass)
+        .flat_map(|center| grid(center, 2 + 8))
+        .collect::<BTreeSet<_>>();
+    eprintln!(
+        "Pass {pass} requires at least {} start owners, observed {metrics:?}",
+        required.len()
+    );
+    assert!(metrics.structure_owners >= required.len() as u64);
+    // An arbitrary small square can have no accepted starts. This owner
+    // has independent stock evidence from the seed-12345 trial capture.
+    if square.seed == SEED && required.contains(&Arrival::Trial.center()) {
+        assert!(metrics.structure_starts > 0);
+    }
+}
+
 fn run_pass(
     registry: Arc<RegistrySnapshot>,
     square: Square,
@@ -170,16 +205,21 @@ fn run_pass(
     output: &Path,
 ) -> io::Result<usize> {
     let root = tempfile::tempdir()?;
-    write_configured(&root.path().join("world"), PLAYER, square.seed, false)?;
+    write_configured(
+        &root.path().join("world"),
+        PLAYER,
+        square.seed,
+        square.structures,
+    )?;
     let raw = format!(
         "server-ip=127.0.0.1\nserver-port=0\nonline-mode=false\nlevel-name=world\n\
-          level-type=minecraft:normal\nlevel-seed={}\ngenerate-structures=false\n\
+          level-type=minecraft:normal\nlevel-seed={}\ngenerate-structures={}\n\
           view-distance=2\nsimulation-distance=2\n",
-        square.seed
+        square.seed, square.structures
     );
     let properties = ServerProperties::from_bytes(raw.as_bytes())?;
     assert_eq!(properties.world_seed, square.seed);
-    assert!(!properties.generate_structures);
+    assert_eq!(properties.generate_structures, square.structures);
     let server = LocalServer::with_properties(
         DedicatedWorld::resolve(root.path(), &properties)?,
         registry,
@@ -198,8 +238,14 @@ fn run_pass(
     });
     // A paused owner doesn't expire one-tick ticket removals. Close each
     // world before starting the next pass, including on a failed write.
+    let metrics = server
+        .world_access()
+        .crabgen_metrics()
+        .expect("mounted CrabGen provider");
     server.shutdown()?;
-    result
+    let written = result?;
+    check_starts(square, pass, metrics);
+    Ok(written)
 }
 
 #[test]
@@ -209,10 +255,11 @@ fn frozen_forced_owner_square() -> io::Result<()> {
         PathBuf::from(env::var_os("CRABGEN_SQUARE_CAPTURE_263").expect("new capture directory"));
     let square = Square::requested();
     eprintln!(
-        "Seed {}, {}..={} on both axes",
+        "Seed {}, {}..={} on both axes, structures={}",
         square.seed,
         square.low,
-        square.low + square.side - 1
+        square.low + square.side - 1,
+        square.structures
     );
     let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
     assert_eq!(registry.data_version(), 5023);

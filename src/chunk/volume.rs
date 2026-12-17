@@ -344,6 +344,25 @@ impl ChunkData {
         Ok(())
     }
 
+    /// Only call on a newly generated preview after it reaches FULL.
+    /// Existing flags, deferred placeholders and opaque records must survive.
+    pub(crate) fn mark_generated_block_entities_live(&mut self, registry: &RegistrySnapshot) {
+        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+            return;
+        };
+        for entity in entities {
+            if let Tag::Compound(record) = entity
+                && record.get("keepPacked").is_none()
+                && let Some(Tag::String(id)) = record.get("id")
+                && registry
+                    .id("minecraft:block_entity_type", &id.to_string_lossy())
+                    .is_some()
+            {
+                record.insert("keepPacked", Tag::Byte(0));
+            }
+        }
+    }
+
     /// Never advertise the prototype as a completed Java chunk on disk.
     pub(crate) fn preview_nbt(&self) -> Compound {
         let mut data = self.to_nbt();
@@ -365,4 +384,47 @@ fn pending_tick([x, y, z]: [i32; 3], id: &str, delay: i32, priority: i32) -> Tag
         .into_iter()
         .collect(),
     )
+}
+
+#[test]
+fn fresh_block_entity_flags_leave_packed_and_reopened_records_unchanged() {
+    let mut chunk = ChunkData::new_flat(
+        ChunkPos::new(0, 0),
+        0,
+        1,
+        &[(1, BlockState::new("minecraft:barrel"))],
+        "minecraft:plains",
+    )
+    .unwrap();
+    chunk
+        .fields
+        .insert("rustolia:terrain", Tag::String("trial_chambers".into()));
+    let record = |x, id: &str, flag: Option<i8>| {
+        let mut fields = Compound::new();
+        fields.insert("id", Tag::String(id.into()));
+        fields.insert("x", Tag::Int(x));
+        fields.insert("y", Tag::Int(0));
+        fields.insert("z", Tag::Int(0));
+        if let Some(value) = flag {
+            fields.insert("keepPacked", Tag::Byte(value));
+        }
+        Tag::Compound(fields)
+    };
+    let barrel = "minecraft:barrel";
+    let original = vec![
+        record(0, barrel, None),
+        record(1, barrel, Some(1)),
+        record(2, "DUMMY", None),
+    ];
+    chunk
+        .fields
+        .insert("block_entities", Tag::List(original.clone()));
+    let mut reopened = ChunkData::from_nbt(chunk.preview_nbt()).unwrap();
+    reopened.prepare_preview("trial_chambers").unwrap();
+    assert_eq!(reopened.block_entities().unwrap(), original);
+
+    chunk.mark_generated_block_entities_live(&crate::registry::heightmap_registry());
+    let mut expected = original;
+    expected[0] = record(0, barrel, Some(0));
+    assert_eq!(chunk.block_entities().unwrap(), expected);
 }

@@ -38,10 +38,7 @@ impl LoadCache {
         pos: ChunkPos,
     ) -> io::Result<Arc<ChunkData>> {
         self.get_or_generate(pos, || {
-            let mut chunk = generator.generate(pos)?;
-            chunk
-                .prepare_preview(generator.stage())
-                .map_err(io::Error::other)?;
+            let chunk = generator.generate_fresh_preview(pos)?;
             Save::validate_dimension(&chunk, false, generator.dimension())?;
             Ok(Arc::new(chunk))
         })

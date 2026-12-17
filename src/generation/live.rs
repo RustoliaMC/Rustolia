@@ -71,6 +71,19 @@ pub(super) struct LiveTerrain {
 }
 
 impl Generator {
+    /// Promote only pristine generated terrain here. A stored preview uses
+    /// the same stage label but retains its original block entity payloads.
+    pub(crate) fn generate_fresh_preview(&self, pos: ChunkPos) -> io::Result<ChunkData> {
+        let mut chunk = self.generate(pos)?;
+        chunk
+            .prepare_preview(self.stage())
+            .map_err(io::Error::other)?;
+        if self.live.is_some() {
+            chunk.mark_generated_block_entities_live(&self.registry);
+        }
+        Ok(chunk)
+    }
+
     pub(crate) fn activated_terrain(
         &self,
         pos: ChunkPos,
