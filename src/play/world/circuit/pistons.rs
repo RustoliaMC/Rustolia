@@ -42,9 +42,9 @@ fn local(loaded: &mut Loaded) -> &mut State {
     loaded.circuit.pistons.get_or_insert_with(Default::default)
 }
 
-fn active(loaded: &Loaded, key: ChunkPos, live: &TickWorld) -> bool {
+fn active(sim: &Simulation, loaded: &Loaded, key: ChunkPos, live: &TickWorld) -> bool {
     loaded.editable
-        && !loaded.copied
+        && sim.allows_chunk(loaded)
         && loaded.writing.strong_count() == 0
         && live.owns(key)
         && live.chunk_state(key).is_some_and(|s| {
@@ -176,7 +176,7 @@ impl Simulation {
                     .pistons
                     .as_ref()
                     .is_some_and(|s| !s.pending.is_empty())
-                    && active(loaded, key, live)
+                    && active(self, loaded, key, live)
                 {
                     work.append(&mut local(loaded).pending);
                 }
@@ -330,7 +330,7 @@ impl Simulation {
             let Some(loaded) = chunks.get(&key) else {
                 return Ok(true);
             };
-            if loaded.copied || !loaded.editable {
+            if !loaded.editable || !self.allows_chunk(loaded) {
                 return Ok(false);
             }
             if !ctx.live.owns(key) || loaded.writing.strong_count() != 0 {

@@ -10,6 +10,8 @@ const WATER: &str = "minecraft:water_cauldron";
 const LAVA: &str = "minecraft:lava_cauldron";
 const WATER_CHANCE: f32 = 0.17578125;
 const LAVA_CHANCE: f32 = 0.05859375;
+const GROWTH_CHANCE: f32 = 0.011_377_778;
+const MAX_GROWTH_LENGTH: usize = 7;
 const DISTANCE: i32 = 10; // findBlockVertical starts at 1 and stops before 11.
 
 pub(super) fn scheduled(name: &str) -> bool {
@@ -135,14 +137,90 @@ pub(super) fn random_tick(
     pos: Pos,
     random: &mut impl RandomSource,
     timers: &mut fire::schedule::Updates,
-) {
+) -> io::Result<()> {
     if let Some(drip) = transfer(p, pos, random.next_float()) {
         p.batch.events.push((drip.tip, 1504, 0));
         timers.drip(drip.target, drip.name, drip.delay);
     }
-    // SpeleothemBlock rolls for growth after every transfer attempt.
-    // This callback only models liquid transfer, not spike growth.
-    random.next_float();
+    if random.next_float() < GROWTH_CHANCE
+        && let Some(tip) = growth_tip(p, pos)
+    {
+        if random.next_boolean() {
+            pointed::grow(p, tip, 0)?;
+        } else {
+            grow_stalagmite(p, tip)?;
+        }
+    }
+    Ok(())
+}
+
+fn dry(p: &Patch<'_>, state: &BlockState) -> bool {
+    p.registry
+        .chunk_metadata(state)
+        .is_some_and(|m| !m.has_fluid)
+}
+
+fn unmerged(state: &BlockState, downwards: bool) -> bool {
+    *state.name() == POINTED && down(state) == downwards && tip(state)
+}
+
+fn growth_space(p: &Patch<'_>, pos: Pos, downwards: bool) -> bool {
+    read(p, pos).is_some_and(|state| {
+        dry(p, state) && (p.registry.is_air(state) || unmerged(state, !downwards))
+    })
+}
+
+fn growth_tip(p: &Patch<'_>, mut pos: Pos) -> Option<Pos> {
+    let base = offset(pos, 1);
+    if *read(p, base)?.name() != "minecraft:dripstone_block" {
+        return None;
+    }
+    let water = read(p, offset(base, 1))?;
+    let fluid = p
+        .registry
+        .fluid_state(p.registry.chunk_metadata(water)?.fluid_state)?;
+    if fluid.name != "minecraft:water" {
+        return None;
+    }
+    for _ in 0..MAX_GROWTH_LENGTH {
+        let state = read(p, pos)?;
+        if *state.name() != POINTED || !down(state) {
+            return None;
+        }
+        if tip(state) {
+            return (dry(p, state) && growth_space(p, offset(pos, 0), true)).then_some(pos);
+        }
+        pos = offset(pos, 0);
+    }
+    None
+}
+
+fn grow_stalagmite(p: &mut Patch<'_>, mut pos: Pos) -> io::Result<()> {
+    for _ in 0..DISTANCE {
+        pos = offset(pos, 0);
+        let Some(state) = read(p, pos).filter(|state| dry(p, state)) else {
+            break;
+        };
+        if unmerged(state, false) && growth_space(p, offset(pos, 1), false) {
+            return pointed::grow(p, pos, 1);
+        }
+        if p.registry.is_air(state)
+            && read(p, offset(pos, 0)).is_some_and(|base| {
+                p.registry.chunk_metadata(base).is_some_and(|meta| {
+                    meta.sturdy_faces & (1 << 1) != 0
+                        && p.registry
+                            .fluid_state(meta.fluid_state)
+                            .is_none_or(|f| f.name != "minecraft:water")
+                })
+            })
+        {
+            return pointed::grow(p, offset(pos, 0), 1);
+        }
+        if !open(p, state) {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn arriving(p: &Patch<'_>, mut pos: Pos) -> Option<Fluid> {
@@ -256,6 +334,50 @@ fn dripstone_cauldron_checks_source_delay_path_and_natural_fill_veto() -> io::Re
         }
         assert_eq!(p.batch.events.len(), 4);
         assert_eq!(p.batch.events[3], (base, 1047, 0));
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn seeded_dripstone_grows_down_then_builds_a_stalagmite() -> io::Result<()> {
+    use crate::random::LegacyRandomSource;
+    crops::with_owner(Default::default(), |p| {
+        let root = [40, 74, 40];
+        p.set(
+            offset(root, 1),
+            BlockState::new("minecraft:dripstone_block"),
+        )?;
+        p.set([40, 76, 40], BlockState::new("minecraft:water"))?;
+        p.set([40, 71, 40], BlockState::new("minecraft:stone"))?;
+        p.set(
+            root,
+            BlockState::new(POINTED)
+                .with_property("vertical_direction", "down")
+                .with_property("thickness", "tip")
+                .with_property("waterlogged", "false"),
+        )?;
+        let mut timers = fire::schedule::Updates::default();
+        for downwards in [true, false, true] {
+            let seed = (0..10_000)
+                .find(|&seed| {
+                    let mut random = LegacyRandomSource::new(seed);
+                    random.next_float();
+                    random.next_float() < GROWTH_CHANCE && random.next_boolean() == downwards
+                })
+                .unwrap();
+            random_tick(p, root, &mut LegacyRandomSource::new(seed), &mut timers)?;
+        }
+        for (pos, direction, thickness) in [
+            (root, "down", "frustum"),
+            ([40, 73, 40], "down", "tip_merge"),
+            ([40, 72, 40], "up", "tip_merge"),
+        ] {
+            let state = p.block(pos).unwrap();
+            assert_eq!(*state.name(), POINTED);
+            assert_eq!(*state.property("vertical_direction").unwrap(), direction);
+            assert_eq!(*state.property("thickness").unwrap(), thickness);
+        }
         Ok(())
     })
 }

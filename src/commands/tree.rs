@@ -909,6 +909,79 @@ fn clone_child(nodes: &mut Vec<Node<'_>>, index: usize) {
     }
 }
 
+fn execute_branch(nodes: &mut Vec<Node<'_>>, root: usize) {
+    let run = add(nodes, root, "run", REDIRECT, None);
+    nodes[run].redirect = Some(0);
+    let redirect = |nodes: &mut Vec<Node<'_>>, parent, name: &'static str, parser, flags| {
+        let node = add(nodes, parent, name, REDIRECT | flags, parser);
+        nodes[node].redirect = Some(root);
+    };
+    for name in ["as", "at"] {
+        let step = add(nodes, root, name, 0, None);
+        redirect(nodes, step, "targets", Some(6), 0);
+    }
+    for (name, arg, parser) in [
+        ("in", "dimension", 41),
+        ("positioned", "pos", 10),
+        ("rotated", "rot", 29),
+        ("align", "axes", 32),
+        ("anchored", "anchor", 38),
+        ("facing", "pos", 10),
+    ] {
+        let step = add(nodes, root, name, 0, None);
+        redirect(nodes, step, arg, Some(parser), 0);
+        if matches!(name, "positioned" | "rotated") {
+            let as_ = add(nodes, step, "as", 0, None);
+            redirect(nodes, as_, "targets", Some(6), 0);
+        }
+        if name == "facing" {
+            let entity = add(nodes, step, "entity", 0, None);
+            let target = add(nodes, entity, "targets", 0, Some(6));
+            redirect(nodes, target, "anchor", Some(38), 0);
+        }
+    }
+    let on = add(nodes, root, "on", 0, None);
+    for &(name, _) in super::execute::RELATIONS {
+        redirect(nodes, on, name, None, 0);
+    }
+    for name in ["if", "unless"] {
+        let condition = add(nodes, root, name, 0, None);
+        let block = add(nodes, condition, "block", 0, None);
+        let pos = add(nodes, block, "pos", 0, Some(8));
+        redirect(nodes, pos, "block", Some(13), EXEC);
+        let entity = add(nodes, condition, "entity", 0, None);
+        redirect(nodes, entity, "entities", Some(6), EXEC);
+        let dimension = add(nodes, condition, "dimension", 0, None);
+        redirect(nodes, dimension, "dimension", Some(41), EXEC);
+        let score = add(nodes, condition, "score", 0, None);
+        let holder = add(nodes, score, "target", CUSTOM, Some(31));
+        let objective = add(nodes, holder, "targetObjective", 0, Some(24));
+        for op in ["<", "<=", "=", ">=", ">"] {
+            let comparison = add(nodes, objective, op, 0, None);
+            let source = add(nodes, comparison, "source", CUSTOM, Some(31));
+            redirect(nodes, source, "sourceObjective", Some(24), EXEC);
+        }
+        let matches = add(nodes, objective, "matches", 0, None);
+        redirect(nodes, matches, "range", Some(39), EXEC);
+    }
+}
+
+fn teleport_branch(nodes: &mut Vec<Node<'_>>, root: usize) {
+    let direct = add(nodes, root, "location", EXEC, Some(10));
+    add(nodes, root, "destination", EXEC, Some(6));
+    let targets = add(nodes, root, "targets", 0, Some(6));
+    let explicit = add(nodes, targets, "location", EXEC, Some(10));
+    add(nodes, targets, "destination", EXEC, Some(6));
+    for location in [direct, explicit] {
+        add(nodes, location, "rotation", EXEC, Some(29));
+        let facing = add(nodes, location, "facing", 0, None);
+        let entity = add(nodes, facing, "entity", 0, None);
+        let target = add(nodes, entity, "facingEntity", EXEC, Some(6));
+        add(nodes, target, "facingAnchor", EXEC, Some(38));
+        add(nodes, facing, "facingLocation", EXEC, Some(10));
+    }
+}
+
 impl CommandSet {
     /// Payload for play packet 16, excluding ID, framing and compression.
     pub fn tree(self) -> Vec<u8> {
@@ -961,6 +1034,27 @@ impl CommandSet {
                 add(&mut nodes, index, "args", EXEC | CUSTOM, Some(5));
                 index += 1;
                 continue;
+            }
+            match nodes[nodes[index].root].name {
+                "execute" | "teleport" | "setblock" => {
+                    if nodes[index].root == index {
+                        match nodes[index].name {
+                            "execute" => execute_branch(&mut nodes, index),
+                            "teleport" => teleport_branch(&mut nodes, index),
+                            "setblock" => {
+                                let pos = add(&mut nodes, index, "pos", 0, Some(8));
+                                let block = add(&mut nodes, pos, "block", EXEC, Some(12));
+                                for mode in ["replace", "destroy", "keep", "strict"] {
+                                    add(&mut nodes, block, mode, EXEC, None);
+                                }
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                    index += 1;
+                    continue;
+                }
+                _ => {}
             }
             if vanilla_branch(&mut nodes, index) {
                 index += 1;
@@ -1608,30 +1702,13 @@ impl CommandSet {
                 _ if nodes[nodes[index].root].name == "spreadplayers" => {
                     spread_child(&mut nodes, index)
                 }
-                _ if nodes[nodes[index].root].name == "execute" => {
-                    let root = nodes[index].root;
-                    match nodes[index].name {
-                        "execute" => {
-                            let run = add(&mut nodes, index, "run", REDIRECT, None);
-                            nodes[run].redirect = Some(0);
-                            for step in ["as", "at", "in"] {
-                                add(&mut nodes, index, step, 0, None);
-                            }
-                        }
-                        "as" | "at" => {
-                            let target = add(&mut nodes, index, "targets", REDIRECT, Some(6));
-                            nodes[target].redirect = Some(root);
-                        }
-                        "in" => {
-                            let dim = add(&mut nodes, index, "dimension", REDIRECT, Some(41));
-                            nodes[dim].redirect = Some(root);
-                        }
-                        _ => {}
-                    }
-                }
                 "locate" => {
                     add(&mut nodes, index, "structure", 0, None);
                     add(&mut nodes, index, "biome", 0, None);
+                    add(&mut nodes, index, "poi", 0, None);
+                }
+                "poi" if parent == "locate" => {
+                    add(&mut nodes, index, "poi", EXEC, Some(44));
                 }
                 "biome" if parent == "locate" => {
                     add(&mut nodes, index, "biome", EXEC, Some(44));
@@ -1754,10 +1831,6 @@ impl CommandSet {
                 "spawnpoint" => {
                     add(&mut nodes, index, "targets", EXEC, Some(6));
                 }
-                "targets" if parent == "teleport" => {
-                    add(&mut nodes, index, "location", EXEC, Some(10));
-                    add(&mut nodes, index, "destination", EXEC, Some(6));
-                }
                 "targets" if parent == "spawnpoint" => {
                     add(&mut nodes, index, "pos", EXEC, Some(8));
                 }
@@ -1779,9 +1852,6 @@ impl CommandSet {
                 }
                 "say" | "teammsg" => {
                     add(&mut nodes, index, "message", EXEC, Some(20));
-                }
-                "setblock" => {
-                    add(&mut nodes, index, "pos", 0, Some(8));
                 }
                 "pos" if nodes[index].parser == Some(8) => {
                     add(&mut nodes, index, "block", EXEC, Some(12));
@@ -1812,11 +1882,7 @@ impl CommandSet {
                 "pos" if parent == "entity" => {
                     add(&mut nodes, index, "nbt", EXEC, Some(21));
                 }
-                "teleport" => {
-                    add(&mut nodes, index, "location", EXEC, Some(10));
-                    add(&mut nodes, index, "destination", EXEC, Some(6));
-                    add(&mut nodes, index, "targets", 0, Some(6));
-                }
+
                 "time" if nodes[index].flags & EXEC == 0 => {
                     if self.contains(CommandKind::TimeSet) {
                         add(&mut nodes, index, "set", 0, None);
@@ -1931,7 +1997,10 @@ impl CommandSet {
                         bytes.push(0)
                     }
                     6 if nodes[node.root].name == "teleport" => {
-                        bytes.push(u8::from(node.name == "destination"));
+                        bytes.push(u8::from(matches!(
+                            node.name,
+                            "destination" | "facingEntity"
+                        )));
                     }
                     6 if matches!(nodes[node.root].name, "kill" | "tag" | "swing") => bytes.push(0),
                     6 if nodes[node.root].name == "spectate" && node.name == "player" => {
@@ -1950,8 +2019,10 @@ impl CommandSet {
                     6 if matches!(nodes[node.root].name, "data" | "attribute") => bytes.push(1), // entity()
                     6 if nodes[node.parent].name == "query" => bytes.push(3), // player()
                     6 => bytes.push(2), // EntityArgument.players()
+                    31 if nodes[node.root].name == "execute" => bytes.push(0),
                     31 => bytes.push(u8::from(node.name != "target")), // multiple holders
                     43 => bytes.extend(node.bounds.map_or(0, |(min, _)| min).to_be_bytes()),
+                    44 if node.name == "poi" => put_string(&mut bytes, super::locate::POI),
                     44 => put_string(&mut bytes, super::locate::BIOME),
                     45 => put_string(&mut bytes, "minecraft:worldgen/structure"),
                     46 if node.name == "biome" => put_string(&mut bytes, super::locate::BIOME),
@@ -2124,6 +2195,43 @@ mod tests {
         assert_eq!(
             advertised,
             local.tree_with_plugins(&["set", "day", "demo:spawn", "pos"].map(String::from))
+        );
+    }
+}
+
+#[test]
+fn expanded_command_branches_keep_the_existing_default_roots() {
+    let commands = CommandSet::default();
+    assert_eq!(
+        ROOTS
+            .iter()
+            .filter(|name| commands.root_kind(name).is_some())
+            .count(),
+        101
+    );
+    let commands = CommandSet::only(&[
+        CommandKind::Execute,
+        CommandKind::SetBlock,
+        CommandKind::Locate,
+    ]);
+    let tree = commands.tree();
+    for node in [
+        "positioned",
+        "rotated",
+        "anchored",
+        "passengers",
+        "unless",
+        "sourceObjective",
+        "matches",
+        "destroy",
+        "keep",
+        "strict",
+        "minecraft:point_of_interest_type",
+    ] {
+        assert!(
+            tree.windows(node.len())
+                .any(|entry| entry == node.as_bytes()),
+            "{node}"
         );
     }
 }

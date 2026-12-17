@@ -9,6 +9,7 @@ mod bow;
 mod brush;
 mod bundle;
 mod cooldowns;
+mod crossbow;
 mod instruments;
 mod interact;
 mod sounds;
@@ -34,6 +35,10 @@ pub(super) enum Active {
         elapsed: u32,
     },
     Bow {
+        hand: Hand,
+        elapsed: u32,
+    },
+    Crossbow {
         hand: Hand,
         elapsed: u32,
     },
@@ -73,6 +78,7 @@ impl Active {
             | Self::Brush { hand, .. }
             | Self::Bundle { hand, .. }
             | Self::Bow { hand, .. }
+            | Self::Crossbow { hand, .. }
             | Self::Trident { hand, .. } => *hand,
         }
     }
@@ -89,6 +95,9 @@ impl Active {
                 Some(*elapsed as i32)
             }
             Self::Bow { elapsed, .. } if item.id == "minecraft:bow" => Some(*elapsed as i32),
+            Self::Crossbow { elapsed, .. } if item.id == "minecraft:crossbow" => {
+                Some(*elapsed as i32)
+            }
             Self::Brush { elapsed, .. } if item.id == "minecraft:brush" => {
                 Some(i32::from(*elapsed))
             }
@@ -217,6 +226,8 @@ impl Player {
                         && !self.dead()
                         && crate::drops::stack_limit(stack, session.registry).is_ok())
                     .then_some(Active::Bow { hand, elapsed: 0 })
+                } else if stack.id == "minecraft:crossbow" {
+                    self.use_crossbow(session, hand)?
                 } else if stack.is_bundle() {
                     crate::drops::stack_limit(stack, session.registry)
                         .is_ok()
@@ -303,6 +314,8 @@ impl Player {
         }
         if let Active::Bow { hand, elapsed } = active {
             self.release_bow(session, hand, elapsed)?
+        } else if let Active::Crossbow { elapsed, .. } = active {
+            self.load_crossbow(session, slot, elapsed)?;
         } else if let Active::Trident { hand, elapsed } = active {
             self.release_trident(session, hand, elapsed)?
         } else if matches!(active, Active::Spyglass { .. }) {
@@ -445,6 +458,15 @@ impl Player {
                         UseTick::Using { emit: false }
                     }
                 }
+            }
+            Active::Crossbow { elapsed, .. } => {
+                if current.is_none_or(|stack| stack.id != "minecraft:crossbow")
+                    || self.tick_crossbow(session, slot, elapsed)?
+                    || *elapsed >= 72000
+                {
+                    return self.finish_use(session, &active);
+                }
+                UseTick::Using { emit: false }
             }
             Active::Brush { elapsed, .. } => {
                 if current.is_none_or(|stack| stack.id != "minecraft:brush") {

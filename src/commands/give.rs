@@ -1,10 +1,9 @@
-use super::{Command, CommandError, RegistrySnapshot, UNKNOWN, block};
+use super::{Command, CommandError, RegistrySnapshot, block};
 use crate::player_data::Item;
 
 pub(crate) mod components;
 
-// Resolve player names during dispatch against the live roster. Here
-// only accept a single player name or the invoking player selector.
+// Legacy player arguments accept a single name or the invoking player.
 pub(super) fn target_name(value: &str) -> bool {
     value == "@s"
         || ((1..=16).contains(&value.len())
@@ -44,10 +43,7 @@ pub(super) fn parse<'a>(
     args: &'a str,
     registry: &RegistrySnapshot,
 ) -> Result<Command, DispatchError<'a>> {
-    let (target, rest) = args.split_once(' ').ok_or(UNKNOWN)?;
-    if !target_name(target) {
-        return Err(CommandError("Expected a player name or @s").into());
-    }
+    let (target, rest) = super::execute::target_prefix(args, true)?;
     let (raw, patch, tail) = components::parse(rest, registry)?;
     let amount = tail.strip_prefix(' ').unwrap_or("1");
     let name = block::qualified(raw);
@@ -91,4 +87,29 @@ pub(super) fn parse<'a>(
         item,
         count,
     })
+}
+
+#[test]
+fn give_consumes_a_complete_selector_before_the_item() {
+    assert_eq!(
+        super::execute::target_prefix(r#"@e[type=player,name="Alex Example"] diamond 1"#, true),
+        Ok((r#"@e[type=player,name="Alex Example"]"#, "diamond 1"))
+    );
+    for selector in ["@a", "@p", "@r", "@s", "Alex"] {
+        let input = format!("{selector} diamond 1");
+        assert_eq!(
+            super::execute::target_prefix(&input, true),
+            Ok((selector, "diamond 1"))
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a vanilla registry snapshot"]
+fn give_all_parses_a_validated_item() -> std::io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    assert!(matches!(parse("@a diamond 1", &registry).unwrap(),
+        Command::Give { target, item: Some(item), count: 1 }
+            if target == "@a" && item.id == "minecraft:diamond"));
+    Ok(())
 }

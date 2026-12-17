@@ -228,7 +228,7 @@ impl Simulation {
                 .pistons
                 .as_ref()
                 .is_some_and(|q| !q.moving.is_empty())
-                && active(loaded, key, live)
+                && active(self, loaded, key, live)
             {
                 work.append(&mut local(loaded).moving);
             }

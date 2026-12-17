@@ -37,11 +37,17 @@ impl Stack {
         Ok(item)
     }
 
-    fn stack(self) -> io::Result<Item> {
-        if self.components.is_some() {
-            return Err(invalid("unsupported trade item components"));
-        }
-        Item::new(&self.id, self.count.unwrap_or(1))
+    fn stack(self, registry: &RegistrySnapshot) -> io::Result<Item> {
+        let item = Item::new(&self.id, self.count.unwrap_or(1))?;
+        let Some(components) = self.components else {
+            return Ok(item);
+        };
+        let patch = crate::components::DataComponentPatch::from_json(&components, registry)?;
+        let Tag::Compound(mut fields) = item.compound(None) else {
+            unreachable!()
+        };
+        fields.insert("components", Tag::Compound(patch.to_nbt(registry)?));
+        Item::parse(&fields)
     }
 }
 
@@ -109,7 +115,7 @@ impl Definition {
                 .additional_wants
                 .map(|cost| cost.payment(registry))
                 .transpose()?,
-            sell: row.gives.stack()?,
+            sell: row.gives.stack(registry)?,
             uses: 0,
             max_uses: row.max_uses.unwrap_or(4),
             xp: row.xp.unwrap_or(1),

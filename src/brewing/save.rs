@@ -22,13 +22,13 @@ impl BrewingStand {
 
     pub fn from_nbt(root: &Compound, registry: &RegistrySnapshot) -> io::Result<Self> {
         if !matches!(root.get("id"),Some(Tag::String(id)) if *id==STAND)
-            || ["Lock", "lock", "LootTable", "LootTableSeed", "CustomName"]
+            || ["Lock", "lock", "LootTable", "LootTableSeed"]
                 .iter()
                 .any(|key| root.get(key).is_some())
             || !matches!(root.get("keepPacked"), None | Some(Tag::Byte(0)))
             || root
                 .get("components")
-                .is_some_and(|v| !matches!(v,Tag::Compound(fields) if fields.is_empty()))
+                .is_some_and(|v| !matches!(v, Tag::Compound(fields) if fields.is_empty()))
         {
             return Err(invalid("unsupported brewing stand data"));
         }
@@ -116,4 +116,48 @@ impl BrewingStand {
         .into_iter()
         .collect())
     }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn populated_java_brewing_stand_retains_foreign_block_entity_fields() -> io::Result<()> {
+    use crate::chunk::BlockState;
+    use crate::region::ChunkPos;
+    use crate::storage::flat_chunk;
+
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let mut chunk = flat_chunk(ChunkPos::new(0, 0));
+    let [x, y, z] = [1, 64, 1];
+    chunk
+        .set_block(x, y, z, BlockState::new(STAND))
+        .map_err(io::Error::other)?;
+    let mut fields = chunk.into_nbt();
+    let mut stand = BrewingStand::default();
+    stand.slots[4] = Some(Item::parse(&crate::nbt::snbt::compound(
+        r#"{id:"minecraft:blaze_powder",count:2,components:{"minecraft:custom_data":{marker:[L;2L,3L]}}}"#,
+    ).map_err(io::Error::other)?)?);
+    let mut saved = stand.to_nbt([x, y, z], &registry)?;
+    saved.insert("example:counter", Tag::Long(37));
+    fields.insert("block_entities", Tag::List(vec![Tag::Compound(saved)]));
+    let mut chunk = crate::chunk::ChunkData::from_nbt(fields).map_err(io::Error::other)?;
+    let tables = Brewing::load(VANILLA_BREWING, &registry)?;
+    assert!(
+        chunk
+            .copied_brewing_stand([x, y, z], &registry, &tables)
+            .is_some()
+    );
+    let mut opened = chunk.brewing_stand(x, y, z, &registry)?;
+    assert_eq!(opened.slots[4], stand.slots[4]);
+    opened.data[1] = 3;
+    chunk.set_brewing_stand(x, y, z, &opened, &registry)?;
+    let saved = chunk.into_nbt().remove("block_entities").unwrap();
+    let Tag::List(records) = saved else {
+        panic!("missing block entities")
+    };
+    let [Tag::Compound(saved)] = records.as_slice() else {
+        panic!("missing brewing stand")
+    };
+    assert_eq!(saved.get("example:counter"), Some(&Tag::Long(37)));
+    assert_eq!(saved.get("Fuel"), Some(&Tag::Int(3)));
+    Ok(())
 }
